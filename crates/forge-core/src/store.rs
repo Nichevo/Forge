@@ -12,7 +12,7 @@ use crate::monitor::Sample;
 use crate::ollama::ChatStats;
 
 /// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -66,6 +66,13 @@ CREATE TABLE resource_samples (
 CREATE INDEX idx_tasks_project ON tasks(project_id);
 CREATE INDEX idx_runs_task ON runs(task_id);
 CREATE INDEX idx_samples_run ON resource_samples(run_id);
+"#;
+
+/// Version 2: record which backend (this PC, another PC, a cloud API) a task
+/// is pinned to and which one each run used.
+const MIGRATION_2: &str = r#"
+ALTER TABLE tasks ADD COLUMN backend TEXT;
+ALTER TABLE runs ADD COLUMN backend TEXT;
 "#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -160,6 +167,8 @@ pub struct Task {
     pub spec: String,
     pub kind: String,
     pub model: Option<String>,
+    /// Backend the task is pinned to, if any.
+    pub backend: Option<String>,
     pub status: TaskStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -172,6 +181,7 @@ pub struct NewTask {
     pub spec: String,
     pub kind: Option<String>,
     pub model: Option<String>,
+    pub backend: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -179,6 +189,7 @@ pub struct Run {
     pub id: i64,
     pub task_id: i64,
     pub attempt: i64,
+    pub backend: Option<String>,
     pub model: String,
     pub num_ctx: Option<u32>,
     pub status: RunStatus,
@@ -256,6 +267,9 @@ impl Store {
         if version < 1 {
             self.conn.execute_batch(MIGRATION_1)?;
         }
+        if version < 2 {
+            self.conn.execute_batch(MIGRATION_2)?;
+        }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(())
@@ -285,8 +299,8 @@ impl Store {
         let project_id = self.ensure_project(&new.project)?;
         let ts = now();
         self.conn.execute(
-            "INSERT INTO tasks (project_id, title, spec, kind, model, status, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+            "INSERT INTO tasks (project_id, title, spec, kind, model, status, created_at, updated_at, backend)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8)",
             params![
                 project_id,
                 new.title.trim(),
@@ -294,7 +308,8 @@ impl Store {
                 new.kind.as_deref().unwrap_or("general"),
                 new.model,
                 TaskStatus::Ready.as_str(),
-                ts
+                ts,
+                new.backend
             ],
         )?;
         let id = self.conn.last_insert_rowid();
@@ -303,7 +318,7 @@ impl Store {
     }
 
     const TASK_COLUMNS: &'static str =
-        "t.id, p.name, t.title, t.spec, t.kind, t.model, t.status, t.created_at, t.updated_at";
+        "t.id, p.name, t.title, t.spec, t.kind, t.model, t.status, t.created_at, t.updated_at, t.backend";
 
     fn task_from_row(r: &Row<'_>) -> rusqlite::Result<Task> {
         let status: String = r.get(6)?;
@@ -316,6 +331,7 @@ impl Store {
             spec: r.get(3)?,
             kind: r.get(4)?,
             model: r.get(5)?,
+            backend: r.get(9)?,
             status: status.parse().map_err(to_sql_err)?,
             created_at: parse_time(&created).map_err(to_sql_err)?,
             updated_at: parse_time(&updated).map_err(to_sql_err)?,
@@ -357,22 +373,29 @@ impl Store {
     }
 
     /// Record the start of a run and return its id.
-    pub fn start_run(&self, task_id: i64, model: &str, num_ctx: Option<u32>) -> Result<i64> {
+    pub fn start_run(
+        &self,
+        task_id: i64,
+        backend: &str,
+        model: &str,
+        num_ctx: Option<u32>,
+    ) -> Result<i64> {
         let attempt: i64 = self.conn.query_row(
             "SELECT COUNT(*) + 1 FROM runs WHERE task_id = ?1",
             params![task_id],
             |r| r.get(0),
         )?;
         self.conn.execute(
-            "INSERT INTO runs (task_id, attempt, model, num_ctx, status, started_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO runs (task_id, attempt, model, num_ctx, status, started_at, backend)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 task_id,
                 attempt,
                 model,
                 num_ctx,
                 RunStatus::Running.as_str(),
-                now()
+                now(),
+                backend
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -458,7 +481,7 @@ impl Store {
     pub fn list_runs(&self, task_id: Option<i64>) -> Result<Vec<Run>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, task_id, attempt, model, num_ctx, status, started_at, finished_at, output, error,
-                    prompt_tokens, completion_tokens, tokens_per_second, load_ms, total_ms
+                    prompt_tokens, completion_tokens, tokens_per_second, load_ms, total_ms, backend
              FROM runs WHERE (?1 IS NULL OR task_id = ?1) ORDER BY id DESC",
         )?;
         let rows = stmt.query_map(params![task_id], |r| {
@@ -469,6 +492,7 @@ impl Store {
                 id: r.get(0)?,
                 task_id: r.get(1)?,
                 attempt: r.get(2)?,
+                backend: r.get(15)?,
                 model: r.get(3)?,
                 num_ctx: r.get(4)?,
                 status: status.parse().map_err(to_sql_err)?,
@@ -525,6 +549,7 @@ mod tests {
                 spec: "About GPUs".into(),
                 kind: Some("docs".into()),
                 model: Some("qwen3:8b".into()),
+                backend: None,
             })
             .unwrap();
         assert_eq!(t.status, TaskStatus::Ready);
@@ -573,11 +598,11 @@ mod tests {
             })
             .unwrap();
 
-        let r1 = store.start_run(t.id, "m", Some(8192)).unwrap();
+        let r1 = store.start_run(t.id, "local", "m", Some(8192)).unwrap();
         store
             .finish_run(r1, RunStatus::Failed, "", Some("boom"), None)
             .unwrap();
-        let r2 = store.start_run(t.id, "m", None).unwrap();
+        let r2 = store.start_run(t.id, "office-pc", "m", None).unwrap();
         let stats = ChatStats {
             completion_tokens: 100,
             eval_ns: 2_000_000_000,
@@ -594,6 +619,7 @@ mod tests {
         let runs = store.list_runs(Some(t.id)).unwrap();
         assert_eq!(runs.len(), 2);
         assert_eq!(runs[0].attempt, 2);
+        assert_eq!(runs[0].backend.as_deref(), Some("office-pc"));
         assert_eq!(runs[0].status, RunStatus::Succeeded);
         assert_eq!(runs[0].tokens_per_second, Some(50.0));
         assert_eq!(runs[0].load_ms, Some(1500));
@@ -603,6 +629,28 @@ mod tests {
         assert_eq!(summary.samples, 2);
         assert_eq!(summary.peak_vram_mb, Some(20_000));
         assert_eq!(summary.peak_ram_mb, 31_000);
+    }
+
+    #[test]
+    fn upgrades_a_version_1_database() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATION_1).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute(
+            "INSERT INTO projects (name, created_at) VALUES ('p', '2026-11-28T00:00:00+00:00')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tasks (project_id, title, created_at, updated_at)
+             VALUES (1, 'old task', '2026-11-28T00:00:00+00:00', '2026-11-28T00:00:00+00:00')",
+            [],
+        )
+        .unwrap();
+        let store = Store::init(conn).unwrap();
+        let t = &store.list_tasks(None).unwrap()[0];
+        assert_eq!(t.title, "old task");
+        assert_eq!(t.backend, None);
     }
 
     #[test]

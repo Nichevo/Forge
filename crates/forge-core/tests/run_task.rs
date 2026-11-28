@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use forge_core::backend::{Backend, BackendConfig, BackendKind};
 use forge_core::ollama::OllamaClient;
 use forge_core::runner::{run_task, RunOptions};
 use forge_core::store::{NewTask, RunStatus, Store, TaskStatus};
@@ -10,7 +11,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 /// Serve one HTTP request with the given status and body, then close.
-async fn fake_ollama(status: &'static str, body: String) -> String {
+async fn fake_server(status: &'static str, content_type: &'static str, body: String) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -19,7 +20,7 @@ async fn fake_ollama(status: &'static str, body: String) -> String {
         let mut buf = vec![0u8; 64 * 1024];
         let _ = tokio::time::timeout(Duration::from_millis(500), sock.read(&mut buf)).await;
         let head = format!(
-            "HTTP/1.1 {status}\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n"
         );
         sock.write_all(head.as_bytes()).await.unwrap();
         // Send the body in two pieces so a line is split across reads.
@@ -31,6 +32,19 @@ async fn fake_ollama(status: &'static str, body: String) -> String {
         sock.shutdown().await.unwrap();
     });
     format!("http://{addr}")
+}
+
+fn backend(name: &str, kind: BackendKind, url: &str) -> Backend {
+    Backend::connect(&BackendConfig {
+        name: name.into(),
+        kind,
+        url: url.into(),
+        api_key_env: None,
+        vram_gb: None,
+        cloud: false,
+        note: None,
+    })
+    .unwrap()
 }
 
 fn chunk(content: &str) -> String {
@@ -52,8 +66,8 @@ async fn task_runs_end_to_end_and_is_stored() {
             .to_string(),
     ]
     .concat();
-    let url = fake_ollama("200 OK", body).await;
-    let client = OllamaClient::new(&url).unwrap();
+    let url = fake_server("200 OK", "application/x-ndjson", body).await;
+    let client = backend("local", BackendKind::Ollama, &url);
 
     let mut store = Store::open_in_memory().unwrap();
     let task = store
@@ -96,12 +110,13 @@ async fn task_runs_end_to_end_and_is_stored() {
 
 #[tokio::test]
 async fn model_errors_are_recorded_on_the_run() {
-    let url = fake_ollama(
+    let url = fake_server(
         "404 Not Found",
+        "application/json",
         "{\"error\":\"model 'nope' not found\"}".to_string(),
     )
     .await;
-    let client = OllamaClient::new(&url).unwrap();
+    let client = backend("local", BackendKind::Ollama, &url);
     let mut store = Store::open_in_memory().unwrap();
     let task = store
         .add_task(&NewTask {
@@ -144,4 +159,47 @@ async fn unreachable_ollama_gives_a_clear_error() {
     let client = OllamaClient::new(&format!("127.0.0.1:{port}")).unwrap();
     let err = client.list_models().await.unwrap_err();
     assert!(format!("{err:#}").contains("could not reach Ollama"));
+}
+
+#[tokio::test]
+async fn openai_compatible_backend_runs_and_records_where() {
+    let body = [
+        "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"From \"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"the 2080\"}}]}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":4}}\n\n",
+        "data: [DONE]\n\n",
+    ]
+    .concat();
+    let url = fake_server("200 OK", "text/event-stream", body).await;
+    let office = backend("office-pc", BackendKind::OpenAi, &format!("{url}/v1"));
+
+    let mut store = Store::open_in_memory().unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: "Say where you are".into(),
+            backend: Some("office-pc".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(task.backend.as_deref(), Some("office-pc"));
+
+    let report = run_task(
+        &mut store,
+        &office,
+        task.id,
+        &RunOptions::new("llama"),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.status, RunStatus::Succeeded);
+    assert_eq!(report.output, "From the 2080");
+    assert_eq!(report.backend, "office-pc");
+
+    let run = &store.list_runs(Some(task.id)).unwrap()[0];
+    assert_eq!(run.backend.as_deref(), Some("office-pc"));
+    assert_eq!(run.completion_tokens, Some(4));
+    assert_eq!(run.prompt_tokens, Some(9));
 }

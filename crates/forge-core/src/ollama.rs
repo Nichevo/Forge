@@ -10,6 +10,8 @@ use anyhow::{bail, Context, Result};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 
+pub use crate::chat::{ChatMessage, ChatOptions, ChatResult, ChatStats};
+
 /// Default address Ollama listens on.
 pub const DEFAULT_OLLAMA_URL: &str = "http://127.0.0.1:11434";
 
@@ -86,38 +88,6 @@ struct PsResponse {
     models: Vec<RunningModel>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChatMessage {
-    pub role: String,
-    #[serde(default)]
-    pub content: String,
-}
-
-impl ChatMessage {
-    pub fn system(content: impl Into<String>) -> Self {
-        Self {
-            role: "system".into(),
-            content: content.into(),
-        }
-    }
-
-    pub fn user(content: impl Into<String>) -> Self {
-        Self {
-            role: "user".into(),
-            content: content.into(),
-        }
-    }
-}
-
-/// Model options sent with a chat request. Only set fields are sent.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct ChatOptions {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub num_ctx: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub temperature: Option<f32>,
-}
-
 #[derive(Serialize)]
 struct ChatRequest<'a> {
     model: &'a str,
@@ -149,39 +119,15 @@ pub struct ChatChunk {
     pub total_duration: Option<u64>,
 }
 
-/// Timing and token counts Ollama reports at the end of a chat.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub struct ChatStats {
-    pub prompt_tokens: u64,
-    pub completion_tokens: u64,
-    pub prompt_eval_ns: u64,
-    pub eval_ns: u64,
-    pub load_ns: u64,
-    pub total_ns: u64,
-}
-
-impl ChatStats {
-    /// Generation speed in tokens per second, if Ollama reported it.
-    pub fn tokens_per_second(&self) -> Option<f64> {
-        (self.eval_ns > 0).then(|| self.completion_tokens as f64 / (self.eval_ns as f64 / 1e9))
+fn stats_from_final_chunk(chunk: &ChatChunk) -> ChatStats {
+    ChatStats {
+        prompt_tokens: chunk.prompt_eval_count.unwrap_or(0),
+        completion_tokens: chunk.eval_count.unwrap_or(0),
+        prompt_eval_ns: chunk.prompt_eval_duration.unwrap_or(0),
+        eval_ns: chunk.eval_duration.unwrap_or(0),
+        load_ns: chunk.load_duration.unwrap_or(0),
+        total_ns: chunk.total_duration.unwrap_or(0),
     }
-
-    fn from_final_chunk(chunk: &ChatChunk) -> Self {
-        Self {
-            prompt_tokens: chunk.prompt_eval_count.unwrap_or(0),
-            completion_tokens: chunk.eval_count.unwrap_or(0),
-            prompt_eval_ns: chunk.prompt_eval_duration.unwrap_or(0),
-            eval_ns: chunk.eval_duration.unwrap_or(0),
-            load_ns: chunk.load_duration.unwrap_or(0),
-            total_ns: chunk.total_duration.unwrap_or(0),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct ChatResult {
-    pub content: String,
-    pub stats: ChatStats,
 }
 
 /// Parse one line of a streamed response. Blank lines return `None`.
@@ -313,7 +259,7 @@ impl OllamaClient {
                     }
                 }
                 if chunk.done {
-                    stats = Some(ChatStats::from_final_chunk(&chunk));
+                    stats = Some(stats_from_final_chunk(&chunk));
                 }
             }
             Ok(())
@@ -338,7 +284,7 @@ impl OllamaClient {
     }
 }
 
-async fn check_status(resp: reqwest::Response) -> Result<reqwest::Response> {
+pub(crate) async fn check_status(resp: reqwest::Response) -> Result<reqwest::Response> {
     if resp.status().is_success() {
         return Ok(resp);
     }
@@ -389,7 +335,7 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(last.done);
-        let stats = ChatStats::from_final_chunk(&last);
+        let stats = stats_from_final_chunk(&last);
         assert_eq!(stats.completion_tokens, 50);
         assert_eq!(stats.prompt_tokens, 12);
         assert_eq!(stats.tokens_per_second(), Some(50.0));
