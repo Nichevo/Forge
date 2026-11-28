@@ -10,7 +10,33 @@ Planned pieces:
 - `forge`, a CLI and terminal UI
 - a desktop app (Tauri) with a tray icon
 
-Status: early development. See the roadmap below.
+Status: Phase 0 (skeleton). See the roadmap below.
+
+## Try it (Phase 0)
+
+You need [Rust](https://rustup.rs) and Ollama running locally.
+
+```powershell
+cargo build --release
+.\target\release\forge.exe status            # GPU, VRAM, RAM and loaded models
+.\target\release\forge.exe models            # installed models
+.\target\release\forge.exe task add "Write a haiku about VRAM" --spec "Three lines." -p demo
+.\target\release\forge.exe run 1 --model qwen3:8b --ctx 32768
+.\target\release\forge.exe ask "Explain KV cache in two sentences" --model qwen3:8b
+.\target\release\forge.exe runs              # past runs with tokens/s
+```
+
+Each CI run on Windows also builds `forge.exe` and attaches it to the workflow run as a download.
+
+Settings:
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `OLLAMA_HOST` | Ollama address | `http://127.0.0.1:11434` |
+| `FORGE_MODEL` | Model used when a task has none and `--model` is not given | none |
+| `FORGE_HOME` | Where the database lives | `%APPDATA%\Forge\data` on Windows |
+
+GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everything else still works.
 
 ## Roadmap
 
