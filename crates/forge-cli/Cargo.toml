@@ -1,0 +1,17 @@
+[package]
+name = "forge-cli"
+description = "The forge command-line tool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "forge"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+forge-core = { path = "../forge-core" }
+tokio.workspace = true
