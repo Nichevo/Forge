@@ -4,9 +4,9 @@ use std::io::Write;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
+use forge_core::backend::{Backend, ForgeConfig};
 use forge_core::config;
 use forge_core::monitor::Monitor;
-use forge_core::ollama::OllamaClient;
 use forge_core::runner::{run_task, RunOptions};
 use forge_core::store::{NewTask, RunStatus, Store};
 
@@ -17,9 +17,9 @@ use forge_core::store::{NewTask, RunStatus, Store};
     about = "Run local AI models on tasks, and track what they did"
 )]
 struct Cli {
-    /// Ollama address, e.g. http://127.0.0.1:11434
-    #[arg(long, global = true, env = "OLLAMA_HOST")]
-    ollama: Option<String>,
+    /// Which backend to use, by its name in forge.toml (see `forge backends`)
+    #[arg(long, short, global = true, env = "FORGE_BACKEND")]
+    backend: Option<String>,
 
     #[command(subcommand)]
     command: Command,
@@ -27,10 +27,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Show GPU, VRAM, RAM and the models Ollama has loaded
+    /// Show this PC's GPU, VRAM and RAM, and the models a backend has loaded
     Status,
-    /// List the models installed in Ollama
+    /// List the models a backend offers
     Models,
+    /// List the configured backends and whether each can be reached
+    Backends {
+        /// Print an example forge.toml instead
+        #[arg(long)]
+        example: bool,
+    },
     /// Create, list and show tasks
     #[command(subcommand)]
     Task(TaskCommand),
@@ -60,7 +66,7 @@ enum Command {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
-    /// Print where Forge stores its data
+    /// Print where Forge keeps its database and settings
     Where,
 }
 
@@ -81,6 +87,9 @@ enum TaskCommand {
         /// Pin this task to a model
         #[arg(long, short)]
         model: Option<String>,
+        /// Pin this task to a backend (a name from forge.toml)
+        #[arg(long = "on")]
+        on: Option<String>,
     },
     /// List tasks
     List {
@@ -111,16 +120,29 @@ async fn main() {
 
 async fn real_main() -> Result<()> {
     let cli = Cli::parse();
-    let client = match &cli.ollama {
-        Some(url) => OllamaClient::new(url)?,
-        None => OllamaClient::from_env()?,
-    };
+    let cfg = ForgeConfig::load(&config::config_path()?)?;
+    let wanted = cli.backend.as_deref();
 
     match cli.command {
-        Command::Status => status(&client).await,
-        Command::Models => models(&client).await,
+        Command::Status => status(&Backend::connect(cfg.pick(wanted)?)?).await,
+        Command::Models => models(&Backend::connect(cfg.pick(wanted)?)?).await,
+        Command::Backends { example } => {
+            if example {
+                print!("{EXAMPLE_CONFIG}");
+                Ok(())
+            } else {
+                backends(&cfg).await
+            }
+        }
         Command::Where => {
-            println!("{}", config::db_path()?.display());
+            println!("database  {}", config::db_path()?.display());
+            let path = config::config_path()?;
+            let note = if path.exists() {
+                ""
+            } else {
+                "  (not created yet; defaults in use)"
+            };
+            println!("settings  {}{note}", path.display());
             Ok(())
         }
         Command::Task(cmd) => {
@@ -132,13 +154,18 @@ async fn real_main() -> Result<()> {
                     project,
                     kind,
                     model,
+                    on,
                 } => {
+                    if let Some(b) = &on {
+                        cfg.pick(Some(b))?;
+                    }
                     let t = store.add_task(&NewTask {
                         project,
                         title,
                         spec,
                         kind,
                         model,
+                        backend: on,
                     })?;
                     println!("Added task {} to {}: {}", t.id, t.project, t.title);
                     Ok(())
@@ -149,7 +176,7 @@ async fn real_main() -> Result<()> {
         }
         Command::Run { id, model } => {
             let mut store = open_store()?;
-            run(&mut store, &client, id, &model).await
+            run(&mut store, &cfg, wanted, id, &model).await
         }
         Command::Ask {
             prompt,
@@ -175,9 +202,10 @@ async fn real_main() -> Result<()> {
                 spec,
                 kind: None,
                 model: None,
+                backend: None,
             })?;
             println!("Task {} created in {}.", t.id, t.project);
-            run(&mut store, &client, t.id, &model).await
+            run(&mut store, &cfg, wanted, t.id, &model).await
         }
         Command::Runs { task, limit } => {
             let store = open_store()?;
@@ -190,7 +218,7 @@ fn open_store() -> Result<Store> {
     Store::open(&config::db_path()?)
 }
 
-async fn status(client: &OllamaClient) -> Result<()> {
+async fn status(backend: &Backend) -> Result<()> {
     let mut monitor = Monitor::new();
     let gpus = monitor.gpus();
     if gpus.is_empty() {
@@ -233,16 +261,20 @@ async fn status(client: &OllamaClient) -> Result<()> {
     );
 
     println!();
-    match client.running_models().await {
-        Ok(models) if models.is_empty() => {
-            println!("Ollama at {}: running, no models loaded", client.base_url())
+    let label = format!("Backend {} ({})", backend.name(), backend.url());
+    match backend.loaded_models().await {
+        Ok(None) => match backend.list_models().await {
+            Ok(ms) => println!(
+                "{label}: reachable, {} available (this kind of server doesn't report what is loaded)",
+                plural(ms.len(), "model")
+            ),
+            Err(e) => println!("{label}: {e}. Is it running?"),
+        },
+        Ok(Some(models)) if models.is_empty() => {
+            println!("{label}: running, no models loaded")
         }
-        Ok(models) => {
-            println!(
-                "Ollama at {}: {} loaded",
-                client.base_url(),
-                plural(models.len(), "model")
-            );
+        Ok(Some(models)) => {
+            println!("{label}: {} loaded", plural(models.len(), "model"));
             for m in models {
                 let place = if m.is_spilled() {
                     format!(
@@ -260,15 +292,15 @@ async fn status(client: &OllamaClient) -> Result<()> {
                 println!("  {:<28} {:>9}  {place}{ctx}", m.name, gb_bytes(m.size));
             }
         }
-        Err(e) => println!("Ollama: {e}. Is it running?"),
+        Err(e) => println!("{label}: {e}. Is it running?"),
     }
     Ok(())
 }
 
-async fn models(client: &OllamaClient) -> Result<()> {
-    let mut models = client.list_models().await?;
+async fn models(backend: &Backend) -> Result<()> {
+    let mut models = backend.list_models().await?;
     if models.is_empty() {
-        println!("No models installed. Try: ollama pull qwen3:8b");
+        println!("No models on backend {}.", backend.name());
         return Ok(());
     }
     models.sort_by(|a, b| a.name.cmp(&b.name));
@@ -277,13 +309,95 @@ async fn models(client: &OllamaClient) -> Result<()> {
         "MODEL", "SIZE", "PARAMS", "QUANT"
     );
     for m in models {
-        let d = m.details.unwrap_or_default();
         println!(
             "{:<34} {:>9}  {:<8} {:<8}",
             m.name,
-            gb_bytes(m.size),
-            d.parameter_size.unwrap_or_default(),
-            d.quantization_level.unwrap_or_default()
+            m.size_bytes.map(gb_bytes).unwrap_or_else(|| "-".into()),
+            m.parameter_size.unwrap_or_default(),
+            m.quantization.unwrap_or_default()
+        );
+    }
+    Ok(())
+}
+
+const EXAMPLE_CONFIG: &str = r#"# forge.toml: the places Forge can send work.
+# Run `forge where` to see where this file lives.
+
+default_backend = "main-pc"
+
+# Ollama on this PC.
+[[backends]]
+name = "main-pc"
+kind = "ollama"
+url = "http://127.0.0.1:11434"
+vram_gb = 32
+note = "RTX 5090"
+
+# Ollama on a second PC. On that PC, set OLLAMA_HOST=0.0.0.0 so it listens on the network.
+[[backends]]
+name = "office-pc"
+kind = "ollama"
+url = "http://192.168.1.50:11434"
+vram_gb = 8
+note = "RTX 2080"
+
+# Any OpenAI-compatible server: llama.cpp, LM Studio, vLLM, LocalAI.
+[[backends]]
+name = "lmstudio"
+kind = "openai"
+url = "http://127.0.0.1:1234/v1"
+
+# A cloud API with an OpenAI-compatible endpoint. The key is read from the
+# environment variable named here; it is never stored in this file.
+[[backends]]
+name = "cloud"
+kind = "openai"
+url = "https://api.example.com/v1"
+api_key_env = "CLOUD_API_KEY"
+cloud = true
+"#;
+
+async fn backends(cfg: &ForgeConfig) -> Result<()> {
+    let default = cfg.pick(None)?.name.clone();
+    println!(
+        "{:<14} {:<7} {:<34} {:>6}  STATUS",
+        "NAME", "KIND", "URL", "VRAM"
+    );
+    for b in &cfg.backends {
+        let state = match Backend::connect(b)?.list_models().await {
+            Ok(ms) => format!("ok, {}", plural(ms.len(), "model")),
+            Err(_) => "not reachable".to_string(),
+        };
+        let mut tags = Vec::new();
+        if b.name == default {
+            tags.push("default");
+        }
+        if b.cloud {
+            tags.push("cloud");
+        }
+        let tags = if tags.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", tags.join(", "))
+        };
+        println!(
+            "{:<14} {:<7} {:<34} {:>6}  {state}{tags}{}",
+            truncate(&b.name, 14),
+            b.kind.as_str(),
+            truncate(&b.url, 34),
+            b.vram_gb
+                .map(|v| format!("{v:.0} GB"))
+                .unwrap_or_else(|| "-".into()),
+            b.note
+                .as_deref()
+                .map(|n| format!("  {n}"))
+                .unwrap_or_default()
+        );
+    }
+    if !config::config_path()?.exists() {
+        println!("\nNo forge.toml yet, so only the local Ollama is set up.");
+        println!(
+            "See `forge backends --example` for adding a second PC, LM Studio or a cloud API."
         );
     }
     Ok(())
@@ -352,15 +466,23 @@ fn task_show(store: &Store, id: i64) -> Result<()> {
     Ok(())
 }
 
-async fn run(store: &mut Store, client: &OllamaClient, id: i64, args: &ModelArgs) -> Result<()> {
+async fn run(
+    store: &mut Store,
+    cfg: &ForgeConfig,
+    wanted_backend: Option<&str>,
+    id: i64,
+    args: &ModelArgs,
+) -> Result<()> {
     let task = store
         .get_task(id)?
         .with_context(|| format!("no task with id {id}"))?;
+    // The task's own pin wins, then --backend, then the default.
+    let backend = Backend::connect(cfg.pick(task.backend.as_deref().or(wanted_backend))?)?;
     let Some(model) = config::resolve_model(task.model.as_deref(), args.model.as_deref()) else {
-        let hint = match client.list_models().await {
+        let hint = match backend.list_models().await {
             Ok(ms) if !ms.is_empty() => {
                 let names: Vec<_> = ms.iter().take(6).map(|m| m.name.as_str()).collect();
-                format!(" Installed: {}", names.join(", "))
+                format!(" Available on {}: {}", backend.name(), names.join(", "))
             }
             _ => String::new(),
         };
@@ -369,10 +491,14 @@ async fn run(store: &mut Store, client: &OllamaClient, id: i64, args: &ModelArgs
 
     let mut opts = RunOptions::new(&model);
     opts.num_ctx = args.ctx;
-    eprintln!("Running task {} on {model}...\n", task.id);
+    eprintln!(
+        "Running task {} on {model} via {}...\n",
+        task.id,
+        backend.name()
+    );
 
     let mut out = std::io::stdout();
-    let report = run_task(store, client, task.id, &opts, |tok| {
+    let report = run_task(store, &backend, task.id, &opts, |tok| {
         let _ = out.write_all(tok.as_bytes());
         let _ = out.flush();
     })
@@ -413,15 +539,16 @@ fn runs(store: &Store, task: Option<i64>, limit: usize) -> Result<()> {
         return Ok(());
     }
     println!(
-        "{:>5}  {:>5}  {:<10} {:<24} {:>8} {:>9}  STARTED",
-        "RUN", "TASK", "STATUS", "MODEL", "TOK/S", "TOKENS"
+        "{:>5}  {:>5}  {:<10} {:<12} {:<24} {:>8} {:>9}  STARTED",
+        "RUN", "TASK", "STATUS", "BACKEND", "MODEL", "TOK/S", "TOKENS"
     );
     for r in runs.into_iter().take(limit) {
         println!(
-            "{:>5}  {:>5}  {:<10} {:<24} {:>8} {:>9}  {}",
+            "{:>5}  {:>5}  {:<10} {:<12} {:<24} {:>8} {:>9}  {}",
             r.id,
             r.task_id,
             r.status.as_str(),
+            truncate(r.backend.as_deref().unwrap_or("-"), 12),
             truncate(&r.model, 24),
             r.tokens_per_second
                 .map(|t| format!("{t:.1}"))

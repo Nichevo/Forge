@@ -23,6 +23,16 @@ pub fn db_path() -> Result<PathBuf> {
     Ok(data_dir()?.join("forge.db"))
 }
 
+/// The settings file: `FORGE_CONFIG` if set, else `forge.toml` in the data folder.
+pub fn config_path() -> Result<PathBuf> {
+    if let Ok(p) = std::env::var("FORGE_CONFIG") {
+        if !p.trim().is_empty() {
+            return Ok(PathBuf::from(p));
+        }
+    }
+    Ok(data_dir()?.join("forge.toml"))
+}
+
 /// Pick the model for a run: the task's own model, then the one passed on the
 /// command line, then `FORGE_MODEL`.
 pub fn resolve_model(task_model: Option<&str>, cli_model: Option<&str>) -> Option<String> {

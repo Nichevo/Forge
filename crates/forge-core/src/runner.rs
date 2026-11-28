@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Result};
 use serde::Serialize;
 
+use crate::backend::Backend;
+use crate::chat::{ChatMessage, ChatOptions, ChatStats};
 use crate::monitor::{Monitor, Sample};
-use crate::ollama::{ChatMessage, ChatOptions, ChatStats, OllamaClient};
 use crate::store::{ResourceSummary, RunStatus, Store, Task, TaskStatus};
 
 pub const DEFAULT_SYSTEM_PROMPT: &str = "You are a careful assistant working on one task for Forge, \
@@ -39,6 +40,7 @@ impl RunOptions {
 #[derive(Debug, Clone, Serialize)]
 pub struct RunReport {
     pub run_id: i64,
+    pub backend: String,
     pub task_id: i64,
     pub status: RunStatus,
     pub output: String,
@@ -100,7 +102,7 @@ impl Sampler {
 /// is recorded on the run and returned in the report rather than as `Err`.
 pub async fn run_task(
     store: &mut Store,
-    client: &OllamaClient,
+    backend: &Backend,
     task_id: i64,
     opts: &RunOptions,
     on_token: impl FnMut(&str),
@@ -109,7 +111,7 @@ pub async fn run_task(
         .get_task(task_id)?
         .ok_or_else(|| anyhow!("no task with id {task_id}"))?;
 
-    let run_id = store.start_run(task.id, &opts.model, opts.num_ctx)?;
+    let run_id = store.start_run(task.id, backend.name(), &opts.model, opts.num_ctx)?;
     store.set_task_status(task.id, TaskStatus::Running)?;
 
     let messages = build_messages(&task);
@@ -118,11 +120,16 @@ pub async fn run_task(
         temperature: opts.temperature,
     };
 
-    let sampler = Sampler::start(opts.sample_every);
-    let result = client
+    // This PC's GPU readings only describe backends running on this PC.
+    // Remote machines will report their own readings once they run a Forge agent.
+    let sampler = backend
+        .config()
+        .is_local()
+        .then(|| Sampler::start(opts.sample_every));
+    let result = backend
         .chat(&opts.model, &messages, &chat_opts, on_token)
         .await;
-    let samples = sampler.finish();
+    let samples = sampler.map(Sampler::finish).unwrap_or_default();
     store.add_samples(Some(run_id), &samples)?;
 
     let (status, output, error, stats) = match result {
@@ -146,6 +153,7 @@ pub async fn run_task(
 
     Ok(RunReport {
         run_id,
+        backend: backend.name().to_string(),
         task_id: task.id,
         status,
         output,
