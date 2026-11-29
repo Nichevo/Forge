@@ -83,6 +83,43 @@ impl RunningModel {
     }
 }
 
+/// What `/api/show` says about a model.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ModelFacts {
+    pub family: Option<String>,
+    pub parameter_size: Option<String>,
+    pub quantization: Option<String>,
+    pub context_length: Option<u64>,
+    /// For example `completion`, `tools`, `vision`, `thinking`.
+    pub capabilities: Vec<String>,
+}
+
+impl ModelFacts {
+    pub fn from_show(v: &serde_json::Value) -> Self {
+        let details = &v["details"];
+        let s = |x: &serde_json::Value| x.as_str().map(str::to_string).filter(|t| !t.is_empty());
+        let context_length = v["model_info"].as_object().and_then(|info| {
+            info.iter()
+                .find(|(k, _)| k.ends_with(".context_length"))
+                .and_then(|(_, n)| n.as_u64())
+        });
+        Self {
+            family: s(&details["family"]),
+            parameter_size: s(&details["parameter_size"]),
+            quantization: s(&details["quantization_level"]),
+            context_length,
+            capabilities: v["capabilities"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|c| c.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct PsResponse {
     #[serde(default)]
@@ -110,6 +147,8 @@ pub struct WireMessage {
     pub tool_calls: Vec<WireToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -147,6 +186,12 @@ impl From<&ChatMessage> for WireMessage {
                 })
                 .collect(),
             tool_name: m.tool_name.clone(),
+            images: m
+                .images
+                .iter()
+                .filter_map(|p| std::fs::read(p).ok())
+                .map(|b| crate::chat::base64(&b))
+                .collect(),
         }
     }
 }
@@ -270,6 +315,35 @@ impl OllamaClient {
             .with_context(|| format!("could not reach Ollama at {}", self.base))?;
         let resp = check_status(resp).await?;
         Ok(resp.json::<PsResponse>().await?.models)
+    }
+
+    /// Details of one installed model (`/api/show`).
+    pub async fn show(&self, model: &str) -> Result<ModelFacts> {
+        let resp = self
+            .http
+            .post(self.url("/api/show"))
+            .json(&serde_json::json!({ "model": model }))
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .with_context(|| format!("could not reach Ollama at {}", self.base))?;
+        let resp = check_status(resp).await?;
+        let v: serde_json::Value = resp.json().await?;
+        Ok(ModelFacts::from_show(&v))
+    }
+
+    /// Unload a model from memory now (used before an image job needs the GPU).
+    pub async fn unload(&self, model: &str) -> Result<()> {
+        let resp = self
+            .http
+            .post(self.url("/api/generate"))
+            .json(&serde_json::json!({ "model": model, "keep_alive": 0 }))
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await
+            .with_context(|| format!("could not reach Ollama at {}", self.base))?;
+        check_status(resp).await?;
+        Ok(())
     }
 
     /// Stream a chat. `on_token` is called with each piece of text as it

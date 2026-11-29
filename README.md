@@ -118,6 +118,79 @@ forge backends --example > "$env:APPDATA\Forge\data\forge.toml"
 
 Then pick a backend per command with `--backend office-pc`, or pin a task to one with `forge task add ... --on office-pc`. Each run records which backend did the work. A cloud backend's key is a secret reference (`api_key = "secret:cloud"`); plain keys are refused.
 
+### Roles and playbooks
+
+A task can be handed to a role: `forge task add "Compare SQLite and DuckDB" --role researcher`. Each role has a method, a permission profile and the sections its answer must contain; an answer that leaves one out is handed back. `forge roles` lists them (researcher, designer, planner, coder, tester, reviewer, writer), and you can add your own under `[[roles]]` in `forge.toml`.
+
+A playbook chains roles, each step waiting for the one before and seeing its results:
+
+```powershell
+forge playbook list
+forge playbook run new-feature "Add a dark mode" --project app
+forge playbook show <batch>
+```
+
+Steps for `you` wait in your list until you run `forge done <id>`. `forge mockup "A settings page with dark mode"` is a short playbook: the designer makes an HTML mockup, with a screenshot, for you to look at before anything is built.
+
+### Choosing models
+
+Forge keeps a list of every model it has seen, with its size and whether it can call tools, and a scorecard per model and kind of work. A run counts as good when it finished, passed its check and its review; `forge rate <run> up` or `down` adds your opinion.
+
+```powershell
+forge scores                         # how each model has done
+forge route <task>                   # which model would be picked, and why
+forge bakeoff --kind code-edit --models qwen3:30b,gpt-oss:20b
+```
+
+When a task names no model, the router picks the best scorer that fits in the GPU's memory and can use tools, preferring one already loaded. Now and then it tries a model with few results so new models get a chance. A model that failed the same task twice is skipped, and a reviewer never uses the author's model. Turn this off with `enabled = false` under `[router]`.
+
+### Walkthroughs
+
+Every finished run writes a short page saying what happened: the model and why it was picked, each step, any pictures it made, the check, the review and the answer. `forge walkthrough <task>` opens the latest one. Tasks with a browser can take screenshots of pages they build, and models that can see are shown them.
+
+### Memory
+
+Forge remembers facts across tasks: your preferences, how your projects work, decisions made. Each fact is a small Markdown file in a folder on your PC, easy to read, edit or keep in a private git repository of its own. The memory is private. It lives in Forge's data folder by default, or wherever `dir` under `[memory]` points, it is refused inside a project folder, and anything that looks like a key or password is never saved.
+
+```powershell
+forge memory add "Builds run on the 5090 PC" --type project
+forge memory list                    # facts, and those waiting for approval
+forge memory approve <id>
+forge memory export -o memory.md     # one file to give to Claude
+forge memory import notes.md         # bring facts back; they wait for approval
+```
+
+Tasks are given the facts that match them, and can save new ones. Facts from models, web pages or other tools wait for your approval. Once a week a local model tidies the memory: it writes a summary, flags facts that look out of date and proposes merges, which also wait for you. Run it any time with `forge memory tidy`.
+
+Other tools, such as Claude Desktop or Claude Code, can read and add to the memory through its MCP server. Add this to their MCP settings:
+
+```json
+{ "mcpServers": { "forge-memory": { "command": "forge", "args": ["memory", "serve"] } } }
+```
+
+### Pictures
+
+`forge image "a cosy cabin in the snow" -n 4` makes pictures with ComfyUI on this PC (set its address under `[images]`). Templates are `concept`, `icon` and `sketch`, or your own ComfyUI API workflows with `{{prompt}}` placeholders. Forge unloads Ollama's models first so the GPU has room, and saves the settings next to each picture so `--seed` can make variations. Tasks with the designer profile can make pictures too.
+
+### A second PC
+
+On the second PC, run `forge agent token`, then `forge agent serve`. On the main PC, add `agent_url` and `agent_token` (as a secret reference) to that PC's backend in `forge.toml`. The main PC then sees its GPU in `forge status` and only sends work there when the model fits.
+
+### Dashboard
+
+`forge top` shows the GPUs on this PC and agents, the running tasks with their latest output, and what is waiting for you. Press `a` or `d` to approve or deny, `s` for scores and `q` to quit.
+
+### Updating
+
+```powershell
+forge update --check     # is there a newer version?
+forge update             # download it, check its checksum, swap it in
+```
+
+`forge update` takes the latest release from GitHub, checks the download against the release's `SHA256SUMS`, and replaces `forge.exe` and `forged.exe` where they are. If the background service is running it is stopped first and started again afterwards; while tasks are running it waits, unless you add `--now`, in which case those tasks are put back in the queue. The service also looks once a day and tells you (in `forge status`, and on your phone if ntfy is set) when a new version is out. It never installs anything by itself. Turn this off with `check = false` under `[update]`.
+
+Releases are made by pushing a tag that matches the version in `Cargo.toml`, such as `v0.2.0`.
+
 Each CI run on Windows also builds `forge.exe` and `forged.exe` and attaches them to the workflow run as a download.
 
 Settings:
@@ -138,7 +211,7 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | Phase | Scope | Gate |
 | --- | --- | --- |
 | 0 Skeleton (done) | Cargo workspace, Ollama client, SQLite store, `forge run` on one task, GPU and RAM readout | One task runs end to end from the CLI and its run is stored |
-| 1 Daemon, tools, permissions (this) | Background service and queue, tools, permission profiles, secrets, git worktree per task, checks, review, hand-backs, event log and fork, approvals, schedules with catch-up, device pairing | 10 small tasks finish unattended overnight |
-| 2 Terminal UI, router, roles | ratatui dashboard, model registry, scorecards, bake-offs, roles and playbooks, walkthroughs, mockups, image generation, remote agent for the second PC | The router picks models from measured results |
+| 1 Daemon, tools, permissions (done) | Background service and queue, tools, permission profiles, secrets, git worktree per task, checks, review, hand-backs, event log and fork, approvals, schedules with catch-up, device pairing | 10 small tasks finish unattended overnight |
+| 2 Terminal UI, router, roles, memory (this) | ratatui dashboard, model registry, scorecards, bake-offs, roles and playbooks, walkthroughs, mockups, image generation, remote agent for the second PC, private memory with an MCP server, `forge update` | The router picks models from measured results |
 | 3 Splitting, prompts, escalation | Planner, epics with requirement coverage, versioned prompts, capped cloud escalation, morning report | An epic is split and completed overnight |
 | 4 Desktop app | Tauri window and phone web app, diff review, charts, notifications, installer | Daily use without opening a terminal |

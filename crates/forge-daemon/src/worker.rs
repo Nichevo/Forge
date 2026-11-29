@@ -12,7 +12,7 @@ use forge_core::Monitor;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-use crate::{Missed, RunningTask, Shared};
+use crate::{AvailableUpdate, Missed, RunningTask, Shared};
 
 /// How a running task reports back to the service.
 struct DaemonHooks {
@@ -67,14 +67,6 @@ impl RunHooks for DaemonHooks {
     }
 }
 
-/// Pick the model for a task.
-fn model_for(shared: &Shared, task: &Task) -> Option<String> {
-    forge_core::config::resolve_model(
-        task.model.as_deref(),
-        shared.env.config.default_model.as_deref(),
-    )
-}
-
 /// True if this task may start on `backend` now: a free slot, and for a
 /// GPU on this PC, room in VRAM for the model (or the model already loaded).
 async fn has_room(shared: &Shared, backend: &Backend, model: &str) -> bool {
@@ -89,7 +81,9 @@ async fn has_room(shared: &Shared, backend: &Backend, model: &str) -> bool {
     if busy >= limit {
         return false;
     }
-    if busy == 0 || !backend.config().is_local() || backend.config().kind != BackendKind::Ollama {
+    let cfg = backend.config();
+    let measured = cfg.is_local() || cfg.agent_url.is_some();
+    if busy == 0 || !measured || cfg.kind != BackendKind::Ollama {
         return true;
     }
     // Another task is already using this GPU: only start if the model is
@@ -106,16 +100,25 @@ async fn has_room(shared: &Shared, backend: &Backend, model: &str) -> bool {
         .and_then(|ms| ms.into_iter().find(|m| m.name == model))
         .and_then(|m| m.size_bytes)
         .map(|b| b / 1_048_576);
-    let free_mb = tokio::task::spawn_blocking(|| {
-        Monitor::new()
-            .gpus()
-            .iter()
-            .map(|g| g.vram_total_mb.saturating_sub(g.vram_used_mb))
-            .max()
-    })
-    .await
-    .ok()
-    .flatten();
+    let free_mb = if cfg.is_local() {
+        tokio::task::spawn_blocking(|| {
+            Monitor::new()
+                .gpus()
+                .iter()
+                .map(|g| g.vram_total_mb.saturating_sub(g.vram_used_mb))
+                .max()
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        // Another PC: ask its agent.
+        forge_core::agent::report(cfg, &shared.env.secrets)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|r| r.free_vram_mb())
+    };
     fits(size_mb, free_mb)
 }
 
@@ -142,14 +145,42 @@ pub(crate) async fn run_queue(shared: Arc<Shared>) {
 }
 
 async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
-    let store = shared.store()?;
+    // `&mut` so the store can be held across awaits in a spawned task.
+    let mut store = shared.store()?;
     let mut candidates = store.tasks_with_status(TaskStatus::Queued)?;
     candidates.extend(store.tasks_with_status(TaskStatus::HandedBack)?);
     for task in candidates {
         if shared.running.lock().unwrap().contains_key(&task.id) {
             continue;
         }
-        let cfg = match shared.env.config.pick(task.backend.as_deref()) {
+        // A playbook step waits for the step before it.
+        if let Some(before) = task.after_task {
+            match store.get_task(before)?.map(|t| t.status) {
+                Some(TaskStatus::Done) => {}
+                Some(TaskStatus::Failed) | Some(TaskStatus::Cancelled) | None => {
+                    store.add_note(
+                        task.id,
+                        "forge",
+                        "message",
+                        &format!("Task {before}, the step before this one, did not finish, so this one waits for you."),
+                    )?;
+                    store.set_task_status(task.id, TaskStatus::Waiting)?;
+                    continue;
+                }
+                Some(_) => continue,
+            }
+        }
+        let role_backend = shared
+            .env
+            .role_for(&task)
+            .ok()
+            .flatten()
+            .and_then(|r| r.backend);
+        let cfg = match shared
+            .env
+            .config
+            .pick(task.backend.as_deref().or(role_backend.as_deref()))
+        {
             Ok(c) => c.clone(),
             Err(e) => {
                 store.add_note(task.id, "forge", "message", &format!("{e:#}"))?;
@@ -169,11 +200,6 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
                 .await;
             continue;
         }
-        let Some(model) = model_for(shared, &task) else {
-            store.add_note(task.id, "forge", "message", "No model is set for this task. Set one with `forge task model`, or set default_model in forge.toml.")?;
-            store.set_task_status(task.id, TaskStatus::Waiting)?;
-            continue;
-        };
         let backend = match Backend::connect_with(&cfg, Some(&shared.env.secrets)) {
             Ok(b) => b,
             Err(e) => {
@@ -187,16 +213,43 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
                 continue;
             }
         };
-        if !has_room(shared, &backend, &model).await {
+        let choice = match forge_core::router::pick_model(&mut store, &shared.env, &backend, &task)
+            .await
+        {
+            Ok(Some(c)) => c,
+            Ok(None) => {
+                store.add_note(task.id, "forge", "message", &format!("No model could be chosen: {} lists no models and none is set. Set one with `forge task add --model`, or default_model in forge.toml.", cfg.name))?;
+                store.set_task_status(task.id, TaskStatus::Waiting)?;
+                continue;
+            }
+            Err(e) => {
+                store.add_note(
+                    task.id,
+                    "forge",
+                    "message",
+                    &format!("choosing a model: {e:#}"),
+                )?;
+                store.set_task_status(task.id, TaskStatus::Waiting)?;
+                continue;
+            }
+        };
+        if !has_room(shared, &backend, &choice.model).await {
             continue;
         }
-        start(shared, task, backend, model)?;
+        start(shared, task, backend, choice.model, Some(choice.why))?;
     }
     Ok(())
 }
 
-fn start(shared: &Arc<Shared>, task: Task, backend: Backend, model: String) -> Result<()> {
+fn start(
+    shared: &Arc<Shared>,
+    task: Task,
+    backend: Backend,
+    model: String,
+    why: Option<String>,
+) -> Result<()> {
     let mut opts = RunOptions::new(&model);
+    opts.why_model = why;
     if let Some(run) = task.resume_run {
         opts.resume_from = Some((run, None));
     }
@@ -316,12 +369,60 @@ pub(crate) fn stop_task(shared: &Shared, task_id: i64, why: &str) -> Result<()> 
 
 /// Fire due schedules every half minute, catching up missed ones.
 pub(crate) async fn run_schedules(shared: Arc<Shared>) {
+    let started = Utc::now();
     loop {
         if let Err(e) = fire_due(&shared).await {
             eprintln!("schedules: {e:#}");
         }
+        if let Err(e) = tidy_memory_if_due(&shared, started).await {
+            eprintln!("memory tidy: {e:#}");
+        }
         tokio::time::sleep(Duration::from_secs(30)).await;
     }
+}
+
+/// Have a local model tidy the memory when `[memory] tidy_cron` says so.
+/// Its proposals wait for approval; you get a notification.
+async fn tidy_memory_if_due(shared: &Arc<Shared>, started: chrono::DateTime<Utc>) -> Result<()> {
+    let cfg = &shared.env.config;
+    if cfg.memory.tidy_cron.trim().is_empty() {
+        return Ok(());
+    }
+    let Some(model) = cfg
+        .memory
+        .tidy_model
+        .clone()
+        .or_else(|| cfg.default_model.clone())
+    else {
+        return Ok(());
+    };
+    let memory = {
+        let store = shared.store()?;
+        shared.env.memory(&store)?
+    };
+    let cron = forge_core::schedule::parse_cron(&cfg.memory.tidy_cron)?;
+    let since = memory.last_tidy().unwrap_or(started);
+    if forge_core::schedule::due_between(&cron, since, Utc::now()).is_none() {
+        return Ok(());
+    }
+    let backend = Backend::connect_with(cfg.pick(None)?, Some(&shared.env.secrets))?;
+    let notes = forge_core::memory::tidy(&memory, &backend, &model, &shared.env.secrets).await?;
+    let waiting = memory
+        .all()?
+        .iter()
+        .filter(|f| f.status == forge_core::memory::Status::Pending)
+        .count();
+    shared
+        .notify(
+            "Memory tidied",
+            &format!(
+                "{}\n{waiting} fact(s) wait for you: forge memory list --pending",
+                notes.join("\n")
+            ),
+            "brain",
+        )
+        .await;
+    Ok(())
 }
 
 pub(crate) async fn fire_due(shared: &Arc<Shared>) -> Result<Vec<i64>> {
@@ -348,6 +449,7 @@ pub(crate) async fn fire_due(shared: &Arc<Shared>) -> Result<Vec<i64>> {
             profile: t.profile.clone(),
             reviewer: None,
             queued: true,
+            ..Default::default()
         })?;
         store.add_note(
             task.id,
@@ -379,6 +481,59 @@ pub(crate) async fn fire_due(shared: &Arc<Shared>) -> Result<Vec<i64>> {
         shared.wake.notify_one();
     }
     Ok(created)
+}
+
+/// Look for a new release a minute after starting, then once a day, and
+/// tell the user once per new version. Nothing is installed automatically.
+pub(crate) async fn check_updates(shared: Arc<Shared>) {
+    let cfg = &shared.env.config.update;
+    let Some(repo) = cfg.source().filter(|_| cfg.check) else {
+        return;
+    };
+    let Ok(updater) = forge_core::update::Updater::new(&repo) else {
+        return;
+    };
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let mut told = None;
+    loop {
+        if let Ok(r) = updater.latest().await {
+            if forge_core::update::is_newer(&r.version, forge_core::update::CURRENT_VERSION) {
+                *shared.update.lock().unwrap() = Some(AvailableUpdate {
+                    version: r.version.clone(),
+                    page: r.page.clone(),
+                    notes: r.notes.clone(),
+                });
+                if told.as_deref() != Some(r.version.as_str()) {
+                    shared
+                        .notify(
+                            &format!("Forge {} is available", r.version),
+                            "Run `forge update` on the main PC to install it.",
+                            "arrow_up",
+                        )
+                        .await;
+                    told = Some(r.version);
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
+    }
+}
+
+/// Put running tasks back in the queue (used when Forge stops to update).
+pub(crate) fn requeue_running(shared: &Shared, why: &str) -> Result<usize> {
+    let ids: Vec<i64> = shared.running.lock().unwrap().keys().copied().collect();
+    for &id in &ids {
+        stop_task(shared, id, why)?;
+        let store = shared.store()?;
+        store.set_task_status(id, TaskStatus::Queued)?;
+        store.add_note(
+            id,
+            "forge",
+            "message",
+            "It will run again when Forge is back.",
+        )?;
+    }
+    Ok(ids.len())
 }
 
 #[cfg(test)]

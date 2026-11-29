@@ -71,6 +71,13 @@ pub struct BackendConfig {
     /// Free text, e.g. "Office PC, RTX 2080".
     #[serde(default)]
     pub note: Option<String>,
+    /// Address of `forge agent` on that machine, which reports its GPU,
+    /// e.g. `http://office-pc.tail1234.ts.net:7172`.
+    #[serde(default)]
+    pub agent_url: Option<String>,
+    /// The agent's token as a secret reference, e.g. `secret:office-agent`.
+    #[serde(default)]
+    pub agent_token: Option<String>,
 }
 
 impl BackendConfig {
@@ -175,6 +182,18 @@ pub struct ForgeConfig {
     pub browser: BrowserConfig,
     #[serde(default)]
     pub daemon: DaemonConfig,
+    #[serde(default)]
+    pub update: crate::update::UpdateConfig,
+    #[serde(default)]
+    pub router: crate::router::RouterConfig,
+    #[serde(default)]
+    pub roles: Vec<crate::roles::Role>,
+    #[serde(default)]
+    pub playbooks: Vec<crate::roles::Playbook>,
+    #[serde(default)]
+    pub memory: crate::memory::MemoryConfig,
+    #[serde(default)]
+    pub images: crate::images::ImagesConfig,
 }
 
 impl ForgeConfig {
@@ -213,6 +232,8 @@ impl ForgeConfig {
                 vram_gb: None,
                 cloud: false,
                 note: Some("Ollama on this PC".into()),
+                agent_url: None,
+                agent_token: None,
             });
         }
         // You are always a place a task can go.
@@ -228,6 +249,8 @@ impl ForgeConfig {
                 vram_gb: None,
                 cloud: false,
                 note: Some("Tasks for you to do or decide".into()),
+                agent_url: None,
+                agent_token: None,
             });
         }
         for b in &self.backends {
@@ -235,6 +258,14 @@ impl ForgeConfig {
                 if reference_name(k).is_none() {
                     bail!(
                         "backend '{}': api_key must be a secret reference like 'secret:{}', not the key itself",
+                        b.name, b.name
+                    );
+                }
+            }
+            if let Some(k) = &b.agent_token {
+                if reference_name(k).is_none() {
+                    bail!(
+                        "backend '{}': agent_token must be a secret reference like 'secret:{}-agent', not the token itself",
                         b.name, b.name
                     );
                 }
@@ -401,6 +432,28 @@ impl Backend {
         match &self.client {
             Client::Ollama(c) => Ok(Some(c.running_models().await?)),
             Client::OpenAi(_) | Client::Human => Ok(None),
+        }
+    }
+
+    /// What the backend says about a model, where it can (Ollama).
+    pub async fn model_facts(&self, model: &str) -> Result<Option<crate::ollama::ModelFacts>> {
+        match &self.client {
+            Client::Ollama(c) => Ok(Some(c.show(model).await?)),
+            Client::OpenAi(_) | Client::Human => Ok(None),
+        }
+    }
+
+    /// Unload every model this backend has in memory, to free the GPU.
+    pub async fn unload_all(&self) -> Result<usize> {
+        match &self.client {
+            Client::Ollama(c) => {
+                let loaded = c.running_models().await?;
+                for m in &loaded {
+                    c.unload(&m.name).await?;
+                }
+                Ok(loaded.len())
+            }
+            Client::OpenAi(_) | Client::Human => Ok(0),
         }
     }
 

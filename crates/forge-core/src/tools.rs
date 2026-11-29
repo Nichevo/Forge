@@ -38,6 +38,8 @@ pub struct ToolOutput {
     pub text: String,
     /// True if the text came from the web and must be treated as untrusted.
     pub from_web: bool,
+    /// Pictures the tool made, for a vision model to look at.
+    pub images: Vec<String>,
 }
 
 /// Everything tools need to run for one task.
@@ -47,10 +49,20 @@ pub struct Toolbox {
     search: SearchConfig,
     /// Base URL of the Brave API; changed only in tests.
     pub brave_url: String,
-    browser: Option<PathBuf>,
+    pub(crate) browser: Option<PathBuf>,
     browser_profile: PathBuf,
     http: reqwest::Client,
     pub command_timeout: Duration,
+    /// Forge's memory, if this task may use it.
+    pub memory: Option<crate::memory::Memory>,
+    /// The task, for the source of facts it adds.
+    pub task_id: Option<i64>,
+    /// The model can look at images (screenshots are shown to it).
+    pub vision: bool,
+    /// The image backend, if this task may make pictures.
+    pub images: Option<crate::images::Comfy>,
+    /// Model backends to unload before an image job, to free VRAM.
+    pub free_before_image: Vec<crate::backend::Backend>,
 }
 
 fn spec(name: &str, description: &str, parameters: Value) -> ToolSpec {
@@ -88,11 +100,29 @@ impl Toolbox {
             browser_profile,
             http,
             command_timeout: Duration::from_secs(300),
+            memory: None,
+            task_id: None,
+            vision: false,
+            images: None,
+            free_before_image: Vec::new(),
         })
     }
 
     pub fn secrets(&self) -> &Secrets {
         &self.secrets
+    }
+
+    /// Where made images go: `images/` inside the first folder the profile
+    /// may write to, or in the workspace.
+    fn image_dir(&self) -> PathBuf {
+        let base = self
+            .guard
+            .profile()
+            .write_only
+            .first()
+            .map(|d| self.guard.path(d))
+            .unwrap_or_else(|| self.guard.workspace().to_path_buf());
+        base.join("images")
     }
 
     /// The tools this task's profile allows, as offered to the model.
@@ -168,6 +198,48 @@ impl Toolbox {
                     "body":{"type":"string"}},"required":["method","url"]}),
             ));
         }
+        if p.read_files != Mode::Off && self.browser.is_some() {
+            out.push(spec(
+                "screenshot_page",
+                "Take a screenshot of an HTML file in the workspace (a mockup, a report) to check how it looks. Saves a PNG next to it.",
+                json!({"type":"object","properties":{
+                    "path":path_param("HTML file, relative to the workspace."),
+                    "width":{"type":"integer","description":"Window width in pixels, default 1280."},
+                    "height":{"type":"integer","description":"Window height in pixels, default 800."}},"required":["path"]}),
+            ));
+        }
+        if p.image != Mode::Off && self.images.is_some() {
+            let names = self
+                .images
+                .as_ref()
+                .map(|c| crate::images::template_names(c.templates_dir()))
+                .unwrap_or_default();
+            out.push(spec(
+                "generate_image",
+                "Make pictures (concept art, icons, illustrations for a mockup). Saves PNGs with their prompt and seed.",
+                json!({"type":"object","properties":{
+                    "prompt":{"type":"string","description":"What the picture shows, in detail."},
+                    "negative":{"type":"string","description":"What to avoid."},
+                    "template":{"type":"string","enum":names},
+                    "count":{"type":"integer","description":"1 to 4 variations."},
+                    "seed":{"type":"integer","description":"Reuse a seed to make a variation of an earlier image."}},"required":["prompt"]}),
+            ));
+        }
+        if p.memory != Mode::Off && self.memory.is_some() {
+            out.push(spec(
+                "recall",
+                "Look up facts remembered from earlier work: the person's preferences, their setup, their projects.",
+                json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}),
+            ));
+            out.push(spec(
+                "remember",
+                "Save one short, lasting fact worth knowing in future tasks (a preference, a decision, where something is). Never save secrets or passing details.",
+                json!({"type":"object","properties":{
+                    "fact":{"type":"string"},
+                    "type":{"type":"string","enum":["user","preference","project","reference","fact"]},
+                    "confidence":{"type":"string","enum":["high","medium","low"]}},"required":["fact"]}),
+            ));
+        }
         out.push(spec(
             "ask_human",
             "Ask the person a question when the task is unclear or a decision is theirs. The task waits for the answer.",
@@ -237,6 +309,19 @@ impl Toolbox {
                 }
                 Plan::Act(actions)
             }
+            "screenshot_page" => {
+                let page = path("path")?;
+                Plan::Act(vec![
+                    Action::ReadFile(page.clone()),
+                    Action::WriteFile(page.with_extension("png")),
+                ])
+            }
+            "generate_image" => Plan::Act(vec![
+                Action::GenerateImage(s("prompt")?),
+                Action::WriteFile(self.image_dir().join("image.png")),
+            ]),
+            "recall" => Plan::Act(vec![Action::Recall(s("query")?)]),
+            "remember" => Plan::Act(vec![Action::Remember(s("fact")?)]),
             "ask_human" => Plan::AskHuman(s("question")?),
             "hand_back" => Plan::HandBack(s("reason")?),
             other => bail!("there is no tool named '{other}'"),
@@ -268,6 +353,7 @@ impl Toolbox {
             Err(e) => ToolOutput {
                 text: format!("Error: {e:#}"),
                 from_web: false,
+                images: Vec::new(),
             },
         };
         if out.from_web {
@@ -285,6 +371,7 @@ impl Toolbox {
         let local = |text: String| ToolOutput {
             text,
             from_web: false,
+            images: Vec::new(),
         };
         match call.name.as_str() {
             "list_dir" => {
@@ -293,6 +380,123 @@ impl Toolbox {
                 Ok(local(list_dir(&dir)?))
             }
             "read_file" => Ok(local(read_text(&self.guard.path(&s("path")))?)),
+            "screenshot_page" => {
+                let browser = self
+                    .browser
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("no Chrome, Edge or Chromium was found"))?;
+                let page = self.guard.path(&s("path"));
+                if !page.is_file() {
+                    bail!("{} does not exist", rel(&page, self.guard.workspace()));
+                }
+                let png = page.with_extension("png");
+                let size = |k: &str, d: u64| {
+                    a.get(k)
+                        .and_then(Value::as_u64)
+                        .unwrap_or(d)
+                        .clamp(200, 3840) as u32
+                };
+                let (w, h) = (size("width", 1280), size("height", 800));
+                let url = format!(
+                    "file:///{}",
+                    page.to_string_lossy()
+                        .replace('\\', "/")
+                        .trim_start_matches('/')
+                );
+                crate::browser::screenshot(browser, &self.browser_profile, &url, &png, w, h)
+                    .await?;
+                Ok(ToolOutput {
+                    text: format!(
+                        "Saved {} ({w}x{h}).{}",
+                        rel(&png, self.guard.workspace()),
+                        if self.vision {
+                            " The picture is attached; check it against the brief."
+                        } else {
+                            ""
+                        }
+                    ),
+                    from_web: false,
+                    images: vec![png.to_string_lossy().into_owned()],
+                })
+            }
+            "generate_image" => {
+                let comfy = self
+                    .images
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("image generation is not set up"))?;
+                if comfy.cfg.free_gpu && comfy.cfg.is_local() {
+                    for b in &self.free_before_image {
+                        let _ = b.unload_all().await;
+                    }
+                }
+                let req = crate::images::ImageRequest {
+                    prompt: s("prompt"),
+                    negative: s("negative"),
+                    template: s("template"),
+                    seed: a.get("seed").and_then(Value::as_u64),
+                    count: a.get("count").and_then(Value::as_u64).unwrap_or(1) as u32,
+                };
+                let made = comfy.generate(&req, &self.image_dir()).await?;
+                let files: Vec<String> = made.iter().map(|m| m.file.clone()).collect();
+                let lines: Vec<String> = made
+                    .iter()
+                    .map(|m| {
+                        format!(
+                            "- {} (seed {})",
+                            rel(Path::new(&m.file), self.guard.workspace()),
+                            m.seed
+                        )
+                    })
+                    .collect();
+                Ok(ToolOutput {
+                    text: format!("Made {} image(s):\n{}", made.len(), lines.join("\n")),
+                    from_web: false,
+                    images: files,
+                })
+            }
+            "recall" => {
+                let m = self
+                    .memory
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("memory is not available"))?;
+                let found = m.search(&s("query"), 8)?;
+                Ok(local(if found.is_empty() {
+                    "Nothing remembered about that.".into()
+                } else {
+                    found
+                        .iter()
+                        .map(|f| format!("- {}", f.line()))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }))
+            }
+            "remember" => {
+                let m = self
+                    .memory
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("memory is not available"))?;
+                let tainted = self.guard.is_tainted();
+                let ask = self.guard.profile().memory == Mode::Ask;
+                let f = m.add(
+                    &crate::memory::NewFact {
+                        body: s("fact"),
+                        kind: s("type"),
+                        confidence: s("confidence"),
+                        source: self
+                            .task_id
+                            .map(|t| format!("task:{t}"))
+                            .unwrap_or_else(|| "task".into()),
+                        pending: tainted || ask,
+                        ..Default::default()
+                    },
+                    &self.secrets,
+                )?;
+                Ok(local(if f.status == crate::memory::Status::Pending {
+                    format!("Saved as {} for the person to approve (this task read web content, or the profile asks first).", f.id)
+                } else {
+                    format!("Remembered as {}.", f.id)
+                }))
+            }
             "search_files" => {
                 let raw = s("path");
                 let dir = self.guard.path(if raw.is_empty() { "." } else { &raw });
@@ -350,6 +554,7 @@ impl Toolbox {
             "web_search" => Ok(ToolOutput {
                 text: self.web_search(&s("query")).await?,
                 from_web: true,
+                images: Vec::new(),
             }),
             "web_fetch" => Ok(ToolOutput {
                 text: self
@@ -359,10 +564,12 @@ impl Toolbox {
                     )
                     .await?,
                 from_web: true,
+                images: Vec::new(),
             }),
             "http_request" => Ok(ToolOutput {
                 text: self.http_request(a).await?,
                 from_web: true,
+                images: Vec::new(),
             }),
             other => bail!("'{other}' is not a tool that runs"),
         }
@@ -797,6 +1004,44 @@ mod tests {
         assert!(research.contains(&"web_search".to_string()));
         assert!(!research.contains(&"run_command".to_string()));
         assert!(names("coder").contains(&"git".to_string()));
+    }
+
+    #[tokio::test]
+    async fn mockups_can_be_screenshotted() {
+        let (mut tb, dir) = toolbox("designer");
+        tb.browser =
+            crate::browser::find_browser(std::env::var("FORGE_TEST_BROWSER").ok().as_deref());
+        std::fs::create_dir_all(dir.join("design")).unwrap();
+        std::fs::write(
+            dir.join("design/home.html"),
+            "<h1 style='color:teal'>Home</h1>",
+        )
+        .unwrap();
+        let shot = call(
+            "screenshot_page",
+            json!({"path": "design/home.html", "width": 400, "height": 300}),
+        );
+        let Plan::Act(actions) = tb.plan(&shot).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            tb.decide(&actions),
+            Decision::Allow,
+            "the designer may write design/home.png"
+        );
+        if tb.browser.is_none() {
+            // No browser on this machine: the tool is simply not offered.
+            assert!(!tb.specs().iter().any(|s| s.name == "screenshot_page"));
+            return;
+        }
+        let out = tb.execute(&shot).await;
+        assert!(
+            out.text.starts_with("Saved design/home.png"),
+            "{}",
+            out.text
+        );
+        assert_eq!(out.images.len(), 1);
+        assert!(std::fs::metadata(&out.images[0]).unwrap().len() > 100);
     }
 
     #[tokio::test]

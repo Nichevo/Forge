@@ -12,7 +12,7 @@ use crate::monitor::Sample;
 use crate::ollama::ChatStats;
 
 /// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -135,6 +135,38 @@ CREATE TABLE devices (
 CREATE INDEX idx_events_run ON run_events(run_id, seq);
 CREATE INDEX idx_notes_task ON task_notes(task_id);
 CREATE INDEX idx_approvals_status ON approvals(status);
+"#;
+
+/// Version 4: Phase 2. Roles, playbook steps that wait for earlier ones,
+/// what each run achieved (for scorecards), your ratings, and the model
+/// registry.
+const MIGRATION_4: &str = r#"
+ALTER TABLE tasks ADD COLUMN role TEXT;
+ALTER TABLE tasks ADD COLUMN after_task INTEGER REFERENCES tasks(id);
+ALTER TABLE tasks ADD COLUMN batch TEXT;
+ALTER TABLE runs ADD COLUMN outcome TEXT;
+ALTER TABLE runs ADD COLUMN kind TEXT;
+ALTER TABLE runs ADD COLUMN role TEXT;
+ALTER TABLE runs ADD COLUMN check_passed INTEGER;
+ALTER TABLE runs ADD COLUMN review_accepted INTEGER;
+ALTER TABLE runs ADD COLUMN rating INTEGER;
+ALTER TABLE runs ADD COLUMN rating_note TEXT;
+CREATE TABLE models (
+    id              INTEGER PRIMARY KEY,
+    backend         TEXT NOT NULL,
+    name            TEXT NOT NULL,
+    size_mb         INTEGER,
+    family          TEXT,
+    parameter_size  TEXT,
+    quantization    TEXT,
+    context_length  INTEGER,
+    capabilities    TEXT NOT NULL DEFAULT '',
+    first_seen      TEXT NOT NULL,
+    last_seen       TEXT NOT NULL,
+    UNIQUE (backend, name)
+);
+CREATE INDEX idx_tasks_after ON tasks(after_task);
+CREATE INDEX idx_tasks_batch ON tasks(batch);
 "#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -262,6 +294,12 @@ pub struct Task {
     /// Run to continue from when the task next runs (after a question or
     /// approval was answered).
     pub resume_run: Option<i64>,
+    /// Role the task is handed to, e.g. `tester` (see `forge roles`).
+    pub role: Option<String>,
+    /// Task that must be done before this one starts (a playbook step).
+    pub after_task: Option<i64>,
+    /// Playbook run or bake-off this task belongs to.
+    pub batch: Option<String>,
     pub status: TaskStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -279,6 +317,9 @@ pub struct NewTask {
     pub reviewer: Option<String>,
     /// Start queued for the background service instead of ready.
     pub queued: bool,
+    pub role: Option<String>,
+    pub after_task: Option<i64>,
+    pub batch: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -370,6 +411,9 @@ impl Store {
         if version < 3 {
             self.conn.execute_batch(MIGRATION_3)?;
         }
+        if version < 4 {
+            self.conn.execute_batch(MIGRATION_4)?;
+        }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(())
@@ -399,8 +443,8 @@ impl Store {
         let project_id = self.ensure_project(&new.project)?;
         let ts = now();
         self.conn.execute(
-            "INSERT INTO tasks (project_id, title, spec, kind, model, status, created_at, updated_at, backend, profile, reviewer)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10)",
+            "INSERT INTO tasks (project_id, title, spec, kind, model, status, created_at, updated_at, backend, profile, reviewer, role, after_task, batch)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 project_id,
                 new.title.trim(),
@@ -412,6 +456,9 @@ impl Store {
                 new.backend,
                 new.profile,
                 new.reviewer,
+                new.role,
+                new.after_task,
+                new.batch,
             ],
         )?;
         let id = self.conn.last_insert_rowid();
@@ -421,7 +468,7 @@ impl Store {
 
     const TASK_COLUMNS: &'static str =
         "t.id, p.name, t.title, t.spec, t.kind, t.model, t.status, t.created_at, t.updated_at, t.backend,
-         t.profile, t.reviewer, t.handbacks, t.workspace, t.branch, t.resume_run";
+         t.profile, t.reviewer, t.handbacks, t.workspace, t.branch, t.resume_run, t.role, t.after_task, t.batch";
 
     fn task_from_row(r: &Row<'_>) -> rusqlite::Result<Task> {
         let status: String = r.get(6)?;
@@ -441,6 +488,9 @@ impl Store {
             workspace: r.get(13)?,
             branch: r.get(14)?,
             resume_run: r.get(15)?,
+            role: r.get(16)?,
+            after_task: r.get(17)?,
+            batch: r.get(18)?,
             status: status.parse().map_err(to_sql_err)?,
             created_at: parse_time(&created).map_err(to_sql_err)?,
             updated_at: parse_time(&updated).map_err(to_sql_err)?,
@@ -1171,6 +1221,241 @@ impl Store {
             bail!("no active device named '{name}'");
         }
         Ok(())
+    }
+
+    // ---- Phase 2: what runs achieved, ratings, the model registry ----
+
+    /// Record what a run achieved, for the scorecards.
+    pub fn set_run_result(&self, run_id: i64, result: &RunResult) -> Result<()> {
+        self.conn.execute(
+            "UPDATE runs SET outcome = ?2, kind = ?3, role = ?4, check_passed = ?5, review_accepted = ?6
+             WHERE id = ?1",
+            params![
+                run_id,
+                result.outcome,
+                result.kind,
+                result.role,
+                result.check_passed,
+                result.review_accepted
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Your thumbs up (`true`) or down on a run's result.
+    pub fn rate_run(&self, run_id: i64, up: bool, note: Option<&str>) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE runs SET rating = ?2, rating_note = ?3 WHERE id = ?1",
+            params![run_id, if up { 1 } else { -1 }, note],
+        )?;
+        if n == 0 {
+            bail!("no run with id {run_id}");
+        }
+        Ok(())
+    }
+
+    /// Models that did not finish this task on earlier runs, with how often.
+    pub fn failed_models_for_task(&self, task_id: i64) -> Result<Vec<(String, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT model, COUNT(*) FROM runs
+             WHERE task_id = ?1 AND outcome IN ('handed-back', 'failed')
+             GROUP BY model",
+        )?;
+        let rows = stmt.query_map(params![task_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Scorecards per backend, model and kind of work (the role if the task
+    /// had one, else its kind). `key` limits them to one kind or role.
+    pub fn scorecards(&self, key: Option<&str>) -> Result<Vec<Score>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT COALESCE(backend, ''), model, COALESCE(role, kind) AS k,
+                    COUNT(*),
+                    SUM(outcome = 'done'),
+                    SUM(outcome = 'handed-back'),
+                    SUM(outcome = 'failed'),
+                    SUM(rating = 1), SUM(rating = -1),
+                    AVG(tokens_per_second),
+                    AVG(total_ms) / 60000.0,
+                    SUM(check_passed = 1), SUM(check_passed IS NOT NULL)
+             FROM runs
+             WHERE outcome IS NOT NULL AND outcome != 'waiting' AND (?1 IS NULL OR COALESCE(role, kind) = ?1)
+             GROUP BY 1, 2, 3
+             ORDER BY 3, 2",
+        )?;
+        let rows = stmt.query_map(params![key], |r| {
+            let n = |i: usize| -> rusqlite::Result<i64> {
+                Ok(r.get::<_, Option<i64>>(i)?.unwrap_or(0))
+            };
+            Ok(Score {
+                backend: r.get(0)?,
+                model: r.get(1)?,
+                key: r
+                    .get::<_, Option<String>>(2)?
+                    .unwrap_or_else(|| "general".into()),
+                runs: n(3)?,
+                done: n(4)?,
+                handed_back: n(5)?,
+                failed: n(6)?,
+                thumbs_up: n(7)?,
+                thumbs_down: n(8)?,
+                tokens_per_second: r.get(9)?,
+                minutes: r.get(10)?,
+                checks_passed: n(11)?,
+                checks_run: n(12)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Add or refresh a model in the registry.
+    pub fn upsert_model(
+        &self,
+        backend: &str,
+        name: &str,
+        size_mb: Option<u64>,
+        facts: Option<&crate::ollama::ModelFacts>,
+    ) -> Result<()> {
+        let ts = now();
+        self.conn.execute(
+            "INSERT INTO models (backend, name, size_mb, first_seen, last_seen) VALUES (?1, ?2, ?3, ?4, ?4)
+             ON CONFLICT (backend, name) DO UPDATE SET size_mb = COALESCE(?3, size_mb), last_seen = ?4",
+            params![backend, name, size_mb.map(|v| v as i64), ts],
+        )?;
+        if let Some(f) = facts {
+            self.conn.execute(
+                "UPDATE models SET family = ?3, parameter_size = ?4, quantization = ?5,
+                     context_length = ?6, capabilities = ?7
+                 WHERE backend = ?1 AND name = ?2",
+                params![
+                    backend,
+                    name,
+                    f.family,
+                    f.parameter_size,
+                    f.quantization,
+                    f.context_length.map(|v| v as i64),
+                    f.capabilities.join(","),
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Models known on a backend (or all backends).
+    pub fn list_models(&self, backend: Option<&str>) -> Result<Vec<ModelRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT backend, name, size_mb, family, parameter_size, quantization, context_length,
+                    capabilities, first_seen, last_seen
+             FROM models WHERE (?1 IS NULL OR backend = ?1) ORDER BY backend, name",
+        )?;
+        let rows = stmt.query_map(params![backend], |r| {
+            let caps: String = r.get(7)?;
+            let first: String = r.get(8)?;
+            let last: String = r.get(9)?;
+            Ok(ModelRecord {
+                backend: r.get(0)?,
+                name: r.get(1)?,
+                size_mb: r.get::<_, Option<i64>>(2)?.map(|v| v as u64),
+                family: r.get(3)?,
+                parameter_size: r.get(4)?,
+                quantization: r.get(5)?,
+                context_length: r.get::<_, Option<i64>>(6)?.map(|v| v as u64),
+                capabilities: caps
+                    .split(',')
+                    .filter(|c| !c.is_empty())
+                    .map(str::to_string)
+                    .collect(),
+                first_seen: parse_time(&first).map_err(to_sql_err)?,
+                last_seen: parse_time(&last).map_err(to_sql_err)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Set or clear the role a task is handed to.
+    pub fn set_task_role(&self, id: i64, role: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tasks SET role = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, role, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Tasks in a playbook run or bake-off, in order.
+    pub fn tasks_in_batch(&self, batch: &str) -> Result<Vec<Task>> {
+        let sql = format!(
+            "SELECT {} FROM tasks t JOIN projects p ON p.id = t.project_id
+             WHERE t.batch = ?1 ORDER BY t.id",
+            Self::TASK_COLUMNS
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![batch], Self::task_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+}
+
+/// What a run achieved, stored for the scorecards.
+#[derive(Debug, Clone, Default)]
+pub struct RunResult {
+    /// `done`, `handed-back`, `failed` or `waiting`.
+    pub outcome: String,
+    pub kind: String,
+    pub role: Option<String>,
+    pub check_passed: Option<bool>,
+    pub review_accepted: Option<bool>,
+}
+
+/// How a model has done on one kind of work on one backend.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Score {
+    pub backend: String,
+    pub model: String,
+    /// The role, or the task kind when there was no role.
+    pub key: String,
+    pub runs: i64,
+    pub done: i64,
+    pub handed_back: i64,
+    pub failed: i64,
+    pub thumbs_up: i64,
+    pub thumbs_down: i64,
+    pub tokens_per_second: Option<f64>,
+    pub minutes: Option<f64>,
+    pub checks_passed: i64,
+    pub checks_run: i64,
+}
+
+impl Score {
+    /// Estimated chance the model finishes this kind of task, with a prior
+    /// of one success and one failure so a single lucky run does not win,
+    /// nudged by your ratings.
+    pub fn value(&self) -> f64 {
+        let base = (self.done as f64 + 1.0) / (self.runs as f64 + 2.0);
+        (base + 0.05 * (self.thumbs_up - self.thumbs_down) as f64).clamp(0.0, 1.0)
+    }
+}
+
+/// A model in the registry.
+#[derive(Debug, Clone, Serialize)]
+pub struct ModelRecord {
+    pub backend: String,
+    pub name: String,
+    pub size_mb: Option<u64>,
+    pub family: Option<String>,
+    pub parameter_size: Option<String>,
+    pub quantization: Option<String>,
+    pub context_length: Option<u64>,
+    pub capabilities: Vec<String>,
+    pub first_seen: DateTime<Utc>,
+    pub last_seen: DateTime<Utc>,
+}
+
+impl ModelRecord {
+    /// True unless the backend said the model cannot call tools.
+    pub fn can_use_tools(&self) -> bool {
+        self.capabilities.is_empty() || self.capabilities.iter().any(|c| c == "tools")
+    }
+    pub fn has_vision(&self) -> bool {
+        self.capabilities.iter().any(|c| c == "vision")
     }
 }
 
