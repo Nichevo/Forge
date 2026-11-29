@@ -6,13 +6,35 @@ picks the best local model for each kind of task, and escalates to a cloud API o
 
 The pieces:
 
+- the Forge window (`forge-desktop`), for the Start menu: tasks, approvals, playbooks, models, memory and settings
 - `forge`, the command line
 - `forged` (or `forge serve`), the background service that owns the queue, schedules and approvals
-- later: a terminal dashboard and a desktop app (Tauri) with a tray icon
+- `forge top`, a dashboard in the terminal
 
-Status: Phase 1 (daemon, tools and permissions). See the roadmap below.
+Status: Phase 2 done, with the desktop window from Phase 4. See the roadmap below.
 
-## Try it
+## Install on Windows
+
+Download `Forge-Setup-<version>.exe` from the latest release and run it. It installs for your user only, so no admin rights are needed, and you can pick any folder, such as `D:\Forge`. It adds Forge to the Start menu, and can add a desktop icon, start the background service when you sign in, and let you type `forge` in PowerShell.
+
+Open **Forge** from the Start menu. It starts the background service if needed and opens the Forge window. You need a model server such as [Ollama](https://ollama.com) running.
+
+To keep Forge's database, memory and settings somewhere other than `%APPDATA%\Forge\data`, set the `FORGE_HOME` environment variable to that folder before the first start.
+
+### The Forge window
+
+The window is a page served by the background service, shown in an Edge or Chrome app window with no tabs or address bar. Its pages are:
+
+- **Home:** start a task, answer what is waiting for you (approvals, questions, steps assigned to you), and watch running tasks write live.
+- **Tasks:** every task, with its conversation, runs and walkthroughs. Rate a run with 👍 or 👎.
+- **Playbooks:** start a chain of roles, such as a mockup or a new feature.
+- **Models:** scores by kind of work, and the models Forge has seen.
+- **Memory:** search, add, approve and forget facts. Memory is only shown on the main PC.
+- **Settings:** install an update, and pair a phone.
+
+On a phone, pair it in Settings, run `tailscale serve 7171` on the main PC, and open `https://<main-pc>.<tailnet>.ts.net` on the phone. Paste the token once and the same page works there. `forge app` opens the window from PowerShell.
+
+## Build from source
 
 You need [Rust](https://rustup.rs) and a model server, such as Ollama, running locally.
 
@@ -212,6 +234,6 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | --- | --- | --- |
 | 0 Skeleton (done) | Cargo workspace, Ollama client, SQLite store, `forge run` on one task, GPU and RAM readout | One task runs end to end from the CLI and its run is stored |
 | 1 Daemon, tools, permissions (done) | Background service and queue, tools, permission profiles, secrets, git worktree per task, checks, review, hand-backs, event log and fork, approvals, schedules with catch-up, device pairing | 10 small tasks finish unattended overnight |
-| 2 Terminal UI, router, roles, memory (this) | ratatui dashboard, model registry, scorecards, bake-offs, roles and playbooks, walkthroughs, mockups, image generation, remote agent for the second PC, private memory with an MCP server, `forge update` | The router picks models from measured results |
+| 2 Terminal UI, router, roles, memory (done) | ratatui dashboard, model registry, scorecards, bake-offs, roles and playbooks, walkthroughs, mockups, image generation, remote agent for the second PC, private memory with an MCP server, `forge update` | The router picks models from measured results |
 | 3 Splitting, prompts, escalation | Planner, epics with requirement coverage, versioned prompts, capped cloud escalation, morning report | An epic is split and completed overnight |
-| 4 Desktop app | Tauri window and phone web app, diff review, charts, notifications, installer | Daily use without opening a terminal |
+| 4 Desktop app (window done early) | Done: the Forge window, phone page, Windows installer. Still to do: diff review, charts, tray icon and notifications | Daily use without opening a terminal |
