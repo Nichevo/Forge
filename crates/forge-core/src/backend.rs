@@ -175,6 +175,8 @@ pub struct ForgeConfig {
     pub browser: BrowserConfig,
     #[serde(default)]
     pub daemon: DaemonConfig,
+    #[serde(default)]
+    pub update: crate::update::UpdateConfig,
 }
 
 impl ForgeConfig {

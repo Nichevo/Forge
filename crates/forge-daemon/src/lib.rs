@@ -82,7 +82,19 @@ pub struct Shared {
     pub(crate) running: Mutex<HashMap<i64, (RunningTask, tokio::task::AbortHandle)>>,
     pub(crate) missed: Mutex<Vec<Missed>>,
     pub(crate) wake: Notify,
+    /// Set by `POST /api/shutdown` (used by `forge update`).
+    pub(crate) shutdown: Notify,
+    /// A newer release, if the daily check found one.
+    pub(crate) update: Mutex<Option<AvailableUpdate>>,
     http: reqwest::Client,
+}
+
+/// A newer version of Forge that has been published.
+#[derive(Debug, Clone, Serialize)]
+pub struct AvailableUpdate {
+    pub version: String,
+    pub page: String,
+    pub notes: String,
 }
 
 impl Shared {
@@ -99,6 +111,8 @@ impl Shared {
             running: Mutex::new(HashMap::new()),
             missed: Mutex::new(Vec::new()),
             wake: Notify::new(),
+            shutdown: Notify::new(),
+            update: Mutex::new(None),
             http: reqwest::Client::new(),
         }
     }
@@ -124,6 +138,11 @@ impl Shared {
             .send()
             .await;
     }
+}
+
+/// Wait until someone asks the service to stop through the API.
+pub async fn wait_for_shutdown(shared: &Shared) {
+    shared.shutdown.notified().await
 }
 
 /// Only this PC or a Tailscale address may be listened on.
@@ -160,7 +179,8 @@ pub fn app(shared: Arc<Shared>) -> axum::Router {
 pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
     vec![
         tokio::spawn(worker::run_queue(shared.clone())),
-        tokio::spawn(worker::run_schedules(shared)),
+        tokio::spawn(worker::run_schedules(shared.clone())),
+        tokio::spawn(worker::check_updates(shared)),
     ]
 }
 
@@ -191,6 +211,9 @@ pub async fn serve(paths: Paths) -> Result<()> {
     let config = ForgeConfig::load(&paths.config)?;
     let addr = check_listen_address(&config.daemon.listen)?;
     std::fs::create_dir_all(&paths.data_dir)?;
+    if let Ok(dir) = forge_core::update::install_dir() {
+        forge_core::update::remove_leftovers(&dir);
+    }
     let shared = Arc::new(Shared::new(paths, config));
 
     prepare(&shared)?;
@@ -198,7 +221,10 @@ pub async fn serve(paths: Paths) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("listening on {addr}; is Forge already running?"))?;
-    println!("Forge is running on http://{addr}");
+    println!(
+        "Forge {} is running on http://{addr}",
+        forge_core::update::CURRENT_VERSION
+    );
     println!("  config: {}", shared.paths.config.display());
     println!("  data:   {}", shared.paths.data_dir.display());
     println!("Press Ctrl+C to stop.");
@@ -209,8 +235,14 @@ pub async fn serve(paths: Paths) -> Result<()> {
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(async {
-        let _ = tokio::signal::ctrl_c().await;
+    .with_graceful_shutdown({
+        let shared = shared.clone();
+        async move {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = wait_for_shutdown(&shared) => {}
+            }
+        }
     })
     .await?;
     for w in workers {

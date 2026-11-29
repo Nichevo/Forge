@@ -118,6 +118,17 @@ forge backends --example > "$env:APPDATA\Forge\data\forge.toml"
 
 Then pick a backend per command with `--backend office-pc`, or pin a task to one with `forge task add ... --on office-pc`. Each run records which backend did the work. A cloud backend's key is a secret reference (`api_key = "secret:cloud"`); plain keys are refused.
 
+### Updating
+
+```powershell
+forge update --check     # is there a newer version?
+forge update             # download it, check its checksum, swap it in
+```
+
+`forge update` takes the latest release from GitHub, checks the download against the release's `SHA256SUMS`, and replaces `forge.exe` and `forged.exe` where they are. If the background service is running it is stopped first and started again afterwards; while tasks are running it waits, unless you add `--now`, in which case those tasks are put back in the queue. The service also looks once a day and tells you (in `forge status`, and on your phone if ntfy is set) when a new version is out. It never installs anything by itself. Turn this off with `check = false` under `[update]`.
+
+Releases are made by pushing a tag that matches the version in `Cargo.toml`, such as `v0.2.0`.
+
 Each CI run on Windows also builds `forge.exe` and `forged.exe` and attaches them to the workflow run as a download.
 
 Settings:

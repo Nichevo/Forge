@@ -31,5 +31,6 @@ Tests must not need a real Ollama or GPU. Use the fake server pattern in `crates
 - Nothing outside `ollama.rs`, `openai.rs` and `backend.rs` may depend on a specific model server. Go through `Backend`.
 - Every tool call goes through `permissions::Guard` before it runs. Never add a tool that bypasses it, and never log or return a secret's value; use `Secrets::redact`.
 - Windows first: paths via `std::path`, no shell-specific assumptions, NVML is optional at runtime.
+- Releases: bump `version` in the root `Cargo.toml`, merge, then push a tag `v<version>`; `.github/workflows/release.yml` builds the zips and `SHA256SUMS` that `forge update` installs. Never write the repository's owner into the code; builds get it from `FORGE_UPDATE_REPO`.
 - Database changes go in a new migration in `store.rs`; bump `SCHEMA_VERSION`.
 - User-facing messages say what went wrong and what to do next.

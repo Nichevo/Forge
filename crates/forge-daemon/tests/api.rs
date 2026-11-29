@@ -166,6 +166,13 @@ async fn devices_need_tokens_and_remote_ones_cannot_manage_devices() {
         phone.post("/api/devices", json!({"name": "x"})).await.0,
         403
     );
+    assert_eq!(
+        phone.post("/api/shutdown", json!({})).await.0,
+        403,
+        "only the main PC can stop the service"
+    );
+    let (_, status) = local.get("/api/status").await;
+    assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
 
     let revoke = http
         .delete(format!("{base}/api/devices/phone"))
@@ -338,4 +345,25 @@ async fn tasks_for_you_wait_and_missed_schedules_are_caught_up() {
         matches!(status, TaskStatus::Queued | TaskStatus::Waiting),
         "{status:?}"
     );
+}
+
+#[tokio::test]
+async fn the_service_stops_for_an_update_only_when_idle_or_told_to() {
+    let paths = temp_paths("shutdown");
+    let data = paths.data_dir.clone();
+    let (base, shared) = start(paths, "").await;
+    let local = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let stopped = shared.clone();
+    let waiter = tokio::spawn(async move { forge_daemon::wait_for_shutdown(&stopped).await });
+    let (code, body) = local.post("/api/shutdown", json!({})).await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(body["requeued"], 0);
+    tokio::time::timeout(Duration::from_secs(2), waiter)
+        .await
+        .expect("shutdown was signalled")
+        .unwrap();
 }

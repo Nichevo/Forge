@@ -43,6 +43,10 @@ fn forbidden(msg: &str) -> ApiError {
     ApiError(StatusCode::FORBIDDEN, msg.into())
 }
 
+fn conflict(msg: &str) -> ApiError {
+    ApiError(StatusCode::CONFLICT, msg.into())
+}
+
 pub fn router(shared: Arc<Shared>) -> Router {
     let api = Router::new()
         .route("/api/status", get(status))
@@ -58,6 +62,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/schedules", get(list_schedules))
         .route("/api/devices", get(list_devices).post(pair_device))
         .route("/api/devices/:name", axum::routing::delete(revoke_device))
+        .route("/api/shutdown", post(shutdown))
         .layer(middleware::from_fn_with_state(shared.clone(), authenticate));
     Router::new()
         .route(
@@ -136,7 +141,36 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "pending_approvals": store.list_approvals(Some(ApprovalStatus::Pending))?,
         "missed_schedules": *shared.missed.lock().unwrap(),
         "gpus": gpus,
+        "version": forge_core::update::CURRENT_VERSION,
+        "update_available": *shared.update.lock().unwrap(),
     })))
+}
+
+#[derive(Deserialize, Default)]
+struct Shutdown {
+    /// Stop running tasks too; they are queued again for after the restart.
+    #[serde(default)]
+    force: bool,
+}
+
+/// Stop the service, e.g. to install an update. Main PC only. Refuses while
+/// tasks run unless `force`, which puts them back in the queue.
+async fn shutdown(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    body: Option<Json<Shutdown>>,
+) -> ApiResult {
+    require_local(&device)?;
+    let force = body.map(|b| b.0.force).unwrap_or_default();
+    let running = shared.running.lock().unwrap().len();
+    if running > 0 && !force {
+        return Err(conflict(&format!(
+            "{running} task(s) are running; wait for them or stop anyway (they will run again afterwards)"
+        )));
+    }
+    let requeued = crate::worker::requeue_running(&shared, "Forge stopped to update")?;
+    shared.shutdown.notify_one();
+    Ok(Json(json!({ "stopping": true, "requeued": requeued })))
 }
 
 #[derive(Deserialize)]

@@ -27,4 +27,5 @@ cron = "0.12"
 sha2 = "0.10"
 getrandom = "0.2"
 axum = "0.7"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 keyring = { version = "3", features = ["windows-native"] }

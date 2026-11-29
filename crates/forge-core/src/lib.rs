@@ -14,6 +14,7 @@ pub mod schedule;
 pub mod secrets;
 pub mod store;
 pub mod tools;
+pub mod update;
 pub mod workspace;
 
 pub use backend::{Backend, BackendConfig, ForgeConfig};

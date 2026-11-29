@@ -226,6 +226,9 @@ pub async fn daemon_summary(cfg: &ForgeConfig) {
             m["caught_up_as_task"]
         );
     }
+    if let Some(v) = s["update_available"]["version"].as_str() {
+        println!("Forge {v} is available. Run `forge update` to install it.");
+    }
 }
 
 /// A full path for something on this PC, which must exist.

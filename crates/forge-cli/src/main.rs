@@ -1,6 +1,7 @@
 //! `forge`: the command-line front end for Forge.
 
 mod commands;
+mod update;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
@@ -154,6 +155,15 @@ enum Command {
     },
     /// Print where Forge keeps its database and settings
     Where,
+    /// Install the latest version of Forge from its releases
+    Update {
+        /// Only say whether a newer version is out
+        #[arg(long)]
+        check: bool,
+        /// Stop running tasks to update now; they run again afterwards
+        #[arg(long)]
+        now: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -308,6 +318,7 @@ async fn real_main() -> Result<()> {
                 backends(&cfg).await
             }
         }
+        Command::Update { check, now } => update::run(&cfg, check, now).await,
         Command::Where => {
             println!("database  {}", config::db_path()?.display());
             let path = config::config_path()?;
@@ -692,6 +703,10 @@ cache = true                # keep fetched keys in Windows Credential Manager
 [daemon]
 listen = "127.0.0.1:7171"   # share with your devices: `tailscale serve 7171`
 # ntfy_url = "https://ntfy.sh/your-secret-topic"
+
+[update]
+check = true                # the service looks once a day and tells you; it never installs by itself
+# repo = "owner/name"       # only needed for a copy you built yourself
 
 # A profile of your own:
 # [[profiles]]

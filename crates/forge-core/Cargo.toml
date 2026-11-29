@@ -23,6 +23,10 @@ html2text.workspace = true
 cron.workspace = true
 sha2.workspace = true
 getrandom.workspace = true
+zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 keyring.workspace = true
+
+[dev-dependencies]
+axum.workspace = true

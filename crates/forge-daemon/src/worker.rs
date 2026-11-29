@@ -12,7 +12,7 @@ use forge_core::Monitor;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-use crate::{Missed, RunningTask, Shared};
+use crate::{AvailableUpdate, Missed, RunningTask, Shared};
 
 /// How a running task reports back to the service.
 struct DaemonHooks {
@@ -379,6 +379,59 @@ pub(crate) async fn fire_due(shared: &Arc<Shared>) -> Result<Vec<i64>> {
         shared.wake.notify_one();
     }
     Ok(created)
+}
+
+/// Look for a new release a minute after starting, then once a day, and
+/// tell the user once per new version. Nothing is installed automatically.
+pub(crate) async fn check_updates(shared: Arc<Shared>) {
+    let cfg = &shared.env.config.update;
+    let Some(repo) = cfg.source().filter(|_| cfg.check) else {
+        return;
+    };
+    let Ok(updater) = forge_core::update::Updater::new(&repo) else {
+        return;
+    };
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let mut told = None;
+    loop {
+        if let Ok(r) = updater.latest().await {
+            if forge_core::update::is_newer(&r.version, forge_core::update::CURRENT_VERSION) {
+                *shared.update.lock().unwrap() = Some(AvailableUpdate {
+                    version: r.version.clone(),
+                    page: r.page.clone(),
+                    notes: r.notes.clone(),
+                });
+                if told.as_deref() != Some(r.version.as_str()) {
+                    shared
+                        .notify(
+                            &format!("Forge {} is available", r.version),
+                            "Run `forge update` on the main PC to install it.",
+                            "arrow_up",
+                        )
+                        .await;
+                    told = Some(r.version);
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
+    }
+}
+
+/// Put running tasks back in the queue (used when Forge stops to update).
+pub(crate) fn requeue_running(shared: &Shared, why: &str) -> Result<usize> {
+    let ids: Vec<i64> = shared.running.lock().unwrap().keys().copied().collect();
+    for &id in &ids {
+        stop_task(shared, id, why)?;
+        let store = shared.store()?;
+        store.set_task_status(id, TaskStatus::Queued)?;
+        store.add_note(
+            id,
+            "forge",
+            "message",
+            "It will run again when Forge is back.",
+        )?;
+    }
+    Ok(ids.len())
 }
 
 #[cfg(test)]
