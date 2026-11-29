@@ -183,6 +183,8 @@ pub struct ForgeConfig {
     pub roles: Vec<crate::roles::Role>,
     #[serde(default)]
     pub playbooks: Vec<crate::roles::Playbook>,
+    #[serde(default)]
+    pub memory: crate::memory::MemoryConfig,
 }
 
 impl ForgeConfig {

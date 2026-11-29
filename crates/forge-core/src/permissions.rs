@@ -100,6 +100,10 @@ pub struct Profile {
     pub mcp: Mode,
     #[serde(default = "off")]
     pub image: Mode,
+    /// Recall and add facts in Forge's memory. With `ask`, new facts wait
+    /// for your approval.
+    #[serde(default = "off")]
+    pub memory: Mode,
     /// Extra folders the task may read (never write).
     #[serde(default)]
     pub folders: Vec<String>,
@@ -147,6 +151,7 @@ impl Profile {
             cloud: Mode::Off,
             mcp: Mode::Off,
             image: Mode::Off,
+            memory: Mode::Off,
             folders: Vec::new(),
             sites: Vec::new(),
             commands: Vec::new(),
@@ -167,6 +172,7 @@ impl Profile {
             self.web_fetch,
             self.act,
             self.image,
+            self.memory,
         ]
         .iter()
         .any(|m| *m != Mode::Off)
@@ -185,6 +191,7 @@ impl Profile {
             ("cloud", self.cloud),
             ("mcp", self.mcp),
             ("image", self.image),
+            ("memory", self.memory),
         ]
     }
 }
@@ -222,6 +229,7 @@ pub fn builtin_profiles() -> Vec<Profile> {
     );
     read_only.read_files = Mode::Allow;
     read_only.git = Mode::Allow;
+    read_only.memory = Mode::Ask;
 
     let mut research = Profile::closed(
         "research",
@@ -232,6 +240,7 @@ pub fn builtin_profiles() -> Vec<Profile> {
     research.web_search = Mode::Allow;
     research.web_fetch = Mode::Allow;
     research.secrets = vec!["brave".into()];
+    research.memory = Mode::Allow;
 
     let mut coder = Profile::closed(
         "coder",
@@ -246,6 +255,7 @@ pub fn builtin_profiles() -> Vec<Profile> {
     coder.web_search = Mode::Ask;
     coder.web_fetch = Mode::Ask;
     coder.secrets = vec!["brave".into()];
+    coder.memory = Mode::Allow;
 
     let mut builder = coder.clone();
     builder.name = "builder".into();
@@ -267,6 +277,7 @@ pub fn builtin_profiles() -> Vec<Profile> {
     designer.web_fetch = Mode::Allow;
     designer.image = Mode::Allow;
     designer.secrets = vec!["brave".into()];
+    designer.memory = Mode::Allow;
 
     let mut tester = Profile::closed(
         "tester",
@@ -279,6 +290,7 @@ pub fn builtin_profiles() -> Vec<Profile> {
     tester.commands = SAFE_DEV_COMMANDS.iter().map(|s| s.to_string()).collect();
     tester.git = Mode::Allow;
     tester.git_freedom = GitFreedom::Branch;
+    tester.memory = Mode::Allow;
 
     let mut writer = Profile::closed(
         "writer",
@@ -287,6 +299,7 @@ pub fn builtin_profiles() -> Vec<Profile> {
     writer.read_files = Mode::Allow;
     writer.write_files = Mode::Allow;
     writer.write_only = vec!["docs".into()];
+    writer.memory = Mode::Allow;
 
     vec![
         chat, read_only, research, coder, builder, designer, tester, writer,
@@ -309,6 +322,10 @@ pub enum Action {
         url: String,
     },
     UseSecret(String),
+    /// Look something up in memory.
+    Recall(String),
+    /// Add a fact to memory.
+    Remember(String),
 }
 
 impl Action {
@@ -324,6 +341,8 @@ impl Action {
             Self::WebFetch(u) => format!("open {u}"),
             Self::Act { method, url } => format!("{method} {url}"),
             Self::UseSecret(n) => format!("use secret '{n}'"),
+            Self::Recall(q) => format!("look up \"{q}\" in memory"),
+            Self::Remember(f) => format!("remember \"{}\"", crate::tools::truncate_middle(f, 80)),
         }
     }
 }
@@ -481,6 +500,12 @@ impl Guard {
                     Decision::Allow
                 }
             }),
+            // Reading and adding facts never blocks a task: with `ask`, new
+            // facts are saved as pending for you to approve instead.
+            Action::Recall(_) | Action::Remember(_) => match p.memory {
+                Mode::Off => Decision::Deny("memory is off for this task".into()),
+                _ => Decision::Allow,
+            },
             Action::UseSecret(name) => {
                 if p.secrets.iter().any(|s| s == name) {
                     Decision::Allow

@@ -1,6 +1,7 @@
 //! `forge`: the command-line front end for Forge.
 
 mod commands;
+mod memory_cmd;
 mod phase2;
 mod update;
 
@@ -159,6 +160,9 @@ enum Command {
     },
     /// Print where Forge keeps its database and settings
     Where,
+    /// What Forge remembers: add, approve, search, export for Claude, tidy, serve to other tools
+    #[command(subcommand)]
+    Memory(memory_cmd::MemoryCommand),
     /// The roles a task can be handed to
     Roles,
     /// Run a saved process of roles, e.g. new-feature or bug-fix
@@ -386,6 +390,7 @@ async fn real_main() -> Result<()> {
             }
         }
         Command::Update { check, now } => update::run(&cfg, check, now).await,
+        Command::Memory(cmd) => memory_cmd::run(&open_store()?, &cfg, wanted, cmd).await,
         Command::Roles => phase2::roles(&cfg),
         Command::Playbook(cmd) => phase2::playbook(&open_store()?, &cfg, cmd),
         Command::Scores { kind } => phase2::scores(&open_store()?, kind.as_deref()),

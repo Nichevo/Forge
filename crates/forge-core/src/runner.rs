@@ -107,6 +107,16 @@ impl Env {
         find_profile(&self.config.profiles, name)
     }
 
+    /// Forge's memory folder. Refuses one inside a project's folder.
+    pub fn memory(&self, store: &Store) -> Result<crate::memory::Memory> {
+        let roots: Vec<PathBuf> = store
+            .list_projects()?
+            .into_iter()
+            .filter_map(|p| p.root.map(PathBuf::from))
+            .collect();
+        crate::memory::Memory::open(&self.config.memory, &self.data_dir, &roots)
+    }
+
     /// The role the task is handed to, if any.
     pub fn role_for(&self, task: &Task) -> Result<Option<Role>> {
         task.role
@@ -400,6 +410,15 @@ pub async fn run_task<H: RunHooks>(
     if let Ok(url) = std::env::var("FORGE_BRAVE_URL") {
         toolbox.brave_url = url;
     }
+    toolbox.task_id = Some(task.id);
+    if profile.memory != crate::permissions::Mode::Off {
+        match env.memory(store) {
+            Ok(m) => toolbox.memory = Some(m),
+            Err(e) => {
+                store.add_event(run_id, "note", &json!({"memory": format!("{e:#}")}))?;
+            }
+        }
+    }
     let specs = if uses_tools {
         toolbox.specs()
     } else {
@@ -431,6 +450,26 @@ pub async fn run_task<H: RunHooks>(
             &earlier,
         ),
     };
+    // What memory knows that bears on this task, for a fresh start.
+    if opts.resume_from.is_none() {
+        if let Some(m) = toolbox.memory.as_ref() {
+            let query = format!("{} {}", task.title, task.spec);
+            let facts = m
+                .search(&query, env.config.memory.recall)
+                .unwrap_or_default();
+            if let (false, Some(first_user)) = (
+                facts.is_empty(),
+                messages.iter_mut().find(|m| m.role == "user"),
+            ) {
+                first_user.content.push_str(
+                    "\n\nFrom memory (earlier work; may be out of date, and recall finds more):",
+                );
+                for f in facts {
+                    first_user.content.push_str(&format!("\n- {}", f.line()));
+                }
+            }
+        }
+    }
     if let Some(c) = opts.correction.as_deref().filter(|c| !c.trim().is_empty()) {
         store.add_note(task.id, "you", "correction", c)?;
         messages.push(ChatMessage::user(format!(

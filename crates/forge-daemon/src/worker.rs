@@ -358,12 +358,60 @@ pub(crate) fn stop_task(shared: &Shared, task_id: i64, why: &str) -> Result<()> 
 
 /// Fire due schedules every half minute, catching up missed ones.
 pub(crate) async fn run_schedules(shared: Arc<Shared>) {
+    let started = Utc::now();
     loop {
         if let Err(e) = fire_due(&shared).await {
             eprintln!("schedules: {e:#}");
         }
+        if let Err(e) = tidy_memory_if_due(&shared, started).await {
+            eprintln!("memory tidy: {e:#}");
+        }
         tokio::time::sleep(Duration::from_secs(30)).await;
     }
+}
+
+/// Have a local model tidy the memory when `[memory] tidy_cron` says so.
+/// Its proposals wait for approval; you get a notification.
+async fn tidy_memory_if_due(shared: &Arc<Shared>, started: chrono::DateTime<Utc>) -> Result<()> {
+    let cfg = &shared.env.config;
+    if cfg.memory.tidy_cron.trim().is_empty() {
+        return Ok(());
+    }
+    let Some(model) = cfg
+        .memory
+        .tidy_model
+        .clone()
+        .or_else(|| cfg.default_model.clone())
+    else {
+        return Ok(());
+    };
+    let memory = {
+        let store = shared.store()?;
+        shared.env.memory(&store)?
+    };
+    let cron = forge_core::schedule::parse_cron(&cfg.memory.tidy_cron)?;
+    let since = memory.last_tidy().unwrap_or(started);
+    if forge_core::schedule::due_between(&cron, since, Utc::now()).is_none() {
+        return Ok(());
+    }
+    let backend = Backend::connect_with(cfg.pick(None)?, Some(&shared.env.secrets))?;
+    let notes = forge_core::memory::tidy(&memory, &backend, &model, &shared.env.secrets).await?;
+    let waiting = memory
+        .all()?
+        .iter()
+        .filter(|f| f.status == forge_core::memory::Status::Pending)
+        .count();
+    shared
+        .notify(
+            "Memory tidied",
+            &format!(
+                "{}\n{waiting} fact(s) wait for you: forge memory list --pending",
+                notes.join("\n")
+            ),
+            "brain",
+        )
+        .await;
+    Ok(())
 }
 
 pub(crate) async fn fire_due(shared: &Arc<Shared>) -> Result<Vec<i64>> {

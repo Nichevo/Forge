@@ -51,6 +51,10 @@ pub struct Toolbox {
     browser_profile: PathBuf,
     http: reqwest::Client,
     pub command_timeout: Duration,
+    /// Forge's memory, if this task may use it.
+    pub memory: Option<crate::memory::Memory>,
+    /// The task, for the source of facts it adds.
+    pub task_id: Option<i64>,
 }
 
 fn spec(name: &str, description: &str, parameters: Value) -> ToolSpec {
@@ -88,6 +92,8 @@ impl Toolbox {
             browser_profile,
             http,
             command_timeout: Duration::from_secs(300),
+            memory: None,
+            task_id: None,
         })
     }
 
@@ -168,6 +174,21 @@ impl Toolbox {
                     "body":{"type":"string"}},"required":["method","url"]}),
             ));
         }
+        if p.memory != Mode::Off && self.memory.is_some() {
+            out.push(spec(
+                "recall",
+                "Look up facts remembered from earlier work: the person's preferences, their setup, their projects.",
+                json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}),
+            ));
+            out.push(spec(
+                "remember",
+                "Save one short, lasting fact worth knowing in future tasks (a preference, a decision, where something is). Never save secrets or passing details.",
+                json!({"type":"object","properties":{
+                    "fact":{"type":"string"},
+                    "type":{"type":"string","enum":["user","preference","project","reference","fact"]},
+                    "confidence":{"type":"string","enum":["high","medium","low"]}},"required":["fact"]}),
+            ));
+        }
         out.push(spec(
             "ask_human",
             "Ask the person a question when the task is unclear or a decision is theirs. The task waits for the answer.",
@@ -237,6 +258,8 @@ impl Toolbox {
                 }
                 Plan::Act(actions)
             }
+            "recall" => Plan::Act(vec![Action::Recall(s("query")?)]),
+            "remember" => Plan::Act(vec![Action::Remember(s("fact")?)]),
             "ask_human" => Plan::AskHuman(s("question")?),
             "hand_back" => Plan::HandBack(s("reason")?),
             other => bail!("there is no tool named '{other}'"),
@@ -293,6 +316,49 @@ impl Toolbox {
                 Ok(local(list_dir(&dir)?))
             }
             "read_file" => Ok(local(read_text(&self.guard.path(&s("path")))?)),
+            "recall" => {
+                let m = self
+                    .memory
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("memory is not available"))?;
+                let found = m.search(&s("query"), 8)?;
+                Ok(local(if found.is_empty() {
+                    "Nothing remembered about that.".into()
+                } else {
+                    found
+                        .iter()
+                        .map(|f| format!("- {}", f.line()))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }))
+            }
+            "remember" => {
+                let m = self
+                    .memory
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("memory is not available"))?;
+                let tainted = self.guard.is_tainted();
+                let ask = self.guard.profile().memory == Mode::Ask;
+                let f = m.add(
+                    &crate::memory::NewFact {
+                        body: s("fact"),
+                        kind: s("type"),
+                        confidence: s("confidence"),
+                        source: self
+                            .task_id
+                            .map(|t| format!("task:{t}"))
+                            .unwrap_or_else(|| "task".into()),
+                        pending: tainted || ask,
+                        ..Default::default()
+                    },
+                    &self.secrets,
+                )?;
+                Ok(local(if f.status == crate::memory::Status::Pending {
+                    format!("Saved as {} for the person to approve (this task read web content, or the profile asks first).", f.id)
+                } else {
+                    format!("Remembered as {}.", f.id)
+                }))
+            }
             "search_files" => {
                 let raw = s("path");
                 let dir = self.guard.path(if raw.is_empty() { "." } else { &raw });
