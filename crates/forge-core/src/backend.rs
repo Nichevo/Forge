@@ -71,6 +71,13 @@ pub struct BackendConfig {
     /// Free text, e.g. "Office PC, RTX 2080".
     #[serde(default)]
     pub note: Option<String>,
+    /// Address of `forge agent` on that machine, which reports its GPU,
+    /// e.g. `http://office-pc.tail1234.ts.net:7172`.
+    #[serde(default)]
+    pub agent_url: Option<String>,
+    /// The agent's token as a secret reference, e.g. `secret:office-agent`.
+    #[serde(default)]
+    pub agent_token: Option<String>,
 }
 
 impl BackendConfig {
@@ -225,6 +232,8 @@ impl ForgeConfig {
                 vram_gb: None,
                 cloud: false,
                 note: Some("Ollama on this PC".into()),
+                agent_url: None,
+                agent_token: None,
             });
         }
         // You are always a place a task can go.
@@ -240,6 +249,8 @@ impl ForgeConfig {
                 vram_gb: None,
                 cloud: false,
                 note: Some("Tasks for you to do or decide".into()),
+                agent_url: None,
+                agent_token: None,
             });
         }
         for b in &self.backends {
@@ -247,6 +258,14 @@ impl ForgeConfig {
                 if reference_name(k).is_none() {
                     bail!(
                         "backend '{}': api_key must be a secret reference like 'secret:{}', not the key itself",
+                        b.name, b.name
+                    );
+                }
+            }
+            if let Some(k) = &b.agent_token {
+                if reference_name(k).is_none() {
+                    bail!(
+                        "backend '{}': agent_token must be a secret reference like 'secret:{}-agent', not the token itself",
                         b.name, b.name
                     );
                 }

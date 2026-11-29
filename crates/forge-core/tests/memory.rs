@@ -56,6 +56,8 @@ async fn tasks_recall_and_add_to_memory() {
         vram_gb: None,
         cloud: false,
         note: None,
+        agent_url: None,
+        agent_token: None,
     })
     .unwrap();
     let mut env = Env::ephemeral();

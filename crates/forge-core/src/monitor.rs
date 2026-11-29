@@ -7,12 +7,12 @@
 use chrono::{DateTime, Utc};
 use nvml_wrapper::enum_wrappers::device::TemperatureSensor;
 use nvml_wrapper::Nvml;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sysinfo::System;
 
 const MB: u64 = 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GpuSnapshot {
     pub index: u32,
     pub name: String,

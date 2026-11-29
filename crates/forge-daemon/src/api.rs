@@ -141,9 +141,30 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "pending_approvals": store.list_approvals(Some(ApprovalStatus::Pending))?,
         "missed_schedules": *shared.missed.lock().unwrap(),
         "gpus": gpus,
+        "agents": agents(&shared).await,
         "version": forge_core::update::CURRENT_VERSION,
         "update_available": *shared.update.lock().unwrap(),
     })))
+}
+
+/// GPU readings from the agents on other PCs.
+async fn agents(shared: &Shared) -> Value {
+    let mut out = Vec::new();
+    for b in shared
+        .env
+        .config
+        .backends
+        .iter()
+        .filter(|b| b.agent_url.is_some())
+    {
+        let entry = match forge_core::agent::report(b, &shared.env.secrets).await {
+            Ok(Some(r)) => json!({"backend": b.name, "report": r}),
+            Ok(None) => continue,
+            Err(e) => json!({"backend": b.name, "error": format!("{e:#}")}),
+        };
+        out.push(entry);
+    }
+    Value::Array(out)
 }
 
 #[derive(Deserialize, Default)]

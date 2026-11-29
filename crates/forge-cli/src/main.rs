@@ -205,6 +205,9 @@ enum Command {
         #[arg(long)]
         templates: bool,
     },
+    /// Run on a second PC to report its GPU to the main PC
+    #[command(subcommand)]
+    Agent(AgentCommand),
     /// The roles a task can be handed to
     Roles,
     /// Run a saved process of roles, e.g. new-feature or bug-fix
@@ -295,6 +298,18 @@ enum TaskCommand {
     },
     /// Show one task, its conversation and its runs
     Show { id: i64 },
+}
+
+#[derive(Subcommand)]
+enum AgentCommand {
+    /// Make the token the main PC uses (shown once; the old one stops working)
+    Token,
+    /// Report this PC's GPU until stopped
+    Serve {
+        /// This PC (127.0.0.1) or its Tailscale address
+        #[arg(long, default_value = "127.0.0.1:7172")]
+        listen: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -470,6 +485,16 @@ async fn real_main() -> Result<()> {
                 templates,
             )
             .await
+        }
+        Command::Agent(AgentCommand::Token) => {
+            let token = forge_daemon::new_agent_token(&config::data_dir()?)?;
+            println!("{token}\n");
+            println!("This is shown once. On the main PC, save it as a secret (for example in Bitwarden's Forge folder as office-agent)");
+            println!("and add to that PC's backend in forge.toml:\n  agent_url = \"http://<this-pc>.<tailnet>.ts.net:7172\"\n  agent_token = \"secret:office-agent\"");
+            Ok(())
+        }
+        Command::Agent(AgentCommand::Serve { listen }) => {
+            forge_daemon::serve_agent(&config::data_dir()?, &listen).await
         }
         Command::Roles => phase2::roles(&cfg),
         Command::Playbook(cmd) => phase2::playbook(&open_store()?, &cfg, cmd),

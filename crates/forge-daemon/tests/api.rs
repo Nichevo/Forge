@@ -378,3 +378,33 @@ async fn the_service_stops_for_an_update_only_when_idle_or_told_to() {
         .expect("shutdown was signalled")
         .unwrap();
 }
+
+#[tokio::test]
+async fn the_agent_reports_only_to_its_token() {
+    let paths = temp_paths("agent");
+    let token = forge_daemon::new_agent_token(&paths.data_dir).unwrap();
+    let app = forge_daemon::agent_router(&paths.data_dir).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let cfg = ForgeConfig::parse(&format!(
+        "[[backends]]\nname='office-pc'\nkind='ollama'\nurl='http://office:11434'\nagent_url='{url}'\nagent_token='secret:office-agent'\n"
+    ))
+    .unwrap();
+    let office = cfg.find("office-pc").unwrap();
+    let good = forge_core::secrets::Secrets::fixed(&[("office-agent", &token)]);
+    let report = forge_core::agent::report(office, &good)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(report.ram_total_mb > 0);
+    let bad = forge_core::secrets::Secrets::fixed(&[("office-agent", "forge_wrong")]);
+    let err = forge_core::agent::report(office, &bad).await.unwrap_err();
+    assert!(format!("{err:#}").contains("401"), "{err:#}");
+    // A plain token in forge.toml is refused.
+    assert!(ForgeConfig::parse(
+        "[[backends]]\nname='x'\nkind='ollama'\nurl='http://x'\nagent_token='forge_abc'\n"
+    )
+    .is_err());
+}

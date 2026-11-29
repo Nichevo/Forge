@@ -45,6 +45,8 @@ fn backend(name: &str, kind: BackendKind, url: &str) -> Backend {
         vram_gb: None,
         cloud: false,
         note: None,
+        agent_url: None,
+        agent_token: None,
     })
     .unwrap()
 }

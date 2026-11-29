@@ -226,6 +226,21 @@ pub async fn daemon_summary(cfg: &ForgeConfig) {
             m["caught_up_as_task"]
         );
     }
+    for a in s["agents"].as_array().cloned().unwrap_or_default() {
+        let name = a["backend"].as_str().unwrap_or("");
+        if let Some(e) = a["error"].as_str() {
+            println!("  {name}: agent not reachable ({e})");
+            continue;
+        }
+        for g in a["report"]["gpus"].as_array().cloned().unwrap_or_default() {
+            println!(
+                "  {name}: {} {} / {} MB VRAM used",
+                g["name"].as_str().unwrap_or("GPU"),
+                g["vram_used_mb"],
+                g["vram_total_mb"]
+            );
+        }
+    }
     if let Some(v) = s["update_available"]["version"].as_str() {
         println!("Forge {v} is available. Run `forge update` to install it.");
     }

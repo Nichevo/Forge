@@ -60,6 +60,8 @@ fn backend(url: &str) -> Backend {
         vram_gb: Some(32.0),
         cloud: false,
         note: None,
+        agent_url: None,
+        agent_token: None,
     })
     .unwrap()
 }

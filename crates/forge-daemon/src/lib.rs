@@ -10,6 +10,7 @@
 //! call needs a device token: the CLI on this PC reads its token from the
 //! data folder; phones and laptops are paired once with `forge devices pair`.
 
+mod agent;
 mod api;
 mod auth;
 mod worker;
@@ -27,6 +28,7 @@ use forge_core::{ForgeConfig, Store};
 use serde::Serialize;
 use tokio::sync::{oneshot, Notify};
 
+pub use agent::{agent_router, new_agent_token, serve_agent};
 pub use auth::{hash_token, new_token, read_local_token, LOCAL_TOKEN_FILE};
 
 /// Fire due schedules once (the scheduler does this every 30 seconds).

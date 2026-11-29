@@ -81,7 +81,9 @@ async fn has_room(shared: &Shared, backend: &Backend, model: &str) -> bool {
     if busy >= limit {
         return false;
     }
-    if busy == 0 || !backend.config().is_local() || backend.config().kind != BackendKind::Ollama {
+    let cfg = backend.config();
+    let measured = cfg.is_local() || cfg.agent_url.is_some();
+    if busy == 0 || !measured || cfg.kind != BackendKind::Ollama {
         return true;
     }
     // Another task is already using this GPU: only start if the model is
@@ -98,16 +100,25 @@ async fn has_room(shared: &Shared, backend: &Backend, model: &str) -> bool {
         .and_then(|ms| ms.into_iter().find(|m| m.name == model))
         .and_then(|m| m.size_bytes)
         .map(|b| b / 1_048_576);
-    let free_mb = tokio::task::spawn_blocking(|| {
-        Monitor::new()
-            .gpus()
-            .iter()
-            .map(|g| g.vram_total_mb.saturating_sub(g.vram_used_mb))
-            .max()
-    })
-    .await
-    .ok()
-    .flatten();
+    let free_mb = if cfg.is_local() {
+        tokio::task::spawn_blocking(|| {
+            Monitor::new()
+                .gpus()
+                .iter()
+                .map(|g| g.vram_total_mb.saturating_sub(g.vram_used_mb))
+                .max()
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        // Another PC: ask its agent.
+        forge_core::agent::report(cfg, &shared.env.secrets)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|r| r.free_vram_mb())
+    };
     fits(size_mb, free_mb)
 }
 

@@ -1,5 +1,6 @@
 //! Forge core: the pieces shared by the CLI, the daemon and the desktop app.
 
+pub mod agent;
 pub mod backend;
 pub mod browser;
 pub mod chat;
