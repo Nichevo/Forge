@@ -757,8 +757,15 @@ mod tests {
     use crate::permissions::find_profile;
 
     fn toolbox(profile: &str) -> (Toolbox, PathBuf) {
-        let dir =
-            std::env::temp_dir().join(format!("forge-tools-{}-{}", profile, std::process::id()));
+        // Each call gets its own folder: tests run in parallel and must not
+        // delete each other's files.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "forge-tools-{}-{}-{n}",
+            profile,
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let guard = Guard::new(find_profile(&[], profile).unwrap(), &dir);
