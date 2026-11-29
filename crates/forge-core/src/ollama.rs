@@ -10,6 +10,7 @@ use anyhow::{bail, Context, Result};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 
+use crate::chat::{parse_arguments, ToolCall, ToolSpec};
 pub use crate::chat::{ChatMessage, ChatOptions, ChatResult, ChatStats};
 
 /// Default address Ollama listens on.
@@ -91,16 +92,70 @@ struct PsResponse {
 #[derive(Serialize)]
 struct ChatRequest<'a> {
     model: &'a str,
-    messages: &'a [ChatMessage],
+    messages: Vec<WireMessage>,
     stream: bool,
     options: &'a ChatOptions,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<WireTool<'a>>,
+}
+
+/// A message as Ollama's `/api/chat` sends and receives it.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct WireMessage {
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<WireToolCall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct WireToolCall {
+    pub function: WireFunction,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct WireFunction {
+    pub name: String,
+    #[serde(default)]
+    pub arguments: serde_json::Value,
+}
+
+#[derive(Serialize)]
+struct WireTool<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    function: &'a ToolSpec,
+}
+
+impl From<&ChatMessage> for WireMessage {
+    fn from(m: &ChatMessage) -> Self {
+        Self {
+            role: m.role.clone(),
+            content: m.content.clone(),
+            tool_calls: m
+                .tool_calls
+                .iter()
+                .map(|c| WireToolCall {
+                    function: WireFunction {
+                        name: c.name.clone(),
+                        arguments: c.arguments.clone(),
+                    },
+                })
+                .collect(),
+            tool_name: m.tool_name.clone(),
+        }
+    }
 }
 
 /// One line of a streamed `/api/chat` response.
 #[derive(Debug, Default, Deserialize)]
 pub struct ChatChunk {
     #[serde(default)]
-    pub message: Option<ChatMessage>,
+    pub message: Option<WireMessage>,
     #[serde(default)]
     pub done: bool,
     #[serde(default)]
@@ -223,14 +278,22 @@ impl OllamaClient {
         &self,
         model: &str,
         messages: &[ChatMessage],
+        tools: &[ToolSpec],
         options: &ChatOptions,
         mut on_token: impl FnMut(&str),
     ) -> Result<ChatResult> {
         let body = ChatRequest {
             model,
-            messages,
+            messages: messages.iter().map(WireMessage::from).collect(),
             stream: true,
             options,
+            tools: tools
+                .iter()
+                .map(|t| WireTool {
+                    kind: "function",
+                    function: t,
+                })
+                .collect(),
         };
         let resp = self
             .http
@@ -242,6 +305,7 @@ impl OllamaClient {
         let resp = check_status(resp).await?;
 
         let mut content = String::new();
+        let mut tool_calls: Vec<ToolCall> = Vec::new();
         let mut stats = None;
         let mut buf: Vec<u8> = Vec::new();
         let mut stream = resp.bytes_stream();
@@ -256,6 +320,13 @@ impl OllamaClient {
                     if !msg.content.is_empty() {
                         on_token(&msg.content);
                         content.push_str(&msg.content);
+                    }
+                    for c in &msg.tool_calls {
+                        tool_calls.push(ToolCall {
+                            id: format!("call_{}", tool_calls.len() + 1),
+                            name: c.function.name.clone(),
+                            arguments: parse_arguments(&c.function.arguments),
+                        });
                     }
                 }
                 if chunk.done {
@@ -280,7 +351,11 @@ impl OllamaClient {
         let Some(stats) = stats else {
             bail!("Ollama closed the stream before the reply finished");
         };
-        Ok(ChatResult { content, stats })
+        Ok(ChatResult {
+            content,
+            tool_calls,
+            stats,
+        })
     }
 }
 
@@ -339,6 +414,30 @@ mod tests {
         assert_eq!(stats.completion_tokens, 50);
         assert_eq!(stats.prompt_tokens, 12);
         assert_eq!(stats.tokens_per_second(), Some(50.0));
+    }
+
+    #[test]
+    fn reads_tool_calls() {
+        let chunk = parse_chunk_line(
+            r#"{"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"read_file","arguments":{"path":"a.txt"}}}]},"done":false}"#,
+        )
+        .unwrap()
+        .unwrap();
+        let calls = &chunk.message.unwrap().tool_calls;
+        assert_eq!(calls[0].function.name, "read_file");
+        assert_eq!(calls[0].function.arguments["path"], "a.txt");
+    }
+
+    #[test]
+    fn tool_results_keep_the_tool_name() {
+        let call = ToolCall {
+            id: "call_1".into(),
+            name: "list_dir".into(),
+            arguments: serde_json::json!({}),
+        };
+        let wire = WireMessage::from(&ChatMessage::tool_result(&call, "a\nb"));
+        assert_eq!(wire.role, "tool");
+        assert_eq!(wire.tool_name.as_deref(), Some("list_dir"));
     }
 
     #[test]

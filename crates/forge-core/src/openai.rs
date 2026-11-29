@@ -10,7 +10,9 @@ use anyhow::{bail, Context, Result};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 
-use crate::chat::{ChatMessage, ChatOptions, ChatResult, ChatStats};
+use crate::chat::{
+    parse_arguments, ChatMessage, ChatOptions, ChatResult, ChatStats, ToolCall, ToolSpec,
+};
 use crate::ollama::check_status;
 
 #[derive(Clone)]
@@ -41,17 +43,95 @@ struct StreamOptions {
 #[derive(Serialize)]
 struct ChatRequest<'a> {
     model: &'a str,
-    messages: &'a [ChatMessage],
+    messages: Vec<WireMessage>,
     stream: bool,
     stream_options: StreamOptions,
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<WireTool<'a>>,
+}
+
+#[derive(Serialize)]
+struct WireTool<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    function: &'a ToolSpec,
+}
+
+/// A message in the OpenAI chat format.
+#[derive(Debug, Serialize)]
+struct WireMessage {
+    role: String,
+    content: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tool_calls: Vec<WireToolCall>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct WireToolCall {
+    id: String,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    function: WireFunction,
+}
+
+#[derive(Debug, Serialize)]
+struct WireFunction {
+    name: String,
+    /// OpenAI sends and expects arguments as a JSON string.
+    arguments: String,
+}
+
+impl From<&ChatMessage> for WireMessage {
+    fn from(m: &ChatMessage) -> Self {
+        let has_calls = !m.tool_calls.is_empty();
+        Self {
+            role: m.role.clone(),
+            content: (!(has_calls && m.content.is_empty())).then(|| m.content.clone()),
+            tool_calls: m
+                .tool_calls
+                .iter()
+                .map(|c| WireToolCall {
+                    id: c.id.clone(),
+                    kind: "function",
+                    function: WireFunction {
+                        name: c.name.clone(),
+                        arguments: c.arguments.to_string(),
+                    },
+                })
+                .collect(),
+            tool_call_id: m.tool_call_id.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct Delta {
     #[serde(default)]
     content: Option<String>,
+    #[serde(default)]
+    tool_calls: Vec<DeltaToolCall>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct DeltaToolCall {
+    #[serde(default)]
+    index: usize,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    function: DeltaFunction,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct DeltaFunction {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    arguments: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -89,6 +169,13 @@ struct StreamChunk {
 pub enum SseLine {
     /// Text to append to the reply.
     Text(String),
+    /// Part of a tool call. Arguments arrive in pieces that are joined by `index`.
+    Tool {
+        index: usize,
+        id: Option<String>,
+        name: Option<String>,
+        arguments: Option<String>,
+    },
     /// Token usage, usually sent at the end.
     Usage { prompt: u64, completion: u64 },
     /// The stream finished (`data: [DONE]`).
@@ -118,6 +205,14 @@ pub fn parse_sse_line(line: &str) -> Result<Vec<SseLine>> {
             if !t.is_empty() {
                 out.push(SseLine::Text(t));
             }
+        }
+        for t in c.delta.tool_calls {
+            out.push(SseLine::Tool {
+                index: t.index,
+                id: t.id,
+                name: t.function.name,
+                arguments: t.function.arguments,
+            });
         }
     }
     if let Some(u) = chunk.usage {
@@ -188,18 +283,26 @@ impl OpenAiClient {
         &self,
         model: &str,
         messages: &[ChatMessage],
+        tools: &[ToolSpec],
         options: &ChatOptions,
         mut on_token: impl FnMut(&str),
     ) -> Result<ChatResult> {
         let started = Instant::now();
         let body = ChatRequest {
             model,
-            messages,
+            messages: messages.iter().map(WireMessage::from).collect(),
             stream: true,
             stream_options: StreamOptions {
                 include_usage: true,
             },
             temperature: options.temperature,
+            tools: tools
+                .iter()
+                .map(|t| WireTool {
+                    kind: "function",
+                    function: t,
+                })
+                .collect(),
         };
         let resp = self
             .request(reqwest::Method::POST, "/chat/completions")
@@ -214,6 +317,8 @@ impl OpenAiClient {
         let mut usage: Option<(u64, u64)> = None;
         let mut done = false;
         let mut pieces = 0u64;
+        // (id, name, arguments) per tool-call index.
+        let mut calls: Vec<(Option<String>, String, String)> = Vec::new();
         let mut buf: Vec<u8> = Vec::new();
         let mut stream = resp.bytes_stream();
 
@@ -226,6 +331,27 @@ impl OpenAiClient {
                         pieces += 1;
                         on_token(&t);
                         content.push_str(&t);
+                    }
+                    SseLine::Tool {
+                        index,
+                        id,
+                        name,
+                        arguments,
+                    } => {
+                        first_token.get_or_insert_with(Instant::now);
+                        if calls.len() <= index {
+                            calls.resize_with(index + 1, Default::default);
+                        }
+                        let slot = &mut calls[index];
+                        if id.is_some() {
+                            slot.0 = id;
+                        }
+                        if let Some(n) = name {
+                            slot.1.push_str(&n);
+                        }
+                        if let Some(a) = arguments {
+                            slot.2.push_str(&a);
+                        }
                     }
                     SseLine::Usage { prompt, completion } => usage = Some((prompt, completion)),
                     SseLine::Done => done = true,
@@ -246,9 +372,19 @@ impl OpenAiClient {
         if !buf.is_empty() {
             handle_line(&buf)?;
         }
-        if !done && content.is_empty() {
+        if !done && content.is_empty() && calls.is_empty() {
             bail!("the server closed the stream before replying");
         }
+        let tool_calls = calls
+            .into_iter()
+            .enumerate()
+            .filter(|(_, (_, name, _))| !name.is_empty())
+            .map(|(i, (id, name, args))| ToolCall {
+                id: id.unwrap_or_else(|| format!("call_{}", i + 1)),
+                name,
+                arguments: parse_arguments(&serde_json::Value::String(args)),
+            })
+            .collect();
 
         let finished = Instant::now();
         let (prompt_tokens, completion_tokens) = usage.unwrap_or((0, pieces));
@@ -257,6 +393,7 @@ impl OpenAiClient {
             .unwrap_or(0);
         Ok(ChatResult {
             content,
+            tool_calls,
             stats: ChatStats {
                 prompt_tokens,
                 completion_tokens,
@@ -307,5 +444,38 @@ mod tests {
             }]
         );
         assert!(parse_sse_line(r#"data: {"error":{"message":"bad model"}}"#).is_err());
+    }
+
+    #[test]
+    fn parses_tool_call_pieces() {
+        let line = r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"read_file","arguments":"{\"pa"}}]}}]}"#;
+        assert_eq!(
+            parse_sse_line(line).unwrap(),
+            vec![SseLine::Tool {
+                index: 0,
+                id: Some("c1".into()),
+                name: Some("read_file".into()),
+                arguments: Some("{\"pa".into()),
+            }]
+        );
+    }
+
+    #[test]
+    fn assistant_tool_calls_are_sent_with_string_arguments() {
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "read_file".into(),
+            arguments: serde_json::json!({"path": "a"}),
+        };
+        let wire = WireMessage::from(&ChatMessage::assistant("", vec![call.clone()]));
+        let v = serde_json::to_value(&wire).unwrap();
+        assert_eq!(v["content"], serde_json::Value::Null);
+        assert_eq!(
+            v["tool_calls"][0]["function"]["arguments"],
+            "{\"path\":\"a\"}"
+        );
+        let result =
+            serde_json::to_value(WireMessage::from(&ChatMessage::tool_result(&call, "x"))).unwrap();
+        assert_eq!(result["tool_call_id"], "c1");
     }
 }

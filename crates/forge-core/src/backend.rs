@@ -10,9 +10,11 @@ use std::path::Path;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::chat::{ChatMessage, ChatOptions, ChatResult};
+use crate::chat::{ChatMessage, ChatOptions, ChatResult, ToolSpec};
 use crate::ollama::{OllamaClient, RunningModel, DEFAULT_OLLAMA_URL};
 use crate::openai::OpenAiClient;
+use crate::permissions::Profile;
+use crate::secrets::{reference_name, Secrets, SecretsConfig};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BackendKind {
@@ -22,6 +24,9 @@ pub enum BackendKind {
     /// Any OpenAI-compatible server or API.
     #[serde(rename = "openai")]
     OpenAi,
+    /// You. Tasks sent here wait in your "Waiting for you" list.
+    #[serde(rename = "human")]
+    Human,
 }
 
 impl BackendKind {
@@ -29,6 +34,7 @@ impl BackendKind {
         match self {
             Self::Ollama => "ollama",
             Self::OpenAi => "openai",
+            Self::Human => "human",
         }
     }
 }
@@ -40,11 +46,21 @@ pub struct BackendConfig {
     /// Short name used on the command line and stored with each run.
     pub name: String,
     pub kind: BackendKind,
+    /// Server address. Not used for `human`.
+    #[serde(default)]
     pub url: String,
     /// Name of the environment variable that holds the API key, if any.
     /// The key itself is never stored in the config file.
     #[serde(default)]
     pub api_key_env: Option<String>,
+    /// The API key as a secret reference, e.g. `secret:anthropic`. Plain
+    /// keys are refused.
+    #[serde(default)]
+    pub api_key: Option<String>,
+    /// How many tasks may run here at once. On a GPU the real limit is
+    /// free VRAM, which Forge also checks. Defaults to 1.
+    #[serde(default)]
+    pub max_parallel: Option<u32>,
     /// GPU memory on that machine, used later to decide what fits where.
     #[serde(default)]
     pub vram_gb: Option<f32>,
@@ -61,6 +77,9 @@ impl BackendConfig {
     /// True when the backend runs on this PC, so this PC's GPU readings
     /// describe it.
     pub fn is_local(&self) -> bool {
+        if self.kind == BackendKind::Human {
+            return false;
+        }
         let url = self.url.trim();
         let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
         let host = if let Some(v6) = rest.strip_prefix('[') {
@@ -75,14 +94,87 @@ impl BackendConfig {
     }
 }
 
+/// Web search settings (`[search]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SearchConfig {
+    /// Only `brave` for now.
+    pub provider: String,
+    /// The API key as a secret reference.
+    pub api_key: String,
+    pub results: u32,
+}
+
+impl Default for SearchConfig {
+    fn default() -> Self {
+        Self {
+            provider: "brave".into(),
+            api_key: "secret:brave".into(),
+            results: 8,
+        }
+    }
+}
+
+/// Browser settings (`[browser]`). Forge uses its own Chromium profile,
+/// signed in to nothing.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct BrowserConfig {
+    /// Path to chrome.exe, msedge.exe or chromium. Found automatically if unset.
+    pub path: Option<String>,
+}
+
+/// Background service settings (`[daemon]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DaemonConfig {
+    /// Address to listen on. Only this PC (127.0.0.1) or a Tailscale
+    /// address (100.64.0.0/10) is accepted; never 0.0.0.0.
+    pub listen: String,
+    /// ntfy topic URL for phone notifications, e.g. `http://ntfy.my-tailnet.ts.net/forge`.
+    pub ntfy_url: Option<String>,
+    /// Hours an approval waits before the task is set aside.
+    pub approval_timeout_hours: u32,
+    /// If set, requests that arrive through `tailscale serve` must come from
+    /// one of these Tailscale logins.
+    pub tailscale_users: Vec<String>,
+}
+
+impl Default for DaemonConfig {
+    fn default() -> Self {
+        Self {
+            listen: "127.0.0.1:7171".into(),
+            ntfy_url: None,
+            approval_timeout_hours: 12,
+            tailscale_users: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ForgeConfig {
     /// Backend used when neither the task nor the command line names one.
     #[serde(default)]
     pub default_backend: Option<String>,
+    /// Model used when neither the task nor the command line names one.
+    #[serde(default)]
+    pub default_model: Option<String>,
+    /// Profile used when a task does not name one. Defaults to `chat`.
+    #[serde(default)]
+    pub default_profile: Option<String>,
     #[serde(default)]
     pub backends: Vec<BackendConfig>,
+    #[serde(default)]
+    pub profiles: Vec<Profile>,
+    #[serde(default)]
+    pub secrets: SecretsConfig,
+    #[serde(default)]
+    pub search: SearchConfig,
+    #[serde(default)]
+    pub browser: BrowserConfig,
+    #[serde(default)]
+    pub daemon: DaemonConfig,
 }
 
 impl ForgeConfig {
@@ -116,10 +208,52 @@ impl ForgeConfig {
                 kind: BackendKind::Ollama,
                 url,
                 api_key_env: None,
+                api_key: None,
+                max_parallel: None,
                 vram_gb: None,
                 cloud: false,
                 note: Some("Ollama on this PC".into()),
             });
+        }
+        // You are always a place a task can go.
+        if !self.backends.iter().any(|b| b.kind == BackendKind::Human) && self.find("you").is_none()
+        {
+            self.backends.push(BackendConfig {
+                name: "you".into(),
+                kind: BackendKind::Human,
+                url: String::new(),
+                api_key_env: None,
+                api_key: None,
+                max_parallel: None,
+                vram_gb: None,
+                cloud: false,
+                note: Some("Tasks for you to do or decide".into()),
+            });
+        }
+        for b in &self.backends {
+            if let Some(k) = &b.api_key {
+                if reference_name(k).is_none() {
+                    bail!(
+                        "backend '{}': api_key must be a secret reference like 'secret:{}', not the key itself",
+                        b.name, b.name
+                    );
+                }
+            }
+            if b.kind != BackendKind::Human && b.url.trim().is_empty() {
+                bail!("backend '{}' needs a url", b.name);
+            }
+        }
+        let mut names = std::collections::HashSet::new();
+        for p in &self.profiles {
+            if !names.insert(p.name.as_str()) {
+                bail!("two profiles are named '{}'", p.name);
+            }
+        }
+        if let Some(d) = &self.default_profile {
+            crate::permissions::find_profile(&self.profiles, d)?;
+        }
+        if reference_name(&self.search.api_key).is_none() {
+            bail!("[search] api_key must be a secret reference like 'secret:brave'");
         }
         let mut seen = std::collections::HashSet::new();
         for b in &self.backends {
@@ -168,6 +302,7 @@ pub struct ModelEntry {
 enum Client {
     Ollama(OllamaClient),
     OpenAi(OpenAiClient),
+    Human,
 }
 
 /// A connected backend.
@@ -177,16 +312,31 @@ pub struct Backend {
 }
 
 impl Backend {
+    /// Connect using only environment variables for API keys.
     pub fn connect(config: &BackendConfig) -> Result<Self> {
+        Self::connect_with(config, None)
+    }
+
+    /// Connect, resolving `api_key = "secret:..."` through `secrets`.
+    pub fn connect_with(config: &BackendConfig, secrets: Option<&Secrets>) -> Result<Self> {
         let client = match config.kind {
             BackendKind::Ollama => Client::Ollama(OllamaClient::new(&config.url)?),
             BackendKind::OpenAi => {
-                let key = config
+                let mut key = config
                     .api_key_env
                     .as_deref()
                     .and_then(|var| std::env::var(var).ok());
+                if key.is_none() {
+                    if let (Some(r), Some(s)) = (config.api_key.as_deref(), secrets) {
+                        key =
+                            Some(s.resolve_reference(r).with_context(|| {
+                                format!("API key for backend '{}'", config.name)
+                            })?);
+                    }
+                }
                 Client::OpenAi(OpenAiClient::new(&config.url, key)?)
             }
+            BackendKind::Human => Client::Human,
         };
         Ok(Self {
             config: config.clone(),
@@ -206,7 +356,12 @@ impl Backend {
         match &self.client {
             Client::Ollama(c) => c.base_url(),
             Client::OpenAi(c) => c.base_url(),
+            Client::Human => "",
         }
+    }
+
+    pub fn is_human(&self) -> bool {
+        matches!(self.client, Client::Human)
     }
 
     pub async fn list_models(&self) -> Result<Vec<ModelEntry>> {
@@ -236,6 +391,7 @@ impl Backend {
                     quantization: None,
                 })
                 .collect(),
+            Client::Human => Vec::new(),
         })
     }
 
@@ -244,7 +400,7 @@ impl Backend {
     pub async fn loaded_models(&self) -> Result<Option<Vec<RunningModel>>> {
         match &self.client {
             Client::Ollama(c) => Ok(Some(c.running_models().await?)),
-            Client::OpenAi(_) => Ok(None),
+            Client::OpenAi(_) | Client::Human => Ok(None),
         }
     }
 
@@ -252,12 +408,14 @@ impl Backend {
         &self,
         model: &str,
         messages: &[ChatMessage],
+        tools: &[ToolSpec],
         options: &ChatOptions,
         on_token: impl FnMut(&str),
     ) -> Result<ChatResult> {
         match &self.client {
-            Client::Ollama(c) => c.chat(model, messages, options, on_token).await,
-            Client::OpenAi(c) => c.chat(model, messages, options, on_token).await,
+            Client::Ollama(c) => c.chat(model, messages, tools, options, on_token).await,
+            Client::OpenAi(c) => c.chat(model, messages, tools, options, on_token).await,
+            Client::Human => bail!("'{}' is a person, not a model", self.config.name),
         }
     }
 }
@@ -293,13 +451,14 @@ cloud = true
     #[test]
     fn parses_several_backends() {
         let cfg = ForgeConfig::parse(SAMPLE).unwrap();
-        assert_eq!(cfg.backends.len(), 3);
+        assert_eq!(cfg.backends.len(), 4, "three listed plus you");
+        assert_eq!(cfg.find("you").unwrap().kind, BackendKind::Human);
         assert_eq!(cfg.pick(None).unwrap().name, "main-pc");
         let office = cfg.pick(Some("office-pc")).unwrap();
         assert_eq!(office.vram_gb, Some(8.0));
         assert!(cfg.pick(Some("cloud")).unwrap().cloud);
         let err = cfg.pick(Some("nope")).unwrap_err().to_string();
-        assert!(err.contains("main-pc, office-pc, cloud"), "{err}");
+        assert!(err.contains("main-pc, office-pc, cloud, you"), "{err}");
     }
 
     #[test]
@@ -318,7 +477,7 @@ cloud = true
     #[test]
     fn empty_config_gets_a_local_ollama() {
         let cfg = ForgeConfig::parse("").unwrap();
-        assert_eq!(cfg.backends.len(), 1);
+        assert_eq!(cfg.backends.len(), 2);
         assert_eq!(cfg.backends[0].kind, BackendKind::Ollama);
         assert_eq!(cfg.pick(None).unwrap().name, "local");
     }
@@ -339,6 +498,25 @@ cloud = true
     #[test]
     fn missing_file_gives_defaults() {
         let cfg = ForgeConfig::load(Path::new("/definitely/not/here/forge.toml")).unwrap();
-        assert_eq!(cfg.backends.len(), 1);
+        assert_eq!(cfg.backends.len(), 2);
+    }
+
+    #[test]
+    fn api_keys_must_be_secret_references() {
+        let ok = "[[backends]]\nname='c'\nkind='openai'\nurl='x'\napi_key='secret:anthropic'\n";
+        assert!(ForgeConfig::parse(ok).is_ok());
+        let plain = "[[backends]]\nname='c'\nkind='openai'\nurl='x'\napi_key='sk-ant-123'\n";
+        let err = ForgeConfig::parse(plain).unwrap_err().to_string();
+        assert!(err.contains("secret reference"), "{err}");
+    }
+
+    #[test]
+    fn profiles_and_sections_parse() {
+        let text = "default_profile='notes'\n[[profiles]]\nname='notes'\nread_files='allow'\n[secrets]\nbitwarden_folder='Keys'\n[daemon]\nlisten='127.0.0.1:9000'\n";
+        let cfg = ForgeConfig::parse(text).unwrap();
+        assert_eq!(cfg.profiles[0].name, "notes");
+        assert_eq!(cfg.secrets.bitwarden_folder, "Keys");
+        assert_eq!(cfg.daemon.listen, "127.0.0.1:9000");
+        assert!(ForgeConfig::parse("default_profile='nope'\n").is_err());
     }
 }
