@@ -18,3 +18,4 @@ forge-daemon = { path = "../forge-daemon" }
 reqwest.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+ratatui.workspace = true

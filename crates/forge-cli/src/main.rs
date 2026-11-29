@@ -3,6 +3,7 @@
 mod commands;
 mod memory_cmd;
 mod phase2;
+mod top;
 mod update;
 
 use anyhow::{bail, Context, Result};
@@ -241,6 +242,8 @@ enum Command {
         #[arg(long, default_value_t = 3)]
         tasks: usize,
     },
+    /// Live dashboard: GPUs, running tasks, approvals, scores
+    Top,
     /// Install the latest version of Forge from its releases
     Update {
         /// Only say whether a newer version is out
@@ -446,6 +449,7 @@ async fn real_main() -> Result<()> {
                 backends(&cfg).await
             }
         }
+        Command::Top => top::run(&cfg).await,
         Command::Update { check, now } => update::run(&cfg, check, now).await,
         Command::Memory(cmd) => memory_cmd::run(&open_store()?, &cfg, wanted, cmd).await,
         Command::Walkthrough { task, run, open } => {
