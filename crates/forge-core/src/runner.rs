@@ -202,6 +202,8 @@ pub struct RunReport {
     pub check: Option<CheckResult>,
     pub review: Option<Verdict>,
     pub git: Option<String>,
+    /// A Markdown page saying what the run did.
+    pub walkthrough: Option<String>,
 }
 
 /// Takes resource readings on a background thread until stopped.
@@ -411,6 +413,10 @@ pub async fn run_task<H: RunHooks>(
         toolbox.brave_url = url;
     }
     toolbox.task_id = Some(task.id);
+    toolbox.vision = store
+        .list_models(Some(backend.name()))?
+        .iter()
+        .any(|m| m.name == opts.model && m.has_vision());
     if profile.memory != crate::permissions::Mode::Off {
         match env.memory(store) {
             Ok(m) => toolbox.memory = Some(m),
@@ -557,6 +563,7 @@ pub async fn run_task<H: RunHooks>(
                 "tool-call",
                 &json!({"name": call.name, "arguments": call.arguments}),
             );
+            let mut images: Vec<String> = Vec::new();
             let result: String = match toolbox.plan(&call) {
                 Err(e) => format!("Error: {e:#}"),
                 Ok(Plan::AskHuman(q)) => {
@@ -630,7 +637,11 @@ pub async fn run_task<H: RunHooks>(
                         }
                     };
                     match allowed {
-                        Ok(()) => toolbox.execute(&call).await.text,
+                        Ok(()) => {
+                            let out = toolbox.execute(&call).await;
+                            images = out.images;
+                            out.text
+                        }
                         Err(text) => text,
                     }
                 }
@@ -639,7 +650,13 @@ pub async fn run_task<H: RunHooks>(
                 "tool-result",
                 &json!({"name": call.name, "result": crate::tools::truncate_middle(&result, 400)}),
             );
-            let msg = ChatMessage::tool_result(&call, result);
+            let mut msg = ChatMessage::tool_result(&call, result);
+            if !images.is_empty() {
+                store.add_event(run_id, "image", &json!({"files": images}))?;
+                if toolbox.vision {
+                    msg.images = images;
+                }
+            }
             store.add_event(run_id, "message", &serde_json::to_value(&msg)?)?;
             messages.push(msg);
         }
@@ -809,6 +826,10 @@ pub async fn run_task<H: RunHooks>(
             review_accepted: verdict.as_ref().map(|v| v.accept),
         },
     )?;
+    let walkthrough =
+        crate::walkthrough::write(store, &env.data_dir, run_id, outcome_name(&outcome))
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned());
     let outcome = settle_task(store, &task, outcome)?;
 
     Ok(RunReport {
@@ -826,6 +847,7 @@ pub async fn run_task<H: RunHooks>(
         check,
         review: verdict,
         git: git_summary,
+        walkthrough,
     })
 }
 
@@ -907,6 +929,7 @@ async fn finish_failed(
         check: None,
         review: None,
         git: None,
+        walkthrough: None,
     })
 }
 

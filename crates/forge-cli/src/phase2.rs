@@ -328,3 +328,50 @@ pub async fn sync_models(store: &mut Store, backend: &Backend) -> Result<()> {
     }
     Ok(())
 }
+
+pub fn walkthrough(store: &Store, task: i64, run: Option<i64>, open: bool) -> Result<()> {
+    let run = match run {
+        Some(r) => r,
+        None => store
+            .list_runs(Some(task))?
+            .first()
+            .map(|r| r.id)
+            .with_context(|| format!("task {task} has not run yet"))?,
+    };
+    let data = forge_core::config::data_dir()?;
+    let path = forge_core::walkthrough::path_for(&data, task, run);
+    if !path.exists() {
+        let outcome = store
+            .get_task(task)?
+            .map(|t| t.status.as_str().to_string())
+            .unwrap_or_default();
+        forge_core::walkthrough::write(store, &data, run, &outcome)?;
+    }
+    if open {
+        open_file(&path)?;
+        println!("Opened {}", path.display());
+    } else {
+        print!("{}", std::fs::read_to_string(&path)?);
+        println!("\n({})", path.display());
+    }
+    Ok(())
+}
+
+/// Open a file with the program Windows (or macOS, or Linux) uses for it.
+pub fn open_file(path: &std::path::Path) -> Result<()> {
+    let mut cmd = if cfg!(windows) {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", ""]).arg(path);
+        c
+    } else if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("open");
+        c.arg(path);
+        c
+    } else {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(path);
+        c
+    };
+    cmd.spawn().context("opening the file")?;
+    Ok(())
+}

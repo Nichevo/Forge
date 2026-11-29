@@ -163,6 +163,25 @@ enum Command {
     /// What Forge remembers: add, approve, search, export for Claude, tidy, serve to other tools
     #[command(subcommand)]
     Memory(memory_cmd::MemoryCommand),
+    /// Show what a run did: the model, its steps, checks, pictures and answer
+    Walkthrough {
+        task: i64,
+        /// A particular run (default: the latest)
+        #[arg(long)]
+        run: Option<i64>,
+        /// Open it in your Markdown viewer or editor
+        #[arg(long)]
+        open: bool,
+    },
+    /// Have the Designer make a mockup for you to look at before anything is built
+    Mockup {
+        /// What to mock up, e.g. "A settings page with dark mode"
+        brief: String,
+        #[arg(long, short, default_value = "inbox")]
+        project: String,
+        #[arg(long = "on")]
+        on: Option<String>,
+    },
     /// The roles a task can be handed to
     Roles,
     /// Run a saved process of roles, e.g. new-feature or bug-fix
@@ -391,6 +410,20 @@ async fn real_main() -> Result<()> {
         }
         Command::Update { check, now } => update::run(&cfg, check, now).await,
         Command::Memory(cmd) => memory_cmd::run(&open_store()?, &cfg, wanted, cmd).await,
+        Command::Walkthrough { task, run, open } => {
+            phase2::walkthrough(&open_store()?, task, run, open)
+        }
+        Command::Mockup { brief, project, on } => phase2::playbook(
+            &open_store()?,
+            &cfg,
+            PlaybookCommand::Run {
+                name: "mockup".into(),
+                goal: brief,
+                project,
+                spec: String::new(),
+                on,
+            },
+        ),
         Command::Roles => phase2::roles(&cfg),
         Command::Playbook(cmd) => phase2::playbook(&open_store()?, &cfg, cmd),
         Command::Scores { kind } => phase2::scores(&open_store()?, kind.as_deref()),
@@ -962,6 +995,9 @@ async fn run(
     }
     if let Some(g) = &report.git {
         eprintln!("Git: {g}");
+    }
+    if report.walkthrough.is_some() {
+        eprintln!("Walkthrough: forge walkthrough {} --open", task.id);
     }
     match report.outcome {
         Outcome::Done => Ok(()),

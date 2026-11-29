@@ -147,6 +147,8 @@ pub struct WireMessage {
     pub tool_calls: Vec<WireToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -184,6 +186,12 @@ impl From<&ChatMessage> for WireMessage {
                 })
                 .collect(),
             tool_name: m.tool_name.clone(),
+            images: m
+                .images
+                .iter()
+                .filter_map(|p| std::fs::read(p).ok())
+                .map(|b| crate::chat::base64(&b))
+                .collect(),
         }
     }
 }
