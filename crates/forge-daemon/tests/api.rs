@@ -31,8 +31,19 @@ async fn fake_ollama(replies: Vec<String>) -> String {
         loop {
             let (mut sock, _) = listener.accept().await.unwrap();
             let mut buf = vec![0u8; 256 * 1024];
-            let _ = tokio::time::timeout(Duration::from_millis(300), sock.read(&mut buf)).await;
-            let body = replies.next().unwrap_or_default();
+            let n = tokio::time::timeout(Duration::from_millis(300), sock.read(&mut buf))
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]);
+            // Model lists are empty, so the router falls back to default_model;
+            // chats get the next scripted reply.
+            let body = if head.starts_with("GET /api/tags") || head.starts_with("GET /api/ps") {
+                "{\"models\":[]}".to_string()
+            } else {
+                replies.next().unwrap_or_default()
+            };
             let head = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()

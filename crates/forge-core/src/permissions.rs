@@ -116,6 +116,10 @@ pub struct Profile {
     /// content and a way to send data out.
     #[serde(default)]
     pub accept_risky_mix: bool,
+    /// If set, files may only be written inside these workspace folders,
+    /// e.g. `["design"]` for a Designer.
+    #[serde(default)]
+    pub write_only: Vec<String>,
 }
 
 fn off() -> Mode {
@@ -148,6 +152,7 @@ impl Profile {
             commands: Vec::new(),
             secrets: Vec::new(),
             accept_risky_mix: false,
+            write_only: Vec::new(),
         }
     }
 
@@ -161,6 +166,7 @@ impl Profile {
             self.web_search,
             self.web_fetch,
             self.act,
+            self.image,
         ]
         .iter()
         .any(|m| *m != Mode::Off)
@@ -250,7 +256,41 @@ pub fn builtin_profiles() -> Vec<Profile> {
     builder.web_search = Mode::Allow;
     builder.web_fetch = Mode::Allow;
 
-    vec![chat, read_only, research, coder, builder]
+    let mut designer = Profile::closed(
+        "designer",
+        "Read the workspace and the web; write mockups and diagrams in design/ only; make images.",
+    );
+    designer.read_files = Mode::Allow;
+    designer.write_files = Mode::Allow;
+    designer.write_only = vec!["design".into()];
+    designer.web_search = Mode::Allow;
+    designer.web_fetch = Mode::Allow;
+    designer.image = Mode::Allow;
+    designer.secrets = vec!["brave".into()];
+
+    let mut tester = Profile::closed(
+        "tester",
+        "Read the code, run the tests, write tests in tests/ only.",
+    );
+    tester.read_files = Mode::Allow;
+    tester.write_files = Mode::Allow;
+    tester.write_only = vec!["tests".into()];
+    tester.shell = Mode::Ask;
+    tester.commands = SAFE_DEV_COMMANDS.iter().map(|s| s.to_string()).collect();
+    tester.git = Mode::Allow;
+    tester.git_freedom = GitFreedom::Branch;
+
+    let mut writer = Profile::closed(
+        "writer",
+        "Read the workspace; write documents in docs/ only.",
+    );
+    writer.read_files = Mode::Allow;
+    writer.write_files = Mode::Allow;
+    writer.write_only = vec!["docs".into()];
+
+    vec![
+        chat, read_only, research, coder, builder, designer, tester, writer,
+    ]
 }
 
 /// Something a tool wants to do.
@@ -374,6 +414,20 @@ impl Guard {
                     Decision::Deny(format!(
                         "{} is outside the task's workspace; tasks only write there",
                         path.display()
+                    ))
+                } else if !p.write_only.is_empty()
+                    && !p
+                        .write_only
+                        .iter()
+                        .any(|d| within(path, &self.workspace.join(d)))
+                {
+                    Decision::Deny(format!(
+                        "this task may only write in {}",
+                        p.write_only
+                            .iter()
+                            .map(|d| format!("{d}/"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     ))
                 } else if is_protected_path(path) {
                     Decision::Ask(format!("{} is a sensitive file", path.display()))
@@ -885,6 +939,23 @@ mod tests {
         assert!(matches!(
             g.check(&Action::WriteFile(g.path(".git/config"))),
             Decision::Ask(_)
+        ));
+    }
+
+    #[test]
+    fn roles_write_only_in_their_folders() {
+        let g = Guard::new(profile("designer"), &ws());
+        assert_eq!(
+            g.check(&Action::WriteFile(g.path("design/home.html"))),
+            Decision::Allow
+        );
+        assert!(matches!(
+            g.check(&Action::WriteFile(g.path("src/main.rs"))),
+            Decision::Deny(_)
+        ));
+        assert!(matches!(
+            g.check(&Action::WriteFile(g.path("design-notes.txt"))),
+            Decision::Deny(_)
         ));
     }
 

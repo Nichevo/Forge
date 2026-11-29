@@ -9,6 +9,8 @@ pub mod ollama;
 pub mod openai;
 pub mod permissions;
 pub mod review;
+pub mod roles;
+pub mod router;
 pub mod runner;
 pub mod schedule;
 pub mod secrets;

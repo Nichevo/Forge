@@ -67,14 +67,6 @@ impl RunHooks for DaemonHooks {
     }
 }
 
-/// Pick the model for a task.
-fn model_for(shared: &Shared, task: &Task) -> Option<String> {
-    forge_core::config::resolve_model(
-        task.model.as_deref(),
-        shared.env.config.default_model.as_deref(),
-    )
-}
-
 /// True if this task may start on `backend` now: a free slot, and for a
 /// GPU on this PC, room in VRAM for the model (or the model already loaded).
 async fn has_room(shared: &Shared, backend: &Backend, model: &str) -> bool {
@@ -142,14 +134,42 @@ pub(crate) async fn run_queue(shared: Arc<Shared>) {
 }
 
 async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
-    let store = shared.store()?;
+    // `&mut` so the store can be held across awaits in a spawned task.
+    let mut store = shared.store()?;
     let mut candidates = store.tasks_with_status(TaskStatus::Queued)?;
     candidates.extend(store.tasks_with_status(TaskStatus::HandedBack)?);
     for task in candidates {
         if shared.running.lock().unwrap().contains_key(&task.id) {
             continue;
         }
-        let cfg = match shared.env.config.pick(task.backend.as_deref()) {
+        // A playbook step waits for the step before it.
+        if let Some(before) = task.after_task {
+            match store.get_task(before)?.map(|t| t.status) {
+                Some(TaskStatus::Done) => {}
+                Some(TaskStatus::Failed) | Some(TaskStatus::Cancelled) | None => {
+                    store.add_note(
+                        task.id,
+                        "forge",
+                        "message",
+                        &format!("Task {before}, the step before this one, did not finish, so this one waits for you."),
+                    )?;
+                    store.set_task_status(task.id, TaskStatus::Waiting)?;
+                    continue;
+                }
+                Some(_) => continue,
+            }
+        }
+        let role_backend = shared
+            .env
+            .role_for(&task)
+            .ok()
+            .flatten()
+            .and_then(|r| r.backend);
+        let cfg = match shared
+            .env
+            .config
+            .pick(task.backend.as_deref().or(role_backend.as_deref()))
+        {
             Ok(c) => c.clone(),
             Err(e) => {
                 store.add_note(task.id, "forge", "message", &format!("{e:#}"))?;
@@ -169,11 +189,6 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
                 .await;
             continue;
         }
-        let Some(model) = model_for(shared, &task) else {
-            store.add_note(task.id, "forge", "message", "No model is set for this task. Set one with `forge task model`, or set default_model in forge.toml.")?;
-            store.set_task_status(task.id, TaskStatus::Waiting)?;
-            continue;
-        };
         let backend = match Backend::connect_with(&cfg, Some(&shared.env.secrets)) {
             Ok(b) => b,
             Err(e) => {
@@ -187,16 +202,43 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
                 continue;
             }
         };
-        if !has_room(shared, &backend, &model).await {
+        let choice = match forge_core::router::pick_model(&mut store, &shared.env, &backend, &task)
+            .await
+        {
+            Ok(Some(c)) => c,
+            Ok(None) => {
+                store.add_note(task.id, "forge", "message", &format!("No model could be chosen: {} lists no models and none is set. Set one with `forge task add --model`, or default_model in forge.toml.", cfg.name))?;
+                store.set_task_status(task.id, TaskStatus::Waiting)?;
+                continue;
+            }
+            Err(e) => {
+                store.add_note(
+                    task.id,
+                    "forge",
+                    "message",
+                    &format!("choosing a model: {e:#}"),
+                )?;
+                store.set_task_status(task.id, TaskStatus::Waiting)?;
+                continue;
+            }
+        };
+        if !has_room(shared, &backend, &choice.model).await {
             continue;
         }
-        start(shared, task, backend, model)?;
+        start(shared, task, backend, choice.model, Some(choice.why))?;
     }
     Ok(())
 }
 
-fn start(shared: &Arc<Shared>, task: Task, backend: Backend, model: String) -> Result<()> {
+fn start(
+    shared: &Arc<Shared>,
+    task: Task,
+    backend: Backend,
+    model: String,
+    why: Option<String>,
+) -> Result<()> {
     let mut opts = RunOptions::new(&model);
+    opts.why_model = why;
     if let Some(run) = task.resume_run {
         opts.resume_from = Some((run, None));
     }
@@ -348,6 +390,7 @@ pub(crate) async fn fire_due(shared: &Arc<Shared>) -> Result<Vec<i64>> {
             profile: t.profile.clone(),
             reviewer: None,
             queued: true,
+            ..Default::default()
         })?;
         store.add_note(
             task.id,

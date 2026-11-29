@@ -1,6 +1,7 @@
 //! `forge`: the command-line front end for Forge.
 
 mod commands;
+mod phase2;
 mod update;
 
 use anyhow::{bail, Context, Result};
@@ -53,6 +54,9 @@ enum Command {
         /// Carry on from the task's last run instead of starting fresh
         #[arg(long)]
         resume: bool,
+        /// Hand the task to this role first (see `forge roles`)
+        #[arg(long)]
+        role: Option<String>,
     },
     /// Create a task from a prompt and run it straight away
     Ask {
@@ -155,6 +159,39 @@ enum Command {
     },
     /// Print where Forge keeps its database and settings
     Where,
+    /// The roles a task can be handed to
+    Roles,
+    /// Run a saved process of roles, e.g. new-feature or bug-fix
+    #[command(subcommand)]
+    Playbook(PlaybookCommand),
+    /// How each model has done on each kind of work
+    Scores {
+        /// Only this kind or role
+        #[arg(long)]
+        kind: Option<String>,
+    },
+    /// Rate a run's result; ratings count in the scorecards
+    Rate {
+        run: i64,
+        /// up or down
+        verdict: String,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Show which model the router would pick for a task, and why
+    Route { task: i64 },
+    /// Run the same past tasks on several models to compare them
+    Bakeoff {
+        /// Kind or role of past tasks to use, e.g. code-edit
+        #[arg(long)]
+        kind: String,
+        /// Models to compare, comma separated
+        #[arg(long, value_delimiter = ',')]
+        models: Vec<String>,
+        /// How many recent finished tasks of that kind to use
+        #[arg(long, default_value_t = 3)]
+        tasks: usize,
+    },
     /// Install the latest version of Forge from its releases
     Update {
         /// Only say whether a newer version is out
@@ -192,6 +229,9 @@ enum TaskCommand {
         /// Have this (different) model review the result against the spec
         #[arg(long = "review-with")]
         review_with: Option<String>,
+        /// Hand the task to a role, e.g. researcher or tester (see `forge roles`)
+        #[arg(long)]
+        role: Option<String>,
         /// Files, folders or web links to share with the task
         #[arg(long = "attach", short = 'a')]
         attach: Vec<String>,
@@ -209,6 +249,29 @@ enum TaskCommand {
     },
     /// Show one task, its conversation and its runs
     Show { id: i64 },
+}
+
+#[derive(Subcommand)]
+pub enum PlaybookCommand {
+    /// List playbooks and their steps
+    List,
+    /// Start a playbook: one task per step, each waiting for the one before
+    Run {
+        /// Playbook name, e.g. new-feature
+        name: String,
+        /// What it is for, e.g. "Add a dark mode"
+        goal: String,
+        #[arg(long, short, default_value = "inbox")]
+        project: String,
+        /// More detail for every step
+        #[arg(long, default_value = "")]
+        spec: String,
+        /// Backend for the model steps
+        #[arg(long = "on")]
+        on: Option<String>,
+    },
+    /// Show the steps of a playbook run and where each is
+    Show { batch: String },
 }
 
 #[derive(Subcommand)]
@@ -309,7 +372,11 @@ async fn real_main() -> Result<()> {
             commands::daemon_summary(&cfg).await;
             Ok(())
         }
-        Command::Models => models(&Backend::connect(cfg.pick(wanted)?)?).await,
+        Command::Models => {
+            let backend = Backend::connect(cfg.pick(wanted)?)?;
+            models(&backend).await?;
+            phase2::sync_models(&mut open_store()?, &backend).await
+        }
         Command::Backends { example } => {
             if example {
                 print!("{EXAMPLE_CONFIG}");
@@ -319,6 +386,18 @@ async fn real_main() -> Result<()> {
             }
         }
         Command::Update { check, now } => update::run(&cfg, check, now).await,
+        Command::Roles => phase2::roles(&cfg),
+        Command::Playbook(cmd) => phase2::playbook(&open_store()?, &cfg, cmd),
+        Command::Scores { kind } => phase2::scores(&open_store()?, kind.as_deref()),
+        Command::Rate { run, verdict, note } => {
+            phase2::rate(&open_store()?, run, &verdict, note.as_deref())
+        }
+        Command::Route { task } => phase2::route(&mut open_store()?, &cfg, wanted, task).await,
+        Command::Bakeoff {
+            kind,
+            models,
+            tasks,
+        } => phase2::bakeoff(&open_store()?, &cfg, &kind, &models, tasks),
         Command::Where => {
             println!("database  {}", config::db_path()?.display());
             let path = config::config_path()?;
@@ -343,9 +422,13 @@ async fn real_main() -> Result<()> {
                     on,
                     profile,
                     review_with,
+                    role,
                     attach,
                     queue,
                 } => {
+                    let role = role
+                        .map(|r| forge_core::roles::find_role(&cfg.roles, &r).map(|r| r.name))
+                        .transpose()?;
                     if let Some(b) = &on {
                         cfg.pick(Some(b))?;
                     }
@@ -367,6 +450,8 @@ async fn real_main() -> Result<()> {
                         profile,
                         reviewer: review_with,
                         queued: queue,
+                        role,
+                        ..Default::default()
                     })?;
                     for a in &attach {
                         commands::attach(&store, t.id, a)?;
@@ -403,8 +488,17 @@ async fn real_main() -> Result<()> {
                 ProjectCommand::List => commands::project_list(&store),
             }
         }
-        Command::Run { id, model, resume } => {
+        Command::Run {
+            id,
+            model,
+            resume,
+            role,
+        } => {
             let mut store = open_store()?;
+            if let Some(r) = role {
+                let r = forge_core::roles::find_role(&cfg.roles, &r)?;
+                store.set_task_role(id, Some(&r.name))?;
+            }
             let from = if resume {
                 let last = store.list_runs(Some(id))?.into_iter().next();
                 Some((
@@ -789,29 +883,39 @@ async fn run(
     if backend.is_human() {
         bail!("task {id} is assigned to you; mark it done with `forge done {id} \"what you did\"`");
     }
-    let model = config::resolve_model(task.model.as_deref(), args.model.as_deref())
-        .or_else(|| cfg.default_model.clone());
-    let Some(model) = model else {
-        let hint = match backend.list_models().await {
-            Ok(ms) if !ms.is_empty() => {
-                let names: Vec<_> = ms.iter().take(6).map(|m| m.name.as_str()).collect();
-                format!(" Available on {}: {}", backend.name(), names.join(", "))
+    let env = commands::env(cfg)?;
+    let (model, why) = match args.model.as_deref().filter(|m| !m.trim().is_empty()) {
+        Some(m) if task.model.is_none() => (m.to_string(), "given with --model".to_string()),
+        _ => match forge_core::router::pick_model(store, &env, &backend, &task).await? {
+            Some(c) => (c.model, c.why),
+            None => {
+                let hint = match backend.list_models().await {
+                    Ok(ms) if !ms.is_empty() => {
+                        let names: Vec<_> = ms.iter().take(6).map(|m| m.name.as_str()).collect();
+                        format!(" Available on {}: {}", backend.name(), names.join(", "))
+                    }
+                    _ => String::new(),
+                };
+                bail!("no model chosen. Pass --model, pin one on the task, or set default_model in forge.toml.{hint}");
             }
-            _ => String::new(),
-        };
-        bail!("no model chosen. Pass --model, pin one on the task, or set default_model in forge.toml.{hint}");
+        },
     };
 
     let mut opts = RunOptions::new(&model);
+    opts.why_model = Some(why.clone());
     opts.num_ctx = args.ctx;
     opts.resume_from = resume_from;
     opts.correction = correction;
     let profile = env.profile_for(&task)?;
     eprintln!(
-        "Running task {} on {model} via {} (profile: {})...\n",
+        "Running task {} on {model} via {} (profile: {}{})...\n  model: {why}\n",
         task.id,
         backend.name(),
-        profile.name
+        profile.name,
+        task.role
+            .as_deref()
+            .map(|r| format!(", role: {r}"))
+            .unwrap_or_default()
     );
     store.set_task_resume(task.id, None)?;
     let mut hooks = commands::TerminalHooks::new();

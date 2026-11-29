@@ -225,6 +225,7 @@ async fn add_task(State(shared): State<Arc<Shared>>, Json(b): Json<AddTask>) -> 
         profile: b.profile,
         reviewer: b.reviewer,
         queued: b.queue,
+        ..Default::default()
     })?;
     shared.wake.notify_one();
     Ok(Json(json!(task)))

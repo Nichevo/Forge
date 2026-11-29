@@ -177,6 +177,12 @@ pub struct ForgeConfig {
     pub daemon: DaemonConfig,
     #[serde(default)]
     pub update: crate::update::UpdateConfig,
+    #[serde(default)]
+    pub router: crate::router::RouterConfig,
+    #[serde(default)]
+    pub roles: Vec<crate::roles::Role>,
+    #[serde(default)]
+    pub playbooks: Vec<crate::roles::Playbook>,
 }
 
 impl ForgeConfig {
@@ -403,6 +409,28 @@ impl Backend {
         match &self.client {
             Client::Ollama(c) => Ok(Some(c.running_models().await?)),
             Client::OpenAi(_) | Client::Human => Ok(None),
+        }
+    }
+
+    /// What the backend says about a model, where it can (Ollama).
+    pub async fn model_facts(&self, model: &str) -> Result<Option<crate::ollama::ModelFacts>> {
+        match &self.client {
+            Client::Ollama(c) => Ok(Some(c.show(model).await?)),
+            Client::OpenAi(_) | Client::Human => Ok(None),
+        }
+    }
+
+    /// Unload every model this backend has in memory, to free the GPU.
+    pub async fn unload_all(&self) -> Result<usize> {
+        match &self.client {
+            Client::Ollama(c) => {
+                let loaded = c.running_models().await?;
+                for m in &loaded {
+                    c.unload(&m.name).await?;
+                }
+                Ok(loaded.len())
+            }
+            Client::OpenAi(_) | Client::Human => Ok(0),
         }
     }
 

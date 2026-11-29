@@ -22,8 +22,11 @@ use crate::chat::{ChatMessage, ChatOptions, ChatStats, ToolCall};
 use crate::monitor::{Monitor, Sample};
 use crate::permissions::{find_profile, lint, Decision, Guard, Profile};
 use crate::review::{self, Verdict};
+use crate::roles::Role;
 use crate::secrets::Secrets;
-use crate::store::{ApprovalStatus, Note, ResourceSummary, RunStatus, Store, Task, TaskStatus};
+use crate::store::{
+    ApprovalStatus, Note, ResourceSummary, RunResult, RunStatus, Store, Task, TaskStatus,
+};
 use crate::tools::{Plan, Toolbox};
 use crate::workspace::{self, CheckResult, Workspace};
 
@@ -55,6 +58,8 @@ pub struct RunOptions {
     pub resume_from: Option<(i64, Option<i64>)>,
     /// Added as your message when forking from an earlier run.
     pub correction: Option<String>,
+    /// Why this model was picked, recorded on the run.
+    pub why_model: Option<String>,
 }
 
 impl RunOptions {
@@ -67,6 +72,7 @@ impl RunOptions {
             max_steps: 40,
             resume_from: None,
             correction: None,
+            why_model: None,
         }
     }
 }
@@ -91,12 +97,22 @@ impl Env {
     }
 
     pub fn profile_for(&self, task: &Task) -> Result<Profile> {
+        let role = self.role_for(task)?;
         let name = task
             .profile
             .as_deref()
+            .or(role.as_ref().map(|r| r.profile.as_str()))
             .or(self.config.default_profile.as_deref())
             .unwrap_or("chat");
         find_profile(&self.config.profiles, name)
+    }
+
+    /// The role the task is handed to, if any.
+    pub fn role_for(&self, task: &Task) -> Result<Option<Role>> {
+        task.role
+            .as_deref()
+            .map(|r| crate::roles::find_role(&self.config.roles, r))
+            .transpose()
     }
 }
 
@@ -219,8 +235,14 @@ pub fn build_messages(
     notes: &[Note],
     ws: Option<&Path>,
     tools: bool,
+    role: Option<&Role>,
+    earlier: &[(String, String)],
 ) -> Vec<ChatMessage> {
     let mut system = DEFAULT_SYSTEM_PROMPT.to_string();
+    if let Some(r) = role {
+        system.push_str("\n\n");
+        system.push_str(&r.prompt());
+    }
     if tools {
         system.push_str("\n\n");
         system.push_str(TOOLS_PROMPT);
@@ -241,6 +263,12 @@ pub fn build_messages(
         user.push_str("\n\nAttached:");
         for a in attachments {
             user.push_str(&format!("\n- {}", describe_attachment(&a.body, tools)));
+        }
+    }
+    if !earlier.is_empty() {
+        user.push_str("\n\nWhat the earlier steps handed back:");
+        for (title, result) in earlier {
+            user.push_str(&format!("\n\n### {title}\n{}", result.trim()));
         }
     }
     let thread: Vec<&Note> = notes.iter().filter(|n| n.kind != "attachment").collect();
@@ -308,6 +336,8 @@ pub async fn run_task<H: RunHooks>(
         .get_task(task_id)?
         .ok_or_else(|| anyhow!("no task with id {task_id}"))?;
     let notes = store.list_notes(task.id)?;
+    let role = env.role_for(&task)?;
+    let earlier = crate::roles::earlier_results(store, &task)?;
 
     let mut profile = env.profile_for(&task)?;
     if let Some(block) = lint(&profile).into_iter().find(|w| w.blocking) {
@@ -386,6 +416,8 @@ pub async fn run_task<H: RunHooks>(
                     &notes,
                     ws.as_ref().map(|w| w.path.as_path()),
                     uses_tools,
+                    role.as_ref(),
+                    &earlier,
                 );
             }
             m
@@ -395,6 +427,8 @@ pub async fn run_task<H: RunHooks>(
             &notes,
             ws.as_ref().map(|w| w.path.as_path()),
             uses_tools,
+            role.as_ref(),
+            &earlier,
         ),
     };
     if let Some(c) = opts.correction.as_deref().filter(|c| !c.trim().is_empty()) {
@@ -408,6 +442,10 @@ pub async fn run_task<H: RunHooks>(
     }
     if let Some((from, _)) = opts.resume_from {
         store.add_event(run_id, "note", &json!({"resumed_from_run": from}))?;
+    }
+    if let Some(why) = opts.why_model.as_deref() {
+        store.add_event(run_id, "route", &json!({"model": opts.model, "why": why}))?;
+        hooks.event("route", &json!({"model": opts.model, "why": why}));
     }
 
     // Decisions already made on an earlier run, so a resumed run does not
@@ -597,11 +635,30 @@ pub async fn run_task<H: RunHooks>(
         ),
         LoopEnd::Finished(content) => {
             let mut outcome = Outcome::Done;
+            // 0. The role's output contract: the sections it must hand back.
+            if let Some(r) = role.as_ref() {
+                let missing = r.missing_sections(&content);
+                if !missing.is_empty() {
+                    store.add_event(
+                        run_id,
+                        "contract",
+                        &json!({"role": r.name, "missing": missing}),
+                    )?;
+                    outcome = Outcome::HandedBack(format!(
+                        "the answer is missing the {} role's sections: {}",
+                        r.name,
+                        missing.join(", ")
+                    ));
+                }
+            }
             // 1. The project's own check command, run by Forge.
-            if let (Some(w), Some(cmd)) = (
-                ws.as_ref(),
-                store.get_project(&task.project)?.and_then(|p| p.check_cmd),
-            ) {
+            // (Skipped when the answer is already handed back.)
+            let check_cmd = if outcome == Outcome::Done {
+                store.get_project(&task.project)?.and_then(|p| p.check_cmd)
+            } else {
+                None
+            };
+            if let (Some(w), Some(cmd)) = (ws.as_ref(), check_cmd) {
                 hooks.event("check", &json!({"command": cmd}));
                 let c = workspace::run_check(&w.path, &cmd)
                     .await
@@ -703,6 +760,16 @@ pub async fn run_task<H: RunHooks>(
         error.as_deref(),
         stats.as_ref(),
     )?;
+    store.set_run_result(
+        run_id,
+        &RunResult {
+            outcome: outcome_name(&outcome).into(),
+            kind: task.kind.clone(),
+            role: task.role.clone(),
+            check_passed: check.as_ref().map(|c| c.passed),
+            review_accepted: verdict.as_ref().map(|v| v.accept),
+        },
+    )?;
     let outcome = settle_task(store, &task, outcome)?;
 
     Ok(RunReport {
@@ -721,6 +788,15 @@ pub async fn run_task<H: RunHooks>(
         review: verdict,
         git: git_summary,
     })
+}
+
+fn outcome_name(o: &Outcome) -> &'static str {
+    match o {
+        Outcome::Done => "done",
+        Outcome::Failed(_) => "failed",
+        Outcome::Waiting(_) => "waiting",
+        Outcome::HandedBack(_) => "handed-back",
+    }
 }
 
 /// Set the task's status from the outcome, counting hand-backs.
@@ -767,6 +843,15 @@ async fn finish_failed(
 ) -> Result<RunReport> {
     store.add_event(run_id, "error", &json!({"error": msg}))?;
     store.finish_run(run_id, RunStatus::Failed, "", Some(msg), None)?;
+    store.set_run_result(
+        run_id,
+        &RunResult {
+            outcome: "failed".into(),
+            kind: task.kind.clone(),
+            role: task.role.clone(),
+            ..Default::default()
+        },
+    )?;
     store.set_task_status(task.id, TaskStatus::Failed)?;
     Ok(RunReport {
         run_id,
@@ -862,14 +947,16 @@ mod tests {
             .add_note(t.id, "you", "attachment", "https://example.com/style")
             .unwrap();
         let notes = store.list_notes(t.id).unwrap();
-        let m = build_messages(&t, &notes, None, false);
+        let m = build_messages(&t, &notes, None, false, None, &[]);
         assert_eq!(m.len(), 2);
         assert!(m[1].content.contains("Make it rhyme"));
         assert!(m[1].content.contains("web page https://example.com/style"));
         assert!(!m[0].content.contains("You have tools"));
-        assert!(build_messages(&t, &notes, Some(Path::new("/w")), true)[0]
-            .content
-            .contains("You have tools"));
+        assert!(
+            build_messages(&t, &notes, Some(Path::new("/w")), true, None, &[])[0]
+                .content
+                .contains("You have tools")
+        );
     }
 
     #[test]
