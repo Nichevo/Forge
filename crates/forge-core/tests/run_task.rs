@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use forge_core::backend::{Backend, BackendConfig, BackendKind};
 use forge_core::ollama::OllamaClient;
-use forge_core::runner::{run_task, RunOptions};
+use forge_core::runner::{run_task, Answer, Env, Outcome, RunHooks, RunOptions, Unattended};
 use forge_core::store::{NewTask, RunStatus, Store, TaskStatus};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -40,6 +40,8 @@ fn backend(name: &str, kind: BackendKind, url: &str) -> Backend {
         kind,
         url: url.into(),
         api_key_env: None,
+        api_key: None,
+        max_parallel: None,
         vram_gb: None,
         cloud: false,
         note: None,
@@ -82,9 +84,14 @@ async fn task_runs_end_to_end_and_is_stored() {
     let mut streamed = String::new();
     let mut opts = RunOptions::new("test-model");
     opts.sample_every = Duration::from_millis(10);
-    let report = run_task(&mut store, &client, task.id, &opts, |t| {
-        streamed.push_str(t)
-    })
+    let report = run_task(
+        &mut store,
+        &Env::ephemeral(),
+        &client,
+        task.id,
+        &opts,
+        &mut Unattended(|t: &str| streamed.push_str(t)),
+    )
     .await
     .unwrap();
 
@@ -128,10 +135,11 @@ async fn model_errors_are_recorded_on_the_run() {
 
     let report = run_task(
         &mut store,
+        &Env::ephemeral(),
         &client,
         task.id,
         &RunOptions::new("nope"),
-        |_| {},
+        &mut Unattended(|_: &str| {}),
     )
     .await
     .unwrap();
@@ -187,10 +195,11 @@ async fn openai_compatible_backend_runs_and_records_where() {
 
     let report = run_task(
         &mut store,
+        &Env::ephemeral(),
         &office,
         task.id,
         &RunOptions::new("llama"),
-        |_| {},
+        &mut Unattended(|_: &str| {}),
     )
     .await
     .unwrap();
@@ -202,4 +211,282 @@ async fn openai_compatible_backend_runs_and_records_where() {
     assert_eq!(run.backend.as_deref(), Some("office-pc"));
     assert_eq!(run.completion_tokens, Some(4));
     assert_eq!(run.prompt_tokens, Some(9));
+}
+
+/// Serve a sequence of HTTP responses, one per connection, and record the
+/// request bodies.
+async fn scripted_server(
+    responses: Vec<(&'static str, String)>,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        for (content_type, body) in responses {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let req = read_request(&mut sock).await;
+            log.lock().unwrap().push(req);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            sock.write_all(head.as_bytes()).await.unwrap();
+            sock.write_all(body.as_bytes()).await.unwrap();
+            sock.shutdown().await.unwrap();
+        }
+    });
+    (format!("http://{addr}"), seen)
+}
+
+/// Read one HTTP request (headers plus a Content-Length body).
+async fn read_request(sock: &mut tokio::net::TcpStream) -> String {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut chunk))
+            .await
+            .unwrap()
+            .unwrap();
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        let text = String::from_utf8_lossy(&buf).to_string();
+        if let Some(end) = text.find("\r\n\r\n") {
+            let len = text[..end]
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                })
+                .unwrap_or(0);
+            if buf.len() >= end + 4 + len {
+                return text[end + 4..].to_string();
+            }
+        }
+    }
+    String::from_utf8_lossy(&buf).to_string()
+}
+
+fn final_chunk(text: &str) -> String {
+    format!(
+        "{}{{\"message\":{{\"role\":\"assistant\",\"content\":\"\"}},\"done\":true,\"eval_count\":5,\"eval_duration\":100000000}}\n",
+        chunk(text)
+    )
+}
+
+fn tool_chunk(name: &str, args: serde_json::Value) -> String {
+    format!(
+        "{}\n{{\"message\":{{\"role\":\"assistant\",\"content\":\"\"}},\"done\":true,\"eval_count\":5,\"eval_duration\":100000000}}\n",
+        serde_json::json!({"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":name,"arguments":args}}]},"done":false})
+    )
+}
+
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("forge-it-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[tokio::test]
+async fn the_model_uses_tools_and_every_step_is_logged() {
+    let (url, seen) = scripted_server(vec![
+        (
+            "application/x-ndjson",
+            tool_chunk(
+                "write_file",
+                serde_json::json!({"path":"hello.txt","content":"hi from forge"}),
+            ),
+        ),
+        (
+            "application/x-ndjson",
+            tool_chunk("read_file", serde_json::json!({"path":"hello.txt"})),
+        ),
+        (
+            "application/x-ndjson",
+            final_chunk("Wrote and checked hello.txt"),
+        ),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("tools");
+    let mut store = Store::open_in_memory().unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "notes".into(),
+            title: "Write hello.txt".into(),
+            profile: Some("coder".into()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert_eq!(report.output, "Wrote and checked hello.txt");
+    assert_eq!(report.steps, 3);
+    let ws = std::path::PathBuf::from(report.workspace.unwrap());
+    assert_eq!(
+        std::fs::read_to_string(ws.join("hello.txt")).unwrap(),
+        "hi from forge"
+    );
+
+    // The tool list was offered and the file's contents went back to the model.
+    let requests = seen.lock().unwrap().clone();
+    assert!(requests[0].contains("\"tools\""));
+    assert!(requests[2].contains("hi from forge"));
+
+    // The log holds every message and decision, and rebuilds the conversation.
+    let events = store.list_events(report.run_id).unwrap();
+    let decisions = events.iter().filter(|e| e.kind == "decision").count();
+    assert_eq!(decisions, 2);
+    let messages = store.messages_until(report.run_id, None).unwrap();
+    assert_eq!(
+        messages.len(),
+        2 + 3 + 2,
+        "system, user, 3 replies, 2 tool results"
+    );
+    assert_eq!(
+        store.get_task(task.id).unwrap().unwrap().status,
+        TaskStatus::Done
+    );
+}
+
+struct Recorder {
+    asked: Vec<String>,
+    answer: Answer,
+}
+
+impl RunHooks for Recorder {
+    fn approve(
+        &mut self,
+        _id: i64,
+        action: &str,
+        _reason: &str,
+    ) -> impl std::future::Future<Output = Answer> + Send {
+        self.asked.push(action.to_string());
+        std::future::ready(self.answer.clone())
+    }
+}
+
+#[tokio::test]
+async fn risky_actions_wait_for_a_person_and_can_resume() {
+    // The model wants to run a command that is not on the coder profile's list.
+    let (url, _) = scripted_server(vec![
+        (
+            "application/x-ndjson",
+            tool_chunk(
+                "run_command",
+                serde_json::json!({"command":"echo approved-run"}),
+            ),
+        ),
+        ("application/x-ndjson", final_chunk("Ran it")),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("approve");
+    let mut store = Store::open_in_memory().unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: "Run a command".into(),
+            profile: Some("coder".into()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    // Nobody answers: the task waits, with a pending approval.
+    let mut later = Recorder {
+        asked: vec![],
+        answer: Answer::Later,
+    };
+    let first = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut later,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(first.outcome, Outcome::Waiting(_)), "{first:?}");
+    assert_eq!(later.asked, vec!["run `echo approved-run`"]);
+    let pending = store
+        .list_approvals(Some(forge_core::store::ApprovalStatus::Pending))
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+
+    // You approve from your phone; the task resumes without asking again.
+    store
+        .decide_approval(pending[0].id, true, "phone", None)
+        .unwrap();
+    let mut opts = RunOptions::new("m");
+    opts.resume_from = Some((first.run_id, None));
+    let mut never = Recorder {
+        asked: vec![],
+        answer: Answer::Later,
+    };
+    let second = run_task(&mut store, &env, &client, task.id, &opts, &mut never)
+        .await
+        .unwrap();
+    assert_eq!(second.outcome, Outcome::Done, "{second:?}");
+    assert!(never.asked.is_empty(), "the earlier yes was used");
+    let msgs = store.messages_until(second.run_id, None).unwrap();
+    assert!(msgs
+        .iter()
+        .any(|m| m.role == "tool" && m.content.contains("approved-run")));
+}
+
+#[tokio::test]
+async fn a_failing_check_hands_the_task_back() {
+    let (url, _) =
+        scripted_server(vec![("application/x-ndjson", final_chunk("Done, I think"))]).await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("check");
+    let project_dir = temp_dir("check-project");
+    let mut store = Store::open_in_memory().unwrap();
+    store
+        .set_project("p", Some(&project_dir.to_string_lossy()), Some("exit 1"))
+        .unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: "Fix it".into(),
+            profile: Some("read-only".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(report.outcome, Outcome::HandedBack(_)),
+        "{report:?}"
+    );
+    assert!(!report.check.unwrap().passed);
+    let t = store.get_task(task.id).unwrap().unwrap();
+    assert_eq!(t.status, TaskStatus::HandedBack);
+    assert_eq!(t.handbacks, 1);
 }
