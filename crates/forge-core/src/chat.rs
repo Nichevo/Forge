@@ -1,28 +1,83 @@
 //! Chat types shared by every model backend.
+//!
+//! These are Forge's own types. Each backend converts them to and from its
+//! server's wire format, so the rest of Forge never depends on one API.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChatMessage {
+    /// `system`, `user`, `assistant` or `tool`.
     pub role: String,
     #[serde(default)]
     pub content: String,
+    /// Tools the assistant asked to call in this message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCall>,
+    /// For `tool` messages: the call this is the result of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    /// For `tool` messages: the tool's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
 }
 
 impl ChatMessage {
-    pub fn system(content: impl Into<String>) -> Self {
+    fn new(role: &str, content: impl Into<String>) -> Self {
         Self {
-            role: "system".into(),
+            role: role.into(),
             content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
         }
     }
 
+    pub fn system(content: impl Into<String>) -> Self {
+        Self::new("system", content)
+    }
+
     pub fn user(content: impl Into<String>) -> Self {
+        Self::new("user", content)
+    }
+
+    pub fn assistant(content: impl Into<String>, tool_calls: Vec<ToolCall>) -> Self {
         Self {
-            role: "user".into(),
-            content: content.into(),
+            tool_calls,
+            ..Self::new("assistant", content)
         }
     }
+
+    /// The result of a tool call, sent back to the model.
+    pub fn tool_result(call: &ToolCall, content: impl Into<String>) -> Self {
+        Self {
+            tool_call_id: Some(call.id.clone()),
+            tool_name: Some(call.name.clone()),
+            ..Self::new("tool", content)
+        }
+    }
+}
+
+/// A tool the model asked to use.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolCall {
+    /// Id that ties the result to the call. Backends that do not send one
+    /// get a generated id.
+    pub id: String,
+    pub name: String,
+    /// Arguments as a JSON object.
+    #[serde(default)]
+    pub arguments: Value,
+}
+
+/// A tool offered to the model: its name, what it does and a JSON Schema for
+/// its arguments.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub parameters: Value,
 }
 
 /// Model options sent with a chat request. Only set fields are sent.
@@ -37,7 +92,7 @@ pub struct ChatOptions {
 
 /// Token counts and timings for one chat. Backends fill what they can;
 /// unknown values stay 0.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ChatStats {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
@@ -52,10 +107,59 @@ impl ChatStats {
     pub fn tokens_per_second(&self) -> Option<f64> {
         (self.eval_ns > 0).then(|| self.completion_tokens as f64 / (self.eval_ns as f64 / 1e9))
     }
+
+    /// Add another turn's numbers to this one, for a run made of several turns.
+    pub fn add(&mut self, other: &ChatStats) {
+        self.prompt_tokens += other.prompt_tokens;
+        self.completion_tokens += other.completion_tokens;
+        self.prompt_eval_ns += other.prompt_eval_ns;
+        self.eval_ns += other.eval_ns;
+        self.load_ns += other.load_ns;
+        self.total_ns += other.total_ns;
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct ChatResult {
     pub content: String,
+    /// Tools the model wants to call before it carries on.
+    pub tool_calls: Vec<ToolCall>,
     pub stats: ChatStats,
+}
+
+/// Arguments sometimes arrive as a JSON string rather than an object. Turn
+/// either into a JSON value.
+pub fn parse_arguments(raw: &Value) -> Value {
+    match raw {
+        Value::String(s) if s.trim().is_empty() => Value::Object(Default::default()),
+        Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| Value::String(s.clone())),
+        Value::Null => Value::Object(Default::default()),
+        other => other.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn arguments_accept_strings_and_objects() {
+        assert_eq!(parse_arguments(&json!({"a": 1})), json!({"a": 1}));
+        assert_eq!(parse_arguments(&json!("{\"a\":1}")), json!({"a": 1}));
+        assert_eq!(parse_arguments(&json!("")), json!({}));
+        assert_eq!(parse_arguments(&Value::Null), json!({}));
+    }
+
+    #[test]
+    fn stats_add_up() {
+        let mut a = ChatStats {
+            completion_tokens: 10,
+            eval_ns: 1_000_000_000,
+            ..Default::default()
+        };
+        a.add(&a.clone());
+        assert_eq!(a.completion_tokens, 20);
+        assert_eq!(a.tokens_per_second(), Some(10.0));
+    }
 }

@@ -1,0 +1,417 @@
+//! The JSON API used by the CLI on this PC and by paired devices.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Extension, Json, Router};
+use forge_core::runner::Answer;
+use forge_core::store::{ApprovalStatus, Device, NewTask, TaskStatus};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::auth::{hash_token, new_token};
+use crate::Shared;
+
+pub struct ApiError(StatusCode, String);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"error": self.1}))).into_response()
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(e: anyhow::Error) -> Self {
+        let msg = format!("{e:#}");
+        let code = if msg.starts_with("no ") || msg.contains("not found") {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        ApiError(code, msg)
+    }
+}
+
+type ApiResult = Result<Json<Value>, ApiError>;
+
+fn forbidden(msg: &str) -> ApiError {
+    ApiError(StatusCode::FORBIDDEN, msg.into())
+}
+
+pub fn router(shared: Arc<Shared>) -> Router {
+    let api = Router::new()
+        .route("/api/status", get(status))
+        .route("/api/tasks", get(list_tasks).post(add_task))
+        .route("/api/tasks/:id", get(get_task))
+        .route("/api/tasks/:id/queue", post(queue_task))
+        .route("/api/tasks/:id/notes", post(add_note))
+        .route("/api/tasks/:id/stop", post(stop_task))
+        .route("/api/tasks/:id/done", post(done_task))
+        .route("/api/runs/:id/events", get(run_events))
+        .route("/api/approvals", get(list_approvals))
+        .route("/api/approvals/:id", post(decide))
+        .route("/api/schedules", get(list_schedules))
+        .route("/api/devices", get(list_devices).post(pair_device))
+        .route("/api/devices/:name", axum::routing::delete(revoke_device))
+        .layer(middleware::from_fn_with_state(shared.clone(), authenticate));
+    Router::new()
+        .route(
+            "/api/health",
+            get(|| async { Json(json!({"ok": true, "version": env!("CARGO_PKG_VERSION")})) }),
+        )
+        .merge(api)
+        .with_state(shared)
+}
+
+/// Every API call needs a device token. Requests through `tailscale serve`
+/// can also be limited to named Tailscale logins.
+async fn authenticate(
+    State(shared): State<Arc<Shared>>,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    mut req: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    let token = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::UNAUTHORIZED,
+                "a device token is needed; pair this device with `forge devices pair`".into(),
+            )
+        })?;
+    let store = shared.store()?;
+    let device = store.device_for_token(&hash_token(token))?.ok_or_else(|| {
+        ApiError(
+            StatusCode::UNAUTHORIZED,
+            "unknown or revoked device token".into(),
+        )
+    })?;
+    let allowed = &shared.env.config.daemon.tailscale_users;
+    if !allowed.is_empty() {
+        if let Some(login) = headers
+            .get("tailscale-user-login")
+            .and_then(|v| v.to_str().ok())
+        {
+            if !allowed.iter().any(|a| a.eq_ignore_ascii_case(login)) {
+                return Err(forbidden("this Tailscale user is not allowed"));
+            }
+        }
+    }
+    req.extensions_mut().insert(device);
+    Ok(next.run(req).await)
+}
+
+fn require_local(d: &Device) -> Result<(), ApiError> {
+    if d.role == "local" {
+        Ok(())
+    } else {
+        Err(forbidden("this can only be done on the main PC"))
+    }
+}
+
+async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
+    let store = shared.store()?;
+    let running: Vec<_> = shared
+        .running
+        .lock()
+        .unwrap()
+        .values()
+        .map(|(t, _)| t.clone())
+        .collect();
+    let gpus = tokio::task::spawn_blocking(|| forge_core::Monitor::new().gpus())
+        .await
+        .unwrap_or_default();
+    Ok(Json(json!({
+        "running": running,
+        "queued": store.tasks_with_status(TaskStatus::Queued)?.len() + store.tasks_with_status(TaskStatus::HandedBack)?.len(),
+        "waiting": store.tasks_with_status(TaskStatus::Waiting)?,
+        "pending_approvals": store.list_approvals(Some(ApprovalStatus::Pending))?,
+        "missed_schedules": *shared.missed.lock().unwrap(),
+        "gpus": gpus,
+    })))
+}
+
+#[derive(Deserialize)]
+struct TaskQuery {
+    status: Option<String>,
+    project: Option<String>,
+}
+
+async fn list_tasks(State(shared): State<Arc<Shared>>, Query(q): Query<TaskQuery>) -> ApiResult {
+    let store = shared.store()?;
+    let tasks = match q.status {
+        Some(s) => store.tasks_with_status(s.parse()?)?,
+        None => store.list_tasks(q.project.as_deref())?,
+    };
+    Ok(Json(json!(tasks)))
+}
+
+#[derive(Deserialize)]
+struct AddTask {
+    project: String,
+    title: String,
+    #[serde(default)]
+    spec: String,
+    kind: Option<String>,
+    model: Option<String>,
+    backend: Option<String>,
+    profile: Option<String>,
+    reviewer: Option<String>,
+    #[serde(default = "yes")]
+    queue: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+async fn add_task(State(shared): State<Arc<Shared>>, Json(b): Json<AddTask>) -> ApiResult {
+    if let Some(p) = &b.profile {
+        forge_core::permissions::find_profile(&shared.env.config.profiles, p)?;
+    }
+    if let Some(be) = &b.backend {
+        shared.env.config.pick(Some(be))?;
+    }
+    let store = shared.store()?;
+    let task = store.add_task(&NewTask {
+        project: b.project,
+        title: b.title,
+        spec: b.spec,
+        kind: b.kind,
+        model: b.model,
+        backend: b.backend,
+        profile: b.profile,
+        reviewer: b.reviewer,
+        queued: b.queue,
+    })?;
+    shared.wake.notify_one();
+    Ok(Json(json!(task)))
+}
+
+async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    let live = shared
+        .running
+        .lock()
+        .unwrap()
+        .get(&id)
+        .map(|(t, _)| t.live.clone());
+    Ok(Json(json!({
+        "task": task,
+        "notes": store.list_notes(id)?,
+        "runs": store.list_runs(Some(id))?,
+        "live": live,
+    })))
+}
+
+async fn queue_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    if task.status == TaskStatus::Running {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "the task is already running".into(),
+        ));
+    }
+    store.set_task_status(id, TaskStatus::Queued)?;
+    shared.wake.notify_one();
+    Ok(Json(json!({"queued": id})))
+}
+
+#[derive(Deserialize)]
+struct AddNote {
+    #[serde(default = "message")]
+    kind: String,
+    body: String,
+}
+
+fn message() -> String {
+    "message".into()
+}
+
+/// Your message on a task: a correction, an answer, an attachment. An
+/// answer to a waiting task queues it again.
+async fn add_note(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(id): Path<i64>,
+    Json(b): Json<AddNote>,
+) -> ApiResult {
+    if !matches!(
+        b.kind.as_str(),
+        "message" | "correction" | "answer" | "attachment"
+    ) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("unknown note kind '{}'", b.kind),
+        ));
+    }
+    if b.kind == "attachment" && device.role != "local" {
+        // A remote device can share links, but not paths on this PC.
+        if !(b.body.starts_with("http://") || b.body.starts_with("https://")) {
+            return Err(forbidden(
+                "from another device you can attach web links; attach files on the main PC",
+            ));
+        }
+    }
+    let store = shared.store()?;
+    let note = store.add_note(id, "you", &b.kind, &b.body)?;
+    let task = store.get_task(id)?.expect("note was added");
+    let mut requeued = false;
+    if task.status == TaskStatus::Waiting && b.kind != "attachment" {
+        store.set_task_status(id, TaskStatus::Queued)?;
+        shared.wake.notify_one();
+        requeued = true;
+    }
+    Ok(Json(json!({"note": note, "requeued": requeued})))
+}
+
+async fn stop_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    crate::worker::stop_task(&shared, id, "stopped by you")?;
+    Ok(Json(json!({"stopped": id})))
+}
+
+#[derive(Deserialize)]
+struct Done {
+    #[serde(default)]
+    result: String,
+}
+
+/// You finished a task that was assigned to you.
+async fn done_task(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<Done>,
+) -> ApiResult {
+    let mut store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    let backend = task.backend.clone().unwrap_or_else(|| "you".into());
+    let run = forge_core::runner::complete_by_human(&mut store, id, &backend, &b.result)?;
+    Ok(Json(json!({"run_id": run})))
+}
+
+async fn run_events(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    Ok(Json(json!(shared.store()?.list_events(id)?)))
+}
+
+#[derive(Deserialize)]
+struct ApprovalQuery {
+    status: Option<String>,
+}
+
+async fn list_approvals(
+    State(shared): State<Arc<Shared>>,
+    Query(q): Query<ApprovalQuery>,
+) -> ApiResult {
+    let status = q.status.map(|s| s.parse::<ApprovalStatus>()).transpose()?;
+    Ok(Json(json!(shared.store()?.list_approvals(status)?)))
+}
+
+#[derive(Deserialize)]
+struct Decide {
+    allow: bool,
+    note: Option<String>,
+}
+
+/// Approve or refuse an action. A run that is still waiting carries on at
+/// once; a task that was set aside is queued to resume.
+async fn decide(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(id): Path<i64>,
+    Json(b): Json<Decide>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let approval = store.decide_approval(id, b.allow, &device.name, b.note.as_deref())?;
+    let sender = shared.approvals.lock().unwrap().remove(&id);
+    let resumed_live = match sender {
+        Some(tx) => {
+            let answer = if b.allow {
+                Answer::Allow {
+                    by: device.name.clone(),
+                }
+            } else {
+                Answer::Deny {
+                    by: device.name.clone(),
+                    note: b.note.clone(),
+                }
+            };
+            tx.send(answer).is_ok()
+        }
+        None => false,
+    };
+    if !resumed_live {
+        if let Some(task) = store.get_task(approval.task_id)? {
+            if task.status == TaskStatus::Waiting {
+                store.set_task_status(task.id, TaskStatus::Queued)?;
+                shared.wake.notify_one();
+            }
+        }
+    }
+    Ok(Json(
+        json!({"approval": approval, "resumed_live": resumed_live}),
+    ))
+}
+
+async fn list_schedules(State(shared): State<Arc<Shared>>) -> ApiResult {
+    Ok(Json(json!(shared.store()?.list_schedules()?)))
+}
+
+async fn list_devices(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+) -> ApiResult {
+    require_local(&device)?;
+    Ok(Json(json!(shared.store()?.list_devices()?)))
+}
+
+#[derive(Deserialize)]
+struct Pair {
+    name: String,
+}
+
+/// Pair a new device. The token is shown once.
+async fn pair_device(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Json(b): Json<Pair>,
+) -> ApiResult {
+    require_local(&device)?;
+    let name = b.name.trim();
+    if name.is_empty() || name == crate::auth::LOCAL_DEVICE {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "choose a name for the device, like 'phone'".into(),
+        ));
+    }
+    let token = new_token()?;
+    shared
+        .store()?
+        .add_device(name, &hash_token(&token), "remote")?;
+    Ok(Json(json!({"name": name, "token": token})))
+}
+
+async fn revoke_device(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(name): Path<String>,
+) -> ApiResult {
+    require_local(&device)?;
+    shared.store()?.revoke_device(&name)?;
+    Ok(Json(json!({"revoked": name})))
+}

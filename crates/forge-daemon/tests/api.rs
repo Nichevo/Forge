@@ -1,0 +1,341 @@
+//! The background service end to end: auth, pairing, the queue, approvals
+//! from another device, and schedule catch-up.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use forge_core::store::{TaskStatus, TaskTemplate};
+use forge_core::ForgeConfig;
+use forge_daemon::{app, prepare, read_local_token, spawn_workers, Paths, Shared};
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+fn temp_paths(name: &str) -> Paths {
+    let dir = std::env::temp_dir().join(format!("forge-daemon-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    Paths {
+        config: dir.join("forge.toml"),
+        db: dir.join("forge.db"),
+        data_dir: dir,
+    }
+}
+
+/// A fake Ollama that answers each chat with the next scripted reply.
+async fn fake_ollama(replies: Vec<String>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut replies = replies.into_iter();
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 256 * 1024];
+            let _ = tokio::time::timeout(Duration::from_millis(300), sock.read(&mut buf)).await;
+            let body = replies.next().unwrap_or_default();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = sock.write_all(head.as_bytes()).await;
+            let _ = sock.write_all(body.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+    format!("http://{addr}")
+}
+
+const DONE: &str = "{\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"eval_count\":1,\"eval_duration\":1000000}\n";
+
+fn say(text: &str) -> String {
+    format!(
+        "{}\n{DONE}",
+        json!({"message":{"role":"assistant","content":text},"done":false})
+    )
+}
+
+fn call_tool(name: &str, args: Value) -> String {
+    format!(
+        "{}\n{DONE}",
+        json!({"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":name,"arguments":args}}]},"done":false})
+    )
+}
+
+async fn start(paths: Paths, config: &str) -> (String, Arc<Shared>) {
+    let cfg = ForgeConfig::parse(config).unwrap();
+    let shared = Arc::new(Shared::new(paths, cfg));
+    prepare(&shared).unwrap();
+    spawn_workers(shared.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = app(shared.clone());
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    (format!("http://{addr}"), shared)
+}
+
+struct Client {
+    base: String,
+    token: String,
+    http: reqwest::Client,
+}
+
+impl Client {
+    async fn get(&self, path: &str) -> (u16, Value) {
+        let r = self
+            .http
+            .get(format!("{}{path}", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    }
+    async fn post(&self, path: &str, body: Value) -> (u16, Value) {
+        let r = self
+            .http
+            .post(format!("{}{path}", self.base))
+            .bearer_auth(&self.token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    }
+}
+
+async fn wait_for_status(c: &Client, task: i64, want: &str) -> Value {
+    for _ in 0..100 {
+        let (_, t) = c.get(&format!("/api/tasks/{task}")).await;
+        if t["task"]["status"] == want {
+            return t;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!(
+        "task {task} never reached {want}: {:?}",
+        c.get(&format!("/api/tasks/{task}")).await
+    );
+}
+
+#[tokio::test]
+async fn devices_need_tokens_and_remote_ones_cannot_manage_devices() {
+    let paths = temp_paths("auth");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths, "").await;
+    let http = reqwest::Client::new();
+
+    let health: Value = http
+        .get(format!("{base}/api/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["ok"], true);
+    let anon = http.get(format!("{base}/api/status")).send().await.unwrap();
+    assert_eq!(anon.status().as_u16(), 401);
+
+    let local = Client {
+        base: base.clone(),
+        token: read_local_token(&data).unwrap(),
+        http: http.clone(),
+    };
+    assert_eq!(local.get("/api/status").await.0, 200);
+    let (code, paired) = local.post("/api/devices", json!({"name": "phone"})).await;
+    assert_eq!(code, 200, "{paired}");
+    let phone = Client {
+        base: base.clone(),
+        token: paired["token"].as_str().unwrap().into(),
+        http: http.clone(),
+    };
+    assert_eq!(phone.get("/api/status").await.0, 200);
+    assert_eq!(
+        phone.get("/api/devices").await.0,
+        403,
+        "only the main PC manages devices"
+    );
+    assert_eq!(
+        phone.post("/api/devices", json!({"name": "x"})).await.0,
+        403
+    );
+
+    let revoke = http
+        .delete(format!("{base}/api/devices/phone"))
+        .bearer_auth(&local.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(revoke.status().as_u16(), 200);
+    assert_eq!(phone.get("/api/status").await.0, 401);
+}
+
+#[tokio::test]
+async fn a_phone_approves_an_action_and_the_task_finishes() {
+    let ollama = fake_ollama(vec![
+        call_tool("run_command", json!({"command": "echo from-the-queue"})),
+        say("All done"),
+    ])
+    .await;
+    let paths = temp_paths("approve");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let http = reqwest::Client::new();
+    let local = Client {
+        base: base.clone(),
+        token: read_local_token(&data).unwrap(),
+        http: http.clone(),
+    };
+    let (_, paired) = local.post("/api/devices", json!({"name": "phone"})).await;
+    let phone = Client {
+        base,
+        token: paired["token"].as_str().unwrap().into(),
+        http,
+    };
+
+    let (code, task) = phone
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Run something", "profile": "coder"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{task}");
+    let id = task["id"].as_i64().unwrap();
+
+    // The command is not on the coder list, so it waits for approval.
+    let mut pending = Value::Null;
+    for _ in 0..100 {
+        let (_, a) = phone.get("/api/approvals?status=pending").await;
+        if a.as_array().map(|v| !v.is_empty()).unwrap_or(false) {
+            pending = a[0].clone();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(pending["action"], "run `echo from-the-queue`", "{pending}");
+    let (code, d) = phone
+        .post(
+            &format!("/api/approvals/{}", pending["id"]),
+            json!({"allow": true}),
+        )
+        .await;
+    assert_eq!(code, 200, "{d}");
+    assert_eq!(d["resumed_live"], true);
+
+    let t = wait_for_status(&phone, id, "done").await;
+    assert_eq!(t["runs"][0]["output"], "All done");
+    let (_, approvals) = phone.get("/api/approvals").await;
+    assert_eq!(approvals[0]["decided_by"], "phone");
+}
+
+#[tokio::test]
+async fn questions_wait_for_your_answer_then_resume() {
+    let ollama = fake_ollama(vec![
+        call_tool("ask_human", json!({"question": "Blue or green?"})),
+        say("Painted it green"),
+    ])
+    .await;
+    let paths = temp_paths("question");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+
+    let (_, task) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Paint the shed"}),
+        )
+        .await;
+    let id = task["id"].as_i64().unwrap();
+    let t = wait_for_status(&c, id, "waiting").await;
+    assert!(t["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["kind"] == "question" && n["body"] == "Blue or green?"));
+
+    let (_, r) = c
+        .post(
+            &format!("/api/tasks/{id}/notes"),
+            json!({"kind": "answer", "body": "Green"}),
+        )
+        .await;
+    assert_eq!(r["requeued"], true);
+    let t = wait_for_status(&c, id, "done").await;
+    assert_eq!(t["runs"][0]["output"], "Painted it green");
+}
+
+#[tokio::test]
+async fn tasks_for_you_wait_and_missed_schedules_are_caught_up() {
+    let paths = temp_paths("human");
+    let data = paths.data_dir.clone();
+    let (base, shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+
+    let (_, task) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Sign the form", "backend": "you"}),
+        )
+        .await;
+    let id = task["id"].as_i64().unwrap();
+    wait_for_status(&c, id, "waiting").await;
+    let (code, _) = c
+        .post(
+            &format!("/api/tasks/{id}/done"),
+            json!({"result": "Signed"}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    wait_for_status(&c, id, "done").await;
+
+    // A schedule that last fired five hours ago, hourly: one task, four missed.
+    let store = shared.store().unwrap();
+    let tpl = TaskTemplate {
+        project: "p".into(),
+        title: "Hourly digest".into(),
+        backend: Some("you".into()),
+        ..Default::default()
+    };
+    let sid = store.add_schedule("digest", "0 * * * *", &tpl).unwrap();
+    store
+        .set_schedule_fired(
+            sid,
+            chrono::Utc::now() - chrono::Duration::hours(5) - chrono::Duration::minutes(1),
+        )
+        .unwrap();
+    let created = forge_daemon::fire_due_schedules(&shared).await.unwrap();
+    assert_eq!(created.len(), 1);
+    let notes = store.list_notes(created[0]).unwrap();
+    assert!(
+        notes.iter().any(|n| n.body.contains("Caught up")),
+        "{notes:?}"
+    );
+    let (_, status) = c.get("/api/status").await;
+    assert!(status["missed_schedules"][0]["missed"].as_u64().unwrap() >= 4);
+    // The worker may already have moved it to your list.
+    let status = store.get_task(created[0]).unwrap().unwrap().status;
+    assert!(
+        matches!(status, TaskStatus::Queued | TaskStatus::Waiting),
+        "{status:?}"
+    );
+}

@@ -1,20 +1,20 @@
 //! `forge`: the command-line front end for Forge.
 
-use std::io::Write;
+mod commands;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use forge_core::backend::{Backend, ForgeConfig};
 use forge_core::config;
 use forge_core::monitor::Monitor;
-use forge_core::runner::{run_task, RunOptions};
-use forge_core::store::{NewTask, RunStatus, Store};
+use forge_core::runner::{run_task, Outcome, RunOptions};
+use forge_core::store::{NewTask, Store};
 
 #[derive(Parser)]
 #[command(
     name = "forge",
     version,
-    about = "Run local AI models on tasks, and track what they did"
+    about = "Run local AI models on tasks, with tools, permissions and a record of everything they did"
 )]
 struct Cli {
     /// Which backend to use, by its name in forge.toml (see `forge backends`)
@@ -27,7 +27,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Show this PC's GPU, VRAM and RAM, and the models a backend has loaded
+    /// Show this PC's GPU, VRAM and RAM, the models a backend has loaded, and the queue
     Status,
     /// List the models a backend offers
     Models,
@@ -40,12 +40,18 @@ enum Command {
     /// Create, list and show tasks
     #[command(subcommand)]
     Task(TaskCommand),
-    /// Run a task once with a model and store the result
+    /// Set a project's folder and check command
+    #[command(subcommand)]
+    Project(ProjectCommand),
+    /// Run a task now in this terminal; approvals are asked here
     Run {
         /// Task id (see `forge task list`)
         id: i64,
         #[command(flatten)]
         model: ModelArgs,
+        /// Carry on from the task's last run instead of starting fresh
+        #[arg(long)]
+        resume: bool,
     },
     /// Create a task from a prompt and run it straight away
     Ask {
@@ -54,9 +60,89 @@ enum Command {
         /// Project to file the task under
         #[arg(long, short, default_value = "inbox")]
         project: String,
+        /// Permission profile, e.g. research or coder (see `forge profiles`)
+        #[arg(long)]
+        profile: Option<String>,
+        /// Files, folders or web links to share with the task
+        #[arg(long = "attach", short = 'a')]
+        attach: Vec<String>,
         #[command(flatten)]
         model: ModelArgs,
     },
+    /// Add a message, correction or answer to a task's conversation
+    Say {
+        task: i64,
+        text: String,
+        /// This corrects the task: it overrides the task text
+        #[arg(long)]
+        correction: bool,
+    },
+    /// Answer a question a task asked; the task carries on
+    Answer { task: i64, text: String },
+    /// Share a file, folder or web link with a task
+    Attach { task: i64, what: String },
+    /// Show a run's event log: every message, tool call, decision and check
+    Events {
+        run: i64,
+        /// Show full message text
+        #[arg(long)]
+        full: bool,
+    },
+    /// Rewind a run to one of its events and carry on from there with a correction
+    Fork {
+        run: i64,
+        /// Event number to rewind to (see `forge events`)
+        #[arg(long)]
+        at: i64,
+        /// What to do differently from that point
+        #[arg(long)]
+        say: String,
+        #[command(flatten)]
+        model: ModelArgs,
+    },
+    /// Mark a task assigned to you as done
+    Done {
+        task: i64,
+        /// What you did or decided
+        #[arg(default_value = "")]
+        result: String,
+    },
+    /// Queue a task for the background service to run
+    Queue { task: i64 },
+    /// Stop a task the background service is running
+    Stop { task: i64 },
+    /// List actions waiting for your approval
+    Approvals {
+        /// Show decided ones too
+        #[arg(long)]
+        all: bool,
+    },
+    /// Allow a waiting action
+    Approve {
+        id: i64,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Refuse a waiting action
+    Deny {
+        id: i64,
+        /// Tell the model why, or what to do instead
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Run the background service (queue, schedules, approvals, API)
+    Serve,
+    /// Pair, list and revoke devices that can reach this PC's Forge
+    #[command(subcommand)]
+    Devices(DeviceCommand),
+    /// Create tasks on a timetable
+    #[command(subcommand)]
+    Schedule(ScheduleCommand),
+    /// List permission profiles and check them for rules that are too broad
+    Profiles,
+    /// Check the secrets Forge is set up to use (values are never shown)
+    #[command(subcommand)]
+    Secrets(SecretsCommand),
     /// List past runs, newest first
     Runs {
         /// Only runs of this task
@@ -87,22 +173,106 @@ enum TaskCommand {
         /// Pin this task to a model
         #[arg(long, short)]
         model: Option<String>,
-        /// Pin this task to a backend (a name from forge.toml)
+        /// Pin this task to a backend (a name from forge.toml; `you` for yourself)
         #[arg(long = "on")]
         on: Option<String>,
+        /// Permission profile (see `forge profiles`)
+        #[arg(long)]
+        profile: Option<String>,
+        /// Have this (different) model review the result against the spec
+        #[arg(long = "review-with")]
+        review_with: Option<String>,
+        /// Files, folders or web links to share with the task
+        #[arg(long = "attach", short = 'a')]
+        attach: Vec<String>,
+        /// Queue it for the background service straight away
+        #[arg(long)]
+        queue: bool,
     },
     /// List tasks
     List {
         #[arg(long, short)]
         project: Option<String>,
+        /// Only tasks with this status, e.g. waiting
+        #[arg(long)]
+        status: Option<String>,
     },
-    /// Show one task and its runs
+    /// Show one task, its conversation and its runs
     Show { id: i64 },
+}
+
+#[derive(Subcommand)]
+enum ProjectCommand {
+    /// Set where a project's files are and how to check its work
+    Set {
+        name: String,
+        /// Folder (usually a git repository) the project's tasks work in
+        #[arg(long)]
+        root: Option<String>,
+        /// Command that checks a task's work, e.g. "cargo test"
+        #[arg(long)]
+        check: Option<String>,
+    },
+    /// List projects
+    List,
+}
+
+#[derive(Subcommand)]
+enum DeviceCommand {
+    /// List paired devices
+    List,
+    /// Pair a new device; its token is shown once
+    Pair { name: String },
+    /// Stop a device from reaching Forge
+    Revoke { name: String },
+}
+
+#[derive(Subcommand)]
+enum ScheduleCommand {
+    /// Add a schedule
+    Add {
+        /// A name for the schedule
+        name: String,
+        /// When, in cron form: minute hour day month weekday. "0 2 * * *" is 2am daily
+        #[arg(long)]
+        cron: String,
+        /// Title of the task each run creates
+        #[arg(long)]
+        title: String,
+        #[arg(long, default_value = "")]
+        spec: String,
+        #[arg(long, short, default_value = "inbox")]
+        project: String,
+        #[arg(long)]
+        profile: Option<String>,
+        #[arg(long, short)]
+        model: Option<String>,
+        #[arg(long = "on")]
+        on: Option<String>,
+    },
+    /// List schedules and when each runs next
+    List,
+    /// Pause a schedule
+    Pause { name: String },
+    /// Resume a paused schedule
+    Resume { name: String },
+    /// Delete a schedule
+    Remove { name: String },
+}
+
+#[derive(Subcommand)]
+enum SecretsCommand {
+    /// List the secrets referenced in forge.toml and whether each can be found
+    List,
+    /// Look one secret up and say where it was found
+    Test { name: String },
+    /// Forget cached values (memory and Windows Credential Manager)
+    Forget,
 }
 
 #[derive(clap::Args)]
 struct ModelArgs {
-    /// Model to use (default: the task's model, then FORGE_MODEL)
+    /// Model to use (default: the task's model, then default_model, then FORGE_MODEL)
     #[arg(long, short)]
     model: Option<String>,
     /// Context window in tokens, e.g. 32768
@@ -124,7 +294,11 @@ async fn real_main() -> Result<()> {
     let wanted = cli.backend.as_deref();
 
     match cli.command {
-        Command::Status => status(&Backend::connect(cfg.pick(wanted)?)?).await,
+        Command::Status => {
+            status(&Backend::connect(cfg.pick(wanted)?)?).await?;
+            commands::daemon_summary(&cfg).await;
+            Ok(())
+        }
         Command::Models => models(&Backend::connect(cfg.pick(wanted)?)?).await,
         Command::Backends { example } => {
             if example {
@@ -143,6 +317,7 @@ async fn real_main() -> Result<()> {
                 "  (not created yet; defaults in use)"
             };
             println!("settings  {}{note}", path.display());
+            println!("data      {}", config::data_dir()?.display());
             Ok(())
         }
         Command::Task(cmd) => {
@@ -155,9 +330,21 @@ async fn real_main() -> Result<()> {
                     kind,
                     model,
                     on,
+                    profile,
+                    review_with,
+                    attach,
+                    queue,
                 } => {
                     if let Some(b) = &on {
                         cfg.pick(Some(b))?;
+                    }
+                    if let Some(p) = &profile {
+                        forge_core::permissions::find_profile(&cfg.profiles, p)?;
+                    }
+                    if let (Some(r), Some(m)) = (&review_with, &model) {
+                        if r == m {
+                            bail!("the reviewer must be a different model from the task's model");
+                        }
                     }
                     let t = store.add_task(&NewTask {
                         project,
@@ -166,21 +353,66 @@ async fn real_main() -> Result<()> {
                         kind,
                         model,
                         backend: on,
+                        profile,
+                        reviewer: review_with,
+                        queued: queue,
                     })?;
+                    for a in &attach {
+                        commands::attach(&store, t.id, a)?;
+                    }
                     println!("Added task {} to {}: {}", t.id, t.project, t.title);
+                    if queue {
+                        println!(
+                            "Queued. `forge serve` runs it; `forge task show {}` follows it.",
+                            t.id
+                        );
+                    }
                     Ok(())
                 }
-                TaskCommand::List { project } => task_list(&store, project.as_deref()),
-                TaskCommand::Show { id } => task_show(&store, id),
+                TaskCommand::List { project, status } => {
+                    commands::task_list(&store, project.as_deref(), status.as_deref())
+                }
+                TaskCommand::Show { id } => commands::task_show(&store, id),
             }
         }
-        Command::Run { id, model } => {
+        Command::Project(cmd) => {
+            let store = open_store()?;
+            match cmd {
+                ProjectCommand::Set { name, root, check } => {
+                    let root = root.map(|r| commands::local_path(&r)).transpose()?;
+                    let p = store.set_project(&name, root.as_deref(), check.as_deref())?;
+                    println!(
+                        "Project {}: folder {}, check {}",
+                        p.name,
+                        p.root.as_deref().unwrap_or("(none)"),
+                        p.check_cmd.as_deref().unwrap_or("(none)")
+                    );
+                    Ok(())
+                }
+                ProjectCommand::List => commands::project_list(&store),
+            }
+        }
+        Command::Run { id, model, resume } => {
             let mut store = open_store()?;
-            run(&mut store, &cfg, wanted, id, &model).await
+            let from = if resume {
+                let last = store.list_runs(Some(id))?.into_iter().next();
+                Some((
+                    last.context("this task has no earlier run to resume")?.id,
+                    None,
+                ))
+            } else {
+                store
+                    .get_task(id)?
+                    .and_then(|t| t.resume_run)
+                    .map(|r| (r, None))
+            };
+            run(&mut store, &cfg, wanted, id, &model, from, None).await
         }
         Command::Ask {
             prompt,
             project,
+            profile,
+            attach,
             model,
         } => {
             let mut store = open_store()?;
@@ -196,17 +428,99 @@ async fn real_main() -> Result<()> {
             } else {
                 prompt.clone()
             };
+            if let Some(p) = &profile {
+                forge_core::permissions::find_profile(&cfg.profiles, p)?;
+            }
             let t = store.add_task(&NewTask {
                 project,
                 title,
                 spec,
-                kind: None,
-                model: None,
-                backend: None,
+                profile,
+                ..Default::default()
             })?;
+            for a in &attach {
+                commands::attach(&store, t.id, a)?;
+            }
             println!("Task {} created in {}.", t.id, t.project);
-            run(&mut store, &cfg, wanted, t.id, &model).await
+            run(&mut store, &cfg, wanted, t.id, &model, None, None).await
         }
+        Command::Say {
+            task,
+            text,
+            correction,
+        } => commands::say(
+            &open_store()?,
+            task,
+            if correction { "correction" } else { "message" },
+            &text,
+        ),
+        Command::Answer { task, text } => commands::say(&open_store()?, task, "answer", &text),
+        Command::Attach { task, what } => {
+            let store = open_store()?;
+            commands::attach(&store, task, &what)?;
+            println!("Attached to task {task}.");
+            Ok(())
+        }
+        Command::Events { run, full } => commands::events(&open_store()?, run, full),
+        Command::Fork {
+            run: from,
+            at,
+            say,
+            model,
+        } => {
+            let mut store = open_store()?;
+            let r = store
+                .get_run(from)?
+                .with_context(|| format!("no run {from}"))?;
+            run(
+                &mut store,
+                &cfg,
+                wanted,
+                r.task_id,
+                &model,
+                Some((from, Some(at))),
+                Some(say),
+            )
+            .await
+        }
+        Command::Done { task, result } => {
+            let mut store = open_store()?;
+            let t = store
+                .get_task(task)?
+                .with_context(|| format!("no task {task}"))?;
+            let backend = t.backend.clone().unwrap_or_else(|| "you".into());
+            forge_core::runner::complete_by_human(&mut store, task, &backend, &result)?;
+            println!("Task {task} is done.");
+            Ok(())
+        }
+        Command::Queue { task } => {
+            let store = open_store()?;
+            store
+                .get_task(task)?
+                .with_context(|| format!("no task {task}"))?;
+            store.set_task_status(task, forge_core::store::TaskStatus::Queued)?;
+            println!("Task {task} is queued.{}", commands::serve_hint(&cfg).await);
+            Ok(())
+        }
+        Command::Stop { task } => {
+            commands::api(
+                &cfg,
+                reqwest::Method::POST,
+                &format!("/api/tasks/{task}/stop"),
+                None,
+            )
+            .await?;
+            println!("Stopped task {task}.");
+            Ok(())
+        }
+        Command::Approvals { all } => commands::approvals(&open_store()?, all),
+        Command::Approve { id, note } => commands::decide(&cfg, id, true, note).await,
+        Command::Deny { id, note } => commands::decide(&cfg, id, false, note).await,
+        Command::Serve => forge_daemon::serve(forge_daemon::Paths::from_env()?).await,
+        Command::Devices(cmd) => commands::devices(&cfg, cmd).await,
+        Command::Schedule(cmd) => commands::schedule(&open_store()?, &cfg, cmd),
+        Command::Profiles => commands::profiles(&cfg),
+        Command::Secrets(cmd) => commands::secrets(&cfg, cmd),
         Command::Runs { task, limit } => {
             let store = open_store()?;
             runs(&store, task, limit)
@@ -347,14 +661,44 @@ name = "lmstudio"
 kind = "openai"
 url = "http://127.0.0.1:1234/v1"
 
-# A cloud API with an OpenAI-compatible endpoint. The key is read from the
-# environment variable named here; it is never stored in this file.
+# A cloud API with an OpenAI-compatible endpoint. The key is a secret
+# reference: Forge looks it up in Bitwarden (item "cloud" in your "Forge"
+# folder) or Windows Credential Manager. Keys are never stored in this file.
 [[backends]]
 name = "cloud"
 kind = "openai"
 url = "https://api.example.com/v1"
-api_key_env = "CLOUD_API_KEY"
+api_key = "secret:cloud"
 cloud = true
+
+# You are always a backend too, named "you": `forge task add ... --on you`.
+
+# Model used when a task does not name one.
+# default_model = "qwen3:30b"
+
+# Profile used when a task does not name one (see `forge profiles`).
+# default_profile = "chat"
+
+[search]
+provider = "brave"
+api_key = "secret:brave"
+
+[secrets]
+bitwarden = true            # read keys with the `bw` CLI (run `bw unlock`, set BW_SESSION)
+bitwarden_folder = "Forge"  # only items in this folder are read
+secrets_manager = false     # Bitwarden Secrets Manager via `bws` (BWS_ACCESS_TOKEN)
+cache = true                # keep fetched keys in Windows Credential Manager
+
+[daemon]
+listen = "127.0.0.1:7171"   # share with your devices: `tailscale serve 7171`
+# ntfy_url = "https://ntfy.sh/your-secret-topic"
+
+# A profile of your own:
+# [[profiles]]
+# name = "notes"
+# read_files = "allow"
+# write_files = "allow"
+# folders = ["~/Documents/notes"]
 "#;
 
 async fn backends(cfg: &ForgeConfig) -> Result<()> {
@@ -364,6 +708,13 @@ async fn backends(cfg: &ForgeConfig) -> Result<()> {
         "NAME", "KIND", "URL", "VRAM"
     );
     for b in &cfg.backends {
+        if b.kind == forge_core::backend::BackendKind::Human {
+            println!(
+                "{:<14} {:<7} {:<34} {:>6}  tasks wait in your list",
+                b.name, "human", "-", "-"
+            );
+            continue;
+        }
         let state = match Backend::connect(b)?.list_models().await {
             Ok(ms) => format!("ok, {}", plural(ms.len(), "model")),
             Err(_) => "not reachable".to_string(),
@@ -403,82 +754,29 @@ async fn backends(cfg: &ForgeConfig) -> Result<()> {
     Ok(())
 }
 
-fn task_list(store: &Store, project: Option<&str>) -> Result<()> {
-    let tasks = store.list_tasks(project)?;
-    if tasks.is_empty() {
-        println!("No tasks yet. Add one with: forge task add \"Title\" --spec \"what to do\"");
-        return Ok(());
-    }
-    println!(
-        "{:>5}  {:<13} {:<14} {:<22} TITLE",
-        "ID", "STATUS", "PROJECT", "MODEL"
-    );
-    for t in tasks {
-        println!(
-            "{:>5}  {:<13} {:<14} {:<22} {}",
-            t.id,
-            t.status.as_str(),
-            truncate(&t.project, 14),
-            truncate(t.model.as_deref().unwrap_or("-"), 22),
-            t.title
-        );
-    }
-    Ok(())
-}
-
-fn task_show(store: &Store, id: i64) -> Result<()> {
-    let t = store
-        .get_task(id)?
-        .with_context(|| format!("no task with id {id}"))?;
-    println!("Task {}: {}", t.id, t.title);
-    println!(
-        "  project {}   status {}   kind {}",
-        t.project, t.status, t.kind
-    );
-    if let Some(m) = &t.model {
-        println!("  model   {m}");
-    }
-    if !t.spec.is_empty() {
-        println!("\n{}\n", t.spec);
-    }
-    let runs = store.list_runs(Some(id))?;
-    if runs.is_empty() {
-        println!("No runs yet. Run it with: forge run {id} --model <model>");
-    }
-    for r in runs {
-        println!(
-            "Run {} (try {}) {} on {}{}",
-            r.id,
-            r.attempt,
-            r.status.as_str(),
-            r.model,
-            r.tokens_per_second
-                .map(|t| format!(", {t:.1} tok/s"))
-                .unwrap_or_default()
-        );
-        if let Some(e) = &r.error {
-            println!("  error: {e}");
-        }
-        if !r.output.is_empty() {
-            println!("{}\n", r.output.trim_end());
-        }
-    }
-    Ok(())
-}
-
+#[allow(clippy::too_many_arguments)]
 async fn run(
     store: &mut Store,
     cfg: &ForgeConfig,
     wanted_backend: Option<&str>,
     id: i64,
     args: &ModelArgs,
+    resume_from: Option<(i64, Option<i64>)>,
+    correction: Option<String>,
 ) -> Result<()> {
     let task = store
         .get_task(id)?
         .with_context(|| format!("no task with id {id}"))?;
     // The task's own pin wins, then --backend, then the default.
-    let backend = Backend::connect(cfg.pick(task.backend.as_deref().or(wanted_backend))?)?;
-    let Some(model) = config::resolve_model(task.model.as_deref(), args.model.as_deref()) else {
+    let backend_cfg = cfg.pick(task.backend.as_deref().or(wanted_backend))?;
+    let env = commands::env(cfg)?;
+    let backend = Backend::connect_with(backend_cfg, Some(&env.secrets))?;
+    if backend.is_human() {
+        bail!("task {id} is assigned to you; mark it done with `forge done {id} \"what you did\"`");
+    }
+    let model = config::resolve_model(task.model.as_deref(), args.model.as_deref())
+        .or_else(|| cfg.default_model.clone());
+    let Some(model) = model else {
         let hint = match backend.list_models().await {
             Ok(ms) if !ms.is_empty() => {
                 let names: Vec<_> = ms.iter().take(6).map(|m| m.name.as_str()).collect();
@@ -486,49 +784,78 @@ async fn run(
             }
             _ => String::new(),
         };
-        bail!("no model chosen. Pass --model, pin one on the task, or set FORGE_MODEL.{hint}");
+        bail!("no model chosen. Pass --model, pin one on the task, or set default_model in forge.toml.{hint}");
     };
 
     let mut opts = RunOptions::new(&model);
     opts.num_ctx = args.ctx;
+    opts.resume_from = resume_from;
+    opts.correction = correction;
+    let profile = env.profile_for(&task)?;
     eprintln!(
-        "Running task {} on {model} via {}...\n",
+        "Running task {} on {model} via {} (profile: {})...\n",
         task.id,
-        backend.name()
+        backend.name(),
+        profile.name
     );
-
-    let mut out = std::io::stdout();
-    let report = run_task(store, &backend, task.id, &opts, |tok| {
-        let _ = out.write_all(tok.as_bytes());
-        let _ = out.flush();
-    })
-    .await?;
+    store.set_task_resume(task.id, None)?;
+    let mut hooks = commands::TerminalHooks::new();
+    let report = run_task(store, &env, &backend, task.id, &opts, &mut hooks).await?;
     println!();
 
-    match report.status {
-        RunStatus::Succeeded => {
-            let mut parts = vec![format!("Run {} stored", report.run_id)];
-            if let Some(s) = &report.stats {
-                parts.push(format!("{} tokens", s.completion_tokens));
-                if let Some(tps) = s.tokens_per_second() {
-                    parts.push(format!("{tps:.1} tok/s"));
-                }
-                if s.load_ns > 500_000_000 {
-                    parts.push(format!("load {:.1} s", s.load_ns as f64 / 1e9));
-                }
-            }
-            if let Some(v) = report.resources.peak_vram_mb {
-                parts.push(format!("peak VRAM {}", gb(v)));
-            }
-            parts.push(format!("peak RAM {}", gb(report.resources.peak_ram_mb)));
-            eprintln!("\n{}.", parts.join(" · "));
+    let mut parts = vec![format!("Run {} stored", report.run_id)];
+    if report.steps > 1 {
+        parts.push(format!("{} turns", report.steps));
+    }
+    if let Some(s) = &report.stats {
+        parts.push(format!("{} tokens", s.completion_tokens));
+        if let Some(tps) = s.tokens_per_second() {
+            parts.push(format!("{tps:.1} tok/s"));
+        }
+        if s.load_ns > 500_000_000 {
+            parts.push(format!("load {:.1} s", s.load_ns as f64 / 1e9));
+        }
+    }
+    if let Some(v) = report.resources.peak_vram_mb {
+        parts.push(format!("peak VRAM {}", gb(v)));
+    }
+    if report.resources.samples > 0 {
+        parts.push(format!("peak RAM {}", gb(report.resources.peak_ram_mb)));
+    }
+    eprintln!("\n{}.", parts.join(" · "));
+    if let Some(c) = &report.check {
+        eprintln!(
+            "Check `{}`: {}",
+            c.command,
+            if c.passed { "passed" } else { "failed" }
+        );
+    }
+    if let Some(v) = &report.review {
+        eprintln!(
+            "Review: {}",
+            if v.accept { "accepted" } else { "handed back" }
+        );
+    }
+    if let Some(g) = &report.git {
+        eprintln!("Git: {g}");
+    }
+    match report.outcome {
+        Outcome::Done => Ok(()),
+        Outcome::Waiting(why) => {
+            store.set_task_resume(task.id, Some(report.run_id))?;
+            eprintln!("Task {} is waiting for you: {why}", task.id);
+            eprintln!(
+                "Answer with `forge answer {} \"...\"`, then `forge run {}` to carry on.",
+                task.id, task.id
+            );
             Ok(())
         }
-        _ => bail!(
-            "run {} failed: {}",
-            report.run_id,
-            report.error.unwrap_or_else(|| "unknown error".into())
-        ),
+        Outcome::HandedBack(why) => {
+            eprintln!("Handed back: {why}");
+            eprintln!("Run it again with `forge run {}`, or add a correction with `forge say {} --correction \"...\"`.", task.id, task.id);
+            Ok(())
+        }
+        Outcome::Failed(e) => bail!("run {} failed: {e}", report.run_id),
     }
 }
 
