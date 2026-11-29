@@ -873,6 +873,9 @@ kind = "ollama"
 url = "http://192.168.1.50:11434"
 vram_gb = 8
 note = "RTX 2080"
+# Run `forge agent serve` on that PC to report its GPU here (see `forge agent token`).
+# agent_url = "http://office-pc.your-tailnet.ts.net:7172"
+# agent_token = "secret:office-agent"
 
 # Any OpenAI-compatible server: llama.cpp, LM Studio, vLLM, LocalAI.
 [[backends]]
@@ -915,6 +918,38 @@ listen = "127.0.0.1:7171"   # share with your devices: `tailscale serve 7171`
 [update]
 check = true                # the service looks once a day and tells you; it never installs by itself
 # repo = "owner/name"       # only needed for a copy you built yourself
+
+[router]
+enabled = true              # pick models from their measured results (`forge scores`)
+explore = 0.1               # share of runs that try a model with few results
+prefer_loaded_within = 0.05 # take a model already in memory if it scores this close
+
+[memory]
+# dir = "D:/private/forge-memory"   # anywhere private; never inside a project folder
+approve_tool_writes = true  # facts added by models wait for `forge memory approve`
+tidy_cron = "0 3 * * 0"     # a local model tidies and summarises the memory weekly ("" = off)
+recall = 6                  # facts put in each task's prompt
+
+[images]
+url = "http://127.0.0.1:8188"           # ComfyUI
+checkpoint = "sd_xl_base_1.0.safetensors"
+free_gpu = true             # unload Ollama models before making images
+
+# A role of your own (see `forge roles` for the built-in ones):
+# [[roles]]
+# name = "translator"
+# description = "Translates documents"
+# method = "Read the file, translate it, keep the formatting."
+# profile = "writer"
+# output = ["Translation", "Notes"]
+
+# A playbook: roles in order; `you` waits for your sign-off.
+# [[playbooks]]
+# name = "translate"
+# steps = [
+#   { role = "translator", title = "Translate {goal}" },
+#   { role = "you", title = "Check the translation of {goal}" },
+# ]
 
 # A profile of your own:
 # [[profiles]]
