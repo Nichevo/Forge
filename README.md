@@ -4,28 +4,109 @@ Forge is a Windows-first companion app for running local AI models. It works wit
 It is not another chat app: it is a job runner that keeps your GPU busy on small, checked tasks,
 picks the best local model for each kind of task, and escalates to a cloud API only when local models can't cope.
 
-Planned pieces:
+The pieces:
 
-- `forged`, a background daemon that owns the GPU queue and scheduler
-- `forge`, a CLI and terminal UI
-- a desktop app (Tauri) with a tray icon
+- `forge`, the command line
+- `forged` (or `forge serve`), the background service that owns the queue, schedules and approvals
+- later: a terminal dashboard and a desktop app (Tauri) with a tray icon
 
-Status: Phase 0 (skeleton). See the roadmap below.
+Status: Phase 1 (daemon, tools and permissions). See the roadmap below.
 
-## Try it (Phase 0)
+## Try it
 
 You need [Rust](https://rustup.rs) and a model server, such as Ollama, running locally.
 
 ```powershell
 cargo build --release
-.\target\release\forge.exe status            # GPU, VRAM, RAM and loaded models
-.\target\release\forge.exe models            # installed models
-.\target\release\forge.exe task add "Write a haiku about VRAM" --spec "Three lines." -p demo
-.\target\release\forge.exe run 1 --model qwen3:8b --ctx 32768
-.\target\release\forge.exe ask "Explain KV cache in two sentences" --model qwen3:8b
-.\target\release\forge.exe runs              # past runs with tokens/s
-.\target\release\forge.exe backends          # where work can run, and whether each place is up
+$env:PATH += ";$PWD\target\release"
+
+forge status                                   # GPU, VRAM, RAM, loaded models, the queue
+forge ask "Explain KV cache in two sentences" --model qwen3:8b
+forge task add "Write a haiku about VRAM" --spec "Three lines." -p demo
+forge run 1 --model qwen3:8b --ctx 32768
+forge runs                                     # past runs with tokens/s
 ```
+
+### Tools and permissions
+
+A task with a permission profile can use tools: read and write files, run commands, use git, search the web and open pages. Every tool call is checked in code before it runs.
+
+```powershell
+forge profiles                                 # what each profile allows
+forge ask "Find three recent articles on KV cache quantisation and summarise them" --profile research -m qwen3:30b
+forge project set myapp --root C:\code\myapp --check "cargo test"
+forge task add "Add a --verbose flag" -p myapp --profile coder -m qwen3-coder:30b --review-with qwen3:30b
+forge run 2
+```
+
+| Profile | Can do |
+| --- | --- |
+| `chat` (default) | No tools |
+| `read-only` | Read the workspace and git history |
+| `research` | Read, write notes, search the web, open pages |
+| `coder` | Edit code on the task's own branch; common build and test commands run, others ask |
+| `builder` | Like coder, but commands run without asking and Forge merges when the check passes |
+
+Add your own under `[[profiles]]` in `forge.toml` (see `forge backends --example`). Each capability is `off`, `ask` or `allow`, and a profile also lists extra read-only `folders`, `sites` for web actions, `commands` that run without asking, and the `secrets` it may use.
+
+Rules that hold whatever the profile says:
+
+- Paths stay inside the task's workspace (plus the profile's read-only folders and anything you attach).
+- Destructive commands always ask: recursive deletes, hard resets, force-pushes, piping a download into a shell, and similar.
+- Once a task has read web content, outward actions and network commands ask, because web text can carry instructions.
+- A profile that mixes private data, web content and an unasked way to send data out is refused unless it says `accept_risky_mix = true`.
+- Tool output is scanned and known secret values and key-shaped text are masked. Writing or sending a secret is refused.
+
+**Where a task works.** If its project folder is a git repository, each task gets its own git worktree on a branch `forge/task-<id>`. The profile's `git_freedom` decides what happens at the end: `advise` (leave changes uncommitted), `branch` (commit on the branch), `merge-on-green` (merge when the project's check passes and the review accepts), or `full` (also push).
+
+**Checks and review.** After the model finishes, Forge runs the project's check command (`forge project set ... --check`). With `--review-with <model>`, a different model then reviews the result against the task. A failed check or review hands the task back to be retried; after three hand-backs it waits for you.
+
+### Talking to a task
+
+```powershell
+forge say 3 "Use British spelling" --correction  # overrides the task text from now on
+forge attach 3 C:\notes\style-guide.md           # files, folders or web links
+forge answer 3 "Green"                           # answer a question the model asked
+forge events 12                                  # every message, tool call and decision of run 12
+forge fork 12 --at 9 --say "Don't touch the tests; fix the parser instead"
+```
+
+Every run is stored as an append-only event log. `forge fork` rewinds a run to any step and carries on from there with your correction.
+
+### The background service
+
+```powershell
+forge serve                                    # or run forged.exe
+forge task add "Tidy the changelog" -p myapp --profile coder -m qwen3-coder:30b --queue
+forge approvals                                # actions waiting for you
+forge approve 4                                # or: forge deny 4 --note "use the staging API"
+forge schedule add nightly --cron "0 2 * * *" --title "Summarise yesterday's commits" -p myapp --profile read-only
+forge stop 7
+```
+
+The service runs queued tasks when there is room: each backend has a slot limit (`max_parallel`, default 1), and a second task only starts on this PC's GPU if its model is already loaded or fits in free VRAM. If the PC was asleep when a schedule was due, the missed runs are caught up as one task and listed in `forge status`.
+
+**You are a place too.** `forge task add "Sign the form" --on you` puts a task in your list; finish it with `forge done <id> "what you did"`.
+
+**From your phone or laptop, over Tailscale.** The service listens only on this PC (or a Tailscale address), never on your whole network. To reach it from your other devices:
+
+```powershell
+forge devices pair phone        # shows a token once; keep it in Bitwarden
+tailscale serve --bg 7171       # shares it on your tailnet only, with HTTPS
+```
+
+Then call `https://<this-pc>.<tailnet>.ts.net/api/...` with `Authorization: Bearer <token>`. A paired device can add tasks, read progress, answer questions and approve or refuse actions, but cannot manage devices. Set `ntfy_url` under `[daemon]` to get approvals and hand-backs as phone notifications. `forge devices revoke phone` cuts a device off.
+
+### Keys and secrets
+
+Keys are referred to by name, like `secret:brave`, and looked up only when a request is sent. The model never sees them. Forge looks in:
+
+1. `FORGE_SECRET_<NAME>` environment variables
+2. Windows Credential Manager (also the cache that lets scheduled jobs run while Bitwarden is locked)
+3. Bitwarden, through the `bw` CLI: items named after the secret in a `Forge` folder (run `bw unlock` and set `BW_SESSION`)
+4. Bitwarden Secrets Manager through `bws`, if `secrets_manager = true`
+
+`forge secrets list` shows what is referenced and where each was found; values are never printed. Web search uses the Brave Search API with `secret:brave`.
 
 ### Backends: where work runs
 
@@ -35,9 +116,9 @@ Without a settings file, Forge uses Ollama on this PC. To add more places, such 
 forge backends --example > "$env:APPDATA\Forge\data\forge.toml"
 ```
 
-Then pick a backend per command with `--backend office-pc`, or pin a task to one with `forge task add ... --on office-pc`. Each run records which backend did the work. API keys are read from the environment variable named in `api_key_env` and are never written to the file.
+Then pick a backend per command with `--backend office-pc`, or pin a task to one with `forge task add ... --on office-pc`. Each run records which backend did the work. A cloud backend's key is a secret reference (`api_key = "secret:cloud"`); plain keys are refused.
 
-Each CI run on Windows also builds `forge.exe` and attaches it to the workflow run as a download.
+Each CI run on Windows also builds `forge.exe` and `forged.exe` and attaches them to the workflow run as a download.
 
 Settings:
 
@@ -46,17 +127,18 @@ Settings:
 | `OLLAMA_HOST` | Ollama address when there is no `forge.toml` | `http://127.0.0.1:11434` |
 | `FORGE_BACKEND` | Backend to use when a command doesn't name one | `default_backend` in `forge.toml` |
 | `FORGE_CONFIG` | Path to `forge.toml` | `forge.toml` in the data folder |
-| `FORGE_MODEL` | Model used when a task has none and `--model` is not given | none |
-| `FORGE_HOME` | Where the database lives | `%APPDATA%\Forge\data` on Windows |
+| `FORGE_MODEL` | Model used when a task has none and `--model` is not given | `default_model` in `forge.toml` |
+| `FORGE_HOME` | Where the database, workspaces and worktrees live | `%APPDATA%\Forge\data` on Windows |
+| `FORGE_SECRET_<NAME>` | A secret's value, overriding other sources | none |
 
-GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everything else still works.
+GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everything else still works. Rendering JavaScript-heavy pages (`web_fetch` with `render`) uses Chrome, Edge or Chromium in headless mode with Forge's own profile, signed in to nothing.
 
 ## Roadmap
 
 | Phase | Scope | Gate |
 | --- | --- | --- |
-| 0 Skeleton | Cargo workspace, Ollama client, SQLite store, `forge run` on one task, GPU and RAM readout | One task runs end to end from the CLI and its run is stored |
-| 1 Daemon and queue | Daemon, task queue, git worktree per task, permission harness, check command, retries, GPU history | 10 small tasks finish unattended overnight |
-| 2 Terminal UI, schedules, router | ratatui dashboard, cron windows, model registry, scorecards, bake-offs | The router picks models from measured results |
-| 3 Splitting, prompts, escalation | Planner, handoff notes, versioned prompts, capped cloud escalation, morning report | An epic is split and completed overnight |
-| 4 Desktop app | Tauri window, diff review, charts, notifications, installer | Daily use without opening a terminal |
+| 0 Skeleton (done) | Cargo workspace, Ollama client, SQLite store, `forge run` on one task, GPU and RAM readout | One task runs end to end from the CLI and its run is stored |
+| 1 Daemon, tools, permissions (this) | Background service and queue, tools, permission profiles, secrets, git worktree per task, checks, review, hand-backs, event log and fork, approvals, schedules with catch-up, device pairing | 10 small tasks finish unattended overnight |
+| 2 Terminal UI, router, roles | ratatui dashboard, model registry, scorecards, bake-offs, roles and playbooks, walkthroughs, mockups, image generation, remote agent for the second PC | The router picks models from measured results |
+| 3 Splitting, prompts, escalation | Planner, epics with requirement coverage, versioned prompts, capped cloud escalation, morning report | An epic is split and completed overnight |
+| 4 Desktop app | Tauri window and phone web app, diff review, charts, notifications, installer | Daily use without opening a terminal |

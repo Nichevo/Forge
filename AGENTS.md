@@ -7,8 +7,12 @@
 
 ## Layout
 
-- `crates/forge-core`: library shared by every front end. Backends (`backend.rs`: named places to run, from `forge.toml`), shared chat types (`chat.rs`), Ollama client (`ollama.rs`), OpenAI-compatible client (`openai.rs`), SQLite store (`store.rs`), GPU/RAM monitor (`monitor.rs`), task runner (`runner.rs`), settings (`config.rs`).
-- `crates/forge-cli`: the `forge` binary.
+- `crates/forge-core`: library shared by every front end.
+  - Model servers: backends (`backend.rs`: named places to run, from `forge.toml`), shared chat and tool-call types (`chat.rs`), Ollama client (`ollama.rs`), OpenAI-compatible client (`openai.rs`).
+  - Running tasks: task runner and event log replay (`runner.rs`), tools (`tools.rs`), permission profiles and the guard (`permissions.rs`), git worktrees and checks (`workspace.rs`), second-model review (`review.rs`), headless browser (`browser.rs`).
+  - Everything else: SQLite store (`store.rs`), secrets and redaction (`secrets.rs`), cron schedules (`schedule.rs`), GPU/RAM monitor (`monitor.rs`), settings (`config.rs`).
+- `crates/forge-daemon`: the background service (`forged`): queue worker and scheduler (`worker.rs`), HTTP API (`api.rs`), device tokens (`auth.rs`).
+- `crates/forge-cli`: the `forge` binary. Commands that talk to the service live in `commands.rs`.
 
 ## Checks
 
@@ -25,7 +29,7 @@ Tests must not need a real Ollama or GPU. Use the fake server pattern in `crates
 ## Conventions
 
 - Nothing outside `ollama.rs`, `openai.rs` and `backend.rs` may depend on a specific model server. Go through `Backend`.
-
+- Every tool call goes through `permissions::Guard` before it runs. Never add a tool that bypasses it, and never log or return a secret's value; use `Secrets::redact`.
 - Windows first: paths via `std::path`, no shell-specific assumptions, NVML is optional at runtime.
 - Database changes go in a new migration in `store.rs`; bump `SCHEMA_VERSION`.
 - User-facing messages say what went wrong and what to do next.

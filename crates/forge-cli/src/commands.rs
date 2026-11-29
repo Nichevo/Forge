@@ -1,0 +1,738 @@
+//! Commands added in Phase 1: the conversation, approvals, the background
+//! service, schedules, profiles and secrets.
+
+use std::io::Write;
+use std::sync::Arc;
+
+use anyhow::{bail, Context, Result};
+use forge_core::backend::ForgeConfig;
+use forge_core::config;
+use forge_core::permissions::{builtin_profiles, lint, Mode};
+use forge_core::runner::{Answer, Env, RunHooks};
+use forge_core::secrets::{reference_name, Secrets};
+use forge_core::store::{ApprovalStatus, Store, TaskStatus, TaskTemplate};
+use serde_json::Value;
+
+use crate::{truncate, DeviceCommand, ScheduleCommand, SecretsCommand};
+
+/// Settings and services for a run started from the terminal.
+pub fn env(cfg: &ForgeConfig) -> Result<Env> {
+    Ok(Env {
+        config: cfg.clone(),
+        secrets: Arc::new(Secrets::new(cfg.secrets.clone())),
+        data_dir: config::data_dir()?,
+    })
+}
+
+/// Shows the run as it happens and asks approvals in the terminal.
+pub struct TerminalHooks {
+    at_line_start: bool,
+}
+
+impl TerminalHooks {
+    pub fn new() -> Self {
+        Self {
+            at_line_start: true,
+        }
+    }
+
+    fn line(&mut self, text: &str) {
+        if !self.at_line_start {
+            eprintln!();
+        }
+        eprintln!("{text}");
+        self.at_line_start = true;
+    }
+}
+
+impl RunHooks for TerminalHooks {
+    fn token(&mut self, text: &str) {
+        let mut out = std::io::stdout();
+        let _ = out.write_all(text.as_bytes());
+        let _ = out.flush();
+        self.at_line_start = text.ends_with('\n');
+    }
+
+    fn event(&mut self, kind: &str, data: &Value) {
+        match kind {
+            "tool-call" => {
+                let args = data["arguments"].to_string();
+                self.line(&format!(
+                    "  → {} {}",
+                    data["name"].as_str().unwrap_or(""),
+                    truncate(&args, 100)
+                ));
+            }
+            "decision" => {
+                let d = data["decision"].as_str().unwrap_or("");
+                if d.starts_with("Deny") {
+                    self.line(&format!("  ✗ refused: {}", truncate(d, 140)));
+                }
+            }
+            "tool-result" => {
+                let first = data["result"]
+                    .as_str()
+                    .unwrap_or("")
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                self.line(&format!("    {}", truncate(&first, 100)));
+            }
+            "check" => self.line(&format!(
+                "  ✓ running check `{}`",
+                data["command"].as_str().unwrap_or("")
+            )),
+            "review" => self.line(&format!(
+                "  ✓ review by {}",
+                data["reviewer"].as_str().unwrap_or("")
+            )),
+            "question" => self.line(&format!("  ? {}", data["question"].as_str().unwrap_or(""))),
+            _ => {}
+        }
+    }
+
+    fn approve(
+        &mut self,
+        id: i64,
+        action: &str,
+        reason: &str,
+    ) -> impl std::future::Future<Output = Answer> + Send {
+        self.line(&format!(
+            "\n  Approval #{id}: {action}\n  Why it asks: {reason}"
+        ));
+        async move {
+            let answer = tokio::task::spawn_blocking(|| {
+                eprint!("  Allow? [y]es / [n]o / [l]ater: ");
+                let _ = std::io::stderr().flush();
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line).ok();
+                line.trim().to_ascii_lowercase()
+            })
+            .await
+            .unwrap_or_default();
+            match answer.as_str() {
+                "y" | "yes" => Answer::Allow {
+                    by: "terminal".into(),
+                },
+                "l" | "later" | "" => Answer::Later,
+                _ => {
+                    eprint!("  Anything to tell the model? (Enter to skip): ");
+                    let _ = std::io::stderr().flush();
+                    let note = tokio::task::spawn_blocking(|| {
+                        let mut line = String::new();
+                        std::io::stdin().read_line(&mut line).ok();
+                        line.trim().to_string()
+                    })
+                    .await
+                    .unwrap_or_default();
+                    Answer::Deny {
+                        by: "terminal".into(),
+                        note: Some(note).filter(|n| !n.is_empty()),
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn daemon_base(cfg: &ForgeConfig) -> String {
+    format!("http://{}", cfg.daemon.listen)
+}
+
+/// Call the background service's API with this PC's token.
+pub async fn api(
+    cfg: &ForgeConfig,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Value>,
+) -> Result<Value> {
+    let token = forge_daemon::read_local_token(&config::data_dir()?)
+        .context("the background service has not been started on this PC; run `forge serve`")?;
+    let mut req = reqwest::Client::new()
+        .request(method, format!("{}{path}", daemon_base(cfg)))
+        .bearer_auth(token)
+        .timeout(std::time::Duration::from_secs(30));
+    if let Some(b) = body {
+        req = req.json(&b);
+    }
+    let resp = req
+        .send()
+        .await
+        .context("the background service is not running; start it with `forge serve`")?;
+    let status = resp.status();
+    let v: Value = resp.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        bail!("{}", v["error"].as_str().unwrap_or(status.as_str()));
+    }
+    Ok(v)
+}
+
+async fn daemon_running(cfg: &ForgeConfig) -> bool {
+    reqwest::Client::new()
+        .get(format!("{}/api/health", daemon_base(cfg)))
+        .timeout(std::time::Duration::from_secs(2))
+        .send()
+        .await
+        .is_ok()
+}
+
+pub async fn serve_hint(cfg: &ForgeConfig) -> &'static str {
+    if daemon_running(cfg).await {
+        ""
+    } else {
+        " The background service is not running; start it with `forge serve`."
+    }
+}
+
+/// The queue part of `forge status`.
+pub async fn daemon_summary(cfg: &ForgeConfig) {
+    println!();
+    let Ok(s) = api(cfg, reqwest::Method::GET, "/api/status", None).await else {
+        println!("Background service: not running (start it with `forge serve`).");
+        return;
+    };
+    let running = s["running"].as_array().cloned().unwrap_or_default();
+    let waiting = s["waiting"].as_array().map(|v| v.len()).unwrap_or(0);
+    let approvals = s["pending_approvals"]
+        .as_array()
+        .map(|v| v.len())
+        .unwrap_or(0);
+    println!(
+        "Background service: {} running, {} queued, {} waiting for you, {} approval(s) pending",
+        running.len(),
+        s["queued"],
+        waiting,
+        approvals
+    );
+    for r in running {
+        println!(
+            "  task {:>4}  {:<28} on {} / {}",
+            r["task_id"],
+            truncate(r["title"].as_str().unwrap_or(""), 28),
+            r["backend"].as_str().unwrap_or(""),
+            r["model"].as_str().unwrap_or("")
+        );
+    }
+    for m in s["missed_schedules"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+    {
+        println!(
+            "  caught up: schedule '{}' missed {} run(s); see task {}",
+            m["schedule"].as_str().unwrap_or(""),
+            m["missed"],
+            m["caught_up_as_task"]
+        );
+    }
+}
+
+/// A full path for something on this PC, which must exist.
+pub fn local_path(raw: &str) -> Result<String> {
+    let p = forge_core::permissions::resolve(std::path::Path::new("."), std::path::Path::new(raw));
+    if !p.exists() {
+        bail!("{raw} was not found");
+    }
+    Ok(p.to_string_lossy().into_owned())
+}
+
+/// Share a file, folder or link with a task.
+pub fn attach(store: &Store, task: i64, what: &str) -> Result<()> {
+    let w = what.trim();
+    let body = if w.starts_with("http://") || w.starts_with("https://") {
+        w.to_string()
+    } else {
+        local_path(w)?
+    };
+    store.add_note(task, "you", "attachment", &body)?;
+    Ok(())
+}
+
+pub fn say(store: &Store, task: i64, kind: &str, text: &str) -> Result<()> {
+    store.add_note(task, "you", kind, text)?;
+    let t = store.get_task(task)?.expect("note was added");
+    if t.status == TaskStatus::Waiting {
+        store.set_task_status(task, TaskStatus::Queued)?;
+        println!(
+            "Added to task {task}. It was waiting, so it is queued again: `forge serve` picks it up, or run it here with `forge run {task}`."
+        );
+    } else {
+        println!("Added to task {task}.");
+    }
+    Ok(())
+}
+
+pub fn task_list(store: &Store, project: Option<&str>, status: Option<&str>) -> Result<()> {
+    let tasks = match status {
+        Some(s) => store.tasks_with_status(s.parse()?)?,
+        None => store.list_tasks(project)?,
+    };
+    if tasks.is_empty() {
+        println!("No tasks. Add one with: forge task add \"Title\" --spec \"what to do\"");
+        return Ok(());
+    }
+    println!(
+        "{:>5}  {:<12} {:<14} {:<10} {:<20} TITLE",
+        "ID", "STATUS", "PROJECT", "PROFILE", "MODEL"
+    );
+    for t in tasks {
+        println!(
+            "{:>5}  {:<12} {:<14} {:<10} {:<20} {}",
+            t.id,
+            t.status.as_str(),
+            truncate(&t.project, 14),
+            truncate(t.profile.as_deref().unwrap_or("-"), 10),
+            truncate(t.model.as_deref().unwrap_or("-"), 20),
+            t.title
+        );
+    }
+    Ok(())
+}
+
+pub fn task_show(store: &Store, id: i64) -> Result<()> {
+    let t = store
+        .get_task(id)?
+        .with_context(|| format!("no task with id {id}"))?;
+    println!("Task {}: {}", t.id, t.title);
+    println!(
+        "  project {}   status {}   kind {}",
+        t.project, t.status, t.kind
+    );
+    let mut pins = Vec::new();
+    if let Some(m) = &t.model {
+        pins.push(format!("model {m}"));
+    }
+    if let Some(b) = &t.backend {
+        pins.push(format!("on {b}"));
+    }
+    if let Some(p) = &t.profile {
+        pins.push(format!("profile {p}"));
+    }
+    if let Some(r) = &t.reviewer {
+        pins.push(format!("reviewed by {r}"));
+    }
+    if t.handbacks > 0 {
+        pins.push(format!("handed back {}x", t.handbacks));
+    }
+    if !pins.is_empty() {
+        println!("  {}", pins.join("   "));
+    }
+    if let Some(w) = &t.workspace {
+        println!(
+            "  workspace {w}{}",
+            t.branch
+                .as_deref()
+                .map(|b| format!("  (branch {b})"))
+                .unwrap_or_default()
+        );
+    }
+    if !t.spec.is_empty() {
+        println!("\n{}\n", t.spec);
+    }
+    let notes = store.list_notes(id)?;
+    if !notes.is_empty() {
+        println!("Conversation:");
+        for n in notes {
+            println!(
+                "  {} {:<10} {:<11} {}",
+                n.at.with_timezone(&chrono::Local).format("%d %b %H:%M"),
+                truncate(&n.author, 10),
+                n.kind,
+                n.body.trim()
+            );
+        }
+        println!();
+    }
+    let runs = store.list_runs(Some(id))?;
+    if runs.is_empty() {
+        println!("No runs yet. Run it with: forge run {id} --model <model>");
+    }
+    for r in runs {
+        println!(
+            "Run {} (try {}) {} on {} via {}{}",
+            r.id,
+            r.attempt,
+            r.status.as_str(),
+            r.model,
+            r.backend.as_deref().unwrap_or("-"),
+            r.tokens_per_second
+                .map(|t| format!(", {t:.1} tok/s"))
+                .unwrap_or_default()
+        );
+        if let Some(e) = &r.error {
+            println!("  error: {e}");
+        }
+        if !r.output.is_empty() {
+            println!("{}\n", r.output.trim_end());
+        }
+    }
+    Ok(())
+}
+
+pub fn project_list(store: &Store) -> Result<()> {
+    let projects = store.list_projects()?;
+    if projects.is_empty() {
+        println!("No projects yet. Tasks create them; set a folder with `forge project set <name> --root <folder>`.");
+    }
+    for p in projects {
+        println!(
+            "{:<16} folder {}   check {}",
+            p.name,
+            p.root.as_deref().unwrap_or("-"),
+            p.check_cmd.as_deref().unwrap_or("-")
+        );
+    }
+    Ok(())
+}
+
+/// Print a run's event log.
+pub fn events(store: &Store, run: i64, full: bool) -> Result<()> {
+    let events = store.list_events(run)?;
+    if events.is_empty() {
+        bail!("run {run} has no events (runs before Forge 0.2 were not logged)");
+    }
+    let width = if full { usize::MAX } else { 110 };
+    for e in events {
+        let t = e.at.with_timezone(&chrono::Local).format("%H:%M:%S");
+        let line = match e.kind.as_str() {
+            "message" => {
+                let role = e.data["role"].as_str().unwrap_or("");
+                let mut text = e.data["content"].as_str().unwrap_or("").replace('\n', " ");
+                if let Some(calls) = e.data["tool_calls"].as_array() {
+                    for c in calls {
+                        text.push_str(&format!(
+                            " [calls {} {}]",
+                            c["name"].as_str().unwrap_or(""),
+                            c["arguments"]
+                        ));
+                    }
+                }
+                format!("{role:<9} {text}")
+            }
+            "decision" => format!(
+                "decision  {} {} {}",
+                e.data["decision"].as_str().unwrap_or(""),
+                e.data["action"].as_str().unwrap_or(""),
+                e.data["reason"].as_str().unwrap_or("")
+            ),
+            other => format!("{other:<9} {}", e.data),
+        };
+        println!("{:>4}  {t}  {}", e.seq, truncate(&line, width));
+    }
+    println!("\nRewind and retry from any step: forge fork {run} --at <number> --say \"what to do instead\"");
+    Ok(())
+}
+
+pub fn approvals(store: &Store, all: bool) -> Result<()> {
+    let list = store.list_approvals(if all {
+        None
+    } else {
+        Some(ApprovalStatus::Pending)
+    })?;
+    if list.is_empty() {
+        println!("Nothing waiting for approval.");
+        return Ok(());
+    }
+    for a in list {
+        println!(
+            "#{:<4} task {:<4} {:<8} {}\n       why: {}{}",
+            a.id,
+            a.task_id,
+            a.status.as_str(),
+            a.action,
+            a.reason,
+            a.decided_by
+                .map(|b| format!("   (by {b})"))
+                .unwrap_or_default()
+        );
+    }
+    println!("\nAnswer with `forge approve <#>` or `forge deny <#> --note \"why\"`.");
+    Ok(())
+}
+
+/// Approve or refuse. Goes through the background service when it is
+/// running, so a waiting run carries on at once.
+pub async fn decide(cfg: &ForgeConfig, id: i64, allow: bool, note: Option<String>) -> Result<()> {
+    if daemon_running(cfg).await {
+        api(
+            cfg,
+            reqwest::Method::POST,
+            &format!("/api/approvals/{id}"),
+            Some(serde_json::json!({"allow": allow, "note": note})),
+        )
+        .await?;
+    } else {
+        let store = Store::open(&config::db_path()?)?;
+        let a = store.decide_approval(id, allow, "terminal", note.as_deref())?;
+        if store.get_task(a.task_id)?.map(|t| t.status) == Some(TaskStatus::Waiting) {
+            store.set_task_status(a.task_id, TaskStatus::Queued)?;
+        }
+        println!("Recorded. Carry on with `forge run {}`.", a.task_id);
+    }
+    println!(
+        "{} approval #{id}.",
+        if allow { "Allowed" } else { "Refused" }
+    );
+    Ok(())
+}
+
+pub async fn devices(cfg: &ForgeConfig, cmd: DeviceCommand) -> Result<()> {
+    match cmd {
+        DeviceCommand::List => {
+            let v = api(cfg, reqwest::Method::GET, "/api/devices", None).await?;
+            for d in v.as_array().cloned().unwrap_or_default() {
+                println!(
+                    "{:<16} {:<7} {}{}",
+                    d["name"].as_str().unwrap_or(""),
+                    d["role"].as_str().unwrap_or(""),
+                    d["last_seen_at"]
+                        .as_str()
+                        .map(|s| format!("last seen {s}"))
+                        .unwrap_or_else(|| "never used".into()),
+                    if d["revoked"] == true {
+                        "   revoked"
+                    } else {
+                        ""
+                    }
+                );
+            }
+        }
+        DeviceCommand::Pair { name } => {
+            let v = api(
+                cfg,
+                reqwest::Method::POST,
+                "/api/devices",
+                Some(serde_json::json!({"name": name})),
+            )
+            .await?;
+            println!(
+                "Paired '{}'. Its token (shown once, keep it in Bitwarden):\n\n  {}\n",
+                name,
+                v["token"].as_str().unwrap_or("")
+            );
+            println!("To reach Forge from that device over Tailscale, run on this PC:\n  tailscale serve --bg {}", cfg.daemon.listen.rsplit(':').next().unwrap_or("7171"));
+            println!("Then call https://<this-pc>.<your-tailnet>.ts.net/api/... with the header\n  Authorization: Bearer <token>");
+        }
+        DeviceCommand::Revoke { name } => {
+            api(
+                cfg,
+                reqwest::Method::DELETE,
+                &format!("/api/devices/{name}"),
+                None,
+            )
+            .await?;
+            println!("Revoked '{name}'.");
+        }
+    }
+    Ok(())
+}
+
+pub fn schedule(store: &Store, cfg: &ForgeConfig, cmd: ScheduleCommand) -> Result<()> {
+    match cmd {
+        ScheduleCommand::Add {
+            name,
+            cron,
+            title,
+            spec,
+            project,
+            profile,
+            model,
+            on,
+        } => {
+            if let Some(p) = &profile {
+                forge_core::permissions::find_profile(&cfg.profiles, p)?;
+            }
+            if let Some(b) = &on {
+                cfg.pick(Some(b))?;
+            }
+            let tpl = TaskTemplate {
+                project,
+                title,
+                spec,
+                kind: None,
+                model,
+                backend: on,
+                profile,
+            };
+            store.add_schedule(&name, &cron, &tpl)?;
+            let next = forge_core::schedule::next_after(
+                &forge_core::schedule::parse_cron(&cron)?,
+                chrono::Utc::now(),
+            );
+            println!(
+                "Added schedule '{name}'. Next run: {}. The background service (`forge serve`) creates the tasks.",
+                next.map(|n| n.with_timezone(&chrono::Local).format("%a %d %b %H:%M").to_string()).unwrap_or_else(|| "never".into())
+            );
+        }
+        ScheduleCommand::List => {
+            let list = store.list_schedules()?;
+            if list.is_empty() {
+                println!("No schedules. Add one with: forge schedule add nightly --cron \"0 2 * * *\" --title \"...\"");
+            }
+            for s in list {
+                let next = forge_core::schedule::parse_cron(&s.cron)
+                    .ok()
+                    .and_then(|c| forge_core::schedule::next_after(&c, chrono::Utc::now()));
+                println!(
+                    "{:<16} {:<14} {:<7} next {:<16} {}",
+                    s.name,
+                    s.cron,
+                    if s.enabled { "on" } else { "paused" },
+                    next.map(|n| n
+                        .with_timezone(&chrono::Local)
+                        .format("%a %d %b %H:%M")
+                        .to_string())
+                        .unwrap_or_default(),
+                    s.template.title
+                );
+            }
+        }
+        ScheduleCommand::Pause { name } => {
+            store.set_schedule_enabled(&name, false)?;
+            println!("Paused '{name}'.");
+        }
+        ScheduleCommand::Resume { name } => {
+            store.set_schedule_enabled(&name, true)?;
+            println!("Resumed '{name}'. Runs missed while paused are not caught up.");
+            let s = store
+                .list_schedules()?
+                .into_iter()
+                .find(|s| s.name == name)
+                .expect("exists");
+            store.set_schedule_fired(s.id, chrono::Utc::now())?;
+        }
+        ScheduleCommand::Remove { name } => {
+            store.delete_schedule(&name)?;
+            println!("Removed '{name}'.");
+        }
+    }
+    Ok(())
+}
+
+fn mode_mark(m: Mode) -> &'static str {
+    match m {
+        Mode::Off => "·",
+        Mode::Ask => "ask",
+        Mode::Allow => "yes",
+    }
+}
+
+pub fn profiles(cfg: &ForgeConfig) -> Result<()> {
+    let mut all = builtin_profiles();
+    for p in &cfg.profiles {
+        all.retain(|b| b.name != p.name);
+        all.push(p.clone());
+    }
+    let default = cfg.default_profile.as_deref().unwrap_or("chat");
+    println!(
+        "{:<11} {:>5} {:>5} {:>5} {:>5} {:>6} {:>6} {:>5}  {:<14} DESCRIPTION",
+        "PROFILE", "READ", "WRITE", "SHELL", "GIT", "SEARCH", "FETCH", "ACT", "GIT FREEDOM"
+    );
+    let mut problems = 0;
+    for p in &all {
+        println!(
+            "{:<11} {:>5} {:>5} {:>5} {:>5} {:>6} {:>6} {:>5}  {:<14} {}{}",
+            p.name,
+            mode_mark(p.read_files),
+            mode_mark(p.write_files),
+            mode_mark(p.shell),
+            mode_mark(p.git),
+            mode_mark(p.web_search),
+            mode_mark(p.web_fetch),
+            mode_mark(p.act),
+            p.git_freedom.as_str(),
+            p.description,
+            if p.name == default { "  [default]" } else { "" }
+        );
+        for w in lint(p) {
+            problems += 1;
+            println!(
+                "    {} {}",
+                if w.blocking { "BLOCKED:" } else { "warning:" },
+                w.message
+            );
+        }
+    }
+    println!(
+        "\nWhatever the profile: paths stay in the task's workspace, destructive commands ask,"
+    );
+    println!("and once a task reads the web its outward actions ask too.");
+    if problems == 0 {
+        println!("No problems found.");
+    }
+    Ok(())
+}
+
+/// Every secret name forge.toml refers to.
+fn referenced_secrets(cfg: &ForgeConfig) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut add = |name: &str, used_by: String| {
+        if let Some(e) = out.iter_mut().find(|(n, _)| n == name) {
+            e.1.push_str(&format!(", {used_by}"));
+        } else {
+            out.push((name.to_string(), used_by));
+        }
+    };
+    if let Some(n) = reference_name(&cfg.search.api_key) {
+        add(n, "web search".into());
+    }
+    for b in &cfg.backends {
+        if let Some(n) = b.api_key.as_deref().and_then(reference_name) {
+            add(n, format!("backend {}", b.name));
+        }
+    }
+    let mut profiles = builtin_profiles();
+    profiles.extend(cfg.profiles.iter().cloned());
+    for p in profiles {
+        for s in &p.secrets {
+            add(s, format!("profile {}", p.name));
+        }
+    }
+    out
+}
+
+pub fn secrets(cfg: &ForgeConfig, cmd: SecretsCommand) -> Result<()> {
+    let store = Secrets::new(cfg.secrets.clone());
+    match cmd {
+        SecretsCommand::List => {
+            let names = referenced_secrets(cfg);
+            println!(
+                "Secrets are looked up in: environment (FORGE_SECRET_<NAME>), Windows Credential Manager, {}{}.",
+                if cfg.secrets.bitwarden { format!("Bitwarden folder '{}'", cfg.secrets.bitwarden_folder) } else { "(Bitwarden off)".into() },
+                if cfg.secrets.secrets_manager { ", Bitwarden Secrets Manager" } else { "" }
+            );
+            if cfg.secrets.bitwarden && std::env::var("BW_SESSION").is_err() {
+                println!("Bitwarden is locked for this terminal: run `bw unlock` and set BW_SESSION as it shows.");
+            }
+            println!();
+            for (name, used_by) in names {
+                let found = match store.get(&name) {
+                    Ok((_, src)) => format!("found ({})", src.label()),
+                    Err(_) => "not found".into(),
+                };
+                println!("{name:<16} {found:<38} used by {used_by}");
+            }
+        }
+        SecretsCommand::Test { name } => {
+            let (value, src) = store.get(&name)?;
+            println!(
+                "'{name}' found in {} ({} characters). The value is not shown.",
+                src.label(),
+                value.chars().count()
+            );
+        }
+        SecretsCommand::Forget => {
+            let names: Vec<String> = referenced_secrets(cfg)
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect();
+            store.clear_cache(&names);
+            println!(
+                "Cleared cached values for {} secret(s). Bitwarden will be asked again next time.",
+                names.len()
+            );
+        }
+    }
+    Ok(())
+}
