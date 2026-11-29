@@ -59,6 +59,10 @@ pub struct Toolbox {
     pub task_id: Option<i64>,
     /// The model can look at images (screenshots are shown to it).
     pub vision: bool,
+    /// The image backend, if this task may make pictures.
+    pub images: Option<crate::images::Comfy>,
+    /// Model backends to unload before an image job, to free VRAM.
+    pub free_before_image: Vec<crate::backend::Backend>,
 }
 
 fn spec(name: &str, description: &str, parameters: Value) -> ToolSpec {
@@ -99,11 +103,26 @@ impl Toolbox {
             memory: None,
             task_id: None,
             vision: false,
+            images: None,
+            free_before_image: Vec::new(),
         })
     }
 
     pub fn secrets(&self) -> &Secrets {
         &self.secrets
+    }
+
+    /// Where made images go: `images/` inside the first folder the profile
+    /// may write to, or in the workspace.
+    fn image_dir(&self) -> PathBuf {
+        let base = self
+            .guard
+            .profile()
+            .write_only
+            .first()
+            .map(|d| self.guard.path(d))
+            .unwrap_or_else(|| self.guard.workspace().to_path_buf());
+        base.join("images")
     }
 
     /// The tools this task's profile allows, as offered to the model.
@@ -187,6 +206,23 @@ impl Toolbox {
                     "path":path_param("HTML file, relative to the workspace."),
                     "width":{"type":"integer","description":"Window width in pixels, default 1280."},
                     "height":{"type":"integer","description":"Window height in pixels, default 800."}},"required":["path"]}),
+            ));
+        }
+        if p.image != Mode::Off && self.images.is_some() {
+            let names = self
+                .images
+                .as_ref()
+                .map(|c| crate::images::template_names(c.templates_dir()))
+                .unwrap_or_default();
+            out.push(spec(
+                "generate_image",
+                "Make pictures (concept art, icons, illustrations for a mockup). Saves PNGs with their prompt and seed.",
+                json!({"type":"object","properties":{
+                    "prompt":{"type":"string","description":"What the picture shows, in detail."},
+                    "negative":{"type":"string","description":"What to avoid."},
+                    "template":{"type":"string","enum":names},
+                    "count":{"type":"integer","description":"1 to 4 variations."},
+                    "seed":{"type":"integer","description":"Reuse a seed to make a variation of an earlier image."}},"required":["prompt"]}),
             ));
         }
         if p.memory != Mode::Off && self.memory.is_some() {
@@ -280,6 +316,10 @@ impl Toolbox {
                     Action::WriteFile(page.with_extension("png")),
                 ])
             }
+            "generate_image" => Plan::Act(vec![
+                Action::GenerateImage(s("prompt")?),
+                Action::WriteFile(self.image_dir().join("image.png")),
+            ]),
             "recall" => Plan::Act(vec![Action::Recall(s("query")?)]),
             "remember" => Plan::Act(vec![Action::Remember(s("fact")?)]),
             "ask_human" => Plan::AskHuman(s("question")?),
@@ -377,6 +417,41 @@ impl Toolbox {
                     ),
                     from_web: false,
                     images: vec![png.to_string_lossy().into_owned()],
+                })
+            }
+            "generate_image" => {
+                let comfy = self
+                    .images
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("image generation is not set up"))?;
+                if comfy.cfg.free_gpu && comfy.cfg.is_local() {
+                    for b in &self.free_before_image {
+                        let _ = b.unload_all().await;
+                    }
+                }
+                let req = crate::images::ImageRequest {
+                    prompt: s("prompt"),
+                    negative: s("negative"),
+                    template: s("template"),
+                    seed: a.get("seed").and_then(Value::as_u64),
+                    count: a.get("count").and_then(Value::as_u64).unwrap_or(1) as u32,
+                };
+                let made = comfy.generate(&req, &self.image_dir()).await?;
+                let files: Vec<String> = made.iter().map(|m| m.file.clone()).collect();
+                let lines: Vec<String> = made
+                    .iter()
+                    .map(|m| {
+                        format!(
+                            "- {} (seed {})",
+                            rel(Path::new(&m.file), self.guard.workspace()),
+                            m.seed
+                        )
+                    })
+                    .collect();
+                Ok(ToolOutput {
+                    text: format!("Made {} image(s):\n{}", made.len(), lines.join("\n")),
+                    from_web: false,
+                    images: files,
                 })
             }
             "recall" => {

@@ -182,6 +182,29 @@ enum Command {
         #[arg(long = "on")]
         on: Option<String>,
     },
+    /// Make pictures with ComfyUI
+    Image {
+        /// What the picture shows; leave out with --templates
+        prompt: Option<String>,
+        /// concept, icon, sketch or one of your own
+        #[arg(long, short, default_value = "concept")]
+        template: String,
+        /// How many variations (1 to 4)
+        #[arg(long, short = 'n', default_value_t = 1)]
+        count: u32,
+        /// Reuse a seed to make a variation of an earlier image
+        #[arg(long)]
+        seed: Option<u64>,
+        /// What to avoid
+        #[arg(long)]
+        negative: Option<String>,
+        /// Folder to save in (default: images in the data folder)
+        #[arg(long, short)]
+        out: Option<String>,
+        /// List the templates instead
+        #[arg(long)]
+        templates: bool,
+    },
     /// The roles a task can be handed to
     Roles,
     /// Run a saved process of roles, e.g. new-feature or bug-fix
@@ -424,6 +447,30 @@ async fn real_main() -> Result<()> {
                 on,
             },
         ),
+        Command::Image {
+            prompt,
+            template,
+            count,
+            seed,
+            negative,
+            out,
+            templates,
+        } => {
+            phase2::image(
+                &cfg,
+                prompt,
+                forge_core::images::ImageRequest {
+                    prompt: String::new(),
+                    negative: negative.unwrap_or_default(),
+                    template,
+                    seed,
+                    count,
+                },
+                out,
+                templates,
+            )
+            .await
+        }
         Command::Roles => phase2::roles(&cfg),
         Command::Playbook(cmd) => phase2::playbook(&open_store()?, &cfg, cmd),
         Command::Scores { kind } => phase2::scores(&open_store()?, kind.as_deref()),

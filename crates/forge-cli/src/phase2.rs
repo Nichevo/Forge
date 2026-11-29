@@ -375,3 +375,48 @@ pub fn open_file(path: &std::path::Path) -> Result<()> {
     cmd.spawn().context("opening the file")?;
     Ok(())
 }
+
+pub async fn image(
+    cfg: &ForgeConfig,
+    prompt: Option<String>,
+    mut req: forge_core::images::ImageRequest,
+    out: Option<String>,
+    list: bool,
+) -> Result<()> {
+    let data = forge_core::config::data_dir()?;
+    let comfy = forge_core::images::Comfy::new(&cfg.images, &data)?;
+    if list {
+        println!(
+            "Templates: {}",
+            forge_core::images::template_names(comfy.templates_dir()).join(", ")
+        );
+        println!(
+            "Add your own: export a workflow from ComfyUI in API format, put {{{{prompt}}}}, {{{{seed}}}} etc. where values go, and save it in {}",
+            comfy.templates_dir().display()
+        );
+        return Ok(());
+    }
+    req.prompt = prompt
+        .context("say what the picture should show, e.g. forge image \"a forge at night\"")?;
+    if cfg.images.free_gpu && cfg.images.is_local() {
+        for b in cfg
+            .backends
+            .iter()
+            .filter(|b| b.kind == forge_core::backend::BackendKind::Ollama && b.is_local())
+        {
+            if let Ok(n) = Backend::connect(b)?.unload_all().await {
+                if n > 0 {
+                    println!("Unloaded {n} model(s) from {} to free the GPU.", b.name);
+                }
+            }
+        }
+    }
+    let dir = out
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| data.join("images"));
+    println!("Asking ComfyUI at {}...", cfg.images.url);
+    for m in comfy.generate(&req, &dir).await? {
+        println!("  {} (seed {})", m.file, m.seed);
+    }
+    Ok(())
+}

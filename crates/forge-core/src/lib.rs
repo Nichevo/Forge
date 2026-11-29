@@ -4,6 +4,7 @@ pub mod backend;
 pub mod browser;
 pub mod chat;
 pub mod config;
+pub mod images;
 pub mod memory;
 pub mod monitor;
 pub mod ollama;

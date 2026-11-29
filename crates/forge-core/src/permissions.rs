@@ -326,6 +326,8 @@ pub enum Action {
     Recall(String),
     /// Add a fact to memory.
     Remember(String),
+    /// Make pictures with the image backend.
+    GenerateImage(String),
 }
 
 impl Action {
@@ -341,6 +343,10 @@ impl Action {
             Self::WebFetch(u) => format!("open {u}"),
             Self::Act { method, url } => format!("{method} {url}"),
             Self::UseSecret(n) => format!("use secret '{n}'"),
+            Self::GenerateImage(p) => format!(
+                "make an image of \"{}\"",
+                crate::tools::truncate_middle(p, 80)
+            ),
             Self::Recall(q) => format!("look up \"{q}\" in memory"),
             Self::Remember(f) => format!("remember \"{}\"", crate::tools::truncate_middle(f, 80)),
         }
@@ -502,6 +508,7 @@ impl Guard {
             }),
             // Reading and adding facts never blocks a task: with `ask`, new
             // facts are saved as pending for you to approve instead.
+            Action::GenerateImage(_) => gate(p.image, "image generation"),
             Action::Recall(_) | Action::Remember(_) => match p.memory {
                 Mode::Off => Decision::Deny("memory is off for this task".into()),
                 _ => Decision::Allow,

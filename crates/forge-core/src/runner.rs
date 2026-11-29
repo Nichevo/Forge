@@ -413,6 +413,19 @@ pub async fn run_task<H: RunHooks>(
         toolbox.brave_url = url;
     }
     toolbox.task_id = Some(task.id);
+    if profile.image != crate::permissions::Mode::Off {
+        toolbox.images = Some(crate::images::Comfy::new(
+            &env.config.images,
+            &env.data_dir,
+        )?);
+        toolbox.free_before_image = env
+            .config
+            .backends
+            .iter()
+            .filter(|b| b.kind == crate::backend::BackendKind::Ollama && b.is_local())
+            .filter_map(|b| Backend::connect(b).ok())
+            .collect();
+    }
     toolbox.vision = store
         .list_models(Some(backend.name()))?
         .iter()
