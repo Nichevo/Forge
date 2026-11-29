@@ -58,7 +58,7 @@ fn temp(name: &str) -> PathBuf {
 
 #[tokio::test]
 async fn latest_release_is_downloaded_checked_and_installed() {
-    let [forge, forged] = program_names();
+    let [forge, forged, _] = program_names();
     let zip = zip_bytes(&[(&forge, b"forge 9.9.9"), (&forged, b"forged 9.9.9")]);
     let hash: String = Sha256::digest(&zip)
         .iter()
@@ -84,7 +84,7 @@ async fn latest_release_is_downloaded_checked_and_installed() {
 
 #[tokio::test]
 async fn a_download_that_does_not_match_its_checksum_is_refused() {
-    let [forge, forged] = program_names();
+    let [forge, forged, _] = program_names();
     let zip = zip_bytes(&[(&forge, b"x"), (&forged, b"y")]);
     let api = fake_github(zip, "0".repeat(64)).await;
     let up = Updater::with_api("someone/forge", &api).unwrap();

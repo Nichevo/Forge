@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use forge_core::backend::ForgeConfig;
 use forge_core::config;
 use forge_core::update::{self, is_newer, Updater, CURRENT_VERSION};
@@ -73,7 +73,7 @@ pub async fn run(cfg: &ForgeConfig, check_only: bool, now: bool) -> Result<()> {
     println!("Forge is now {}.", release.version);
 
     if service_was_running {
-        start_service(&dir)?;
+        forge_core::service::start_service(&dir, &config::data_dir()?)?;
         println!("The background service was restarted in the background (log: forged.log in the data folder).");
     }
     Ok(())
@@ -92,30 +92,4 @@ async fn wait_until_stopped(cfg: &ForgeConfig) {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     eprintln!("The background service is taking a while to stop; carrying on.");
-}
-
-/// Start the new `forged` without a console window, logging to the data folder.
-fn start_service(dir: &std::path::Path) -> Result<()> {
-    let [_, forged] = update::program_names();
-    let log_path = config::data_dir()?.join("forged.log");
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)
-        .with_context(|| format!("opening {}", log_path.display()))?;
-    let mut cmd = std::process::Command::new(dir.join(forged));
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
-    }
-    cmd.spawn()
-        .context("starting the updated background service; start it yourself with `forge serve`")?;
-    Ok(())
 }

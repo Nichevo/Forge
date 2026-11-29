@@ -13,6 +13,9 @@
 mod agent;
 mod api;
 mod auth;
+pub mod desktop;
+mod gui_api;
+mod ui;
 mod worker;
 
 use std::collections::HashMap;

@@ -17,6 +17,7 @@ pub mod router;
 pub mod runner;
 pub mod schedule;
 pub mod secrets;
+pub mod service;
 pub mod store;
 pub mod tools;
 pub mod update;

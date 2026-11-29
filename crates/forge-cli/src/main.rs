@@ -242,6 +242,8 @@ enum Command {
         #[arg(long, default_value_t = 3)]
         tasks: usize,
     },
+    /// Open the Forge window (starts the background service if needed)
+    App,
     /// Live dashboard: GPUs, running tasks, approvals, scores
     Top,
     /// Install the latest version of Forge from its releases
@@ -448,6 +450,12 @@ async fn real_main() -> Result<()> {
             } else {
                 backends(&cfg).await
             }
+        }
+        Command::App => {
+            let paths = forge_daemon::Paths::from_env()?;
+            forge_daemon::desktop::open_window(&paths, &cfg).await?;
+            println!("Opened the Forge window.");
+            Ok(())
         }
         Command::Top => top::run(&cfg).await,
         Command::Update { check, now } => update::run(&cfg, check, now).await,

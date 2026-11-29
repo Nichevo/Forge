@@ -278,10 +278,20 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The programs a release replaces, with this platform's file names.
-pub fn program_names() -> [String; 2] {
+/// The programs a release replaces, with this platform's file names: the
+/// CLI, the background service and the desktop window.
+pub fn program_names() -> [String; 3] {
     let ext = std::env::consts::EXE_SUFFIX;
-    [format!("forge{ext}"), format!("forged{ext}")]
+    [
+        format!("forge{ext}"),
+        format!("forged{ext}"),
+        format!("forge-desktop{ext}"),
+    ]
+}
+
+/// Programs a release may leave out (older releases had no window).
+fn optional(name: &str) -> bool {
+    name.starts_with("forge-desktop")
 }
 
 /// The folder the running program lives in, where updates are installed.
@@ -359,18 +369,22 @@ fn stage(
     staged: &mut Vec<(PathBuf, PathBuf)>,
 ) -> Result<()> {
     for name in names {
-        let index = (0..archive.len())
-            .find(|&i| {
-                archive
-                    .by_index(i)
-                    .ok()
-                    .and_then(|e| {
-                        e.enclosed_name()
-                            .and_then(|p| p.file_name().map(|f| f == name.as_str()))
-                    })
-                    .unwrap_or(false)
-            })
-            .ok_or_else(|| anyhow!("the update does not contain {name}"))?;
+        let index = (0..archive.len()).find(|&i| {
+            archive
+                .by_index(i)
+                .ok()
+                .and_then(|e| {
+                    e.enclosed_name()
+                        .and_then(|p| p.file_name().map(|f| f == name.as_str()))
+                })
+                .unwrap_or(false)
+        });
+        let Some(index) = index else {
+            if optional(name) {
+                continue;
+            }
+            bail!("the update does not contain {name}");
+        };
         let mut bytes = Vec::new();
         archive.by_index(index)?.read_to_end(&mut bytes)?;
         let new = dir.join(format!("{name}.new"));
@@ -467,7 +481,7 @@ mod tests {
     #[test]
     fn install_swaps_files_and_keeps_old_ones_aside() {
         let d = temp("install");
-        let [forge, forged] = program_names();
+        let [forge, forged, _] = program_names();
         std::fs::write(d.join(&forge), b"old forge").unwrap();
         std::fs::write(d.join(&forged), b"old forged").unwrap();
         let zip = d.join("u.zip");
@@ -493,7 +507,7 @@ mod tests {
     #[test]
     fn incomplete_update_changes_nothing() {
         let d = temp("incomplete");
-        let [forge, _] = program_names();
+        let [forge, _, _] = program_names();
         std::fs::write(d.join(&forge), b"old forge").unwrap();
         let zip = d.join("u.zip");
         make_zip(&zip, &[(&forge, b"new forge")]);

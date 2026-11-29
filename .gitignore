@@ -4,3 +4,4 @@
 *.db-journal
 .forge/
 .env
+/dist

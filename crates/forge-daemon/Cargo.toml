@@ -12,6 +12,10 @@ path = "src/lib.rs"
 name = "forged"
 path = "src/main.rs"
 
+[[bin]]
+name = "forge-desktop"
+path = "src/bin/forge-desktop.rs"
+
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
