@@ -312,11 +312,21 @@ Forge remembers facts across tasks: your preferences, how your projects work, de
 forge memory add "Builds run on the 5090 PC" --type project
 forge memory list                    # facts, and those waiting for approval
 forge memory approve <id>
-forge memory export -o memory.md     # one file to give to Claude
+forge memory export -o memory.md     # shows the file, then writes it once you say yes (--yes skips that)
 forge memory import notes.md         # bring facts back; they wait for approval
+forge memory stale                   # facts that may be out of date; `forge memory confirm <id>` if still true
+forge memory clashes                 # facts that disagree; `forge memory settle <clash> --keep <id>`
 ```
 
-Tasks are given the facts that match them, and can save new ones. Facts from models, web pages or other tools wait for your approval. Once a week a local model tidies the memory: it writes a summary, flags facts that look out of date and proposes merges, which also wait for you. Run it any time with `forge memory tidy`.
+Tasks are given the facts that match them, and can save new ones. Facts from models, web pages or other tools wait for your approval. Once a week a local model tidies the memory: it writes a summary, flags facts that look out of date and proposes merges, which also wait for you. It also tidies after 50 new facts (`tidy_after_new` under `[memory]`, 0 turns it off). Run it any time with `forge memory tidy`.
+
+**Keeping memory right.** The Memory page puts what needs a look at the top:
+
+- **These facts disagree.** The tidy lists facts that can't both be true with a short question, such as "Which PC runs builds?". **This one is right** archives the others; **Both are right** keeps them. A clash you settled is not asked again.
+- **May be out of date.** Facts not confirmed in 90 days, or that name a file, folder or model that is no longer there. **Still true** marks the fact confirmed today; **Archive** retires it. Nothing is archived without you.
+- **Suggested rules.** When you make much the same correction on two or more tasks, such as "show prices in NZD", Forge suggests it as a rule. Edit the wording, choose the project or every project, and **Save as rule**, or **Not a rule** so it isn't suggested again.
+
+**Export preview.** **Preview the export** on the Memory page shows the whole file before you save or copy it, with how many facts it holds and how many private ones were left out.
 
 **Private facts.** Facts about you (and any you mark with **Make private**, or `forge memory private <id>`) are used only by models on your own PCs. Other tools reading the memory server, and `forge memory export`, never see them. Cloud models get no memory at all.
 
@@ -549,7 +559,7 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 18 Docs library (done) | Doc packs from folders, files, links or docs sites, ready-made Python, pandas and NumPy packs, a local search index, search_docs and read_doc with references, packs used for projects, roles or one task | Local models look things up in the right docs instead of guessing |
 | 19 Tasks as conversations (done) | Each task as a chat with run stats behind Details, a reply box that follows up with what the model said before, messages read while a task works, an Expanded tasks list with Expand all, typos read as meant | Following up on an answer is as easy as replying to a message |
 | 20 Tidier git work (done) | Squash merge, a list of task branches with Delete merged branches, a `.forgeignore` for files tasks leave alone, edited in project settings | Old branches don't pile up, and private files stay out of tasks' reach |
-| 21 Memory that keeps itself right | Stale facts flagged, clashing facts caught and asked about, repeated corrections turned into suggested rules, a tidy after 50 new facts, a preview before export | Memory stays correct without you combing through it |
+| 21 Memory that keeps itself right (done) | Stale facts flagged, clashing facts caught and asked about, repeated corrections turned into suggested rules, a tidy after 50 new facts, a preview before export | Memory stays correct without you combing through it |
 | 22 More tools inside tasks | Your MCP servers as task tools, handing jobs to opencode or Aider, a local model double-checking risky actions | Tasks can use the tools you already have |
 | 23 Memory on your other PCs | The memory server reachable from paired PCs over your tailnet, access per tool, a log of reads, opt-in sync, a local-only privacy level | Your other PCs and tools share what Forge knows, safely |
 | 24 Measure and compare | Prompt A/B tests, a Prometheus metrics page, cloud fallback for pictures | You can prove a change helped |

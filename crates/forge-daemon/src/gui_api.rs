@@ -200,11 +200,39 @@ pub async fn memory_list(
             v
         })
         .collect();
+    let models: Vec<String> = store
+        .list_models(None)?
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    let stale: Vec<Value> = memory
+        .stale(&models)?
+        .into_iter()
+        .map(|(f, why)| json!({"fact": fact_json(&f), "why": why}))
+        .collect();
+    let conflicts: Vec<Value> = memory
+        .conflicts()
+        .into_iter()
+        .map(|(c, facts)| {
+            json!({
+                "id": c.id,
+                "question": c.question,
+                "found": c.found,
+                "facts": facts.iter().map(fact_json).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
     Ok(Json(json!({
         "folder": memory.dir,
         "history": memory.has_history(),
         "changes": memory.changes(12),
         "facts": out,
+        "stale": stale,
+        "stale_days": forge_core::memory::STALE_DAYS,
+        "conflicts": conflicts,
+        "suggested_rules": forge_core::rules::suggestions(&store)?,
+        "added_since_tidy": memory.added_since_tidy(),
+        "tidy_after_new": shared.env.config.memory.tidy_after_new,
     })))
 }
 
@@ -346,6 +374,76 @@ pub async fn memory_keep(
     f.tags.retain(|t| t != "suggest-archive");
     memory.save(&f)?;
     Ok(Json(fact_json(&f)))
+}
+
+/// Say a fact is still true.
+pub async fn memory_confirm(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(id): Path<String>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let f = shared.env.memory(&store)?.confirm(&id)?;
+    Ok(Json(fact_json(&f)))
+}
+
+#[derive(Deserialize)]
+pub struct Settle {
+    conflict: String,
+    /// The fact that is right; none when they all are.
+    keep: Option<String>,
+}
+
+/// Answer a clash between facts.
+pub async fn memory_settle(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Json(b): Json<Settle>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let archived = shared
+        .env
+        .memory(&store)?
+        .settle(&b.conflict, b.keep.as_deref())?;
+    Ok(Json(json!({"settled": b.conflict, "archived": archived})))
+}
+
+/// The export as it would be written, to look at before saving it.
+pub async fn memory_export(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let memory = shared.env.memory(&store)?;
+    let text = memory.export()?;
+    let facts = text.lines().filter(|l| l.starts_with("- ")).count();
+    let private = memory
+        .all()?
+        .iter()
+        .filter(|f| f.status == Status::Active && f.privacy == forge_core::memory::Privacy::Private)
+        .count();
+    Ok(Json(
+        json!({"text": text, "facts": facts, "private_left_out": private}),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct DismissRule {
+    text: String,
+}
+
+/// Stop suggesting a rule.
+pub async fn dismiss_rule_suggestion(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Json(b): Json<DismissRule>,
+) -> ApiResult {
+    require_local(&device)?;
+    forge_core::rules::dismiss_suggestion(&shared.store()?, &b.text)?;
+    Ok(Json(json!({"dismissed": b.text})))
 }
 
 /// Make a backup now (also used by the nightly one).

@@ -104,6 +104,182 @@ pub fn paragraph(store: &Store, project: &str) -> Option<String> {
     Some(format!("{HEAD}:\n{}", lines.join("\n")))
 }
 
+const DISMISSED: &str = "rule_suggestions_dismissed";
+/// Corrections that say much the same thing this many times become a
+/// suggested rule.
+pub const SUGGEST_AFTER: usize = 2;
+
+/// A rule Forge suggests because you made much the same correction on
+/// more than one task.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Suggestion {
+    /// The rule, worded from your latest correction.
+    pub text: String,
+    /// The project, when every correction was in the same one.
+    pub project: Option<String>,
+    /// The tasks you corrected, newest first.
+    pub tasks: Vec<i64>,
+    /// Your corrections, as you wrote them.
+    pub said: Vec<String>,
+}
+
+/// The words that carry a correction's meaning.
+fn key_words(text: &str) -> std::collections::BTreeSet<String> {
+    const STOP: &[&str] = &[
+        "the",
+        "and",
+        "for",
+        "with",
+        "that",
+        "this",
+        "are",
+        "was",
+        "from",
+        "you",
+        "your",
+        "not",
+        "but",
+        "have",
+        "has",
+        "can",
+        "will",
+        "into",
+        "about",
+        "what",
+        "when",
+        "how",
+        "use",
+        "please",
+        "should",
+        "would",
+        "could",
+        "always",
+        "never",
+        "dont",
+        "don't",
+        "its",
+        "it's",
+        "all",
+        "any",
+        "them",
+        "they",
+        "then",
+        "than",
+        "instead",
+        "again",
+        "just",
+        "also",
+        "assumption",
+        "wrong",
+        "here",
+        "there",
+        "one",
+    ];
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() > 2 && !STOP.contains(w))
+        .map(|w| w.trim_end_matches('s').to_string())
+        .collect()
+}
+
+/// How alike two corrections are, from 0 to 1.
+fn alike(a: &std::collections::BTreeSet<String>, b: &std::collections::BTreeSet<String>) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let shared = a.intersection(b).count() as f64;
+    shared / (a.len().min(b.len()) as f64)
+}
+
+/// The first line of a correction, without the "assumption is wrong" lead-in.
+fn wording(body: &str) -> String {
+    let first = body.lines().next().unwrap_or("").trim();
+    let first = match first.split_once("\" is wrong: ") {
+        Some((_, rest)) => rest,
+        None => first,
+    };
+    tidy(first).chars().take(MAX_CHARS).collect()
+}
+
+/// Rules to suggest: corrections you made on two or more tasks that say
+/// much the same thing, and are not rules or dismissed already.
+pub fn suggestions(store: &Store) -> Result<Vec<Suggestion>> {
+    let rules = Rules::load(store)?;
+    let mut existing: Vec<std::collections::BTreeSet<String>> =
+        rules.all.iter().map(|r| key_words(r)).collect();
+    for list in rules.projects.values() {
+        existing.extend(list.iter().map(|r| key_words(r)));
+    }
+    let dismissed: Vec<String> = store
+        .get_setting(DISMISSED)?
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let notes: Vec<crate::store::Note> = store
+        .notes_of_kind("correction", 400)?
+        .into_iter()
+        .filter(|n| n.author == "you")
+        .collect();
+    let words: Vec<_> = notes.iter().map(|n| key_words(&wording(&n.body))).collect();
+    let mut used = vec![false; notes.len()];
+    let mut out = Vec::new();
+    for i in 0..notes.len() {
+        if used[i] || words[i].len() < 2 {
+            continue;
+        }
+        let group: Vec<usize> = (i..notes.len())
+            .filter(|&j| !used[j] && alike(&words[i], &words[j]) >= 0.6)
+            .collect();
+        let mut tasks: Vec<i64> = group.iter().map(|&j| notes[j].task_id).collect();
+        tasks.dedup();
+        let mut distinct = tasks.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        if distinct.len() < SUGGEST_AFTER {
+            continue;
+        }
+        for &j in &group {
+            used[j] = true;
+        }
+        let text = wording(&notes[i].body);
+        if existing.iter().any(|r| alike(r, &words[i]) >= 0.6)
+            || dismissed.iter().any(|d| d.eq_ignore_ascii_case(&text))
+        {
+            continue;
+        }
+        let projects: Vec<String> = distinct
+            .iter()
+            .filter_map(|id| store.get_task(*id).ok().flatten().map(|t| t.project))
+            .collect();
+        let project = projects
+            .first()
+            .filter(|p| projects.iter().all(|q| q == *p))
+            .cloned();
+        out.push(Suggestion {
+            text,
+            project,
+            tasks: distinct.into_iter().rev().collect(),
+            said: group.iter().map(|&j| wording(&notes[j].body)).collect(),
+        });
+    }
+    Ok(out)
+}
+
+/// Stop suggesting a rule.
+pub fn dismiss_suggestion(store: &Store, text: &str) -> Result<()> {
+    let mut dismissed: Vec<String> = store
+        .get_setting(DISMISSED)?
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let text = tidy(text);
+    if !dismissed.iter().any(|d| d.eq_ignore_ascii_case(&text)) {
+        dismissed.push(text);
+    }
+    if dismissed.len() > 200 {
+        dismissed.remove(0);
+    }
+    store.set_setting(DISMISSED, &serde_json::to_value(dismissed)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,5 +314,52 @@ mod tests {
         assert!(!r.remove(None, "missing"));
         assert!(r.add(None, " ").is_err());
         assert!(r.add(None, &"x".repeat(MAX_CHARS + 1)).is_err());
+    }
+
+    #[test]
+    fn repeated_corrections_become_suggested_rules() {
+        let store = Store::open_in_memory().unwrap();
+        let t = |title: &str| {
+            store
+                .add_task(&crate::store::NewTask {
+                    project: "shop".into(),
+                    title: title.into(),
+                    ..Default::default()
+                })
+                .unwrap()
+                .id
+        };
+        let (a, b, c) = (t("a"), t("b"), t("c"));
+        store
+            .add_note(a, "you", "correction", "Show prices in NZD, not USD")
+            .unwrap();
+        store
+            .add_note(
+                b,
+                "you",
+                "correction",
+                "The assumption \"prices are in USD\" is wrong: prices should show in NZD",
+            )
+            .unwrap();
+        store
+            .add_note(c, "you", "correction", "Use tabs for indentation")
+            .unwrap();
+        // A model's note never counts.
+        store
+            .add_note(c, "qwen3", "correction", "Show prices in NZD")
+            .unwrap();
+        let s = suggestions(&store).unwrap();
+        assert_eq!(s.len(), 1, "{s:?}");
+        assert_eq!(s[0].text, "prices should show in NZD");
+        assert_eq!(s[0].project.as_deref(), Some("shop"));
+        assert_eq!(s[0].tasks, vec![b, a]);
+        // Once it is a rule, or dismissed, it is not suggested again.
+        let mut r = Rules::load(&store).unwrap();
+        r.add(None, "Prices in NZD").unwrap();
+        r.save(&store).unwrap();
+        assert!(suggestions(&store).unwrap().is_empty());
+        Rules::default().save(&store).unwrap();
+        dismiss_suggestion(&store, "prices should show in NZD").unwrap();
+        assert!(suggestions(&store).unwrap().is_empty());
     }
 }

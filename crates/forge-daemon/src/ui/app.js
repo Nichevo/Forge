@@ -2727,6 +2727,15 @@ async function memory() {
       h("button", { onclick: () => { memoryQuery = search.value.trim(); render(); } }, "Search")),
     pending.length ? h("div", {}, h("h2", {}, "Waiting for your approval"), pending.map(factCard)) : "",
     suggested.length ? h("div", {}, h("h2", {}, "The gardener suggests archiving"), h("p", { class: "muted small" }, "A newer fact seems to replace these."), suggested.map(factCard)) : "",
+    d.conflicts.length ? h("div", {}, h("h2", {}, "These facts disagree"),
+      h("p", { class: "muted small" }, "The gardener found facts that can't both be true. Say which is right and the other is archived."),
+      d.conflicts.map(conflictCard)) : "",
+    d.stale.length ? h("div", {}, h("h2", {}, "May be out of date"),
+      h("p", { class: "muted small" }, `Facts not confirmed in ${d.stale_days} days, or that name a file, folder or model that is gone. Nothing is archived unless you say so.`),
+      d.stale.map(staleCard)) : "",
+    d.suggested_rules.length ? h("div", {}, h("h2", {}, "Suggested rules"),
+      h("p", { class: "muted small" }, "You made much the same correction on more than one task. As a rule, every task is told it from the start."),
+      d.suggested_rules.map(ruleSuggestionCard)) : "",
     h("h2", {}, memoryQuery ? "Found" : "Remembered"),
     active.length ? active.map(factCard) : empty(memoryQuery ? "Nothing matches." : "Nothing yet."),
     h("h2", {}, "Add"),
@@ -2738,10 +2747,73 @@ async function memory() {
           body.value = "";
           return r;
         }, "Remembered") }, "Remember"))),
+    h("h2", {}, "Export for Claude or another assistant"),
+    exportCard(),
     h("h2", {}, "Recent changes"),
     d.history
       ? (d.changes.length ? h("div", { class: "card epic-log" }, d.changes.map((c) => h("div", { class: "row small" }, h("span", { class: "muted", style: "min-width:90px" }, ago(c.date)), h("span", { class: "grow" }, c.message)))) : empty("No changes yet."))
       : h("p", { class: "muted small" }, "Install git (git-scm.com) and Forge keeps every change to memory, so any fact can be brought back as it was."));
+}
+
+// Two or more facts that disagree: keep one, or say they are all right.
+function conflictCard(c) {
+  const settle = (keep) => act(() => api("POST", "/api/memory/settle", { conflict: c.id, keep }), keep ? "Kept; the other is archived" : "Kept both");
+  return h("div", { class: "card attention" },
+    h("strong", {}, c.question),
+    c.facts.map((f) => h("div", { class: "row spread clash" },
+      h("div", { class: "grow" }, f.body, h("div", { class: "muted small" }, [f.type, "from " + f.source, f.date].join(" · "))),
+      h("button", { class: "small", onclick: settle(f.id) }, "This one is right"))),
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("button", { class: "small", onclick: settle(null) }, "Both are right")));
+}
+
+// A fact that may be out of date, with why.
+function staleCard(s) {
+  const f = s.fact;
+  return h("div", { class: "card" },
+    h("div", {}, f.body),
+    h("div", { class: "muted small", style: "margin-top:4px" }, "⚠ " + s.why.join("; ") + " · " + [f.type, "from " + f.source, "written " + f.date, f.confirmed && "confirmed " + f.confirmed].filter(Boolean).join(" · ")),
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("button", { class: "small primary", title: "It is still true; don't ask again for " + 90 + " days", onclick: act(() => api("POST", `/api/memory/${f.id}/confirm`), "Confirmed") }, "Still true"),
+      h("button", { class: "small", onclick: act(() => api("POST", `/api/memory/${f.id}/archive`), "Archived") }, "Archive")));
+}
+
+// A rule suggested from repeated corrections.
+function ruleSuggestionCard(r) {
+  const box = h("input", { value: r.text });
+  const where = select([...(r.project ? [[r.project, "Tasks in " + r.project]] : []), ["", "Tasks in every project"]], r.project || "");
+  return h("div", { class: "card" },
+    h("div", { class: "muted small" }, "You said on " + r.tasks.map((t) => "task " + t).join(", ") + ":"),
+    r.said.slice(0, 3).map((x) => h("div", { class: "said small" }, "“" + x + "”")),
+    h("div", { style: "margin-top:8px" }, box),
+    h("div", { class: "row", style: "margin-top:8px;flex-wrap:wrap" }, where,
+      h("button", { class: "small primary", onclick: act(() => api("POST", "/api/rules", { text: box.value, project: where.value || null }), "Saved as a rule") }, "Save as rule"),
+      h("button", { class: "small", onclick: act(() => api("POST", "/api/rules/suggestions/dismiss", { text: r.text }), "Won't suggest it again") }, "Not a rule")));
+}
+
+// See the export before saving it. No re-render here, so the preview stays.
+function exportCard() {
+  const out = h("div", {});
+  const quiet = (fn) => async () => { try { await fn(); } catch (e) { handleError(e); } };
+  return h("div", { class: "card" },
+    h("p", { class: "small muted", style: "margin-top:0" }, "One Markdown file of what Forge remembers, to paste into a Claude project or attach to a chat. Private facts are left out."),
+    h("button", { onclick: quiet(async () => {
+      const r = await api("GET", "/api/memory/export");
+      out.replaceChildren(
+        h("div", { class: "muted small", style: "margin:8px 0" }, r.facts + " fact" + (r.facts === 1 ? "" : "s") + (r.private_left_out ? ", " + r.private_left_out + " private left out" : "") + ". This is the whole file:"),
+        h("pre", { class: "export-preview" }, r.text),
+        h("div", { class: "row", style: "margin-top:8px" },
+          h("button", { class: "primary small", onclick: quiet(() => {
+            const url = URL.createObjectURL(new Blob([r.text], { type: "text/markdown" }));
+            const a = h("a", { href: url, download: "forge-memory.md" });
+            document.body.append(a); a.click(); a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 2000);
+            toast("Saved forge-memory.md");
+          }) }, "Save as file"),
+          h("button", { class: "small", onclick: quiet(async () => { await navigator.clipboard.writeText(r.text); toast("Copied"); }) }, "Copy"),
+          h("button", { class: "small", onclick: () => out.replaceChildren() }, "Close")));
+    }) }, "Preview the export"),
+    out);
 }
 
 async function backupSettings() {

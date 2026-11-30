@@ -160,7 +160,7 @@ async fn the_window_starts_tasks_and_playbooks_and_lists_models() {
 async fn memory_is_for_this_pc_only() {
     let paths = temp_paths("memory");
     let data = paths.data_dir.clone();
-    let (base, _s) = start(paths).await;
+    let (base, shared) = start(paths).await;
     let http = reqwest::Client::new();
     let local = Client {
         base: base.clone(),
@@ -240,6 +240,64 @@ async fn memory_is_for_this_pc_only() {
         assert_eq!((code, f["privacy"].as_str()), (200, Some("private")));
     }
     assert_eq!(phone.get(&format!("/api/memory/{id}/history")).await.0, 403);
+
+    // Keeping memory right: a stale fact is confirmed, a clash is settled,
+    // the export is previewed.
+    let (_, gone) = local
+        .post(
+            "/api/memory",
+            json!({"body": "Notes are in /no/such/folder/notes.md"}),
+        )
+        .await;
+    let gone = gone["id"].as_str().unwrap().to_string();
+    let (_, list) = local.get("/api/memory").await;
+    let stale = list["stale"].as_array().unwrap();
+    assert_eq!(stale.len(), 1, "{list}");
+    assert_eq!(stale[0]["fact"]["id"], gone.as_str());
+    assert!(stale[0]["why"][0].as_str().unwrap().contains("not there"));
+    let (code, f) = local
+        .post(&format!("/api/memory/{gone}/confirm"), json!({}))
+        .await;
+    assert_eq!(code, 200, "{f}");
+    assert!(f["confirmed"].is_string(), "{f}");
+    let (_, a) = local
+        .post("/api/memory", json!({"body": "Builds run on the 5090"}))
+        .await;
+    let (_, b) = local
+        .post("/api/memory", json!({"body": "Builds run on the 2080"}))
+        .await;
+    let (a, b) = (a["id"].as_str().unwrap(), b["id"].as_str().unwrap());
+    let memory = shared.env.memory(&shared.store().unwrap()).unwrap();
+    let plan = forge_core::memory::parse_tidy(&format!(
+        r#"{{"conflicts":[{{"ids":["{a}","{b}"],"question":"Which PC runs builds?"}}]}}"#
+    ))
+    .unwrap();
+    memory.apply_tidy(&plan, &shared.env.secrets).unwrap();
+    let (_, list) = local.get("/api/memory").await;
+    let clash = &list["conflicts"][0];
+    assert_eq!(clash["question"], "Which PC runs builds?", "{list}");
+    let (code, r) = local
+        .post(
+            "/api/memory/settle",
+            json!({"conflict": clash["id"], "keep": a}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["archived"], json!([b]));
+    let (_, list) = local.get("/api/memory").await;
+    assert!(list["conflicts"].as_array().unwrap().is_empty());
+    assert!(list["suggested_rules"].as_array().unwrap().is_empty());
+    let (code, ex) = local.get("/api/memory/export").await;
+    assert_eq!(code, 200);
+    assert!(ex["text"]
+        .as_str()
+        .unwrap()
+        .contains("Builds run on the 5090"));
+    assert!(!ex["text"]
+        .as_str()
+        .unwrap()
+        .contains("Builds run on the 2080"));
+    assert_eq!(phone.get("/api/memory/export").await.0, 403);
 
     // Backups.
     let (code, b) = local.post("/api/backups", json!({})).await;

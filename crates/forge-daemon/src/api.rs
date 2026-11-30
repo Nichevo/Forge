@@ -208,6 +208,13 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/memory/:id/history", get(gui_api::memory_history))
         .route("/api/memory/:id/restore", post(gui_api::memory_restore))
         .route("/api/memory/:id/keep", post(gui_api::memory_keep))
+        .route("/api/memory/:id/confirm", post(gui_api::memory_confirm))
+        .route("/api/memory/settle", post(gui_api::memory_settle))
+        .route("/api/memory/export", get(gui_api::memory_export))
+        .route(
+            "/api/rules/suggestions/dismiss",
+            post(gui_api::dismiss_rule_suggestion),
+        )
         .route(
             "/api/backups",
             get(gui_api::backups).post(gui_api::backup_now),
