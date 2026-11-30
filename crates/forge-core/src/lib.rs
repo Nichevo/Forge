@@ -11,6 +11,7 @@ pub mod costs;
 pub mod everyday;
 pub mod images;
 pub mod memory;
+pub mod models;
 pub mod monitor;
 pub mod ollama;
 pub mod openai;

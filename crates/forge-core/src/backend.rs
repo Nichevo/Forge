@@ -212,6 +212,8 @@ pub struct ForgeConfig {
     pub costs: crate::costs::CostsConfig,
     #[serde(default)]
     pub sandbox: crate::sandbox::SandboxConfig,
+    #[serde(default)]
+    pub models: crate::models::ModelsConfig,
     /// Your time zone, such as "Pacific/Auckland". Unset: the one Windows
     /// is set to.
     #[serde(default)]
@@ -513,6 +515,37 @@ impl Backend {
         match &self.client {
             Client::Ollama(c) => Ok(Some(c.show(model).await?)),
             Client::OpenAi(_) | Client::Anthropic(_) | Client::Human => Ok(None),
+        }
+    }
+
+    /// True if Forge can download and remove models on this backend.
+    pub fn manages_models(&self) -> bool {
+        matches!(self.client, Client::Ollama(_))
+    }
+
+    /// Download a model onto this backend.
+    pub async fn pull_model(
+        &self,
+        model: &str,
+        on_progress: impl FnMut(&str, Option<u64>, Option<u64>),
+    ) -> Result<()> {
+        match &self.client {
+            Client::Ollama(c) => c.pull(model, on_progress).await,
+            _ => bail!(
+                "Forge can only download models onto Ollama; add them to '{}' with its own tools",
+                self.config.name
+            ),
+        }
+    }
+
+    /// Remove a model from this backend.
+    pub async fn delete_model(&self, model: &str) -> Result<()> {
+        match &self.client {
+            Client::Ollama(c) => c.delete(model).await,
+            _ => bail!(
+                "Forge can only remove models from Ollama; remove it from '{}' with its own tools",
+                self.config.name
+            ),
         }
     }
 

@@ -1682,6 +1682,15 @@ impl Store {
         Ok(())
     }
 
+    /// Forget a model that was removed from a backend.
+    pub fn forget_model(&self, backend: &str, name: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM models WHERE backend = ?1 AND name = ?2",
+            params![backend, name],
+        )?;
+        Ok(())
+    }
+
     /// Models known on a backend (or all backends).
     pub fn list_models(&self, backend: Option<&str>) -> Result<Vec<ModelRecord>> {
         let mut stmt = self.conn.prepare(

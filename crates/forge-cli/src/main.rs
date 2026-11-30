@@ -2,6 +2,7 @@
 
 mod commands;
 mod memory_cmd;
+mod models_cmd;
 mod phase2;
 mod phase3;
 mod top;
@@ -34,8 +35,11 @@ struct Cli {
 enum Command {
     /// Show this PC's GPU, VRAM and RAM, the models a backend has loaded, and the queue
     Status,
-    /// List the models a backend offers
-    Models,
+    /// List a backend's models, or manage models on every PC (see `forge models overview`)
+    Models {
+        #[command(subcommand)]
+        action: Option<models_cmd::ModelsCmd>,
+    },
     /// List the configured backends and whether each can be reached
     Backends {
         /// Print an example forge.toml instead
@@ -523,7 +527,8 @@ async fn real_main() -> Result<()> {
             commands::daemon_summary(&cfg).await;
             Ok(())
         }
-        Command::Models => {
+        Command::Models { action: Some(a) } => models_cmd::run(&cfg, wanted, a).await,
+        Command::Models { action: None } => {
             let backend = Backend::connect(cfg.pick(wanted)?)?;
             models(&backend).await?;
             phase2::sync_models(&mut open_store()?, &backend).await
