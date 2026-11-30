@@ -299,3 +299,20 @@ a.button.on { background: var(--accent); color: var(--accent-text); border-color
 .merge { margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px dashed var(--line); }
 .fact-history:not(:empty) { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 6px; }
 .version-row { display: flex; gap: 10px; align-items: center; padding: 6px 0; }
+
+/* Pairing a phone or iPad by QR code. */
+.pair-qr { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 10px; }
+.pair-qr .qr { width: 220px; height: 220px; background: #fff; padding: 10px; border-radius: 8px; }
+.pair-qr .small { flex: 1; min-width: 200px; }
+
+/* Rules, and turning a correction into one. */
+.rules { list-style: none; padding: 0; margin: 0; }
+.rules li { padding: 6px 0; border-bottom: 1px solid var(--line, #0000001a); gap: 10px; }
+.rule-editor { margin-top: 8px; padding: 10px; background: var(--panel-2); border-radius: 6px; }
+
+/* Comments on lines of a change. */
+.diff.commentable > div:not(.hunk) { cursor: pointer; }
+.diff.commentable > div:not(.hunk):hover { outline: 1px solid var(--accent); }
+.line-comment, .line-edit { display: flex; gap: 8px; align-items: center; margin: 4px 0 4px 24px; padding: 6px 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; font-family: inherit; white-space: normal; }
+.line-comment span { flex: 1; }
+.line-edit input { flex: 1; }

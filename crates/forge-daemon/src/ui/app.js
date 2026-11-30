@@ -329,7 +329,7 @@ function route() {
   const detail = { tasks: "task", epics: "epic", projects: "projectSettings", mockups: "studio" };
   view = { name: parts[1] && detail[name] ? detail[name] : name, arg: parts[1] || null };
   if (view.arg) view.arg = decodeURIComponent(view.arg);
-  const section = { task: "tasks", epic: "epics", report: "home", projectSettings: "home", studio: "mockups" }[view.name] || view.name;
+  const section = { task: "tasks", epic: "epics", report: "home", projectSettings: "home", studio: "mockups", capture: "home" }[view.name] || view.name;
   for (const a of document.querySelectorAll("#nav a")) {
     a.classList.toggle("active", a.dataset.view === section);
   }
@@ -340,7 +340,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { home, tasks, task, epics, epic, report, playbooks, models, memory, containers, system, problems, settings, schedules, projectSettings, mockups, studio };
+  const views = { home, tasks, task, epics, epic, report, playbooks, models, memory, containers, system, problems, settings, schedules, projectSettings, mockups, studio, capture };
   const fn = views[view.name] || home;
   try {
     const node = await fn(view.arg, fresh);
@@ -359,6 +359,54 @@ async function render(fresh) {
     handleError(e);
   }
 }
+
+// ---------- Quick capture ----------
+
+// A box to jot a task down fast: Ctrl+Alt+F anywhere on the PC (with the
+// tray icon running), or N in this window. Enter starts it, Shift+Enter
+// adds a line, Esc goes back.
+let captured = [];
+async function capture() {
+  const projects = (await loadProjects()).projects;
+  const project = select([["inbox", "Inbox"], ...projects.filter((p) => p.name !== "inbox").map((p) => [p.name, p.name])],
+    currentProject || "inbox", { "data-keep": "cap-project", "aria-label": "Project" });
+  const text = h("textarea", { "data-keep": "cap-text", rows: 3, placeholder: "What needs doing? Enter starts it; Shift+Enter for a new line." });
+  const add = async (queue) => {
+    const spec = text.value.trim();
+    if (!spec) return;
+    const t = await api("POST", "/api/tasks", { project: project.value, title: spec.split("\n")[0].slice(0, 80), spec, queue });
+    captured.unshift({ id: t.id, title: t.title, queued: queue });
+    text.value = "";
+    toast(queue ? "Started #" + t.id : "Saved #" + t.id + " for later");
+    render();
+  };
+  text.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); add(true).catch(handleError); }
+    if (e.key === "Escape") history.length > 1 ? history.back() : (location.hash = "#/");
+  });
+  setTimeout(() => text.focus(), 0);
+  return h("div", { class: "capture" },
+    h("h1", {}, "Quick capture"),
+    h("div", { class: "card" }, text,
+      h("div", { class: "row", style: "margin-top:8px" },
+        h("div", { class: "grow" }, project),
+        h("button", { onclick: () => add(false).catch(handleError), title: "Keep it in the project without starting it" }, "Save for later"),
+        h("button", { class: "primary", onclick: () => add(true).catch(handleError) }, "Start"))),
+    captured.length ? h("div", {}, h("h2", {}, "Just added"),
+      captured.slice(0, 8).map((c) => h("div", { class: "card clickable", onclick: () => (location.hash = "#/tasks/" + c.id) },
+        h("span", {}, "#" + c.id + " " + c.title), h("span", { class: "muted small" }, c.queued ? "  started" : "  saved for later"))))
+      : h("p", { class: "muted small" }, "Ctrl+Alt+F opens this box from anywhere on the PC while the Forge tray icon is running. In this window, press N."));
+}
+
+// N opens quick capture, unless you are typing somewhere.
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "n" || e.ctrlKey || e.metaKey || e.altKey) return;
+  const t = e.target;
+  if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
+  if (!token || view.name === "capture") return;
+  e.preventDefault();
+  location.hash = "#/capture";
+});
 
 // ---------- Home ----------
 
@@ -433,7 +481,7 @@ async function home() {
           prompt.value = "";
           location.hash = "#/tasks/" + t.id;
           return t;
-        }, (t) => t.not_before ? "Starts " + localTime(t.not_before) : "Started") }, "Start"))),
+        }, (t) => t.away ? "Starts when you're away from the PC" : t.not_before ? "Starts " + localTime(t.not_before) : "Started") }, "Start"))),
     !currentProject && projectCards(projects),
     tries && tries.enabled && !currentProject && tryForge(tries.examples),
     h("h2", {}, "Waiting for you"),
@@ -487,7 +535,7 @@ function askChips(prompt, role, python) {
     hint);
 }
 
-const WHEN_OPTIONS = [["", "Now"], ["in 1 hour", "In 1 hour"], ["tonight", "Tonight (9pm)"], ["tomorrow morning", "Tomorrow 7am"]];
+const WHEN_OPTIONS = [["", "Now"], ["away", "When I'm away"], ["in 1 hour", "In 1 hour"], ["tonight", "Tonight (9pm)"], ["tomorrow morning", "Tomorrow 7am"]];
 function localTime(iso) {
   return new Date(iso).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
 }
@@ -632,7 +680,45 @@ async function projectSettings(name) {
           return r;
         }, isNew ? "Project added" : "Saved") }, isNew ? "Add project" : "Save"),
         h("a", { href: "#/", class: "small" }, "Cancel"))),
-    h("p", { class: "muted small" }, "Priority: when a GPU frees up, the next task comes from the highest-priority project with work waiting. Projects at the same level take turns, and a task that has waited two hours moves up a level, so nothing waits forever. Use Do this next on a task to start it ahead of the queue."));
+    h("p", { class: "muted small" }, "Priority: when a GPU frees up, the next task comes from the highest-priority project with work waiting. Projects at the same level take turns, and a task that has waited two hours moves up a level, so nothing waits forever. Use Do this next on a task to start it ahead of the queue."),
+    !isNew && h("h2", {}, "Rules"),
+    !isNew && h("p", { class: "muted small" }, "Every task in this project is told to follow these."),
+    !isNew && await rulesCard(p.name));
+}
+
+// ---------- rules ----------
+
+// Turn a correction into a rule: edit the wording, choose where it applies.
+function ruleEditor(button, text, project) {
+  const row = button.closest(".event");
+  if (row.querySelector(".rule-editor")) return;
+  const box = h("input", { value: text.replace(/^The assumption ".*" is wrong: /, "").split("\n")[0].slice(0, 400) });
+  const where = select([[project, "Tasks in " + project], ["", "Tasks in every project"]], project);
+  const ed = h("div", { class: "rule-editor" },
+    h("div", { class: "small muted" }, "Say it as a rule every task should follow, such as \"Show prices in NZD\"."),
+    box,
+    h("div", { class: "row", style: "margin-top:6px" }, where,
+      h("button", { class: "primary small", onclick: act(async () => {
+        await api("POST", "/api/rules", { text: box.value, project: where.value || null });
+        ed.remove();
+      }, "Saved as a rule") }, "Save rule"),
+      h("button", { class: "small", onclick: () => ed.remove() }, "Cancel")));
+  row.append(ed);
+  box.focus();
+}
+
+// The rules for one project ("" for every project), with add and remove.
+async function rulesCard(project) {
+  const all = await api("GET", "/api/rules");
+  const list = project ? (all.projects[project] || []) : all.all;
+  const box = h("input", { "data-keep": "rule-new-" + project, placeholder: project ? "e.g. Run cargo fmt before finishing" : "e.g. Show money in NZD" });
+  return h("div", { class: "card" },
+    list.length ? h("ul", { class: "rules" }, list.map((r) => h("li", { class: "row spread" }, h("span", {}, r),
+      h("button", { class: "small danger", onclick: act(() => api("POST", "/api/rules", { text: r, project: project || null, remove: true }), "Removed") }, "Remove"))))
+      : h("p", { class: "muted small" }, "No rules yet. Add one here, or use Save as rule on a correction in a task's conversation."),
+    h("div", { class: "row", style: "margin-top:8px" }, h("div", { class: "grow" }, box),
+      h("button", { onclick: act(async () => { await api("POST", "/api/rules", { text: box.value, project: project || null }); box.value = ""; }, "Rule added") }, "Add rule")),
+    project && all.all.length ? h("p", { class: "muted small" }, "Tasks here also follow the " + all.all.length + " rule" + (all.all.length === 1 ? "" : "s") + " for every project, in Settings.") : "");
 }
 
 // ---------- mockup studio ----------
@@ -860,7 +946,11 @@ async function task(id, fresh) {
       isLive(id) && contextGauge(status.running.find((r) => String(r.task_id) === String(id)).context)),
     h("h2", {}, "Conversation"),
     (d.notes || []).length ? h("div", { class: "card" }, d.notes.map((n) => h("div", { class: "events" },
-      h("div", { class: "event" }, h("span", { class: "muted small" }, n.author + " · " + n.kind + " · " + ago(n.at)), h("div", {}, n.body)))))
+      h("div", { class: "event" },
+        h("div", { class: "row spread" }, h("span", { class: "muted small" }, n.author + " · " + n.kind + " · " + ago(n.at)),
+          ["correction", "message", "answer"].includes(n.kind) && n.author !== "forge" && n.author !== "model" &&
+            h("button", { class: "small", title: "Every task in this project, or in all projects, follows it from now on", onclick: (e) => ruleEditor(e.target, n.body, t.project) }, "Save as rule")),
+        h("div", {}, n.body)))))
       : empty("No messages yet."),
     h("div", { class: "card" }, message,
       h("div", { class: "row", style: "margin-top:8px" },
@@ -999,10 +1089,73 @@ function splitDiff(diff) {
   return files;
 }
 
-function diffLines(lines) {
-  return h("pre", { class: "diff" }, lines
-    .filter((l) => !/^(index |new file|deleted file|similarity|rename |--- |\+\+\+ )/.test(l))
-    .map((l) => h("div", { class: l.startsWith("@@") ? "hunk" : l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : "" }, l || " ")));
+// A file's diff. With a task, click a line to comment on it; the comments
+// go back to the task together as one correction.
+function diffLines(lines, file, taskId) {
+  let oldN = 0, newN = 0;
+  const pre = h("pre", { class: "diff" + (taskId ? " commentable" : "") });
+  for (const l of lines) {
+    if (/^(index |new file|deleted file|similarity|rename |--- |\+\+\+ )/.test(l)) continue;
+    const m = l.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
+    let where = null;
+    if (m) { oldN = +m[1]; newN = +m[2]; }
+    else if (l.startsWith("+")) where = "line " + newN++;
+    else if (l.startsWith("-")) where = "old line " + oldN++;
+    else if (l.startsWith("\\")) where = null;
+    else { where = "line " + newN++; oldN++; }
+    const row = h("div", { class: l.startsWith("@@") ? "hunk" : l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : "" }, l || " ");
+    pre.append(row);
+    if (taskId && where) {
+      row.title = "Comment on " + where;
+      row.addEventListener("click", () => lineComment(row, taskId, file, where, l));
+    }
+    for (const c of (lineComments[taskId] || []).filter((c) => c.file === file && c.where === where)) row.after(commentNote(taskId, c));
+  }
+  return pre;
+}
+
+// Comments waiting to be sent, by task.
+const lineComments = {};
+function commentNote(taskId, c) {
+  return h("div", { class: "line-comment" }, h("span", {}, "💬 " + c.text),
+    h("button", { class: "small", onclick: (e) => {
+      lineComments[taskId] = lineComments[taskId].filter((x) => x !== c);
+      e.target.closest(".line-comment").remove();
+      drawCommentBar(taskId);
+    } }, "Remove"));
+}
+function lineComment(row, taskId, file, where, code) {
+  if (row.nextSibling && row.nextSibling.classList && row.nextSibling.classList.contains("line-edit")) return;
+  const box = h("input", { placeholder: "What should change here?" });
+  const save = () => {
+    const text = box.value.trim();
+    if (!text) return ed.remove();
+    const c = { file, where, code: code.slice(0, 160), text };
+    (lineComments[taskId] = lineComments[taskId] || []).push(c);
+    ed.replaceWith(commentNote(taskId, c));
+    drawCommentBar(taskId);
+  };
+  const ed = h("div", { class: "line-edit" }, box,
+    h("button", { class: "small primary", onclick: save }, "Add"),
+    h("button", { class: "small", onclick: () => ed.remove() }, "Cancel"));
+  box.addEventListener("keydown", (e) => { if (e.key === "Enter") save(); if (e.key === "Escape") ed.remove(); });
+  row.after(ed);
+  box.focus();
+}
+// The "send comments" bar above the files.
+function drawCommentBar(taskId) {
+  const bar = document.getElementById("comment-bar-" + taskId);
+  if (!bar) return;
+  const list = lineComments[taskId] || [];
+  bar.replaceChildren(...(list.length ? [h("div", { class: "banner row spread" },
+    h("span", {}, list.length + " comment" + (list.length === 1 ? "" : "s") + " on the changes, not sent yet."),
+    h("button", { class: "primary small", onclick: act(async () => {
+      const body = "Comments on your changes; fix each one:\n" +
+        list.map((c) => `- ${c.file}, ${c.where} (\`${c.code.replace(/`/g, "'")}\`): ${c.text}`).join("\n");
+      const r = await api("POST", `/api/tasks/${taskId}/notes`, { kind: "correction", body });
+      if (!r.requeued) await api("POST", `/api/tasks/${taskId}/queue`, {});
+      lineComments[taskId] = [];
+    }, "Sent; the task works on your comments") }, "Send to the task"))] : []));
 }
 
 function changesSection(t) {
@@ -1031,11 +1184,18 @@ function changesSection(t) {
             (c.uncommitted ? `, ${c.uncommitted} not committed yet` : ""))),
         h("div", { class: "row" },
           h("button", { class: "primary", title: `Merge into ${c.base}`, onclick: act(() => api("POST", `/api/tasks/${t.id}/changes/merge`), (r) => r.message) }, "Merge into " + c.base),
+          r.github && h("button", { title: "Push the branch to GitHub and open a pull request into " + c.base, onclick: act(async () => {
+            const pr = await api("POST", `/api/tasks/${t.id}/changes/pr`);
+            window.open(pr.url, "_blank", "noopener");
+            return pr;
+          }, (pr) => pr.how === "link" ? "Pushed. Finish the pull request on GitHub" + (pr.note ? " (" + pr.note + ")" : "") : "Pull request opened") }, "Open a pull request"),
           h("button", { class: "danger", title: "Delete the task's branch and folder", onclick: act(async () => {
             if (!confirm(`Throw away everything on ${c.branch}? This cannot be undone.`)) throw new Error("Kept.");
             return api("POST", `/api/tasks/${t.id}/changes/discard`);
           }, "Thrown away") }, "Throw away"))),
       c.truncated && h("div", { class: "banner", style: "margin-top:10px" }, "The diff is very long, so only the start is shown."),
+      h("div", { class: "muted small", style: "margin-top:8px" }, "Click a line to comment on it. Your comments go back to the task together."),
+      h("div", { id: "comment-bar-" + t.id }),
       h("div", { class: "files" }, c.files.map((f) => {
         const d = h("details", { class: "file" },
           h("summary", {},
@@ -1047,12 +1207,13 @@ function changesSection(t) {
           const key = t.id + ":" + f.path;
           if (d.open) {
             openFiles.add(key);
-            if (d.children.length === 1) d.append(diffLines(pieces[f.path] || ["(no text to show)"]));
+            if (d.children.length === 1) d.append(diffLines(pieces[f.path] || ["(no text to show)"], f.path, t.id));
           } else openFiles.delete(key);
         });
-        if (d.open) d.append(diffLines(pieces[f.path] || ["(no text to show)"]));
+        if (d.open) d.append(diffLines(pieces[f.path] || ["(no text to show)"], f.path, t.id));
         return d;
       }))));
+    drawCommentBar(t.id);
   }).catch((e) => box.replaceChildren(h("h2", {}, "Changes"), h("div", { class: "card bad small" }, e.message)));
   return box;
 }
@@ -2048,6 +2209,8 @@ async function system() {
        ["Step aside when other programs use more CPU than", lim.max_other_cpu_percent + "%"],
        ["Step aside when the GPU is busy (not with Forge) above", lim.max_other_gpu_percent + "%"],
        ["Step aside when other programs hold more VRAM than", mb(lim.max_other_vram_mb)],
+       ["Step aside on battery (laptops)", lim.step_aside_on_battery ? "yes" : "no"],
+       ["\"When I'm away\" tasks start after", lim.away_minutes + " min without keyboard or mouse"],
        ["Unload models while stepping aside", lim.unload_when_stepping_aside ? "yes" : "no"],
        ["Send to the cloud after", spend.backend && spend.escalate_after_handbacks ? spend.escalate_after_handbacks + " hand-backs" : "never by itself"]]
         .map(([k, v]) => h("tr", {}, h("td", {}, k), h("td", { class: "num" }, v))))));
@@ -2171,11 +2334,23 @@ async function backupSettings() {
 // ---------- Settings ----------
 
 let pairedToken = null;
+let tailscaleInfo = null;
+
+// What to do so a phone or iPad can reach this PC through Tailscale.
+function tailscaleNote(ts) {
+  if (!ts.installed) return h("p", { class: "muted small" }, "Tailscale isn't installed on this PC. Install it here and on the device, sign in to both with the same account, then come back. You can also type an address yourself.");
+  if (!ts.serving) return h("div", { class: "banner", style: "margin-bottom:10px" },
+    "One step first: share Forge on your tailnet by running ", h("code", {}, "tailscale serve --bg 7171"), " in a terminal on this PC. It stays on after restarts.");
+  return h("p", { class: "muted small" }, "Tailscale is sharing Forge at " + ts.address + ".");
+}
 async function settings() {
   const s = status;
   let devices = [];
   try { devices = (await api("GET", "/api/devices")).filter((d) => !d.revoked); } catch (e) { if (e instanceof NeedToken) throw e; }
-  const name = h("input", { placeholder: "phone", "data-keep": "dev-name" });
+  const name = h("input", { placeholder: "ipad", "data-keep": "dev-name" });
+  if (!tailscaleInfo) tailscaleInfo = await api("GET", "/api/devices/address").catch(() => ({ installed: false }));
+  const ts = tailscaleInfo;
+  const address = h("input", { placeholder: "https://your-pc.your-tailnet.ts.net", "data-keep": "dev-address", value: ts.address || "" });
   const u = s.update_available;
   return h("div", {},
     h("h1", {}, "Settings"),
@@ -2200,22 +2375,31 @@ async function settings() {
           h("a", { href: u.page, target: "_blank", rel: "noopener" }, "What's new")))
       : h("div", {}, "Forge " + s.version + " is up to date. It checks once a day.")),
     h("h2", {}, "Devices"),
-    h("p", { class: "muted small" }, "Paired devices can open this page through Tailscale: run ", h("code", {}, "tailscale serve 7171"), " on this PC."),
+    h("p", { class: "muted small" }, "A phone or iPad can open Forge through Tailscale. Pair it here, then scan the QR code with its camera and choose Add to Home Screen."),
+    tailscaleNote(ts),
     devices.length ? h("div", { class: "table-wrap" }, h("table", {},
       h("tr", {}, h("th", {}, "Device"), h("th", {}, "Kind"), h("th", {}, "Paired"), h("th", {}, "")),
       devices.map((d) => h("tr", {}, h("td", {}, d.name), h("td", {}, d.role), h("td", { class: "muted" }, ago(d.created_at)),
         h("td", {}, d.role !== "local" && h("button", { class: "danger", onclick: act(() => api("DELETE", "/api/devices/" + encodeURIComponent(d.name)), "Removed") }, "Remove"))))))
       : empty("Only this PC."),
     h("div", { class: "card" },
-      h("div", { class: "row" }, h("div", { class: "grow" }, name),
-        h("button", { onclick: act(async () => {
-          const r = await api("POST", "/api/devices", { name: name.value });
+      h("div", { class: "row" }, h("div", { class: "grow" }, field("Name", name)), h("div", { class: "grow" }, field("Address it will open", address)),
+        h("button", { style: "align-self:flex-end", onclick: act(async () => {
+          const r = await api("POST", "/api/devices", { name: name.value, address: address.value });
           pairedToken = r;
           name.value = "";
         }, "Paired") }, "Pair a device")),
       pairedToken && h("div", { style: "margin-top:10px" },
-        h("div", { class: "small muted" }, `Token for ${pairedToken.name}, shown once. Paste it on that device:`),
+        pairedToken.qr && h("div", { class: "pair-qr" },
+          h("img", { class: "qr", alt: "QR code to pair " + pairedToken.name, src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(pairedToken.qr) }),
+          h("div", { class: "small" },
+            h("p", {}, `Scan this with ${pairedToken.name}'s camera. It opens Forge and signs in, then choose Share, Add to Home Screen.`),
+            h("p", { class: "muted" }, "The code holds the token, so it is shown once: don't share a picture of it. Remove the device below if it is lost."))),
+        h("div", { class: "small muted" }, pairedToken.qr ? "Or paste this token on that device:" : `Token for ${pairedToken.name}, shown once. Paste it on that device:`),
         h("div", { class: "secret" }, pairedToken.token))),
+    h("h2", {}, "Rules for every project"),
+    h("p", { class: "muted small" }, "Every task is told to follow these. Projects can add their own in their settings."),
+    await rulesCard(""),
     h("h2", {}, "Electricity and costs"),
     h("p", { class: "muted small" }, "Used to cost runs on this PC and compare them with cloud models, on the Models page."),
     await costSettings(),
@@ -2248,8 +2432,58 @@ async function promptEditors() {
         }, (r) => "Saved as version " + r.version) }, "Save")),
       older.length > 0 && h("div", { class: "row", style: "margin-top:8px" },
         h("div", { class: "grow" }, pick),
-        h("button", { onclick: act(() => api("POST", `/api/prompts/${p.name}/restore`, { version: Number(pick.value) }), (r) => "Restored as version " + r.version) }, "Bring back")));
+        h("button", { onclick: act(() => api("POST", `/api/prompts/${p.name}/restore`, { version: Number(pick.value) }), (r) => "Restored as version " + r.version) }, "Bring back")),
+      promptCompare(p));
   }));
+}
+
+// How each version of a prompt has done, and what changed between two.
+function promptCompare(p) {
+  const pct = (a, b) => (b ? Math.round((100 * a) / b) + "%" : "–");
+  const all = [{ version: 0, body: (p.builtin || "") }, ...p.versions];
+  const textOf = (v) => v === p.version ? p.text : ((all.find((x) => x.version === v) || {}).body || "");
+  const opts = [...new Set([p.version, ...p.versions.map((v) => v.version), 0])].sort((a, b) => b - a)
+    .map((v) => [String(v), v === 0 ? "Forge's own" : "Version " + v]);
+  const a = select(opts, String(opts.length > 1 ? opts[1][0] : opts[0][0]), { "aria-label": "Compare from", style: "width:auto" });
+  const b = select(opts, String(p.version), { "aria-label": "Compare to", style: "width:auto" });
+  const out = h("div", {});
+  const show = () => out.replaceChildren(textDiff(textOf(Number(a.value)), textOf(Number(b.value))));
+  a.addEventListener("change", show); b.addEventListener("change", show);
+  show();
+  return h("div", { style: "margin-top:12px" },
+    h("h3", {}, "How each version has done"),
+    (p.results || []).length ? h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, "Version"), h("th", { class: "num" }, "Runs"), h("th", { class: "num" }, "Finished"), h("th", { class: "num" }, "Checks passed"), h("th", { class: "num" }, "Reviews passed"), h("th", { class: "num" }, "👍 / 👎"), h("th", {}, "Models")),
+      p.results.map((r) => h("tr", {},
+        h("td", {}, r.version === 0 ? "Forge's own" : "Version " + r.version, r.version === p.version && h("span", { class: "pill running", style: "margin-left:6px" }, "in use")),
+        h("td", { class: "num" }, r.runs), h("td", { class: "num" }, pct(r.done, r.runs)),
+        h("td", { class: "num" }, pct(r.checks_passed, r.checks_run)), h("td", { class: "num" }, pct(r.reviews_passed, r.reviews_passed + r.reviews_failed)),
+        h("td", { class: "num" }, r.thumbs_up + " / " + r.thumbs_down),
+        h("td", { class: "small muted" }, r.models.join(", "))))))
+      : h("p", { class: "muted small" }, "No finished runs yet."),
+    (p.results || []).length > 1 && h("p", { class: "muted small" }, "Compare versions run by the same models: a version used mostly by a smaller model can look worse than it is. A few runs prove little; wait for ten or more."),
+    opts.length > 1 && h("div", {},
+      h("h3", {}, "What changed"),
+      h("div", { class: "row", style: "flex-wrap:nowrap" }, a, h("span", {}, "to"), b),
+      out));
+}
+
+// A line-by-line difference between two texts (longest common subsequence).
+function textDiff(x, y) {
+  const A = x.split("\n"), B = y.split("\n");
+  const n = A.length, m = B.length;
+  const L = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+    L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const rows = [];
+  let i = 0, j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && A[i] === B[j]) { rows.push(h("div", {}, "  " + A[i])); i++; j++; }
+    else if (j < m && (i >= n || L[i][j + 1] >= L[i + 1][j])) { rows.push(h("div", { class: "add" }, "+ " + B[j])); j++; }
+    else { rows.push(h("div", { class: "del" }, "- " + A[i])); i++; }
+  }
+  if (x === y) return h("p", { class: "muted small" }, "The two versions are the same.");
+  return h("pre", { class: "diff", style: "margin-top:8px;white-space:pre-wrap" }, rows);
 }
 
 // ---------- go ----------
