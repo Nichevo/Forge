@@ -297,6 +297,99 @@ pub fn install_dir() -> Result<PathBuf> {
         .ok_or_else(|| anyhow!("could not tell which folder Forge is in"))
 }
 
+/// Forge's window and tray programs running from `dir` (including a copy
+/// left from an earlier update as `forge-desktop.exe.old…`). Their files
+/// cannot always be moved while they run, so `forge update` stops them
+/// first and starts the tray again after. Returns whether the tray icon was
+/// among them.
+pub fn stop_desktop(dir: &Path) -> bool {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let dir = canon(dir);
+    let mut sys = System::new();
+    let kind = ProcessRefreshKind::new()
+        .with_exe(UpdateKind::Always)
+        .with_cmd(UpdateKind::Always);
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+    let me = sysinfo::get_current_pid().ok();
+    let mut tray = false;
+    let mut stopped = Vec::new();
+    for (pid, p) in sys.processes() {
+        if Some(*pid) == me {
+            continue;
+        }
+        let name = p.name().to_string_lossy().to_ascii_lowercase();
+        if !name.starts_with("forge-desktop") {
+            continue;
+        }
+        let here = p
+            .exe()
+            .and_then(Path::parent)
+            .map(|d| canon(d) == dir)
+            .unwrap_or(false);
+        if !here {
+            continue;
+        }
+        tray |= p.cmd().iter().any(|a| a.to_string_lossy() == "--tray");
+        if p.kill() {
+            stopped.push(*pid);
+        }
+    }
+    // Wait for them to exit and let go of their files.
+    for _ in 0..50 {
+        if stopped.is_empty() {
+            break;
+        }
+        sys.refresh_processes(ProcessesToUpdate::Some(&stopped), true);
+        stopped.retain(|pid| sys.process(*pid).is_some());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    tray
+}
+
+/// Rename with a few retries: on Windows a virus scanner or a program that
+/// just exited can hold a file for a moment.
+fn rename_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut last = None;
+    for i in 0..10 {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) => last = Some(e),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100 * (i + 1)));
+    }
+    Err(last.expect("tried at least once"))
+}
+
+/// Where the old copy of `target` goes: `<name>.old`, or, when an earlier
+/// `.old` is still in use and cannot be removed, `<name>.old-<n>`. Leftover
+/// copies are removed when they can be.
+fn free_old_path(target: &Path) -> PathBuf {
+    let base = old_path(target);
+    if let (Some(dir), Some(name)) = (target.parent(), base.file_name()) {
+        let prefix = name.to_string_lossy().to_string();
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().to_string();
+                if n == prefix || n.starts_with(&format!("{prefix}-")) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+    }
+    if !base.exists() {
+        return base;
+    }
+    let mut n = 1;
+    loop {
+        let p = PathBuf::from(format!("{}-{n}", base.display()));
+        if !p.exists() {
+            return p;
+        }
+        n += 1;
+    }
+}
+
 /// Install the programs from `zip` into `dir`. Each old file is renamed to
 /// `<name>.old` first, so this works while they are running; if anything
 /// fails, the old files are put back. Returns the files replaced.
@@ -318,20 +411,23 @@ pub fn install(zip: &Path, dir: &Path) -> Result<Vec<PathBuf>> {
     let mut done: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     let mut result = Ok(());
     for (new, target) in &staged {
-        let old = old_path(target);
-        let _ = std::fs::remove_file(&old);
+        let old = free_old_path(target);
         let moved = if target.exists() {
-            match std::fs::rename(target, &old) {
+            match rename_retry(target, &old) {
                 Ok(()) => Some(old),
                 Err(e) => {
-                    result = Err(anyhow!("could not move {} aside: {e}", target.display()));
+                    result = Err(anyhow!(
+                        "could not move {} aside: {e}. Another program is holding it: close the Forge window and \
+                         the tray icon (or restart Windows), then run `forge update` again",
+                        target.display()
+                    ));
                     break;
                 }
             }
         } else {
             None
         };
-        if let Err(e) = std::fs::rename(new, target) {
+        if let Err(e) = rename_retry(new, target) {
             if let Some(old) = &moved {
                 let _ = std::fs::rename(old, target);
             }
@@ -407,8 +503,21 @@ fn old_path(p: &Path) -> PathBuf {
 /// Remove `*.old` files left by an earlier update. Files still in use are
 /// left for next time.
 pub fn remove_leftovers(dir: &Path) {
-    for name in program_names() {
-        let _ = std::fs::remove_file(old_path(&dir.join(name)));
+    let prefixes: Vec<String> = program_names()
+        .iter()
+        .map(|n| old_path(Path::new(n)).to_string_lossy().to_string())
+        .collect();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if prefixes
+            .iter()
+            .any(|p| name == *p || name.starts_with(&format!("{p}-")))
+        {
+            let _ = std::fs::remove_file(e.path());
+        }
     }
 }
 
@@ -518,6 +627,29 @@ mod tests {
         );
         remove_leftovers(&d);
         assert!(!d.join(format!("{forge}.old")).exists());
+    }
+
+    #[test]
+    fn an_old_copy_still_in_use_does_not_block_the_update() {
+        let d = temp("inuse");
+        let [forge, forged, _] = program_names();
+        std::fs::write(d.join(&forge), b"old forge").unwrap();
+        std::fs::write(d.join(&forged), b"old forged").unwrap();
+        // The .old from a previous update cannot be removed (a directory
+        // stands in for a file a running program holds).
+        std::fs::create_dir_all(d.join(format!("{forge}.old")).join("busy")).unwrap();
+        let zip = d.join("u.zip");
+        make_zip(&zip, &[(&forge, b"new forge"), (&forged, b"new forged")]);
+        install(&zip, &d).unwrap();
+        assert_eq!(std::fs::read(d.join(&forge)).unwrap(), b"new forge");
+        assert_eq!(
+            std::fs::read(d.join(format!("{forge}.old-1"))).unwrap(),
+            b"old forge"
+        );
+        remove_leftovers(&d);
+        assert!(!d.join(format!("{forge}.old-1")).exists());
+        // Nothing of ours is running from a test folder.
+        assert!(!stop_desktop(&d));
     }
 
     #[test]
