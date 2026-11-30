@@ -1812,6 +1812,25 @@ impl Store {
             .expect("just inserted"))
     }
 
+    /// Notes of one kind from every task, newest first (at most `limit`).
+    pub fn notes_of_kind(&self, kind: &str, limit: usize) -> Result<Vec<Note>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, task_id, at, author, kind, body FROM task_notes WHERE kind = ?1 ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![kind, limit as i64], |r| {
+            let at: String = r.get(2)?;
+            Ok(Note {
+                id: r.get(0)?,
+                task_id: r.get(1)?,
+                at: parse_time(&at).map_err(to_sql_err)?,
+                author: r.get(3)?,
+                kind: r.get(4)?,
+                body: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     pub fn list_notes(&self, task_id: i64) -> Result<Vec<Note>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, task_id, at, author, kind, body FROM task_notes WHERE task_id = ?1 ORDER BY id",
