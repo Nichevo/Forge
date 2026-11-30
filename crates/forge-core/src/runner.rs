@@ -448,7 +448,8 @@ pub async fn run_task<H: RunHooks>(
     let task = store
         .get_task(task_id)?
         .ok_or_else(|| anyhow!("no task with id {task_id}"))?;
-    let notes = store.list_notes(task.id)?;
+    // Earlier answers go into the conversation when you followed one up.
+    let notes = with_earlier_answers(store, task.id, store.list_notes(task.id)?)?;
     let role = env.role_for(&task)?;
     let earlier = crate::roles::earlier_results(store, &task)?;
 
@@ -737,6 +738,13 @@ pub async fn run_task<H: RunHooks>(
     // approval that was waiting) are handled first.
     let mut pending: Vec<ToolCall> = unanswered_calls(&messages);
 
+    // Messages you send while it works are passed on at its next step.
+    let mut last_note = store
+        .list_notes(task.id)?
+        .iter()
+        .map(|n| n.id)
+        .max()
+        .unwrap_or(0);
     let end: LoopEnd = 'run: loop {
         let calls: Vec<ToolCall> = if !pending.is_empty() {
             std::mem::take(&mut pending)
@@ -795,6 +803,21 @@ pub async fn run_task<H: RunHooks>(
                         hooks.event("compacted", &json!({"messages": n}));
                         last_used = 0;
                     }
+                }
+            }
+            for n in store.list_notes(task.id)? {
+                if n.id <= last_note {
+                    continue;
+                }
+                last_note = n.id;
+                if n.author == "you" && matches!(n.kind.as_str(), "message" | "correction") {
+                    let m = ChatMessage::user(format!(
+                        "Message from the person while you work: {}",
+                        n.body.trim()
+                    ));
+                    store.add_event(run_id, "message", &serde_json::to_value(&m)?)?;
+                    hooks.event("message", &json!({"from": "you"}));
+                    messages.push(m);
                 }
             }
             steps += 1;
@@ -1674,6 +1697,43 @@ fn nudge_text(why: &str, has_tools: bool) -> String {
     } else {
         format!("You stopped there: you {why}. Carry on and give your final answer now.")
     }
+}
+
+/// Most of an earlier answer carried into a follow-up.
+const EARLIER_ANSWER_CHARS: usize = 4000;
+
+/// The task's notes with its earlier answers put in among them, when you
+/// wrote after an answer: the model then sees what it said before your
+/// follow-up. Answers are added as notes by `model`, kind `reply`.
+pub fn with_earlier_answers(store: &Store, task_id: i64, notes: Vec<Note>) -> Result<Vec<Note>> {
+    let yours = |n: &Note| {
+        n.author == "you" && matches!(n.kind.as_str(), "message" | "correction" | "answer")
+    };
+    let Some(last_yours) = notes.iter().filter(|n| yours(n)).map(|n| n.at).max() else {
+        return Ok(notes);
+    };
+    let mut out = notes;
+    for r in store.list_runs(Some(task_id))? {
+        let Some(done) = r.finished_at else { continue };
+        let text = r.output.trim();
+        if text.is_empty() || done > last_yours || r.outcome.as_deref() == Some("waiting") {
+            continue;
+        }
+        let mut body: String = text.chars().take(EARLIER_ANSWER_CHARS).collect();
+        if body.len() < text.len() {
+            body.push_str(" …");
+        }
+        out.push(Note {
+            id: 0,
+            task_id,
+            at: done,
+            author: "model".into(),
+            kind: "reply".into(),
+            body,
+        });
+    }
+    out.sort_by_key(|n| n.at);
+    Ok(out)
 }
 
 /// A line for a step that needed no permission, for the walkthrough.
