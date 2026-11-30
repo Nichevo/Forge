@@ -70,12 +70,21 @@ pub async fn changes(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> 
     }
 }
 
+#[derive(serde::Deserialize, Default)]
+pub struct MergeHow {
+    /// One commit on your branch instead of the task's own commits.
+    #[serde(default)]
+    squash: bool,
+}
+
 /// Merge the task's work into your branch.
 pub async fn accept(
     State(shared): State<Arc<Shared>>,
     Extension(device): Extension<Device>,
     Path(id): Path<i64>,
+    body: Option<Json<MergeHow>>,
 ) -> ApiResult {
+    let squash = body.map(|Json(b)| b.squash).unwrap_or_default();
     require_local(&device)?;
     not_while_running(&shared, id)?;
     let (task, found) = locate(&shared, id)?;
@@ -86,7 +95,7 @@ pub async fn accept(
         )
     })?;
     let message = format!("Forge task {}: {}", task.id, task.title);
-    let said = workspace::accept(&repo, &branch, worktree(&task).as_deref(), &message)
+    let said = workspace::accept(&repo, &branch, worktree(&task).as_deref(), &message, squash)
         .await
         .map_err(|e| ApiError(StatusCode::CONFLICT, format!("{e:#}")))?;
     shared.store()?.add_note(
@@ -95,7 +104,9 @@ pub async fn accept(
         "message",
         &format!("Reviewed and merged. {said}"),
     )?;
-    Ok(Json(json!({"merged": true, "message": said})))
+    Ok(Json(
+        json!({"merged": true, "squashed": squash, "message": said}),
+    ))
 }
 
 /// Throw the task's work away: its folder and its branch.

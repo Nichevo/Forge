@@ -532,6 +532,16 @@ enum ProjectCommand {
     },
     /// List projects
     List,
+    /// List Forge's task branches in a project, and delete old ones
+    Branches {
+        name: String,
+        /// Delete the merged branches whose task is finished
+        #[arg(long)]
+        clean: bool,
+        /// With --clean: also delete unmerged branches of finished tasks
+        #[arg(long, requires = "clean")]
+        all: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -941,6 +951,9 @@ async fn real_main() -> Result<()> {
                     Ok(())
                 }
                 ProjectCommand::List => commands::project_list(&store),
+                ProjectCommand::Branches { name, clean, all } => {
+                    commands::project_branches(&store, &name, clean, all).await
+                }
             }
         }
         Command::Run {

@@ -252,3 +252,173 @@ pub async fn save_rule(State(shared): State<Arc<Shared>>, Json(b): Json<RuleIn>)
         json!({"rule": text, "project": project, "rules": rules}),
     ))
 }
+
+/// The project's repository, or why it has none.
+fn repo_of(shared: &Shared, name: &str) -> anyhow::Result<std::path::PathBuf> {
+    let store = shared.store()?;
+    let p = store
+        .get_project(name)?
+        .ok_or_else(|| anyhow::anyhow!("there is no project {name}"))?;
+    let root = p
+        .root
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("{name} has no folder"))?;
+    if !root.join(".git").exists() {
+        anyhow::bail!("{name}'s folder is not a git repository");
+    }
+    Ok(root)
+}
+
+/// Whether a task still needs its branch: it is running, queued or waiting.
+fn busy(status: TaskStatus) -> bool {
+    matches!(
+        status,
+        TaskStatus::Running
+            | TaskStatus::Checking
+            | TaskStatus::Queued
+            | TaskStatus::Waiting
+            | TaskStatus::HandedBack
+    )
+}
+
+/// Forge's task branches in a project, with their tasks, for tidying up.
+pub async fn branches(State(shared): State<Arc<Shared>>, Path(name): Path<String>) -> ApiResult {
+    let repo = match repo_of(&shared, &name) {
+        Ok(r) => r,
+        Err(e) => return Ok(Json(json!({"available": false, "why": format!("{e:#}")}))),
+    };
+    let list = forge_core::workspace::task_branches(&repo).await?;
+    let store = shared.store()?;
+    let out: Vec<Value> = list
+        .into_iter()
+        .map(|b| {
+            let task = b.task_id.and_then(|id| store.get_task(id).ok().flatten());
+            let mut v = json!(b);
+            v["task"] = json!(task.as_ref().map(|t| json!({
+                "id": t.id,
+                "title": t.title,
+                "status": t.status,
+            })));
+            v["in_use"] = json!(task.as_ref().is_some_and(|t| busy(t.status)));
+            v
+        })
+        .collect();
+    Ok(Json(json!({"available": true, "branches": out})))
+}
+
+#[derive(Deserialize)]
+pub struct CleanBranches {
+    /// The branches to delete; with none, every merged one not in use.
+    #[serde(default)]
+    branches: Vec<String>,
+}
+
+/// Delete task branches (and their folders). Branches whose task is still
+/// running, queued or waiting are kept.
+pub async fn clean_branches(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(name): Path<String>,
+    Json(b): Json<CleanBranches>,
+) -> ApiResult {
+    require_local(&device)?;
+    let repo = repo_of(&shared, &name)?;
+    let list = forge_core::workspace::task_branches(&repo).await?;
+    let wanted: Vec<forge_core::workspace::TaskBranch> = if b.branches.is_empty() {
+        list.into_iter().filter(|br| br.merged).collect()
+    } else {
+        list.into_iter()
+            .filter(|br| b.branches.contains(&br.name))
+            .collect()
+    };
+    // Which of them a task still needs (worked out before any await, as
+    // the store cannot be held across one).
+    let in_use: Vec<String> = {
+        let store = shared.store()?;
+        let running = shared.running.lock().unwrap();
+        wanted
+            .iter()
+            .filter(|br| {
+                br.task_id.is_some_and(|id| {
+                    running.contains_key(&id)
+                        || store
+                            .get_task(id)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|t| busy(t.status))
+                })
+            })
+            .map(|br| br.name.clone())
+            .collect()
+    };
+    let mut deleted = Vec::new();
+    let mut kept = Vec::new();
+    for br in &wanted {
+        if in_use.contains(&br.name) {
+            kept.push(
+                json!({"name": br.name, "why": "its task is still running, queued or waiting"}),
+            );
+            continue;
+        }
+        match forge_core::workspace::delete_task_branch(&repo, &br.name).await {
+            Ok(()) => deleted.push(br.name.clone()),
+            Err(e) => kept.push(json!({"name": br.name, "why": format!("{e:#}")})),
+        }
+    }
+    Ok(Json(json!({"deleted": deleted, "kept": kept})))
+}
+
+/// The project's `.forgeignore`: what its tasks leave alone.
+pub async fn ignore(State(shared): State<Arc<Shared>>, Path(name): Path<String>) -> ApiResult {
+    let store = shared.store()?;
+    let p = store
+        .get_project(&name)?
+        .ok_or_else(|| anyhow::anyhow!("there is no project {name}"))?;
+    let Some(root) = p.root.map(std::path::PathBuf::from) else {
+        return Ok(Json(json!({"available": false})));
+    };
+    let file = root.join(forge_core::forgeignore::FILE);
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    Ok(Json(json!({
+        "available": true,
+        "path": file.to_string_lossy(),
+        "text": text,
+        "patterns": forge_core::forgeignore::Ignore::parse(&text).patterns(),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct IgnoreText {
+    text: String,
+}
+
+/// Save the project's `.forgeignore` (an empty list removes the file).
+pub async fn save_ignore(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(name): Path<String>,
+    Json(b): Json<IgnoreText>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let p = store
+        .get_project(&name)?
+        .ok_or_else(|| anyhow::anyhow!("there is no project {name}"))?;
+    let root = p
+        .root
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("{name} has no folder"))?;
+    let file = root.join(forge_core::forgeignore::FILE);
+    let text = b.text.replace("\r\n", "\n");
+    let patterns = forge_core::forgeignore::Ignore::parse(&text).patterns();
+    if text.trim().is_empty() {
+        if file.exists() {
+            std::fs::remove_file(&file).map_err(anyhow::Error::from)?;
+        }
+    } else {
+        let mut t = text.trim_end().to_string();
+        t.push('\n');
+        std::fs::write(&file, t).map_err(anyhow::Error::from)?;
+    }
+    Ok(Json(json!({"saved": true, "patterns": patterns})))
+}

@@ -1468,6 +1468,37 @@ async fn a_tasks_changes_are_reviewed_then_merged() {
     );
     let (_, after) = c.get(&format!("/api/tasks/{id}/changes")).await;
     assert_eq!(after["changes"]["merged"], true, "{after}");
+
+    // The merged branch shows in the project's branch list and is tidied.
+    let (_, br) = c.get("/api/projects/p/branches").await;
+    let list = br["branches"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{br}");
+    assert_eq!(list[0]["merged"], true);
+    assert_eq!(list[0]["task"]["id"], id);
+    let (code, cleaned) = c.post("/api/projects/p/branches", json!({})).await;
+    assert_eq!(code, 200, "{cleaned}");
+    assert_eq!(cleaned["deleted"].as_array().unwrap().len(), 1, "{cleaned}");
+    let (_, br) = c.get("/api/projects/p/branches").await;
+    assert!(br["branches"].as_array().unwrap().is_empty(), "{br}");
+
+    // The project's .forgeignore is edited in the window.
+    let (code, saved) = c
+        .post(
+            "/api/projects/p/ignore",
+            json!({"text": "secrets/\r\n# notes\n*.pem\n"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{saved}");
+    assert_eq!(saved["patterns"], json!(["secrets/", "*.pem"]));
+    assert_eq!(
+        std::fs::read_to_string(repo.join(".forgeignore")).unwrap(),
+        "secrets/\n# notes\n*.pem\n"
+    );
+    let (_, ig) = c.get("/api/projects/p/ignore").await;
+    assert_eq!(ig["patterns"], json!(["secrets/", "*.pem"]));
+    c.post("/api/projects/p/ignore", json!({"text": "  "}))
+        .await;
+    assert!(!repo.join(".forgeignore").exists());
 }
 
 /// A fake Ollama with installed models that can be downloaded and removed.

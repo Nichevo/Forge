@@ -385,3 +385,6 @@ button.link:hover { text-decoration: underline; }
 .reply-row textarea { flex: 1; min-height: 44px; }
 details.runs > summary { cursor: pointer; margin: 24px 0 10px; }
 .msg-stats[hidden] { display: none; }
+.branch-list { margin-top: 8px; }
+.branch-row { padding: 8px 0; border-top: 1px solid var(--line); gap: 10px; align-items: flex-start; }
+.branch-row .pill { margin-left: 4px; }

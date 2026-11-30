@@ -749,7 +749,56 @@ async function projectSettings(name) {
     h("p", { class: "muted small" }, "Priority: when a GPU frees up, the next task comes from the highest-priority project with work waiting. Projects at the same level take turns, and a task that has waited two hours moves up a level, so nothing waits forever. Use Do this next on a task to start it ahead of the queue."),
     !isNew && h("h2", {}, "Rules"),
     !isNew && h("p", { class: "muted small" }, "Every task in this project is told to follow these."),
-    !isNew && await rulesCard(p.name));
+    !isNew && await rulesCard(p.name),
+    !isNew && p.root && h("h2", {}, "Files tasks leave alone"),
+    !isNew && p.root && await ignoreCard(p.name),
+    !isNew && p.root && h("h2", {}, "Task branches"),
+    !isNew && p.root && branchesCard(p.name));
+}
+
+// The project's .forgeignore, edited in the window.
+async function ignoreCard(project) {
+  const r = await api("GET", `/api/projects/${encodeURIComponent(project)}/ignore`);
+  if (!r.available) return "";
+  const box = h("textarea", { rows: 5, class: "mono", "data-keep": "ignore-" + project, placeholder: "secrets/\n*.pem\n/private-notes.md" });
+  box.value = r.text;
+  return h("div", { class: "card" },
+    h("p", { class: "small muted", style: "margin-top:0" },
+      "One pattern per line, as in .gitignore: a folder ends with /, * matches any name, a leading / means only at the top, and ! makes an exception. Tasks cannot read, list, search or change what is listed, the code map leaves it out, and a command that names one of these paths asks you first. Saved as " + r.path + "."),
+    box,
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("button", { class: "primary small", onclick: act(() => api("POST", `/api/projects/${encodeURIComponent(project)}/ignore`, { text: box.value }),
+        (x) => x.patterns.length ? "Saved: " + x.patterns.length + " pattern" + (x.patterns.length === 1 ? "" : "s") : "Saved: nothing is left out") }, "Save")));
+}
+
+// Forge's branches for this project's tasks, to tidy up old ones.
+function branchesCard(project) {
+  const box = h("div", { class: "card" }, h("div", { class: "muted small" }, "Loading branches…"));
+  const url = `/api/projects/${encodeURIComponent(project)}/branches`;
+  api("GET", url).then((r) => {
+    if (!r.available) return box.replaceChildren(h("div", { class: "muted small" }, r.why));
+    const list = r.branches;
+    if (!list.length) return box.replaceChildren(h("div", { class: "muted small" }, "No task branches. Each task in a git project works on its own forge/task-N branch, and they show here until you delete them."));
+    const merged = list.filter((b) => b.merged && !b.in_use);
+    box.replaceChildren(
+      h("div", { class: "row spread" },
+        h("div", { class: "small" }, list.length + " task branch" + (list.length === 1 ? "" : "es") + ", " + merged.length + " already merged"),
+        merged.length ? h("button", { class: "small primary", title: "Delete every merged branch whose task is finished, with its folder", onclick: act(() => api("POST", url, {}),
+          (x) => "Deleted " + x.deleted.length + " branch" + (x.deleted.length === 1 ? "" : "es") + (x.kept.length ? ", kept " + x.kept.length : "")) }, "Delete merged branches") : ""),
+      h("div", { class: "branch-list" }, list.map((b) => h("div", { class: "row spread branch-row" },
+        h("div", { class: "grow" },
+          h("span", { class: "mono" }, b.name), " ",
+          b.merged ? h("span", { class: "pill done" }, "merged") : h("span", { class: "pill" }, b.ahead + " commit" + (b.ahead === 1 ? "" : "s") + " not merged"),
+          b.in_use && h("span", { class: "pill attention" }, "in use"),
+          h("div", { class: "muted small" },
+            (b.task ? h("a", { href: "#/tasks/" + b.task.id }, "Task " + b.task.id + ": " + b.task.title) : "No task") ,
+            " · last commit " + ago(new Date(b.last_commit * 1000).toISOString()) + (b.worktree ? " · has a folder" : ""))),
+        !b.in_use && h("button", { class: "small" + (b.merged ? "" : " danger"), onclick: act(async () => {
+          if (!b.merged && !confirm(`${b.name} has ${b.ahead} commit(s) that are not merged. Delete it anyway? This cannot be undone.`)) throw new Error("Kept.");
+          return api("POST", url, { branches: [b.name] });
+        }, (x) => x.deleted.length ? "Deleted" : "Kept: " + (x.kept[0] || {}).why) }, "Delete")))));
+  }).catch((e) => box.replaceChildren(h("div", { class: "bad small" }, e.message)));
+  return box;
 }
 
 // ---------- rules ----------
@@ -1398,7 +1447,9 @@ function changesSection(t) {
             `On ${c.branch}` + (c.ahead ? `, ${c.ahead} commit${c.ahead === 1 ? "" : "s"} ahead of ${c.base}` : "") +
             (c.uncommitted ? `, ${c.uncommitted} not committed yet` : ""))),
         h("div", { class: "row" },
-          h("button", { class: "primary", title: `Merge into ${c.base}`, onclick: act(() => api("POST", `/api/tasks/${t.id}/changes/merge`), (r) => r.message) }, "Merge into " + c.base),
+          h("label", { class: "small row", title: "Put the task's work on " + c.base + " as one commit, then delete its branch" },
+            h("input", { type: "checkbox", checked: squashPref(), onchange: (e) => squashPref(e.target.checked) }), "Squash"),
+          h("button", { class: "primary", title: `Merge into ${c.base}`, onclick: act(() => api("POST", `/api/tasks/${t.id}/changes/merge`, { squash: squashPref() }), (r) => r.message) }, "Merge into " + c.base),
           r.github && h("button", { title: "Push the branch to GitHub and open a pull request into " + c.base, onclick: act(async () => {
             const pr = await api("POST", `/api/tasks/${t.id}/changes/pr`);
             window.open(pr.url, "_blank", "noopener");
@@ -1434,6 +1485,14 @@ function changesSection(t) {
 }
 
 const openFiles = new Set();
+
+// Whether Merge squashes the task's commits into one; remembered.
+function squashPref(set) {
+  try {
+    if (set !== undefined) localStorage.setItem("forge-squash", set ? "1" : "0");
+    return localStorage.getItem("forge-squash") === "1";
+  } catch { return false; }
+}
 
 // ---------- Containers: Python in Docker ----------
 
