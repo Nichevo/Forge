@@ -1,18 +1,25 @@
 name: Release
 
 # Publish a release from the GitHub page (Releases > Draft a new release,
-# tag v0.2.0 matching the version in Cargo.toml), or push such a tag. This
-# builds the downloads and attaches them. `forge update` installs from the
+# a tag matching the version in Cargo.toml, such as v0.4.0 or 0.4.0), or
+# push such a tag. This builds the downloads and attaches them. To build them
+# again for a release that already exists, run this workflow from the
+# Actions tab with that release's tag. `forge update` installs from the
 # latest release.
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "[0-9]*"]
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release's tag, such as v0.4.0"
+        required: true
 
 # Publishing from the page also pushes the tag; run once per tag.
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: true
 
 permissions:
@@ -20,6 +27,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The release's tag, whichever way this run started.
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   build:
@@ -34,14 +43,17 @@ jobs:
             target: linux-x86_64
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Check the tag matches the version
         shell: bash
         run: |
           version=$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+          # Tags may be written with or without the leading "v".
+          if [ "$version" != "${TAG#v}" ]; then
+            echo "Tag $TAG does not match version $version in Cargo.toml"
             exit 1
           fi
       - name: Test
@@ -63,7 +75,7 @@ jobs:
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
-          $version = "$env:GITHUB_REF_NAME".TrimStart("v")
+          $version = "$env:TAG".TrimStart("v")
           & $iscc "/DMyVersion=$version" installer\forge.iss
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Copy-Item dist\Forge-Setup-*.exe .
@@ -88,8 +100,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" forge-*.zip Forge-Setup-*.exe SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" forge-*.zip Forge-Setup-*.exe SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" forge-*.zip Forge-Setup-*.exe SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "Forge $GITHUB_REF_NAME" --generate-notes
+            gh release create "$TAG" forge-*.zip Forge-Setup-*.exe SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "Forge ${TAG#v}" --generate-notes
           fi
