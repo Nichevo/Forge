@@ -58,7 +58,8 @@ pub async fn overview(State(shared): State<Arc<Shared>>) -> ApiResult {
         .enumerate()
         .map(|(i, p)| {
             let mine: Vec<_> = tasks.iter().filter(|t| t.project == p.name).collect();
-            let count = |f: &dyn Fn(TaskStatus) -> bool| mine.iter().filter(|t| f(t.status)).count();
+            let count =
+                |f: &dyn Fn(TaskStatus) -> bool| mine.iter().filter(|t| f(t.status)).count();
             let waiting = count(&|s| s == TaskStatus::Waiting)
                 + approvals
                     .iter()
@@ -128,9 +129,8 @@ pub async fn save(
         }
     }
     if let Some(c) = b.color.as_deref().filter(|c| !c.is_empty()) {
-        let ok = c.len() == 7
-            && c.starts_with('#')
-            && c[1..].chars().all(|ch| ch.is_ascii_hexdigit());
+        let ok =
+            c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|ch| ch.is_ascii_hexdigit());
         if !ok {
             return Err(anyhow::anyhow!("give the colour as #rrggbb").into());
         }

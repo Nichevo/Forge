@@ -159,9 +159,60 @@ function isLive(id) {
   return status && status.running.some((r) => String(r.task_id) === String(id));
 }
 
+// ---------- projects ----------
+
+// The project the window shows; "" is All projects.
+let currentProject = readStore("forge-project") || "";
+let projectsCache = null;
+let projectsAt = 0;
+async function loadProjects(force) {
+  if (force || !projectsCache || Date.now() - projectsAt > 15000) {
+    projectsCache = await api("GET", "/api/projects");
+    projectsAt = Date.now();
+    if (currentProject && !projectsCache.projects.some((p) => p.name === currentProject)) setProject("");
+  }
+  return projectsCache;
+}
+function projectInfo(name) {
+  return ((projectsCache && projectsCache.projects) || []).find((p) => p.name === name);
+}
+function projectColor(name) {
+  const p = projectInfo(name);
+  return p ? p.color : "#8a8178";
+}
+function setProject(name) {
+  currentProject = name;
+  writeStore("forge-project", name);
+  drawProjectSwitch();
+}
+// Does this item belong in the project the window shows?
+function inProject(project) {
+  return !currentProject || project === currentProject;
+}
+function projectTag(name) {
+  return h("span", { class: "ptag", style: "--pc:" + projectColor(name) }, name);
+}
+function drawProjectSwitch() {
+  const el = document.getElementById("project-switch");
+  if (!el || !projectsCache) return;
+  const opts = [["", "All projects"], ...projectsCache.projects.map((p) => [p.name, p.name + (p.waiting ? "  (" + p.waiting + ")" : "")]), ["+new", "+ New project"]];
+  const sel = select(opts, currentProject, { "aria-label": "Project", id: "project-select" });
+  sel.addEventListener("change", () => {
+    if (sel.value === "+new") { sel.value = currentProject; location.hash = "#/projects/new"; return; }
+    setProject(sel.value);
+    if (["task", "epic"].includes(view.name)) location.hash = "#/";
+    else render(true);
+  });
+  el.replaceChildren(
+    h("label", { for: "project-select" }, "Project"),
+    h("div", { class: "pswitch", style: "--pc:" + (currentProject ? projectColor(currentProject) : "#e9e2da") }, sel));
+}
+
 async function refreshStatus() {
   status = await api("GET", "/api/status");
+  try { await loadProjects(); } catch (e) { if (e instanceof NeedToken) throw e; }
   drawSidebar();
+  drawProjectSwitch();
   checkNotices().catch(() => {});
 }
 
@@ -275,9 +326,10 @@ function drawSidebar() {
 function route() {
   const parts = location.hash.replace(/^#\/?/, "").split("/");
   const name = parts[0] || "home";
-  const detail = { tasks: "task", epics: "epic" };
+  const detail = { tasks: "task", epics: "epic", projects: "projectSettings" };
   view = { name: parts[1] && detail[name] ? detail[name] : name, arg: parts[1] || null };
-  const section = { task: "tasks", epic: "epics", report: "home" }[view.name] || view.name;
+  if (view.arg) view.arg = decodeURIComponent(view.arg);
+  const section = { task: "tasks", epic: "epics", report: "home", projectSettings: "home" }[view.name] || view.name;
   for (const a of document.querySelectorAll("#nav a")) {
     a.classList.toggle("active", a.dataset.view === section);
   }
@@ -288,7 +340,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { home, tasks, task, epics, epic, report, playbooks, models, memory, containers, system, problems, settings, schedules };
+  const views = { home, tasks, task, epics, epic, report, playbooks, models, memory, containers, system, problems, settings, schedules, projectSettings };
   const fn = views[view.name] || home;
   try {
     const node = await fn(view.arg, fresh);
@@ -318,16 +370,21 @@ async function roleOptions() {
 
 async function home() {
   const s = status;
-  const approvals = s.pending_approvals || [];
-  const waiting = s.waiting || [];
+  const tp = s.task_projects || {};
+  const approvals = (s.pending_approvals || []).filter((a) => inProject(tp[String(a.task_id)]));
+  const waiting = (s.waiting || []).filter((t) => inProject(t.project));
+  const running = (s.running || []).filter((r) => inProject(tp[String(r.task_id)]));
+  const projects = await loadProjects();
+  const here = currentProject ? projectInfo(currentProject) : null;
+  const queuedHere = here ? (await api("GET", "/api/tasks?project=" + encodeURIComponent(currentProject))).filter((t) => ["queued", "handed-back"].includes(t.status)).sort((a, b) => (b.bump - a.bump) || (a.id - b.id)) : [];
   const prompt = h("textarea", { "data-keep": "new-prompt", placeholder: "What do you want done? e.g. Compare SQLite and DuckDB for a small app" });
-  const role = select(await roleOptions(), "", { "data-keep": "new-role" });
+  const role = select(here ? [["", "Project default" + (here.defaults.role ? " (" + here.defaults.role + ")" : "")], ...(await roleOptions()).slice(1)] : await roleOptions(), "", { "data-keep": "new-role" });
   const python = select(await pythonOptions(), "", { "data-keep": "new-python", title: "Where this task's Python runs" });
   const when = select(WHEN_OPTIONS, "", { "data-keep": "new-when", title: "When it starts. For a repeating task, use Schedules." });
   let tries = null;
   try { tries = await api("GET", "/api/try"); } catch (e) { if (e instanceof NeedToken) throw e; }
   return h("div", {},
-    h("h1", {}, "Home"),
+    here ? projectHeader(here, projects.currency) : h("h1", {}, "Home"),
     h("div", { class: "row spread small", style: "margin:-6px 0 12px" },
       h("span", { class: "muted" }, "For a big goal, ", h("a", { href: "#/epics" }, "plan an epic"), "."),
       h("span", { class: "row" },
@@ -360,27 +417,34 @@ async function home() {
           if (!text) throw new Error("Say what you want done first.");
           const firstLine = text.split("\n")[0].slice(0, 80);
           const t = await api("POST", "/api/tasks", {
-            project: "inbox", title: firstLine, spec: text, role: role.value || null, queue: true,
+            project: currentProject || "inbox", title: firstLine, spec: text, role: role.value || null, queue: true,
             at: when.value || null, ...pythonChoice(python.value),
           });
           prompt.value = "";
           location.hash = "#/tasks/" + t.id;
           return t;
         }, (t) => t.not_before ? "Starts " + localTime(t.not_before) : "Started") }, "Start"))),
-    tries && tries.enabled && tryForge(tries.examples),
+    !currentProject && projectCards(projects),
+    tries && tries.enabled && !currentProject && tryForge(tries.examples),
     h("h2", {}, "Waiting for you"),
     approvals.length || waiting.length ? h("div", {},
       approvals.map(approvalCard),
       waiting.map((t) => h("div", { class: "card attention clickable", onclick: () => (location.hash = "#/tasks/" + t.id) },
-        h("div", { class: "row spread" }, h("h3", {}, "#" + t.id + " " + t.title), pill(t.status)),
+        h("div", { class: "row spread" }, h("h3", {}, !currentProject && projectTag(t.project), "#" + t.id + " " + t.title), pill(t.status)),
         h("div", { class: "muted small" }, t.waiting ? t.waiting.why : t.backend === "you" ? "Assigned to you" : "Waiting for you")))
     ) : empty("Nothing needs you right now."),
     h("h2", {}, "Running"),
-    s.running.length ? s.running.map((r) => h("div", { class: "card clickable", onclick: () => (location.hash = "#/tasks/" + r.task_id) },
-      h("div", { class: "row spread" }, h("h3", {}, "#" + r.task_id + " " + r.title), h("span", { class: "muted small" }, r.model + " on " + r.backend + " · " + ago(r.started_at))),
+    running.length ? running.map((r) => h("div", { class: "card clickable", onclick: () => (location.hash = "#/tasks/" + r.task_id) },
+      h("div", { class: "row spread" }, h("h3", {}, !currentProject && tp[String(r.task_id)] && projectTag(tp[String(r.task_id)]), "#" + r.task_id + " " + r.title), h("span", { class: "muted small" }, r.model + " on " + r.backend + " · " + ago(r.started_at))),
       r.paused ? h("div", { class: "muted small" }, "Paused while Forge steps aside.") :
       r.live ? h("pre", { class: "live" }, r.live) : h("div", { class: "muted small" }, "Starting...")))
-      : empty(s.queued ? s.queued + " queued, waiting for room on a GPU." : "Nothing is running."),
+      : empty(here ? (here.queued ? here.queued + " queued in this project, waiting for room on a GPU." : "Nothing is running in this project.") : s.queued ? s.queued + " queued, waiting for room on a GPU." : "Nothing is running."),
+    queuedHere.length ? h("div", {},
+      h("h2", {}, "Queued"),
+      queuedHere.slice(0, 20).map((t) => h("div", { class: "card clickable small row spread", onclick: () => (location.hash = "#/tasks/" + t.id) },
+        h("span", {}, "#" + t.id + " " + t.title),
+        h("span", { class: "muted" }, t.bump ? "starts next" : waitingReason(t) || "waiting for room")))) : "",
+    here && projectExtras(here),
     (s.missed_schedules || []).length ? h("div", {},
       h("h2", {}, "Caught up"),
       s.missed_schedules.map((m) => h("div", { class: "card small" },
@@ -429,7 +493,7 @@ function inQuietHours(spec) {
 // ---------- Schedules ----------
 
 async function schedules() {
-  const list = await api("GET", "/api/schedules");
+  const list = (await api("GET", "/api/schedules")).filter((sc) => inProject(sc.template.project));
   const ask = h("textarea", { "data-keep": "sched-ask", placeholder: "What should Forge do each time? e.g. Summarise the news about local AI models" });
   const when = h("input", { "data-keep": "sched-when", placeholder: "every weekday at 7am" });
   const preview = h("div", { class: "small muted", style: "margin-top:6px" }, "Say when in plain words: every weekday at 7am, daily at 18:30, every monday and thursday at 9, every 30 minutes, on the 1st of every month at 9am.");
@@ -450,7 +514,7 @@ async function schedules() {
   });
   const quiet = h("input", { value: status.quiet_hours || "", placeholder: "18-23", style: "width:7em" });
   return h("div", {},
-    h("h1", {}, "Schedules"),
+    h("h1", {}, currentProject ? "Schedules in " + currentProject : "Schedules"),
     h("p", { class: "muted small" }, "Tasks that Forge starts on a timetable, in this PC's local time. If the PC was off when one was due, it runs once when Forge next starts."),
     h("div", { class: "card" },
       h("h3", {}, "New schedule"),
@@ -458,7 +522,7 @@ async function schedules() {
       h("div", { class: "row", style: "margin-top:8px" },
         h("div", { class: "grow" }, when),
         h("button", { class: "primary", onclick: act(async () => {
-          const r = await api("POST", "/api/schedules", { ask: ask.value, when: when.value });
+          const r = await api("POST", "/api/schedules", { ask: ask.value, when: when.value, project: currentProject || "inbox" });
           ask.value = ""; when.value = "";
           return r;
         }, (r) => "Added: runs " + r.when) }, "Add")),
@@ -480,6 +544,86 @@ async function schedules() {
         status.quiet_hours && h("button", { class: "small", onclick: act(() => api("POST", "/api/quiet-hours", { hours: "" }), "Quiet hours off") }, "Turn off"))));
 }
 
+// ---------- project views ----------
+
+function projectHeader(p, cur) {
+  return h("div", { class: "phead", style: "--pc:" + p.color },
+    h("div", { class: "row spread" },
+      h("h1", {}, p.name),
+      h("span", { class: "row" },
+        h("span", { class: "pill prio-" + p.priority, title: "Which project's work starts first" }, p.priority + " priority"),
+        h("a", { class: "button small", href: "#/projects/" + encodeURIComponent(p.name) }, "Project settings"))),
+    h("div", { class: "muted small mono" },
+      (p.root || "No folder: tasks work in their own scratch folder") + (p.check ? " · check: " + p.check : "")),
+    h("div", { class: "muted small" },
+      [p.done + " done", monthCost(p.cost_month, cur), p.defaults.role && "role " + p.defaults.role, p.defaults.backend && "on " + p.defaults.backend].filter(Boolean).join(" · ")));
+}
+
+function projectCards(data) {
+  const list = data.projects.filter((p) => p.tasks || p.name !== "inbox" || p.queued);
+  if (!list.length) return "";
+  return h("div", {},
+    h("div", { class: "row spread" }, h("h2", {}, "Projects"), h("a", { href: "#/projects/new", class: "small" }, "New project")),
+    h("div", { class: "pcards" }, list.map((p) => h("button", { class: "pcard", style: "--pc:" + p.color, onclick: () => { setProject(p.name); render(true); } },
+      h("div", { class: "row spread" }, h("strong", {}, p.name),
+        p.waiting ? h("span", { class: "pill attention" }, p.waiting + " need" + (p.waiting === 1 ? "s" : "") + " you") : h("span", { class: "muted small" }, p.priority === "normal" ? "" : p.priority + " priority")),
+      h("div", { class: "muted small mono" }, p.name === "inbox" && !p.root ? "Quick asks from Home" : p.root || "No folder"),
+      h("div", { class: "small" }, p.running + " running · " + p.queued + " queued" + (p.epics ? " · " + p.epics + " epic" + (p.epics === 1 ? "" : "s") : "")),
+      h("div", { class: "muted small" }, p.next_schedule ? "Next: " + p.next_schedule.title + ", " + p.next_schedule.local : p.schedules ? "Schedules paused" : "No schedules"),
+      h("div", { class: "muted small" }, monthCost(p.cost_month, data.currency) + (p.last_active ? " · active " + ago(p.last_active) : ""))))));
+}
+
+function projectExtras(p) {
+  return h("div", { class: "row", style: "gap:16px;flex-wrap:wrap;margin-top:8px" },
+    h("a", { href: "#/tasks" }, p.tasks + " task" + (p.tasks === 1 ? "" : "s")),
+    h("a", { href: "#/epics" }, p.epics + " epic" + (p.epics === 1 ? "" : "s")),
+    h("a", { href: "#/schedules" }, p.next_schedule ? "Next schedule: " + p.next_schedule.title + ", " + p.next_schedule.local : p.schedules + " schedule" + (p.schedules === 1 ? "" : "s")),
+    h("a", { href: "#/memory" }, "Memory"));
+}
+
+// Add a project, or change its folder, colour, priority and defaults.
+async function projectSettings(name) {
+  const isNew = name === "new";
+  const data = await loadProjects(true);
+  const p = isNew ? { name: "", root: "", check: "", color: "#2f6fb0", priority: "normal", defaults: {} } : data.projects.find((x) => x.name === name);
+  if (!p) return empty("No project named " + name + ".");
+  const nameIn = h("input", { value: p.name, placeholder: "e.g. Recipe app", disabled: !isNew });
+  const root = h("input", { value: p.root || "", placeholder: "D:\\code\\recipe-app (optional)" });
+  const check = h("input", { value: p.check || "", placeholder: "e.g. cargo test (optional)" });
+  const color = h("input", { type: "color", value: p.color });
+  const prio = select([["high", "High: its work starts first"], ["normal", "Normal"], ["low", "Low: when nothing else is waiting"]], p.priority);
+  const role = select(await roleOptions(), p.defaults.role || "");
+  const backend = select([["", "Wherever there is room"], ...(status.backends || []).map((b) => [b.name, b.name + (b.cloud ? " (cloud)" : "")])], p.defaults.backend || "");
+  const python = select(await pythonOptions(), p.defaults.python || "");
+  return h("div", {},
+    h("h1", {}, isNew ? "New project" : "Project settings"),
+    h("div", { class: "card form" },
+      field("Name", nameIn),
+      field("Folder its tasks work in. A git repository gets a branch per task.", root),
+      field("Check command, run when a task finishes", check),
+      h("div", { class: "row", style: "gap:16px;flex-wrap:wrap" },
+        field("Colour", color),
+        h("div", { class: "grow" }, field("Priority", prio))),
+      h("h3", {}, "Defaults for new tasks"),
+      h("div", { class: "row", style: "gap:12px;flex-wrap:wrap" },
+        h("div", { class: "grow" }, field("Role", role)),
+        h("div", { class: "grow" }, field("Where it runs", backend)),
+        h("div", { class: "grow" }, field("Python", python))),
+      h("div", { class: "row", style: "margin-top:12px" },
+        h("button", { class: "primary", onclick: act(async () => {
+          const r = await api("POST", "/api/projects", {
+            name: nameIn.value, root: root.value, check: check.value, color: color.value, priority: prio.value,
+            defaults: { role: role.value || null, backend: backend.value || null, python: python.value || null },
+          });
+          await loadProjects(true);
+          setProject(r.name);
+          location.hash = "#/";
+          return r;
+        }, isNew ? "Project added" : "Saved") }, isNew ? "Add project" : "Save"),
+        h("a", { href: "#/", class: "small" }, "Cancel"))),
+    h("p", { class: "muted small" }, "Priority: when a GPU frees up, the next task comes from the highest-priority project with work waiting. Projects at the same level take turns, and a task that has waited two hours moves up a level, so nothing waits forever. Use Do this next on a task to start it ahead of the queue."));
+}
+
 // One-click test asks, each saying what you should see. Turned off under
 // Settings once you are done testing.
 let tryOpen = null;
@@ -493,7 +637,7 @@ function tryForge(examples) {
       h("div", { class: "row", style: "flex-wrap:wrap;gap:6px;margin-top:6px" },
         examples.map((e) => h("button", { class: "small" + (e.key === tryOpen ? " primary" : ""), onclick: () => { tryOpen = tryOpen === e.key ? null : e.key; draw(); } }, e.name)),
         h("button", { class: "small", onclick: act(() => api("POST", "/api/notify/test", {}), (r) => r.tray ? "Sent: a Windows notification should pop up within 5 seconds" : "Sent: it shows here in the window") }, "Test notification")),
-      ex && h("div", { class: "try-detail" },
+      !ex ? "" : h("div", { class: "try-detail" },
         h("div", { class: "small muted" }, "Asks:"),
         h("div", {}, ex.ask),
         h("div", { class: "small muted", style: "margin-top:6px" }, "What to expect:"),
@@ -524,18 +668,19 @@ function approvalCard(a) {
 
 let taskFilter = "";
 async function tasks() {
-  const list = await api("GET", "/api/tasks" + (taskFilter ? "?status=" + taskFilter : ""));
+  const q = [taskFilter && "status=" + taskFilter, currentProject && "project=" + encodeURIComponent(currentProject)].filter(Boolean).join("&");
+  const list = await api("GET", "/api/tasks" + (q ? "?" + q : ""));
   list.sort((a, b) => b.id - a.id);
   const filters = [["", "All"], ["running", "Running"], ["queued", "Queued"], ["waiting", "Waiting for you"], ["done", "Done"], ["failed", "Failed"], ["handed-back", "Handed back"]];
   return h("div", {},
-    h("div", { class: "row spread" }, h("h1", {}, "Tasks"), h("button", { class: "primary", onclick: () => (location.hash = "#/") }, "New task")),
+    h("div", { class: "row spread" }, h("h1", {}, currentProject ? "Tasks in " + currentProject : "Tasks"), h("button", { class: "primary", onclick: () => (location.hash = "#/") }, "New task")),
     h("div", { class: "tabs" }, filters.map(([v, t]) =>
       h("button", { class: taskFilter === v ? "on" : "", onclick: () => { taskFilter = v; render(); } }, t))),
     list.length ? h("div", { class: "table-wrap" }, h("table", {},
       h("tr", {}, h("th", {}, "#"), h("th", {}, "Task"), h("th", {}, "Status"), h("th", {}, "Project"), h("th", {}, "Role"), h("th", {}, "Updated")),
       list.slice(0, 300).map((t) => h("tr", { class: "clickable", onclick: () => (location.hash = "#/tasks/" + t.id) },
         h("td", {}, t.id), h("td", {}, t.title), h("td", {}, pill(t.status)),
-        h("td", {}, t.project), h("td", {}, t.role || ""), h("td", { class: "muted" }, ago(t.updated_at))))))
+        h("td", {}, projectTag(t.project)), h("td", {}, t.role || ""), h("td", { class: "muted" }, ago(t.updated_at))))))
       : empty("No tasks here yet.")
   );
 }
@@ -557,6 +702,10 @@ async function task(id, fresh) {
     !running && t.backend !== "you" && ["waiting", "failed", "handed-back", "ready", "queued"].includes(t.status) &&
       (status.cloud_backends || []).filter((b) => b !== t.backend).map((b) =>
         h("button", { title: "Within the cloud spend caps", onclick: act(() => api("POST", `/api/tasks/${id}/escalate`, { to: b }), (r) => "Queued for " + r.model + " on " + r.backend) }, "Send to " + b)),
+    ["queued", "handed-back"].includes(t.status) && (t.bump
+      ? h("span", { class: "pill" }, "Starts next")
+      : h("button", { title: "Start this ahead of everything else queued", onclick: act(() => api("POST", `/api/tasks/${id}/bump`, { on: true }), "It starts next") }, "Do this next")),
+    !running && moveSelect(t),
     t.epic_id && h("a", { href: "#/epics/" + t.epic_id, class: "small" }, "Epic #" + t.epic_id),
     !running && pythonPicker(id, t.sandbox, await pythonOptions()),
     t.backend === "you" && t.status !== "done" && h("button", { onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: message.value }), "Marked done") }, "Mark done"));
@@ -885,6 +1034,10 @@ async function containers() {
 
 // ---------- Costs ----------
 
+// A month's cost for a project: "nothing yet" rather than 0.00000.
+function monthCost(v, cur) {
+  return v ? money(v, cur) + " this month" : "no cost this month";
+}
 function money(v, cur) {
   if (v === null || v === undefined) return "–";
   const digits = Math.abs(v) >= 1 ? 2 : Math.abs(v) >= 0.01 ? 3 : 5;
@@ -1190,10 +1343,10 @@ function backendModels(b, pulls) {
 // ---------- Epics ----------
 
 async function epics() {
-  const list = await api("GET", "/api/epics");
+  const list = (await api("GET", "/api/epics")).filter((e) => inProject(e.project));
   const goal = h("textarea", { "data-keep": "epic-goal", placeholder: "A big goal, e.g. A recipe app with search and a shopping list" });
   const notes = h("textarea", { "data-keep": "epic-notes", placeholder: "Notes (optional): constraints, what done looks like" });
-  const project = h("input", { "data-keep": "epic-project", placeholder: "inbox" });
+  const project = h("input", { "data-keep": "epic-project", placeholder: "Project", value: currentProject || "inbox" });
   return h("div", {},
     h("h1", {}, "Epics"),
     h("p", { class: "muted" }, "Forge plans a big goal as requirements and small tasks that together meet every one, then runs the tasks in order. A plan that leaves a requirement uncovered is sent back before anything runs."),
@@ -1208,7 +1361,7 @@ async function epics() {
           location.hash = "#/epics/" + r.epic.id;
           return r;
         }, "Planning") }, "Plan it"))),
-    h("h2", {}, "All epics"),
+    h("h2", {}, currentProject ? "Epics in " + currentProject : "All epics"),
     list.length ? h("div", { class: "table-wrap" }, h("table", {},
       h("tr", {}, h("th", {}, "Goal"), h("th", {}, "Status"), h("th", { class: "num" }, "Tasks done"), h("th", { class: "num" }, "Requirements met"), h("th", {}, "Started")),
       list.map((e) => h("tr", { class: "clickable", onclick: () => (location.hash = "#/epics/" + e.id) },
@@ -1342,6 +1495,18 @@ function problemCard(p) {
 }
 
 // ---------- This PC: what Forge is using ----------
+
+function moveSelect(t) {
+  const names = ((projectsCache && projectsCache.projects) || []).map((p) => p.name);
+  if (!names.includes(t.project)) names.push(t.project);
+  const sel = select(names.map((n) => [n, n === t.project ? "In " + n : "Move to " + n]), t.project, { title: "Which project this task is in", class: "small" });
+  sel.addEventListener("change", act(async () => {
+    const r = await api("POST", `/api/tasks/${t.id}/move`, { project: sel.value });
+    await loadProjects(true);
+    return r;
+  }, (r) => "Moved to " + r.project));
+  return sel;
+}
 
 function waitingReason(t) {
   if (!["queued", "handed-back"].includes(t.status)) return "";

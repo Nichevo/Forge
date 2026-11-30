@@ -231,6 +231,24 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
             .await
             .unwrap_or_default(),
     };
+    // Which project each running task and each approval belongs to, so
+    // the window can show one project at a time.
+    let mut task_projects = serde_json::Map::new();
+    let ids = running
+        .iter()
+        .map(|r| r.task_id)
+        .chain(
+            store
+                .list_approvals(Some(ApprovalStatus::Pending))?
+                .iter()
+                .map(|a| a.task_id),
+        )
+        .collect::<Vec<i64>>();
+    for id in ids {
+        if let Some(t) = store.get_task(id)? {
+            task_projects.insert(id.to_string(), json!(t.project));
+        }
+    }
     Ok(Json(json!({
         "running": running,
         "queued": store.tasks_with_status(TaskStatus::Queued)?.len() + store.tasks_with_status(TaskStatus::HandedBack)?.len(),
@@ -246,6 +264,10 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
             .collect::<Vec<_>>(),
         "pending_approvals": store.list_approvals(Some(ApprovalStatus::Pending))?,
         "missed_schedules": *shared.missed.lock().unwrap(),
+        // Which project each running task and each approval belongs to,
+        // so the window can show one project at a time.
+        "task_projects": task_projects,
+        "backends": shared.env.config.backends.iter().map(|b| json!({"name": b.name, "cloud": b.cloud})).collect::<Vec<_>>(),
         "quiet_hours": match store.get_setting("quiet_hours")? {
             Some(Value::String(h)) if !h.is_empty() => Some(h),
             _ => None,
