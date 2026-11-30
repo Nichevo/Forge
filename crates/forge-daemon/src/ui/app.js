@@ -145,7 +145,7 @@ async function start() {
   refreshTimer = setInterval(async () => {
     try {
       await refreshStatus();
-      if (view.name === "home" || (view.name === "task" && isLive(view.arg))) render();
+      if (view.name === "home" || view.name === "system" || (view.name === "task" && isLive(view.arg))) render();
     } catch (e) {
       if (e instanceof NeedToken) handleError(e);
     }
@@ -178,6 +178,7 @@ function drawSidebar() {
         h("div", { class: "bar" }, h("div", { style: "width:" + pct + "%" })));
     }) : [h("div", { class: "gpu" }, h("div", { class: "label" }, "No GPU readings"))])
   );
+  drawMeters();
   const v = document.getElementById("version");
   v.replaceChildren("Forge " + status.version,
     status.update_available ? h("div", {}, h("a", { href: "#/settings" }, "Update to " + status.update_available.version)) : "");
@@ -203,7 +204,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { home, tasks, task, playbooks, models, memory, settings };
+  const views = { home, tasks, task, playbooks, models, memory, system, settings };
   const fn = views[view.name] || home;
   try {
     const node = await fn(view.arg, fresh);
@@ -328,6 +329,9 @@ async function task(id, fresh) {
       [t.project, t.role && "role " + t.role, t.model && "model " + t.model, t.backend && "on " + t.backend, t.batch && "playbook " + t.batch]
         .filter(Boolean).join(" · ")),
     actions,
+    waitingReason(t) && h("div", { class: "banner", style: "margin-top:14px" },
+      h("strong", {}, "Waiting to start: "), waitingReason(t), " ",
+      h("a", { href: "#/system" }, "See this PC")),
     t.spec && t.spec !== t.title && h("div", { class: "card", style: "margin-top:14px" }, h("pre", {}, t.spec)),
     d.live && h("div", {}, h("h2", {}, "Live"), h("pre", { class: "live" }, d.live)),
     h("h2", {}, "Conversation"),
@@ -491,6 +495,148 @@ async function models() {
         h("td", {}, m.backend), h("td", { class: "num" }, m.size_mb ? gb(m.size_mb) + " GB" : ""),
         h("td", {}, (m.capabilities || []).join(", "))))))
       : empty("None yet. Forge lists models the first time it chooses one."));
+}
+
+// ---------- This PC: what Forge is using ----------
+
+function waitingReason(t) {
+  if (!["queued", "handed-back"].includes(t.status)) return "";
+  return (status.waiting_reasons || {})[String(t.id)] || "";
+}
+
+function mb(v) {
+  if (v === null || v === undefined) return "–";
+  return v >= 1024 ? gb(v) + " GB" : Math.round(v) + " MB";
+}
+function rate(kbps) {
+  if (kbps === null || kbps === undefined) return "–";
+  return kbps >= 1024 ? (kbps / 1024).toFixed(1) + " MB/s" : Math.round(kbps) + " KB/s";
+}
+function biggestGpu(r) {
+  return (r.gpus || []).reduce((a, g) => (!a || g.vram_total_mb > a.vram_total_mb ? g : a), null);
+}
+
+// Small meters in the sidebar: CPU, RAM and network, always in view.
+function drawMeters() {
+  const el = document.getElementById("meters");
+  const r = status.reading;
+  if (!r) { el.replaceChildren(); return; }
+  const meter = (name, value, pct) => h("div", { class: "gpu" },
+    h("div", { class: "label" }, h("span", {}, name), h("span", {}, value)),
+    pct === null ? "" : h("div", { class: "bar" }, h("div", { style: "width:" + Math.min(100, Math.max(0, pct)) + "%" })));
+  el.replaceChildren(
+    meter("CPU", Math.round(r.cpu_percent) + "%", r.cpu_percent),
+    meter("RAM", gb(r.ram_used_mb) + "/" + gb(r.ram_total_mb) + " GB", r.ram_total_mb ? (100 * r.ram_used_mb) / r.ram_total_mb : 0),
+    meter("Network", "↓" + rate(r.net_down_kbps) + " ↑" + rate(r.net_up_kbps), null));
+}
+
+// A line chart on a canvas. `series` is [{label, color, values}]; nulls are gaps.
+function chart(series, max, format) {
+  const canvas = h("canvas", { class: "chart", height: "140" });
+  const legend = h("div", { class: "legend" }, series.map((s) => {
+    const last = [...s.values].reverse().find((v) => v !== null && v !== undefined);
+    return h("span", {}, h("i", { style: "background:" + s.color }), s.label + " " + (last === undefined ? "–" : format(last)));
+  }));
+  requestAnimationFrame(() => {
+    const ratio = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth || 400, hgt = 140;
+    canvas.width = w * ratio; canvas.height = hgt * ratio;
+    const c = canvas.getContext("2d");
+    c.scale(ratio, ratio);
+    const css = getComputedStyle(document.documentElement);
+    const top = Math.max(max || 0, ...series.flatMap((s) => s.values.filter((v) => v !== null && v !== undefined)), 1);
+    c.strokeStyle = css.getPropertyValue("--line"); c.lineWidth = 1;
+    c.fillStyle = css.getPropertyValue("--muted"); c.font = "11px system-ui";
+    for (const f of [0, 0.5, 1]) {
+      const y = 4 + (hgt - 8) * (1 - f);
+      c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke();
+      if (f > 0) c.fillText(format(top * f), 4, y + 12);
+    }
+    for (const s of series) {
+      const n = s.values.length;
+      c.strokeStyle = s.color; c.lineWidth = 2; c.beginPath();
+      let pen = false;
+      s.values.forEach((v, i) => {
+        if (v === null || v === undefined) { pen = false; return; }
+        const x = n < 2 ? w : (w * i) / (n - 1);
+        const y = 4 + (hgt - 8) * (1 - v / top);
+        if (pen) c.lineTo(x, y); else c.moveTo(x, y);
+        pen = true;
+      });
+      c.stroke();
+    }
+  });
+  return h("div", {}, canvas, legend);
+}
+
+const COLORS = { a: "#d9661f", b: "#2f6fb0", c: "#2f8a4c", d: "#8e5bb5" };
+
+async function system() {
+  const d = await api("GET", "/api/resources");
+  const r = d.now;
+  const lim = d.limits;
+  const hist = d.history || [];
+  if (!r) return h("div", {}, h("h1", {}, "This PC"), empty("The first reading comes a few seconds after Forge starts."));
+  const g = biggestGpu(r);
+  const col = (k) => hist.map((x) => x[k]);
+  const tile = (name, value, sub) => h("div", { class: "card tile" },
+    h("div", { class: "muted small" }, name), h("div", { class: "big" }, value), h("div", { class: "muted small" }, sub || ""));
+  return h("div", {},
+    h("h1", {}, "This PC"),
+    h("p", { class: "muted" }, "What this PC is doing now and over the last ten minutes, what Forge itself uses, and the limits Forge keeps to. A task waits rather than start when starting it would cross a limit."),
+    h("div", { class: "grid tiles" },
+      tile("CPU, whole PC", Math.round(r.cpu_percent) + "%", "Forge " + r.forge.cpu_percent.toFixed(1) + "% · models " + r.model_server.cpu_percent.toFixed(1) + "%"),
+      tile("RAM, whole PC", gb(r.ram_used_mb) + " / " + gb(r.ram_total_mb) + " GB", "Forge " + mb(r.forge.ram_mb) + " · models " + mb(r.model_server.ram_mb)),
+      g ? tile("VRAM, " + g.name.replace("NVIDIA GeForce ", ""), gb(g.vram_used_mb) + " / " + gb(g.vram_total_mb) + " GB",
+        [g.util_percent !== null && g.util_percent !== undefined && "busy " + g.util_percent + "%", g.temperature_c && g.temperature_c + " °C", g.power_w && Math.round(g.power_w) + " W"].filter(Boolean).join(" · "))
+        : tile("GPU", "No reading", "No NVIDIA GPU was found"),
+      tile("Network, whole PC", "↓ " + rate(r.net_down_kbps), "↑ " + rate(r.net_up_kbps)),
+      tile("Free disk", r.disk_free_mb === null || r.disk_free_mb === undefined ? "–" : gb(r.disk_free_mb) + " GB", "where Forge keeps its data")),
+    h("h2", {}, "Last ten minutes"),
+    h("div", { class: "grid charts" },
+      h("div", { class: "card" }, h("h3", {}, "CPU"), chart([{ label: "PC", color: COLORS.a, values: col("cpu") }], 100, (v) => Math.round(v) + "%")),
+      h("div", { class: "card" }, h("h3", {}, "RAM"), chart([
+        { label: "PC", color: COLORS.a, values: col("ram_used_mb") },
+        { label: "Models", color: COLORS.b, values: col("model_ram_mb") },
+        { label: "Forge", color: COLORS.c, values: col("forge_ram_mb") }], r.ram_total_mb, mb)),
+      g && h("div", { class: "card" }, h("h3", {}, "VRAM"), chart([{ label: "Used", color: COLORS.a, values: col("vram_used_mb") }], g.vram_total_mb, mb)),
+      h("div", { class: "card" }, h("h3", {}, "Network"), chart([
+        { label: "Down", color: COLORS.b, values: col("net_down_kbps") },
+        { label: "Up", color: COLORS.d, values: col("net_up_kbps") }], 0, rate))),
+    h("h2", {}, "Running tasks"),
+    d.running.length ? h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, "Task"), h("th", {}, "Model"), h("th", { class: "num" }, "VRAM"), h("th", { class: "num" }, "RAM"), h("th", { class: "num" }, "Downloaded"), h("th", {}, "Started")),
+      d.running.map((t) => h("tr", { class: "clickable", onclick: () => (location.hash = "#/tasks/" + t.task_id) },
+        h("td", {}, "#" + t.task_id + " " + t.title), h("td", {}, t.model, h("div", { class: "muted small" }, t.backend)),
+        h("td", { class: "num" }, mb(t.vram_mb)), h("td", { class: "num" }, mb(t.ram_mb)),
+        h("td", { class: "num" }, t.web_mb.toFixed(1) + " / " + lim.max_web_mb_per_task + " MB"), h("td", {}, ago(t.started_at))))))
+      : empty("Nothing is running."),
+    h("h2", {}, "Waiting to start"),
+    d.waiting.length ? d.waiting.map((w) => h("div", { class: "card clickable attention", onclick: () => (location.hash = "#/tasks/" + w.task_id) },
+      h("strong", {}, "#" + w.task_id + " " + w.title), h("div", { class: "muted" }, w.why)))
+      : empty("No task is held back by a limit."),
+    h("h2", {}, "Models loaded now"),
+    d.loaded_models.length ? h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, "Model"), h("th", {}, "Where"), h("th", { class: "num" }, "VRAM"), h("th", { class: "num" }, "RAM (spilled)")),
+      d.loaded_models.map((m) => h("tr", {}, h("td", {}, m.model), h("td", {}, m.backend), h("td", { class: "num" }, mb(m.vram_mb)),
+        h("td", { class: "num" + (m.ram_mb > 0 ? " warn" : "") }, mb(m.ram_mb))))))
+      : empty("No model is loaded on this PC."),
+    h("h2", {}, "Limits"),
+    h("p", { class: "muted small" }, "Change these under [limits] in forge.toml, then restart Forge."),
+    h("div", { class: "table-wrap" }, h("table", {},
+      [["Tasks running at once", lim.max_running],
+       ["VRAM kept free", mb(lim.vram_reserve_mb)],
+       ["Let models spill into RAM", lim.allow_cpu_offload ? "yes" : "no"],
+       ["RAM kept free", mb(lim.min_free_ram_mb)],
+       ["Start no task above CPU", lim.max_cpu_percent + "%"],
+       ["Start no task above GPU heat", lim.max_gpu_temp_c + " °C"],
+       ["Disk kept free", mb(lim.min_free_disk_mb)],
+       ["Longest a task may work", lim.max_task_minutes + " minutes (waiting for you does not count)"],
+       ["Most a task may download", lim.max_web_mb_per_task + " MB"],
+       ["Schedules fire at most every", lim.min_schedule_minutes + " minutes"],
+       ["Service log started afresh at", lim.max_log_mb + " MB"],
+       ["Finished task worktrees removed after", lim.keep_worktrees_days ? lim.keep_worktrees_days + " days" : "never"]]
+        .map(([k, v]) => h("tr", {}, h("td", {}, k), h("td", { class: "num" }, v))))));
 }
 
 // ---------- Memory ----------

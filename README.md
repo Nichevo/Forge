@@ -30,6 +30,7 @@ The window is a page served by the background service, shown in an Edge or Chrom
 - **Playbooks:** start a chain of roles, such as a mockup or a new feature.
 - **Models:** scores by kind of work, and the models Forge has seen.
 - **Memory:** search, add, approve and forget facts. Memory is only shown on the main PC.
+- **This PC:** what the PC and Forge are using right now and over the last ten minutes (CPU, RAM, VRAM, network, free disk), what each running task holds, why a queued task is waiting, and the limits. CPU, RAM and network are also always shown at the bottom of the sidebar.
 - **Settings:** install an update, and pair a phone.
 
 On a phone, pair it in Settings, run `tailscale serve 7171` on the main PC, and open `https://<main-pc>.<tailnet>.ts.net` on the phone. Paste the token once and the same page works there. `forge app` opens the window from PowerShell.
@@ -198,6 +199,19 @@ Other tools, such as Claude Desktop or Claude Code, can read and add to the memo
 
 On the second PC, run `forge agent token`, then `forge agent serve`. On the main PC, add `agent_url` and `agent_token` (as a secret reference) to that PC's backend in `forge.toml`. The main PC then sees its GPU in `forge status` and only sends work there when the model fits.
 
+### Limits: Forge never overloads your PC
+
+Forge checks the PC every two seconds and starts a task only when it fits within `[limits]` in `forge.toml`. Otherwise the task waits, and the window says why.
+
+- **One task at a time** by default (`max_running`), plus each backend's own `max_parallel`.
+- **VRAM:** a model must fit in the GPU with 1 GB to spare. A model too big for VRAM waits instead of spilling into system RAM, which would make the whole PC crawl. Set `allow_cpu_offload = true` if you want that anyway.
+- **RAM, CPU, heat, disk:** no task starts with less than 4 GB of RAM free, the CPU above 90%, the GPU above 83 °C, or less than 5 GB free on the data folder's disk.
+- **Run time:** a task that works longer than 60 minutes is stopped. Time waiting for you to answer an approval does not count. Each task is also limited to 40 model steps and 3 hand-backs.
+- **Downloads:** a task may download at most 200 MB with its web tools, and 5 MB per page.
+- **Commands** run at below-normal priority with no window, stop after their time limit, and Forge keeps at most 2 MB of what they print.
+- **Background jobs:** schedules never fire more often than every 5 minutes and do not stack up while the last one is still queued or running. The memory tidy-up only runs when nothing else is and the PC has room.
+- **Growth:** the service log is started afresh past 10 MB, and finished tasks' worktree folders are removed after 7 days (their branches stay).
+
 ### Dashboard
 
 `forge top` shows the GPUs on this PC and agents, the running tasks with their latest output, and what is waiting for you. Press `a` or `d` to approve or deny, `s` for scores and `q` to quit.
@@ -235,5 +249,5 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 0 Skeleton (done) | Cargo workspace, Ollama client, SQLite store, `forge run` on one task, GPU and RAM readout | One task runs end to end from the CLI and its run is stored |
 | 1 Daemon, tools, permissions (done) | Background service and queue, tools, permission profiles, secrets, git worktree per task, checks, review, hand-backs, event log and fork, approvals, schedules with catch-up, device pairing | 10 small tasks finish unattended overnight |
 | 2 Terminal UI, router, roles, memory (done) | ratatui dashboard, model registry, scorecards, bake-offs, roles and playbooks, walkthroughs, mockups, image generation, remote agent for the second PC, private memory with an MCP server, `forge update` | The router picks models from measured results |
-| 3 Splitting, prompts, escalation | Planner, epics with requirement coverage, versioned prompts, capped cloud escalation, morning report | An epic is split and completed overnight |
+| 3 Splitting, prompts, escalation | Safe limits and the This PC page (done), planner, epics with requirement coverage, versioned prompts, capped cloud escalation, morning report | An epic is split and completed overnight |
 | 4 Desktop app (window done early) | Done: the Forge window, phone page, Windows installer. Still to do: diff review, charts, tray icon and notifications | Daily use without opening a terminal |

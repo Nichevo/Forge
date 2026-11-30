@@ -146,6 +146,14 @@ async fn the_window_starts_tasks_and_playbooks_and_lists_models() {
     assert_eq!(c.get("/api/projects").await.0, 200);
     let (code, _) = c.get("/api/runs/999/walkthrough").await;
     assert_eq!(code, 404);
+
+    // What Forge uses of this PC, and its limits.
+    let (code, r) = c.get("/api/resources").await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["limits"]["max_running"], 1);
+    assert!(r["running"].is_array() && r["waiting"].is_array());
+    let (_, status) = c.get("/api/status").await;
+    assert!(status["limits"]["max_task_minutes"].as_u64().unwrap() > 0);
 }
 
 #[tokio::test]
