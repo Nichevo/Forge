@@ -383,3 +383,53 @@ pub async fn resources(State(shared): State<Arc<Shared>>) -> ApiResult {
         "limits": shared.env.config.limits,
     })))
 }
+
+#[derive(Deserialize)]
+pub struct NoticesQuery {
+    /// Only notifications after this one. Left out, none are returned:
+    /// just the latest id, so nothing old pops up.
+    after: Option<u64>,
+    /// Set by the tray icon, so the window leaves notifying to it.
+    #[serde(default)]
+    tray: bool,
+}
+
+/// Notifications since `after`, oldest first.
+pub async fn notices(
+    State(shared): State<Arc<Shared>>,
+    Query(q): Query<NoticesQuery>,
+) -> ApiResult {
+    if q.tray {
+        *shared.tray_seen.lock().unwrap() = Some(std::time::Instant::now());
+    }
+    let list = shared.notices.lock().unwrap();
+    let latest = list.back().map_or(0, |n| n.id);
+    let new: Vec<_> = match q.after {
+        None => Vec::new(),
+        Some(after) => list.iter().filter(|n| n.id > after).cloned().collect(),
+    };
+    Ok(Json(json!({
+        "latest": latest,
+        "notices": new,
+        "on_hold": *shared.on_hold.lock().unwrap(),
+        "running": shared.running.lock().unwrap().len(),
+        "stepping_aside": *shared.stepping_aside.lock().unwrap(),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct Hold {
+    on_hold: bool,
+}
+
+/// Put new tasks on hold, or let them start again. Running tasks carry on.
+pub async fn set_hold(State(shared): State<Arc<Shared>>, Json(b): Json<Hold>) -> ApiResult {
+    shared
+        .store()?
+        .set_setting("on_hold", &Value::Bool(b.on_hold))?;
+    *shared.on_hold.lock().unwrap() = b.on_hold;
+    if !b.on_hold {
+        shared.wake.notify_one();
+    }
+    Ok(Json(json!({"on_hold": b.on_hold})))
+}

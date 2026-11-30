@@ -108,7 +108,9 @@ function takeTokenFromUrl() {
   const m = location.hash.match(/token=([A-Za-z0-9_]+)/);
   if (m) {
     writeStore(TOKEN_KEY, m[1]);
-    history.replaceState(null, "", location.pathname + "#/");
+    // The tray icon can open the window on a page, e.g. &go=/tasks/12.
+    const go = location.hash.match(/[&]go=(\/[A-Za-z0-9_\/-]*)/);
+    history.replaceState(null, "", location.pathname + "#" + (go ? go[1] : "/"));
   }
   token = readStore(TOKEN_KEY);
 }
@@ -160,6 +162,50 @@ function isLive(id) {
 async function refreshStatus() {
   status = await api("GET", "/api/status");
   drawSidebar();
+  checkNotices().catch(() => {});
+}
+
+// ---------- notifications ----------
+
+let lastNotice = null;
+function notificationsOn() { return readStore("forge-notify") !== "off"; }
+
+// New notifications become a toast in the window, and a Windows
+// notification when the window is in the background (unless the tray icon
+// is running: it shows them instead).
+async function checkNotices() {
+  const latest = status.latest_notice || 0;
+  if (lastNotice === null) { lastNotice = latest; return; }
+  if (latest <= lastNotice) return;
+  const r = await api("GET", "/api/notices?after=" + lastNotice);
+  lastNotice = r.latest;
+  for (const n of r.notices) {
+    if (!document.hidden) toast(n.title + (n.body ? ": " + n.body.split("\n")[0] : ""), n.kind === "failed");
+    else if (!status.tray && notificationsOn() && "Notification" in window && Notification.permission === "granted") {
+      const note = new Notification(n.title, { body: n.body, icon: "/icon.svg", tag: "forge-" + n.id });
+      note.onclick = () => { window.focus(); location.hash = n.link; note.close(); };
+    }
+  }
+}
+
+function notificationSettings() {
+  const supported = "Notification" in window;
+  const allowed = supported && Notification.permission === "granted";
+  const on = h("input", { type: "checkbox" });
+  on.checked = notificationsOn();
+  on.onchange = async () => {
+    writeStore("forge-notify", on.checked ? "on" : "off");
+    if (on.checked && supported && Notification.permission === "default") await Notification.requestPermission();
+    render();
+  };
+  return h("div", { class: "card" },
+    h("label", { class: "row", style: "gap:8px;margin:0" }, on, "Tell me when a task finishes, fails or needs me"),
+    h("div", { class: "muted small", style: "margin-top:6px" },
+      status.tray ? "The Forge icon in the taskbar tray shows them as Windows notifications." :
+      !supported ? "This browser cannot show notifications; they appear in the window instead." :
+      allowed ? "They show as notifications when this window is in the background, and in the window when it is in front." :
+      Notification.permission === "denied" ? "Notifications are blocked for this page in the browser's site settings." :
+      h("span", {}, "They appear in the window. ", h("button", { class: "small", onclick: act(async () => { await Notification.requestPermission(); }, "Done") }, "Allow notifications"), " to see them when the window is in the background.")));
 }
 
 // ---------- sidebar ----------
@@ -249,7 +295,12 @@ async function home() {
     h("h1", {}, "Home"),
     h("div", { class: "row spread small", style: "margin:-6px 0 12px" },
       h("span", { class: "muted" }, "For a big goal, ", h("a", { href: "#/epics" }, "plan an epic"), "."),
-      h("a", { href: "#/report" }, "Morning report")),
+      h("span", { class: "row" },
+        !s.on_hold && h("button", { class: "small", title: "Running tasks carry on; nothing new starts", onclick: act(() => api("POST", "/api/hold", { on_hold: true }), "New tasks are on hold") }, "Hold new tasks"),
+        h("a", { href: "#/report" }, "Morning report"))),
+    s.on_hold && h("div", { class: "banner aside row spread" },
+      h("span", {}, "New tasks are on hold. Running tasks carry on; queued ones wait until you resume."),
+      h("button", { class: "small primary", onclick: act(() => api("POST", "/api/hold", { on_hold: false }), "Resumed") }, "Resume")),
     s.stepping_aside && h("div", { class: "banner aside row spread" },
       h("span", {}, "Forge is stepping aside: " + s.stepping_aside + ". Nothing new starts, and running tasks pause, until it is over."),
       h("a", { href: "#/system" }, "This PC")),
@@ -1185,6 +1236,8 @@ async function settings() {
   const u = s.update_available;
   return h("div", {},
     h("h1", {}, "Settings"),
+    h("h2", {}, "Notifications"),
+    notificationSettings(),
     h("h2", {}, "Updates"),
     h("div", { class: "card" },
       u ? h("div", {},

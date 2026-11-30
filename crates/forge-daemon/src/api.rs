@@ -100,6 +100,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/changes", get(review_api::changes))
         .route("/api/tasks/:id/changes/merge", post(review_api::accept))
         .route("/api/tasks/:id/changes/discard", post(review_api::discard))
+        .route("/api/notices", get(gui_api::notices))
+        .route("/api/hold", post(gui_api::set_hold))
         .route("/api/costs", get(plan_api::costs))
         .route("/api/costs/settings", post(plan_api::save_cost_settings))
         .route("/api/problems", get(plan_api::problems))
@@ -212,6 +214,9 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "problems_unseen": store.unseen_problems()?,
         "currency": forge_core::costs::effective(&store, &shared.env.config.costs)?.currency,
         "cloud_backend": shared.env.config.cloud.backend,
+        "on_hold": *shared.on_hold.lock().unwrap(),
+        "tray": shared.tray_running(),
+        "latest_notice": shared.notices.lock().unwrap().back().map(|n| n.id),
         "agents": agents(&shared).await,
         "version": forge_core::update::CURRENT_VERSION,
         "update_available": *shared.update.lock().unwrap(),

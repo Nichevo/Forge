@@ -276,6 +276,13 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
                 continue;
             }
         };
+        if *shared.on_hold.lock().unwrap() {
+            shared.set_waiting_reason(
+                task.id,
+                Some("new tasks are on hold; resume them from the tray or Home".into()),
+            );
+            continue;
+        }
         if let Err(why) = check_room(shared, &backend, &choice.model).await {
             shared.set_waiting_reason(task.id, Some(why));
             continue;

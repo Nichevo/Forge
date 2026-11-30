@@ -748,6 +748,9 @@ async fn a_tasks_changes_are_reviewed_then_merged() {
         token: read_local_token(&data).unwrap(),
         http: reqwest::Client::new(),
     };
+    let (_, first) = c.get("/api/notices").await;
+    assert_eq!(first["notices"], json!([]));
+    let latest = first["latest"].as_u64().unwrap();
     let (_, task) = c
         .post(
             "/api/tasks",
@@ -756,6 +759,43 @@ async fn a_tasks_changes_are_reviewed_then_merged() {
         .await;
     let id = task["id"].as_i64().unwrap();
     wait_for_status(&c, id, "failed").await;
+
+    // The failure is a notification for the tray icon, leading to the task.
+    let (_, news) = c
+        .get(&format!("/api/notices?tray=true&after={latest}"))
+        .await;
+    let failed = news["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["kind"] == "failed")
+        .cloned()
+        .unwrap_or_else(|| panic!("{news}"));
+    assert_eq!(failed["link"], format!("#/tasks/{id}"));
+    let (_, s) = c.get("/api/status").await;
+    assert_eq!(s["tray"], true, "the window leaves notifying to the tray");
+
+    // On hold, new tasks wait; running ones would carry on.
+    c.post("/api/hold", json!({"on_hold": true})).await;
+    let (_, held) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Wait for me"}),
+        )
+        .await;
+    let held = held["id"].as_i64().unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let (_, s) = c.get("/api/status").await;
+    assert_eq!(s["on_hold"], true);
+    assert!(
+        s["waiting_reasons"][held.to_string()]
+            .as_str()
+            .unwrap_or_default()
+            .contains("on hold"),
+        "{s}"
+    );
+    c.post("/api/hold", json!({"on_hold": false})).await;
+    wait_for_status(&c, held, "failed").await;
 
     // No repository: nothing to review.
     let (_, none) = c.get(&format!("/api/tasks/{id}/changes")).await;

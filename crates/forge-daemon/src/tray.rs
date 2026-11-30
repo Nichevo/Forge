@@ -1,0 +1,462 @@
+//! The Forge icon in the Windows taskbar tray.
+//!
+//! It shows whether tasks are running, pops up a Windows notification when
+//! a task finishes, fails or needs you (clicking it opens that task), and
+//! has a menu to open the window or hold new tasks. It asks the background
+//! service for news every few seconds; only one copy runs at a time.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use anyhow::{bail, Result};
+use forge_core::ForgeConfig;
+use serde_json::Value;
+use tokio::sync::mpsc;
+use windows_sys::Win32::Foundation::{
+    GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::Shell::{
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_ERROR, NIIF_INFO,
+    NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
+    FindWindowW, GetCursorPos, GetMessageW, LoadIconW, PostMessageW, PostQuitMessage,
+    RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenu, TranslateMessage,
+    IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
+    WM_USER, WNDCLASSW, WS_OVERLAPPED,
+};
+
+use crate::{desktop, Paths};
+
+/// The icon's messages to its window.
+const WM_TRAY: u32 = WM_APP + 1;
+/// The poller has news for the icon.
+const WM_NEWS: u32 = WM_APP + 2;
+/// A notification was clicked.
+const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
+
+const MENU_OPEN: usize = 1;
+const MENU_HOLD: usize = 2;
+const MENU_QUIT: usize = 3;
+
+/// What the icon asks the poller to do.
+enum Command {
+    Open(String),
+    Hold(bool),
+    Quit,
+}
+
+#[derive(Default)]
+struct State {
+    /// The service answered the last time it was asked.
+    reachable: bool,
+    running: usize,
+    on_hold: bool,
+    stepping_aside: Option<String>,
+    /// Notifications not shown yet: (title, body, kind, link).
+    news: VecDeque<(String, String, String, String)>,
+    /// Where the last notification leads.
+    last_link: String,
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+static COMMANDS: OnceLock<mpsc::UnboundedSender<Command>> = OnceLock::new();
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
+static TASKBAR_CREATED: AtomicIsize = AtomicIsize::new(0);
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+/// Copy `s` into a fixed-size UTF-16 field, cut short to fit.
+fn fill(field: &mut [u16], s: &str) {
+    let max = field.len() - 1;
+    let mut n = 0;
+    for (i, c) in s.encode_utf16().take(max).enumerate() {
+        field[i] = c;
+        n = i + 1;
+    }
+    field[n] = 0;
+}
+
+fn send(cmd: Command) {
+    if let Some(tx) = COMMANDS.get() {
+        let _ = tx.send(cmd);
+    }
+}
+
+/// Close the tray icon if it is running (before Forge is removed).
+pub fn close_running() {
+    let class = wide("ForgeTrayWindow");
+    // SAFETY: the class name is NUL-terminated; WM_CLOSE to a window we
+    // made ends its message loop.
+    unsafe {
+        let hwnd = FindWindowW(class.as_ptr(), std::ptr::null());
+        if hwnd.is_null() {
+            return;
+        }
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        // Give it a moment to go, so its program file can be replaced.
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(100));
+            if FindWindowW(class.as_ptr(), std::ptr::null()).is_null() {
+                break;
+            }
+        }
+    }
+}
+
+/// Run the tray icon until it is closed from its menu.
+pub fn run(paths: Paths, cfg: ForgeConfig) -> Result<()> {
+    // One icon is enough: a second copy quits.
+    let name = wide("Local\\ForgeTrayIcon");
+    // SAFETY: the name is NUL-terminated; the handle lives until the process ends.
+    let _mutex = unsafe { CreateMutexW(std::ptr::null(), 1, name.as_ptr()) };
+    // SAFETY: reads the calling thread's last error.
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        return Ok(());
+    }
+    *STATE.lock().unwrap() = Some(State::default());
+    let (tx, rx) = mpsc::unbounded_channel();
+    let _ = COMMANDS.set(tx);
+
+    let hwnd = create_window()?;
+    WINDOW.store(hwnd as isize, Ordering::SeqCst);
+    add_icon(hwnd, NIM_ADD);
+
+    let poller = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime for the tray icon");
+        rt.block_on(poll(paths, cfg, rx));
+    });
+
+    // SAFETY: a standard message loop on the thread that made the window.
+    unsafe {
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    send(Command::Quit);
+    let _ = poller.join();
+    Ok(())
+}
+
+fn create_window() -> Result<HWND> {
+    let class = wide("ForgeTrayWindow");
+    // SAFETY: the class and window names outlive the calls; the window
+    // procedure has the signature Windows expects.
+    unsafe {
+        let instance = GetModuleHandleW(std::ptr::null());
+        let mut wc: WNDCLASSW = std::mem::zeroed();
+        wc.lpfnWndProc = Some(window_proc);
+        wc.hInstance = instance;
+        wc.lpszClassName = class.as_ptr();
+        RegisterClassW(&wc);
+        let title = wide("Forge");
+        let hwnd = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            title.as_ptr(),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        );
+        if hwnd.is_null() {
+            bail!("could not make the tray icon's window");
+        }
+        // Explorer sends this when the taskbar comes back after a restart.
+        let created = wide("TaskbarCreated");
+        TASKBAR_CREATED.store(
+            RegisterWindowMessageW(created.as_ptr()) as isize,
+            Ordering::SeqCst,
+        );
+        Ok(hwnd)
+    }
+}
+
+fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
+    // SAFETY: NOTIFYICONDATAW is plain data; all zeroes is a valid value.
+    let mut d: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+    d.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    d.hWnd = hwnd;
+    d.uID = 1;
+    d
+}
+
+fn tooltip() -> String {
+    let state = STATE.lock().unwrap();
+    let Some(s) = state.as_ref() else {
+        return "Forge".into();
+    };
+    if !s.reachable {
+        return "Forge: the background service is not running".into();
+    }
+    let mut parts = vec![match s.running {
+        0 => "nothing running".to_string(),
+        1 => "1 task running".to_string(),
+        n => format!("{n} tasks running"),
+    }];
+    if s.on_hold {
+        parts.push("new tasks on hold".into());
+    }
+    if let Some(why) = &s.stepping_aside {
+        parts.push(format!("stepping aside for {why}"));
+    }
+    format!("Forge: {}", parts.join(", "))
+}
+
+fn add_icon(hwnd: HWND, how: u32) {
+    let mut d = icon_data(hwnd);
+    d.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    d.uCallbackMessage = WM_TRAY;
+    // SAFETY: icon 1 is Forge's icon in this program's resources; Windows'
+    // own application icon stands in if it is missing.
+    unsafe {
+        let instance = GetModuleHandleW(std::ptr::null());
+        d.hIcon = LoadIconW(instance, 1 as _);
+        if d.hIcon.is_null() {
+            d.hIcon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
+        }
+    }
+    fill(&mut d.szTip, &tooltip());
+    // SAFETY: `d` is a filled-in NOTIFYICONDATAW for this window.
+    unsafe {
+        Shell_NotifyIconW(how, &d);
+    }
+}
+
+fn show_news(hwnd: HWND) {
+    let news: Vec<_> = {
+        let mut state = STATE.lock().unwrap();
+        let Some(s) = state.as_mut() else { return };
+        let news: Vec<_> = s.news.drain(..).collect();
+        if let Some(last) = news.last() {
+            s.last_link = last.3.clone();
+        }
+        news
+    };
+    // Update the tooltip either way.
+    add_icon(hwnd, NIM_MODIFY);
+    let Some((title, body, kind, _)) = news.last().cloned() else {
+        return;
+    };
+    let (title, body) = if news.len() > 1 {
+        (
+            format!("Forge: {} updates", news.len()),
+            news.iter()
+                .map(|n| n.0.clone())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    } else {
+        (title, body)
+    };
+    let mut d = icon_data(hwnd);
+    d.uFlags = NIF_INFO;
+    fill(&mut d.szInfoTitle, &title);
+    fill(&mut d.szInfo, if body.is_empty() { " " } else { &body });
+    d.dwInfoFlags = match kind.as_str() {
+        "failed" => NIIF_ERROR,
+        "question" | "waiting" => NIIF_WARNING,
+        _ => NIIF_INFO,
+    };
+    // SAFETY: `d` is a filled-in NOTIFYICONDATAW for this window.
+    unsafe {
+        Shell_NotifyIconW(NIM_MODIFY, &d);
+    }
+}
+
+fn show_menu(hwnd: HWND) {
+    let on_hold = STATE.lock().unwrap().as_ref().is_some_and(|s| s.on_hold);
+    // SAFETY: the menu and its strings live until TrackPopupMenu returns,
+    // and the menu is destroyed after.
+    let chosen = unsafe {
+        let menu = CreatePopupMenu();
+        let open = wide("Open Forge");
+        let hold = wide("Hold new tasks");
+        let quit = wide("Close this icon");
+        AppendMenuW(menu, MF_STRING, MENU_OPEN, open.as_ptr());
+        AppendMenuW(
+            menu,
+            MF_STRING | if on_hold { MF_CHECKED } else { 0 },
+            MENU_HOLD,
+            hold.as_ptr(),
+        );
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        AppendMenuW(menu, MF_STRING, MENU_QUIT, quit.as_ptr());
+        let mut pt = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut pt);
+        // Without this the menu stays open when you click elsewhere.
+        SetForegroundWindow(hwnd);
+        let chosen = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            pt.x,
+            pt.y,
+            0,
+            hwnd,
+            std::ptr::null(),
+        );
+        DestroyMenu(menu);
+        chosen as usize
+    };
+    match chosen {
+        MENU_OPEN => send(Command::Open("/".into())),
+        MENU_HOLD => send(Command::Hold(!on_hold)),
+        MENU_QUIT => {
+            remove_icon(hwnd);
+            // SAFETY: ends this thread's message loop.
+            unsafe { PostQuitMessage(0) };
+        }
+        _ => {}
+    }
+}
+
+fn remove_icon(hwnd: HWND) {
+    let d = icon_data(hwnd);
+    // SAFETY: `d` names this window's icon.
+    unsafe {
+        Shell_NotifyIconW(NIM_DELETE, &d);
+    }
+}
+
+unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_TRAY => {
+            match lparam as u32 {
+                WM_LBUTTONUP | WM_LBUTTONDBLCLK => send(Command::Open("/".into())),
+                WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
+                NIN_BALLOONUSERCLICK => {
+                    let link = STATE
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .map(|s| s.last_link.clone())
+                        .unwrap_or_default();
+                    send(Command::Open(link.trim_start_matches('#').to_string()));
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_NEWS => {
+            show_news(hwnd);
+            0
+        }
+        WM_DESTROY => {
+            remove_icon(hwnd);
+            PostQuitMessage(0);
+            0
+        }
+        m if m as isize == TASKBAR_CREATED.load(Ordering::SeqCst) => {
+            add_icon(hwnd, NIM_ADD);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Tell the icon's window there is news.
+fn wake_icon() {
+    let hwnd = WINDOW.load(Ordering::SeqCst) as HWND;
+    if !hwnd.is_null() {
+        // SAFETY: posting a message to our own window is always allowed.
+        unsafe {
+            PostMessageW(hwnd, WM_NEWS, 0, 0);
+        }
+    }
+}
+
+/// Ask the service for news every few seconds, and carry out the menu's
+/// commands.
+async fn poll(paths: Paths, cfg: ForgeConfig, mut rx: mpsc::UnboundedReceiver<Command>) {
+    let base = desktop::base_url(&cfg);
+    let http = reqwest::Client::new();
+    let mut after: Option<u64> = None;
+    let mut tick = tokio::time::interval(Duration::from_secs(4));
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {
+                let token = crate::read_local_token(&paths.data_dir).unwrap_or_default();
+                let url = match after {
+                    Some(a) => format!("{base}/api/notices?tray=true&after={a}"),
+                    None => format!("{base}/api/notices?tray=true"),
+                };
+                let got: Option<Value> = async {
+                    http.get(&url)
+                        .bearer_auth(&token)
+                        .timeout(Duration::from_secs(5))
+                        .send()
+                        .await
+                        .ok()?
+                        .error_for_status()
+                        .ok()?
+                        .json()
+                        .await
+                        .ok()
+                }
+                .await;
+                {
+                    let mut state = STATE.lock().unwrap();
+                    let Some(s) = state.as_mut() else { break };
+                    match &got {
+                        Some(v) => {
+                            s.reachable = true;
+                            s.running = v["running"].as_u64().unwrap_or(0) as usize;
+                            s.on_hold = v["on_hold"].as_bool().unwrap_or(false);
+                            s.stepping_aside = v["stepping_aside"].as_str().map(String::from);
+                            for n in v["notices"].as_array().into_iter().flatten() {
+                                let text = |k: &str| n[k].as_str().unwrap_or_default().to_string();
+                                s.news.push_back((text("title"), text("body"), text("kind"), text("link")));
+                            }
+                            after = v["latest"].as_u64().or(after);
+                        }
+                        None => s.reachable = false,
+                    }
+                }
+                wake_icon();
+            }
+            cmd = rx.recv() => match cmd {
+                None | Some(Command::Quit) => break,
+                Some(Command::Open(page)) => {
+                    let page = if page.is_empty() { "/".to_string() } else { page };
+                    if let Err(e) = desktop::open_window_at(&paths, &cfg, &page).await {
+                        eprintln!("opening the window: {e:#}");
+                    }
+                }
+                Some(Command::Hold(on)) => {
+                    let token = crate::read_local_token(&paths.data_dir).unwrap_or_default();
+                    let _ = http
+                        .post(format!("{base}/api/hold"))
+                        .bearer_auth(token)
+                        .json(&serde_json::json!({"on_hold": on}))
+                        .timeout(Duration::from_secs(5))
+                        .send()
+                        .await;
+                    tick.reset_immediately();
+                }
+            }
+        }
+    }
+}

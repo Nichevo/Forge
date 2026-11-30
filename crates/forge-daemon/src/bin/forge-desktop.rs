@@ -2,7 +2,9 @@
 //! It starts the background service if needed and opens the window.
 //!
 //!   forge-desktop               open the window
-//!   forge-desktop --background  only start the service (used at sign-in)
+//!   forge-desktop --background  only start the service and the tray icon
+//!                               (used at sign-in)
+//!   forge-desktop --tray        the tray icon (Windows)
 //!   forge-desktop --stop        stop the service (used by the installer)
 
 // No console window on Windows.
@@ -20,9 +22,22 @@ async fn main() {
         std::fs::create_dir_all(&paths.data_dir)?;
         let cfg = ForgeConfig::load(&paths.config)?;
         match arg.as_str() {
-            "--background" => desktop::ensure_service(&paths, &cfg).await,
-            "--stop" => desktop::stop_service(&paths, &cfg).await,
-            _ => desktop::open_window(&paths, &cfg).await,
+            "--background" => {
+                desktop::ensure_service(&paths, &cfg).await?;
+                desktop::start_tray();
+                Ok(())
+            }
+            "--stop" => {
+                #[cfg(windows)]
+                forge_daemon::tray::close_running();
+                desktop::stop_service(&paths, &cfg).await
+            }
+            "--tray" => tray(paths, cfg).await,
+            _ => {
+                desktop::open_window(&paths, &cfg).await?;
+                desktop::start_tray();
+                Ok(())
+            }
         }
     }
     .await;
@@ -30,6 +45,18 @@ async fn main() {
         show_error(&format!("{e:#}"));
         std::process::exit(1);
     }
+}
+
+#[cfg(windows)]
+async fn tray(paths: Paths, cfg: ForgeConfig) -> Result<()> {
+    desktop::ensure_service(&paths, &cfg).await?;
+    // The icon's message loop blocks, so it gets a thread of its own.
+    tokio::task::spawn_blocking(move || forge_daemon::tray::run(paths, cfg)).await?
+}
+
+#[cfg(not(windows))]
+async fn tray(_paths: Paths, _cfg: ForgeConfig) -> Result<()> {
+    anyhow::bail!("the tray icon is for Windows; on this PC the window shows notifications")
 }
 
 #[cfg(windows)]
