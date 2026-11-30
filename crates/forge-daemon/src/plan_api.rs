@@ -129,11 +129,15 @@ fn tools(p: &forge_core::permissions::Profile) -> Value {
     } else {
         how("read only", p.read_files)
     };
-    let web: Vec<String> = [("search", p.web_search), ("open pages", p.web_fetch), ("act", p.act)]
-        .iter()
-        .filter(|(_, m)| *m != Mode::Off)
-        .map(|(n, m)| how(n, *m))
-        .collect();
+    let web: Vec<String> = [
+        ("search", p.web_search),
+        ("open pages", p.web_fetch),
+        ("act", p.act),
+    ]
+    .iter()
+    .filter(|(_, m)| *m != Mode::Off)
+    .map(|(n, m)| how(n, *m))
+    .collect();
     let git = match p.git_freedom {
         GitFreedom::Advise => "read and advise",
         GitFreedom::Branch => "commit on its branch",
