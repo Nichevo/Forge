@@ -20,8 +20,10 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_ERROR, NIIF_INFO,
-    NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    SHQueryUserNotificationState, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP,
+    NIIF_ERROR, NIIF_INFO, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    QUNS_ACCEPTS_NOTIFICATIONS, QUNS_APP, QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE,
+    QUNS_QUIET_TIME, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
@@ -63,6 +65,9 @@ struct State {
     news: VecDeque<(String, String, String, String)>,
     /// Where the last notification leads.
     last_link: String,
+    /// How the last notification went, for the service: (shown, what
+    /// Windows is doing, title, error).
+    delivered: Option<(bool, String, String, String)>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -267,6 +272,7 @@ fn show_news(hwnd: HWND) {
     } else {
         (title, body)
     };
+    let windows = windows_state();
     let mut d = icon_data(hwnd);
     d.uFlags = NIF_INFO;
     fill(&mut d.szInfoTitle, &title);
@@ -277,8 +283,42 @@ fn show_news(hwnd: HWND) {
         _ => NIIF_INFO,
     };
     // SAFETY: `d` is a filled-in NOTIFYICONDATAW for this window.
-    unsafe {
-        Shell_NotifyIconW(NIM_MODIFY, &d);
+    let mut shown = unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) } != 0;
+    let mut error = String::new();
+    if !shown {
+        // The icon may have gone (Explorer restarted, or it was added
+        // before the taskbar was ready): add it again and retry once.
+        add_icon(hwnd, NIM_ADD);
+        // SAFETY: as above.
+        shown = unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) } != 0;
+        if !shown {
+            // SAFETY: reads the calling thread's last error.
+            error = format!("Shell_NotifyIcon failed (error {})", unsafe {
+                GetLastError()
+            });
+        }
+    }
+    if let Some(s) = STATE.lock().unwrap().as_mut() {
+        s.delivered = Some((shown, windows.to_string(), title.clone(), error));
+    }
+}
+
+/// What Windows says it is doing about notifications right now.
+fn windows_state() -> &'static str {
+    let mut state = 0;
+    // SAFETY: writes one integer.
+    if unsafe { SHQueryUserNotificationState(&mut state) } != 0 {
+        return "";
+    }
+    match state {
+        QUNS_ACCEPTS_NOTIFICATIONS => "accepts",
+        QUNS_BUSY => "busy",
+        QUNS_RUNNING_D3D_FULL_SCREEN => "full-screen",
+        QUNS_PRESENTATION_MODE => "presentation",
+        QUNS_QUIET_TIME => "quiet",
+        QUNS_APP => "app",
+        QUNS_NOT_PRESENT => "away",
+        _ => "",
     }
 }
 
@@ -436,6 +476,24 @@ async fn poll(paths: Paths, cfg: ForgeConfig, mut rx: mpsc::UnboundedReceiver<Co
                     }
                 }
                 wake_icon();
+                // Tell the service how the last notification went.
+                let delivered = STATE
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .and_then(|s| s.delivered.take());
+                if let Some((shown, windows, title, error)) = delivered {
+                    let token = crate::read_local_token(&paths.data_dir).unwrap_or_default();
+                    let _ = http
+                        .post(format!("{base}/api/tray/report"))
+                        .bearer_auth(&token)
+                        .json(&serde_json::json!({
+                            "shown": shown, "windows": windows, "title": title, "error": error,
+                        }))
+                        .timeout(Duration::from_secs(5))
+                        .send()
+                        .await;
+                }
             }
             cmd = rx.recv() => match cmd {
                 None | Some(Command::Quit) => break,
