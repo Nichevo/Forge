@@ -1076,6 +1076,19 @@ currency = "USD"            # e.g. "NZD"
 per_usd = 1.0               # how much of your currency one US dollar buys
 compare = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]  # cloud models to price every run against
 
+[sandbox]                   # Python in Docker; the Containers page can change most of this
+enabled = true
+default_profile = "python"  # or "data", or one of yours
+idle_minutes = 10           # stop the shared container after this long unused
+cpus = 2.0
+memory_mb = 4096
+timeout_seconds = 120       # per run of a model's code
+
+# A container profile of your own:
+# [[sandbox.profiles]]
+# name = "web"
+# packages = ["requests", "beautifulsoup4"]   # installed when the image is built; containers have no internet
+
 [update]
 check = true                # the service looks once a day and tells you; it never installs by itself
 # repo = "owner/name"       # only needed for a copy you built yourself
