@@ -185,6 +185,8 @@ pub enum Outcome {
     Waiting(String),
     /// Sent back by a check or the reviewer; will be retried.
     HandedBack(String),
+    /// Split into child steps; runs again once they are done.
+    Split(String),
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -425,6 +427,8 @@ enum LoopEnd {
     HandBack(String),
     /// The model said the task is beyond it.
     TooHard(String),
+    /// The model split the step into child steps.
+    Split(Vec<(String, String)>, String),
     Failed(String),
 }
 
@@ -527,6 +531,7 @@ pub async fn run_task<H: RunHooks>(
     }
     toolbox.task_id = Some(task.id);
     toolbox.timezone = crate::everyday::local_zone(env.config.timezone.as_deref());
+    toolbox.can_split = crate::steps::may_split(store, &task);
     // Python in a container, where the profile allows it and Docker is here.
     if profile.python != crate::permissions::Mode::Off {
         let (sb, extra) = crate::sandbox::effective(store, &env.config.sandbox)?;
@@ -874,6 +879,14 @@ pub async fn run_task<H: RunHooks>(
                         break 'run LoopEnd::Waiting(format!("asked: {q}"));
                     }
                 }
+                Ok(Plan::Split(steps, reason)) => {
+                    store.add_event(
+                        run_id,
+                        "split",
+                        &json!({"steps": steps.iter().map(|(t, _)| t).collect::<Vec<_>>(), "reason": reason}),
+                    )?;
+                    break 'run LoopEnd::Split(steps, reason);
+                }
                 Ok(Plan::HandBack(reason, kind)) => {
                     store.add_event(
                         run_id,
@@ -1034,6 +1047,25 @@ pub async fn run_task<H: RunHooks>(
             None,
             Outcome::Waiting(format!("the model handed it back: {reason}")),
         ),
+        LoopEnd::Split(steps, reason) => {
+            let outcome = match crate::steps::split(store, &task, &steps, &opts.model) {
+                Ok(made) => {
+                    let ids: Vec<i64> = made.iter().map(|t| t.id).collect();
+                    hooks.event("split", &json!({"tasks": ids}));
+                    Outcome::Split(format!(
+                        "split into {} child steps{}",
+                        made.len(),
+                        if reason.trim().is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {}", reason.trim())
+                        }
+                    ))
+                }
+                Err(e) => Outcome::HandedBack(format!("could not split the step: {e:#}")),
+            };
+            (RunStatus::Succeeded, String::new(), None, outcome)
+        }
         // Beyond this model: a stronger one takes it if the cloud is set up
         // and the caps allow; otherwise it waits for you, saying so.
         LoopEnd::TooHard(reason) => {
@@ -1301,6 +1333,7 @@ fn outcome_text(o: &Outcome) -> String {
         }
         Outcome::Failed(e) => format!("failed: {e}"),
         Outcome::HandedBack(why) => format!("handed back, will be retried: {why}"),
+        Outcome::Split(why) => format!("{why}; it runs again once they are done"),
         Outcome::Done => "done".into(),
     }
 }
@@ -1311,6 +1344,7 @@ fn outcome_name(o: &Outcome) -> &'static str {
         Outcome::Failed(_) => "failed",
         Outcome::Waiting(_) => "waiting",
         Outcome::HandedBack(_) => "handed-back",
+        Outcome::Split(_) => "split",
     }
 }
 
@@ -1324,6 +1358,11 @@ fn settle_task(store: &Store, env: &Env, task: &Task, outcome: Outcome) -> Resul
         Outcome::Failed(e) => {
             store.set_task_status(task.id, TaskStatus::Failed)?;
             Outcome::Failed(e)
+        }
+        // Queued again: it starts once its child steps are done.
+        Outcome::Split(why) => {
+            store.set_task_status(task.id, TaskStatus::Queued)?;
+            Outcome::Split(why)
         }
         Outcome::Waiting(why) => {
             store.set_task_status(task.id, TaskStatus::Waiting)?;

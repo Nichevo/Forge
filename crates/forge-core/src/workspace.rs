@@ -94,9 +94,16 @@ pub async fn prepare(
                 .join(format!("{}-task-{task_id}", safe_name(project)));
             if let Some(e) = existing {
                 if Path::new(e).is_dir() {
+                    // A child step works in its parent's folder, on the
+                    // parent's branch: use whatever that folder is on.
+                    let on = git(Path::new(e), &["rev-parse", "--abbrev-ref", "HEAD"])
+                        .await
+                        .ok()
+                        .filter(|b| !b.is_empty() && b != "HEAD")
+                        .unwrap_or(branch);
                     return Ok(Workspace {
                         path: PathBuf::from(e),
-                        branch: Some(branch),
+                        branch: Some(on),
                         base: Some(base),
                         repo: Some(repo),
                     });

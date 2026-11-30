@@ -316,3 +316,25 @@ a.button.on { background: var(--accent); color: var(--accent-text); border-color
 .line-comment, .line-edit { display: flex; gap: 8px; align-items: center; margin: 4px 0 4px 24px; padding: 6px 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; font-family: inherit; white-space: normal; }
 .line-comment span { flex: 1; }
 .line-edit input { flex: 1; }
+
+/* Activity map */
+.lanes { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; align-items: start; margin-bottom: 12px; }
+.lane { display: flex; flex-direction: column; gap: 8px; margin: 0; }
+.lane h3 { margin: 0; }
+.lane.busy { border-color: var(--accent); }
+.lane .gpu .label { color: var(--muted); }
+.lane .bar { background: var(--line); }
+.act-run { border-left: 3px solid var(--accent); padding: 4px 0 4px 10px; display: flex; flex-direction: column; gap: 4px; }
+.act-live { max-height: 90px; margin: 0; font-size: 12px; }
+.act-idle { padding: 6px 0; }
+.act-queue { border-top: 1px solid var(--line); padding-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+.act-item { padding: 5px 0; border-bottom: 1px solid var(--line); }
+.act-item:last-child { border-bottom: 0; }
+.act-cols { align-items: start; }
+.act-cols .card { margin: 0; }
+.act-cols h3 { margin: 0 0 6px; }
+
+/* Epic outline: numbers, and child steps under their parent */
+.outline-num { display: inline-block; min-width: 2.4em; margin-right: 6px; color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 500; }
+.step-kids { margin: -4px 0 10px 22px; padding-left: 12px; border-left: 2px solid var(--line); }
+.step-kids .card { padding-top: 8px; padding-bottom: 8px; }

@@ -410,37 +410,45 @@ pub fn start_playbook(
     Ok((batch, tasks))
 }
 
-/// Results of earlier steps in the same batch, for the next step's prompt.
+/// Results of earlier steps in the same batch, and of the child steps this
+/// step was split into, for the step's prompt.
 pub fn earlier_results(store: &Store, task: &Task) -> Result<Vec<(String, String)>> {
-    let Some(batch) = task.batch.as_deref() else {
-        return Ok(Vec::new());
-    };
     let mut out = Vec::new();
-    for t in store.tasks_in_batch(batch)? {
-        if t.id >= task.id {
-            break;
+    if let Some(batch) = task.batch.as_deref() {
+        for t in store.tasks_in_batch(batch)? {
+            if t.id >= task.id {
+                break;
+            }
+            let who = t.role.clone().unwrap_or_else(|| "you".into());
+            out.push((format!("{} ({who})", t.title), result_of(store, &t)?));
         }
-        let who = t.role.clone().unwrap_or_else(|| "you".into());
-        let result = store
-            .list_runs(Some(t.id))?
-            .into_iter()
-            .find(|r| !r.output.trim().is_empty())
-            .map(|r| r.output)
-            .or_else(|| {
-                store.list_notes(t.id).ok().and_then(|n| {
-                    n.into_iter()
-                        .rev()
-                        .find(|n| n.kind == "result")
-                        .map(|n| n.body)
-                })
-            })
-            .unwrap_or_else(|| "(no result recorded)".into());
+    }
+    for (i, c) in store.children_of(task.id)?.iter().enumerate() {
         out.push((
-            format!("{} ({who})", t.title),
-            crate::tools::truncate_middle(&result, 6000),
+            format!("Child step {}: {} ({})", i + 1, c.title, c.status.as_str()),
+            result_of(store, c)?,
         ));
     }
     Ok(out)
+}
+
+/// What a finished task handed back: its latest answer, or your result.
+fn result_of(store: &Store, t: &Task) -> Result<String> {
+    let result = store
+        .list_runs(Some(t.id))?
+        .into_iter()
+        .find(|r| !r.output.trim().is_empty())
+        .map(|r| r.output)
+        .or_else(|| {
+            store.list_notes(t.id).ok().and_then(|n| {
+                n.into_iter()
+                    .rev()
+                    .find(|n| n.kind == "result")
+                    .map(|n| n.body)
+            })
+        })
+        .unwrap_or_else(|| "(no result recorded)".into());
+    Ok(crate::tools::truncate_middle(&result, 6000))
 }
 
 #[cfg(test)]

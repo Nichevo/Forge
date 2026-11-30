@@ -654,7 +654,7 @@ async fn run_job(
                 )
                 .await
         }
-        Outcome::HandedBack(_) => {}
+        Outcome::HandedBack(_) | Outcome::Split(_) => {}
     }
     Ok(())
 }

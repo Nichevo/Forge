@@ -1982,3 +1982,100 @@ async fn everyday_polish_rules_notices_pairing_and_away_tasks() {
     assert_eq!(t["away"], true, "{t}");
     assert!(t["not_before"].is_null());
 }
+
+#[tokio::test]
+async fn a_step_splits_into_children_that_run_then_it_finishes_up() {
+    let ollama = fake_ollama(vec![
+        call_tool(
+            "split_task",
+            json!({"steps": [
+                {"title": "Write the parser", "spec": "Read the CSV"},
+                "Write the report"
+            ], "reason": "two separate jobs"}),
+        ),
+        say("Parser written."),
+        say("Report written."),
+        say("Put together: the parser feeds the report."),
+    ])
+    .await;
+    let paths = temp_paths("split");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (_, task) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Build the CSV report"}),
+        )
+        .await;
+    let id = task["id"].as_i64().unwrap();
+    let t = wait_for_status(&c, id, "done").await;
+    let kids = t["children"].as_array().unwrap();
+    assert_eq!(kids.len(), 2, "{t}");
+    assert!(kids.iter().all(|k| k["status"] == "done"), "{t}");
+    assert_eq!(kids[0]["title"], "Write the parser");
+    // The first run split; the last one put the parts together.
+    let runs = t["runs"].as_array().unwrap();
+    assert!(runs.iter().any(|r| r["outcome"] == "split"), "{t}");
+    assert!(runs.iter().any(|r| r["output"]
+        .as_str()
+        .unwrap_or("")
+        .starts_with("Put together")));
+    let kid = kids[1]["id"].as_i64().unwrap();
+    let (_, k) = c.get(&format!("/api/tasks/{kid}")).await;
+    assert_eq!(k["parent"]["id"], id);
+    assert_eq!(k["may_split"], true);
+
+    // The activity map shows what ended.
+    let (_, a) = c.get("/api/activity").await;
+    assert!(a["lanes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|l| l["name"] == "main-pc"));
+    assert!(a["ended"].as_array().unwrap().iter().any(|e| e["id"] == id));
+
+    // You can split one yourself; a done step, or one split already, is refused.
+    let (_, other) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Later", "queue": false}),
+        )
+        .await;
+    let other = other["id"].as_i64().unwrap();
+    let (code, _) = c
+        .post(
+            &format!("/api/tasks/{other}/split"),
+            json!({"steps": ["only one"]}),
+        )
+        .await;
+    assert_eq!(code, 400);
+    let (code, r) = c
+        .post(
+            &format!("/api/tasks/{other}/split"),
+            json!({"steps": ["a", {"title": "b", "spec": "do b"}]}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["children"].as_array().unwrap().len(), 2);
+    let (code, _) = c
+        .post(
+            &format!("/api/tasks/{other}/split"),
+            json!({"steps": ["c", "d"]}),
+        )
+        .await;
+    assert_ne!(code, 200);
+    let (code, _) = c
+        .post(
+            &format!("/api/tasks/{id}/split"),
+            json!({"steps": ["c", "d"]}),
+        )
+        .await;
+    assert_ne!(code, 200);
+}

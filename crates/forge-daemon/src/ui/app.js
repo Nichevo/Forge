@@ -147,7 +147,7 @@ async function start() {
   refreshTimer = setInterval(async () => {
     try {
       await refreshStatus();
-      if (view.name === "home" || view.name === "system" || (view.name === "task" && isLive(view.arg))) render();
+      if (view.name === "home" || view.name === "activity" || view.name === "system" || (view.name === "task" && isLive(view.arg))) render();
       else if (view.name === "epic" && (status.running || []).length) render();
     } catch (e) {
       if (e instanceof NeedToken) handleError(e);
@@ -340,7 +340,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { home, tasks, task, epics, epic, report, playbooks, models, memory, containers, system, problems, settings, schedules, projectSettings, mockups, studio, capture };
+  const views = { home, activity, tasks, task, epics, epic, report, playbooks, models, memory, containers, system, problems, settings, schedules, projectSettings, mockups, studio, capture };
   const fn = views[view.name] || home;
   try {
     const node = await fn(view.arg, fresh);
@@ -407,6 +407,68 @@ document.addEventListener("keydown", (e) => {
   e.preventDefault();
   location.hash = "#/capture";
 });
+
+// ---------- Activity ----------
+
+// A live map of everything in motion: one lane per place models run (this
+// PC, the other PC, the cloud), with what runs there now and what waits
+// for it; then work queued for wherever has room, what waits for you, and
+// what ended in the last day. Refreshes every two seconds.
+async function activity() {
+  const a = await api("GET", "/api/activity");
+  const mine = (t) => !currentProject || t.project === currentProject;
+  const gpuFor = (lane) => {
+    if (lane.local) return (status.gpus || [])[0];
+    const ag = (status.agents || []).find((x) => x.backend === lane.name);
+    return ag && ag.report && (ag.report.gpus || [])[0];
+  };
+  const where = (lane) => lane.cloud ? "Cloud" : lane.local ? "This PC" : "Other PC";
+  const lastLines = (text, n) => text.split("\n").filter((l) => l.trim()).slice(-n).join("\n");
+  const taskLink = (t, extra) => h("div", { class: "act-item clickable", onclick: () => (location.hash = "#/tasks/" + t.id) },
+    h("div", { class: "row spread" },
+      h("span", {}, !currentProject && projectTag(t.project), "#" + t.id + " " + t.title),
+      extra && extra[0]),
+    extra && extra[1] && h("div", { class: "muted small" }, extra[1]));
+  const lanes = a.lanes.filter((l) => l.running.length || l.queued.length || !l.cloud || l.name === status.cloud_backend);
+  const lane = (l) => {
+    const g = gpuFor(l);
+    const pct = g && g.vram_total_mb ? Math.round((100 * g.vram_used_mb) / g.vram_total_mb) : null;
+    const running = l.running.filter((r) => mine(r));
+    const queued = l.queued.filter(mine);
+    return h("div", { class: "card lane" + (running.length ? " busy" : "") },
+      h("div", { class: "row spread" }, h("h3", {}, l.name), h("span", { class: "muted small" }, where(l))),
+      pct !== null && h("div", { class: "gpu", title: g.name },
+        h("div", { class: "label" }, h("span", {}, g.name.replace("NVIDIA GeForce ", "")), h("span", {}, gb(g.vram_used_mb) + "/" + gb(g.vram_total_mb) + " GB")),
+        h("div", { class: "bar" }, h("div", { style: "width:" + pct + "%" }))),
+      running.length ? running.map((r) => h("div", { class: "act-run clickable", onclick: () => (location.hash = "#/tasks/" + r.task_id) },
+        h("div", { class: "row spread" }, h("strong", {}, !currentProject && r.project && projectTag(r.project), "#" + r.task_id + " " + r.title), h("span", { class: "muted small" }, ago(r.started_at))),
+        h("div", { class: "muted small" }, r.model),
+        r.paused ? h("div", { class: "muted small" }, "Paused while Forge steps aside.") :
+          r.live ? h("pre", { class: "live act-live" }, lastLines(r.live, 4)) : h("div", { class: "muted small" }, "Starting..."),
+        contextGauge(r.context))) : h("div", { class: "muted small act-idle" }, "Idle"),
+      queued.length ? h("div", { class: "act-queue" }, h("div", { class: "muted small" }, queued.length + " queued for " + l.name),
+        queued.slice(0, 6).map((t) => taskLink(t, [null, t.why || "next when there is room"]))) : "");
+  };
+  const queued = a.queued.filter(mine);
+  const waiting = a.waiting.filter(mine);
+  const ended = a.ended.filter(mine);
+  return h("div", {},
+    h("div", { class: "row spread" }, h("h1", {}, "Activity"),
+      h("span", { class: "muted small" }, status.on_hold ? "On hold: nothing new starts" : status.stepping_aside ? "Stepping aside: " + status.stepping_aside : "Updates every 2 seconds")),
+    h("div", { class: "lanes" }, lanes.map(lane)),
+    h("div", { class: "grid act-cols" },
+      h("div", { class: "card" }, h("h3", {}, "Queued for any free place"),
+        queued.length ? queued.slice(0, 15).map((t) => taskLink(t, [t.status === "handed-back" ? pill(t.status) : null,
+          t.away ? "starts when you're away" : t.not_before && new Date(t.not_before) > new Date() ? "starts " + localTime(t.not_before) : t.why || "next when there is room"]))
+          : h("div", { class: "muted small" }, "Nothing queued.")),
+      h("div", { class: "card" + (waiting.length || a.approvals ? " attention" : "") }, h("h3", {}, "Waiting for you"),
+        a.approvals ? h("div", { class: "act-item clickable", onclick: () => (location.hash = "#/") }, a.approvals + " approval" + (a.approvals === 1 ? "" : "s") + " to answer on Home") : "",
+        waiting.length ? waiting.map((t) => taskLink(t, [null, t.why ? t.why.why : "Waiting for you"]))
+          : !a.approvals && h("div", { class: "muted small" }, "Nothing needs you.")),
+      h("div", { class: "card" }, h("h3", {}, "Ended today"),
+        ended.length ? ended.map((t) => taskLink(t, [pill(t.status), ago(t.updated_at)]))
+          : h("div", { class: "muted small" }, "Nothing has finished in the last day."))));
+}
 
 // ---------- Home ----------
 
@@ -940,7 +1002,10 @@ async function task(id, fresh) {
     waitingReason(t) && h("div", { class: "banner", style: "margin-top:14px" },
       h("strong", {}, "Waiting to start: "), waitingReason(t), " ",
       h("a", { href: "#/system" }, "See this PC")),
+    d.parent && h("div", { class: "muted small", style: "margin-top:10px" }, "Part of ", h("a", { href: "#/tasks/" + d.parent.id }, "#" + d.parent.id + " " + d.parent.title), ", which finishes up once all its parts are done."),
     t.spec && t.spec !== t.title && h("div", { class: "card", style: "margin-top:14px" }, h("pre", {}, t.spec)),
+    (d.children || []).length ? childSteps(d.children) : "",
+    !running && d.may_split && !["done", "cancelled"].includes(t.status) && splitBox(t),
     !running && latest && assumptionsCard(t, latest),
     d.live && h("div", {}, h("h2", {}, "Live"), h("pre", { class: "live" }, d.live),
       isLive(id) && contextGauge(status.running.find((r) => String(r.task_id) === String(id)).context)),
@@ -965,6 +1030,36 @@ async function task(id, fresh) {
     h("h2", {}, "Runs"),
     runs.length ? runs.map((r) => runCard(r, r === latest, (d.costs || []).find((c) => c.run_id === r.id), (d.why_model || {})[r.id])) : empty("Not run yet.")
   );
+}
+
+// The steps a task was split into, in the order they run.
+function childSteps(kids) {
+  const done = kids.filter((k) => k.status === "done").length;
+  return h("div", {}, h("h2", {}, "Split into steps"),
+    h("div", { class: "card" },
+      h("div", { class: "muted small" }, done + " of " + kids.length + " done. They run one after another in this task's folder; then this task runs again to put their work together."),
+      kids.map((k, i) => h("div", { class: "act-item clickable row spread", onclick: () => (location.hash = "#/tasks/" + k.id) },
+        h("span", {}, h("span", { class: "outline-num" }, String(i + 1)), "#" + k.id + " " + k.title), pill(k.status)))));
+}
+
+// Split a step that is too big into smaller ones yourself: one per line.
+// A line can be "Title: what to do".
+function splitBox(t) {
+  const box = h("textarea", { "data-keep": "split-" + t.id, rows: 4, placeholder: "One step per line, in order. For example:\nAdd the form: fields for name and email\nSave it\nAdd tests" });
+  return h("details", { class: "card", style: "margin-top:14px" },
+    h("summary", {}, "Split into steps"),
+    h("p", { class: "muted small" }, "For a step too big to finish in one go. Each line becomes a step; they run in order in this task's folder, then this task runs again to finish up. 2 to 6 steps."),
+    box,
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("button", { class: "primary", onclick: act(async () => {
+        const steps = box.value.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
+          const m = l.match(/^(?:[-*•]|\d+[.)])?\s*([^:]{2,80}):\s+(.+)$/);
+          return m ? { title: m[1].trim(), spec: m[2].trim() } : { title: l.replace(/^(?:[-*•]|\d+[.)])\s*/, ""), spec: "" };
+        });
+        const r = await api("POST", `/api/tasks/${t.id}/split`, { steps });
+        box.value = "";
+        return r;
+      }, (r) => "Split into " + (r.children || []).length + " steps") }, "Split")));
 }
 
 // Why a task is waiting for you and what to do, with Allow and Refuse
@@ -1926,21 +2021,33 @@ function plannedSteps(p) {
 function epicSteps(c, byId) {
   const ms = c.epic.milestones;
   const helper = { plan: "writes the plan", replan: "re-plans the rest", verify: "checks the results", replaced: "replaced by a re-plan" };
+  const outline = c.outline || {};
+  // Child steps sit under the step they were split from, numbered 1.2.1.
+  const kids = {};
+  for (const t of c.tasks) if (t.parent_id && byId[t.parent_id]) (kids[t.parent_id] = kids[t.parent_id] || []).push(t);
+  for (const k of Object.values(kids)) k.sort((a, b) => a.id - b.id);
   const card = (t) => {
-    const waits = [t.after_task, ...(t.wait_for || [])].filter((x) => x && byId[x] && !["plan", "replan"].includes(byId[x].kind));
-    return h("div", { class: "card clickable" + (t.kind === "replaced" ? " faded" : ""), onclick: () => (location.hash = "#/tasks/" + t.id) },
-      h("div", { class: "row spread" }, h("h3", {}, "#" + t.id + " " + t.title), pill(t.kind === "replaced" ? "replaced" : t.status)),
-      h("div", { class: "muted small" }, [helper[t.kind] || (t.role && "role " + t.role), t.backend === "you" && "for you", t.covers.length && "covers " + t.covers.join(", "),
-        waits.length > 1 ? "waits for " + waits.map((x) => "#" + x).join(", ") : "", t.retries ? "tried again" : ""].filter(Boolean).join(" · ")));
+    const children = kids[t.id] || [];
+    const waits = [t.after_task, ...(t.wait_for || [])].filter((x) => x && byId[x] && !["plan", "replan"].includes(byId[x].kind) && byId[x].parent_id !== t.id);
+    const num = outline[t.id];
+    const childDone = children.filter((k) => k.status === "done").length;
+    return h("div", { class: "step-node" },
+      h("div", { class: "card clickable" + (t.kind === "replaced" ? " faded" : ""), onclick: () => (location.hash = "#/tasks/" + t.id) },
+        h("div", { class: "row spread" }, h("h3", {}, num && h("span", { class: "outline-num" }, num), "#" + t.id + " " + t.title), pill(t.kind === "replaced" ? "replaced" : t.status)),
+        h("div", { class: "muted small" }, [helper[t.kind] || (t.role && "role " + t.role), t.backend === "you" && "for you", t.covers.length && "covers " + t.covers.join(", "),
+          children.length && "split into " + children.length + " steps, " + childDone + " done; finishes up after them",
+          waits.length > 1 ? "waits for " + waits.map((x) => "#" + x).join(", ") : "", t.retries ? "tried again" : ""].filter(Boolean).join(" · "))),
+      children.length ? h("div", { class: "step-kids" }, children.map(card)) : "");
   };
-  if (!ms.length) return h("div", {}, c.tasks.map(card));
-  const inM = (m) => c.tasks.filter((t) => t.milestone === m);
-  const others = c.tasks.filter((t) => t.milestone === null || t.milestone === undefined);
+  const top = c.tasks.filter((t) => !t.parent_id || !byId[t.parent_id]);
+  if (!ms.length) return h("div", {}, top.map(card));
+  const inM = (m) => top.filter((t) => t.milestone === m);
+  const others = top.filter((t) => t.milestone === null || t.milestone === undefined || t.milestone < 0 || t.milestone >= ms.length);
   return h("div", {},
     others.filter((t) => t.kind === "plan").map(card),
     ms.map((name, m) => {
       const steps = inM(m);
-      const live = steps.filter((t) => t.kind !== "replaced");
+      const live = c.tasks.filter((t) => t.milestone === m && t.kind !== "replaced" && !(kids[t.id] || []).length);
       const done = live.length > 0 && live.every((t) => t.status === "done");
       return h("div", { class: "milestone" },
         h("div", { class: "milestone-head row spread" }, h("span", {}, "Milestone " + (m + 1) + ": " + name), done ? pill("done") : h("span", { class: "muted small" }, live.filter((t) => t.status === "done").length + " of " + live.length + " done")),
