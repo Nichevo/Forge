@@ -13,7 +13,7 @@ use forge_core::secrets::{reference_name, Secrets};
 use forge_core::store::{ApprovalStatus, Store, TaskStatus, TaskTemplate};
 use serde_json::Value;
 
-use crate::{truncate, DeviceCommand, RulesCommand, ScheduleCommand, SecretsCommand};
+use crate::{truncate, DeviceCommand, DocsCommand, RulesCommand, ScheduleCommand, SecretsCommand};
 
 /// Settings and services for a run started from the terminal.
 pub fn env(cfg: &ForgeConfig) -> Result<Env> {
@@ -864,6 +864,194 @@ pub fn rules(store: &Store, cmd: RulesCommand) -> Result<()> {
             }
             rules.save(store)?;
             println!("Removed.");
+        }
+    }
+    Ok(())
+}
+
+/// `forge docs`: reference docs that tasks can search.
+pub async fn docs(store: &Store, cmd: DocsCommand) -> Result<()> {
+    use forge_core::docs::{Library, Links, PackState, Source, SourceKind, CATALOG};
+    let lib = Library::new(&config::data_dir()?);
+    let mut links = Links::load(store)?;
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .user_agent(concat!(
+            "Forge/",
+            env!("CARGO_PKG_VERSION"),
+            " (docs library)"
+        ))
+        .build()?;
+    let build = |slug: String| {
+        let lib = lib.clone();
+        let http = http.clone();
+        async move {
+            lib.start_build(&slug)?;
+            println!("Building {slug}…");
+            let p = lib.build(&slug, &http).await?;
+            match p.state {
+                PackState::Ready => println!(
+                    "Ready: {} document(s), {} section(s){}.",
+                    p.documents,
+                    p.sections,
+                    if p.skipped.is_empty() {
+                        String::new()
+                    } else {
+                        format!("; {} skipped", p.skipped.len())
+                    }
+                ),
+                _ => bail!(
+                    "{} could not be built: {}",
+                    p.name,
+                    p.error.unwrap_or_default()
+                ),
+            }
+            anyhow::Ok(())
+        }
+    };
+    match cmd {
+        DocsCommand::List => {
+            let packs = lib.list()?;
+            if packs.is_empty() {
+                println!("No doc packs yet. Add one with `forge docs get python` or `forge docs add \"My notes\" C:\\notes`.");
+            }
+            for p in &packs {
+                let used = links.used_for(&p.slug);
+                let mut uses: Vec<String> = Vec::new();
+                if used["all"] == true {
+                    uses.push("every task".into());
+                }
+                for k in ["projects", "roles"] {
+                    for v in used[k].as_array().into_iter().flatten() {
+                        uses.push(format!(
+                            "{} {}",
+                            &k[..k.len() - 1],
+                            v.as_str().unwrap_or("")
+                        ));
+                    }
+                }
+                println!(
+                    "{:<18} {:<8} {:>5} sections  {}{}",
+                    p.slug,
+                    format!("{:?}", p.state).to_lowercase(),
+                    p.sections,
+                    p.name,
+                    if p.private() { "  (private)" } else { "" }
+                );
+                println!(
+                    "{:<18} used for: {}",
+                    "",
+                    if uses.is_empty() {
+                        "tasks that pick it".into()
+                    } else {
+                        uses.join(", ")
+                    }
+                );
+            }
+            println!("\nReady-made (forge docs get NAME):");
+            for c in CATALOG {
+                println!("  {:<16} {}", c.slug, c.name);
+            }
+        }
+        DocsCommand::Add {
+            name,
+            sources,
+            site,
+            pages,
+            description,
+        } => {
+            let sources = sources
+                .iter()
+                .map(|s| {
+                    let mut src = Source::guess(s);
+                    if matches!(src.kind, SourceKind::Url | SourceKind::Site) {
+                        src.kind = if site {
+                            SourceKind::Site
+                        } else {
+                            SourceKind::Url
+                        };
+                    }
+                    src
+                })
+                .collect();
+            let mut p = lib.create(&name, &description, sources)?;
+            if let Some(n) = pages {
+                p.max_pages = n.clamp(1, 2000);
+                lib.save(&p)?;
+            }
+            println!("Added {} as `{}`.", p.name, p.slug);
+            build(p.slug.clone()).await?;
+            println!(
+                "Use it with `forge docs use {} --project NAME` (or --role, or --all).",
+                p.slug
+            );
+        }
+        DocsCommand::Get { slug } => {
+            let p = lib.add_from_catalog(&slug)?;
+            if let Some(c) = forge_core::docs::catalog_entry(&slug) {
+                let used = links.used_for(&p.slug);
+                if used["all"] == false
+                    && used["projects"] == serde_json::json!([])
+                    && used["roles"] == serde_json::json!([])
+                    && !c.roles.is_empty()
+                {
+                    let roles: Vec<String> = c.roles.iter().map(|r| r.to_string()).collect();
+                    links.set_for_pack(&p.slug, false, &[], &roles);
+                    links.save(store)?;
+                    println!("Used for role(s): {}.", roles.join(", "));
+                }
+            }
+            build(p.slug.clone()).await?;
+        }
+        DocsCommand::Build { slug } => build(slug).await?,
+        DocsCommand::Use {
+            slug,
+            all,
+            projects,
+            roles,
+        } => {
+            lib.get(&slug)?;
+            links.set_for_pack(&slug, all, &projects, &roles);
+            links.save(store)?;
+            let mut uses: Vec<String> = Vec::new();
+            if all {
+                uses.push("every task".into());
+            }
+            uses.extend(projects.iter().map(|p| format!("project {p}")));
+            uses.extend(roles.iter().map(|r| format!("role {r}")));
+            println!(
+                "{slug} is used for: {}",
+                if uses.is_empty() {
+                    "tasks that pick it".into()
+                } else {
+                    uses.join(", ")
+                }
+            );
+        }
+        DocsCommand::Search { query, pack } => {
+            let slugs: Vec<String> = match pack {
+                Some(p) => vec![p],
+                None => lib.list()?.into_iter().map(|p| p.slug).collect(),
+            };
+            let hits = lib.search(&slugs, &query, 8)?;
+            if hits.is_empty() {
+                println!("Nothing matched.");
+            }
+            for h in hits {
+                println!(
+                    "[{}] {}\n  {}\n  {}\n",
+                    h.reference(),
+                    h.place(),
+                    h.location,
+                    truncate(&h.text.replace('\n', " "), 200)
+                );
+            }
+        }
+        DocsCommand::Remove { slug } => {
+            lib.remove(&slug)?;
+            links.forget(&slug);
+            links.save(store)?;
+            println!("Removed {slug}.");
         }
     }
     Ok(())

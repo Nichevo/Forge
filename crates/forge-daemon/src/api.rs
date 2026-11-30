@@ -205,6 +205,22 @@ pub fn router(shared: Arc<Shared>) -> Router {
             get(gui_api::backups).post(gui_api::backup_now),
         )
         .route("/api/update/install", post(gui_api::install_update))
+        .route(
+            "/api/docs",
+            get(crate::docs_api::list).post(crate::docs_api::add),
+        )
+        .route("/api/docs/search", get(crate::docs_api::search))
+        .route(
+            "/api/docs/catalog/:slug",
+            post(crate::docs_api::add_catalog),
+        )
+        .route(
+            "/api/docs/:slug",
+            axum::routing::delete(crate::docs_api::remove),
+        )
+        .route("/api/docs/:slug/build", post(crate::docs_api::rebuild))
+        .route("/api/docs/:slug/links", post(crate::docs_api::set_links))
+        .route("/api/tasks/:id/docs", post(crate::docs_api::set_task_docs))
         .layer(middleware::from_fn_with_state(shared.clone(), authenticate));
     Router::new()
         .route(
@@ -438,6 +454,9 @@ struct AddTask {
     /// Start later: "tonight", "in 2 hours", "tomorrow at 6am".
     #[serde(default)]
     at: Option<String>,
+    /// Doc packs to search, on top of the project's and role's.
+    #[serde(default)]
+    docs: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -489,6 +508,10 @@ async fn add_task(State(shared): State<Arc<Shared>>, Json(mut b): Json<AddTask>)
         forge_core::roles::find_role(&shared.env.config.roles, r)?;
     }
     let sandbox = sandbox_api::choice(&shared, &b.python, b.python_profile.as_deref())?;
+    let lib = forge_core::docs::Library::new(&shared.env.data_dir);
+    for d in &b.docs {
+        lib.get(d)?;
+    }
     // "away": start when you have left the PC for a while.
     let away = b.at.as_deref().is_some_and(|a| {
         matches!(
@@ -523,6 +546,11 @@ async fn add_task(State(shared): State<Arc<Shared>>, Json(mut b): Json<AddTask>)
     if away {
         store.set_away(task.id, true)?;
         task.away = true;
+    }
+    if !b.docs.is_empty() {
+        let mut links = forge_core::docs::Links::load(&store)?;
+        links.set_for_task(task.id, b.docs);
+        links.save(&store)?;
     }
     shared.wake.notify_one();
     Ok(Json(json!(task)))
@@ -582,6 +610,7 @@ async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> Api
             None => None,
         },
         "may_split": forge_core::steps::may_split(&store, &task),
+        "docs": crate::docs_api::for_task(&shared, &task),
     })))
 }
 

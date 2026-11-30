@@ -228,7 +228,7 @@ impl Library {
                 out.push(p);
             }
         }
-        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        out.sort_by_key(|p| p.name.to_lowercase());
         Ok(out)
     }
 
@@ -270,6 +270,22 @@ impl Library {
                 bail!("{} was not found on this PC", s.location);
             }
         }
+        // Full paths, so the pack builds the same from anywhere.
+        let sources: Vec<Source> = sources
+            .into_iter()
+            .map(|mut s| {
+                if !s.is_web() {
+                    if let Ok(full) = std::fs::canonicalize(&s.location) {
+                        let full = full.display().to_string();
+                        s.location = full
+                            .strip_prefix(r"\\?\")
+                            .map(str::to_string)
+                            .unwrap_or(full);
+                    }
+                }
+                s
+            })
+            .collect();
         let slug = slugify(name);
         if slug.is_empty() {
             bail!("use some letters or numbers in the name");
@@ -1475,15 +1491,17 @@ mod tests {
         assert!(built.sections >= 3);
 
         let hits = lib
-            .search(&[p.slug.clone()], "how do I read a file", 5)
+            .search(std::slice::from_ref(&p.slug), "how do I read a file", 5)
             .unwrap();
         assert_eq!(hits[0].heading, "Reading files");
         assert_eq!(hits[0].title, "Paths");
         // Porter stemming: "parsing" finds "parses".
-        let hits = lib.search(&[p.slug.clone()], "parsing json", 5).unwrap();
+        let hits = lib
+            .search(std::slice::from_ref(&p.slug), "parsing json", 5)
+            .unwrap();
         assert!(hits[0].text.contains("json.loads"));
 
-        let a = Attached::for_task(&data, &[p.slug.clone()], false).unwrap();
+        let a = Attached::for_task(&data, std::slice::from_ref(&p.slug), false).unwrap();
         let text = a.search_text("read_text", None).unwrap();
         assert!(text.contains("[my-notes#"), "{text}");
         assert!(text.contains("paths.md"));
@@ -1491,7 +1509,7 @@ mod tests {
         assert!(a.read_text(&r).unwrap().contains("json.dumps"));
         assert!(a.search_text("x", Some("other")).is_err());
         // Your own files are not searched by cloud models.
-        assert!(Attached::for_task(&data, &[p.slug.clone()], true).is_none());
+        assert!(Attached::for_task(&data, std::slice::from_ref(&p.slug), true).is_none());
 
         lib.remove(&p.slug).unwrap();
         assert!(lib.list().unwrap().is_empty());

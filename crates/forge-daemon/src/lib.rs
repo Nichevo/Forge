@@ -14,6 +14,7 @@ mod agent;
 mod api;
 mod auth;
 pub mod desktop;
+pub(crate) mod docs_api;
 mod gui_api;
 pub mod mcp;
 mod mockups_api;
@@ -435,6 +436,8 @@ pub fn prepare(shared: &Shared) -> Result<()> {
     if let Some(held) = store.get_setting("on_hold")? {
         *shared.on_hold.lock().unwrap() = held.as_bool().unwrap_or(false);
     }
+    // A doc pack left half built when Forge stopped is marked as failed.
+    let _ = forge_core::docs::Library::new(&shared.paths.data_dir).recover();
     if let Some(list) = store.get_setting("step_aside_for")? {
         *shared.step_aside_list.lock().unwrap() = serde_json::from_value(list).unwrap_or_default();
     }

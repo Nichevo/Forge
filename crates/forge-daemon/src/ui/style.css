@@ -338,3 +338,13 @@ a.button.on { background: var(--accent); color: var(--accent-text); border-color
 .outline-num { display: inline-block; min-width: 2.4em; margin-right: 6px; color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 500; }
 .step-kids { margin: -4px 0 10px 22px; padding-left: 12px; border-left: 2px solid var(--line); }
 .step-kids .card { padding-top: 8px; padding-bottom: 8px; }
+
+/* Docs library */
+.doc-pack .used-for { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; }
+.chip-toggle { border-radius: 14px; padding: 2px 10px; }
+.chip-toggle.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.path { overflow-wrap: anywhere; }
+.doc-hits { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.doc-hit { border-top: 1px solid var(--line); padding-top: 10px; }
+.doc-text { white-space: pre-wrap; margin-top: 4px; }
+.bad { color: var(--bad); }
