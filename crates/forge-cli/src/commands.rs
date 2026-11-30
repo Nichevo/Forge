@@ -765,6 +765,9 @@ fn referenced_secrets(cfg: &ForgeConfig) -> Vec<(String, String)> {
             add(n, format!("backend {}", b.name));
         }
     }
+    if let Some(n) = cfg.memory.sync_key.as_deref().and_then(reference_name) {
+        add(n, "memory sync".into());
+    }
     let mut profiles = builtin_profiles();
     profiles.extend(cfg.profiles.iter().cloned());
     for p in profiles {
@@ -804,6 +807,19 @@ pub fn secrets(cfg: &ForgeConfig, cmd: SecretsCommand) -> Result<()> {
                 src.label(),
                 value.chars().count()
             );
+        }
+        SecretsCommand::Set { name } => {
+            if !cfg!(windows) {
+                bail!(
+                    "on this system, set the environment variable FORGE_SECRET_{} or add '{name}' to Bitwarden",
+                    name.to_uppercase().replace(['-', '.'], "_")
+                );
+            }
+            eprint!("Paste the value for '{name}' and press Enter (it is not shown again): ");
+            let mut value = String::new();
+            std::io::stdin().read_line(&mut value)?;
+            Secrets::save_on_this_pc(&name, value.trim())?;
+            println!("Saved '{name}' in Windows Credential Manager on this PC.");
         }
         SecretsCommand::Forget => {
             let names: Vec<String> = referenced_secrets(cfg)

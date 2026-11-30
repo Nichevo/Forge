@@ -657,6 +657,8 @@ enum SecretsCommand {
     List,
     /// Look one secret up and say where it was found
     Test { name: String },
+    /// Save a secret in Windows Credential Manager on this PC
+    Set { name: String },
     /// Forget cached values (memory and Windows Credential Manager)
     Forget,
 }
