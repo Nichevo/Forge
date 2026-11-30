@@ -218,6 +218,12 @@ tr.suggest td { background: #b7791f0d; }
 .pull { margin-top: 10px; }
 .pull .track { height: 6px; background: var(--panel-2); border-radius: 3px; overflow: hidden; margin-top: 4px; }
 .pull .track > div { height: 100%; background: var(--accent); transition: width .4s; }
+.ctx-gauge { margin-top: 8px; }
+.ctx-gauge .track { height: 6px; background: var(--panel-2); border-radius: 3px; overflow: hidden; margin-top: 4px; }
+.ctx-gauge .track > div { height: 100%; transition: width .4s; }
+.ctx-ok > div { background: var(--ok); }
+.ctx-warn > div { background: var(--warn); }
+.ctx-bad > div { background: var(--bad); }
 
 /* Assumptions a model made, each with a Correct button. */
 .assumptions .assumption { padding: 8px 0; border-top: 1px solid var(--line); }

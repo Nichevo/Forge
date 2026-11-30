@@ -1215,6 +1215,7 @@ compare = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]  # cloud 
 trials = true               # try new models overnight on a few past tasks
 trial_hours = "1-6"         # local hours; "22-5" runs over midnight
 unused_days = 30            # suggest removing a model unused this long
+context = 16384             # context window for local runs, in tokens; counted in the GPU fit
 
 [sandbox]                   # Python in Docker; the Containers page can change most of this
 enabled = true

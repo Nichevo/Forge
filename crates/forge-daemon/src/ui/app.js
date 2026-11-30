@@ -447,7 +447,8 @@ async function home() {
     running.length ? running.map((r) => h("div", { class: "card clickable", onclick: () => (location.hash = "#/tasks/" + r.task_id) },
       h("div", { class: "row spread" }, h("h3", {}, !currentProject && tp[String(r.task_id)] && projectTag(tp[String(r.task_id)]), "#" + r.task_id + " " + r.title), h("span", { class: "muted small" }, r.model + " on " + r.backend + " · " + ago(r.started_at))),
       r.paused ? h("div", { class: "muted small" }, "Paused while Forge steps aside.") :
-      r.live ? h("pre", { class: "live" }, r.live) : h("div", { class: "muted small" }, "Starting...")))
+      r.live ? h("pre", { class: "live" }, r.live) : h("div", { class: "muted small" }, "Starting..."),
+      contextGauge(r.context)))
       : empty(here ? (here.queued ? here.queued + " queued in this project, waiting for room on a GPU." : "Nothing is running in this project.") : s.queued ? s.queued + " queued, waiting for room on a GPU." : "Nothing is running."),
     queuedHere.length ? h("div", {},
       h("h2", {}, "Queued"),
@@ -855,7 +856,8 @@ async function task(id, fresh) {
       h("a", { href: "#/system" }, "See this PC")),
     t.spec && t.spec !== t.title && h("div", { class: "card", style: "margin-top:14px" }, h("pre", {}, t.spec)),
     !running && latest && assumptionsCard(t, latest),
-    d.live && h("div", {}, h("h2", {}, "Live"), h("pre", { class: "live" }, d.live)),
+    d.live && h("div", {}, h("h2", {}, "Live"), h("pre", { class: "live" }, d.live),
+      isLive(id) && contextGauge(status.running.find((r) => String(r.task_id) === String(id)).context)),
     h("h2", {}, "Conversation"),
     (d.notes || []).length ? h("div", { class: "card" }, d.notes.map((n) => h("div", { class: "events" },
       h("div", { class: "event" }, h("span", { class: "muted small" }, n.author + " · " + n.kind + " · " + ago(n.at)), h("div", {}, n.body)))))
@@ -1464,6 +1466,18 @@ function avoidCard(r) {
 }
 
 const FIT_TEXT = { fits: "fits", tight: "just fits", spills: "too big", unknown: "size unknown" };
+// How full a running task's context window is. Forge folds older steps into
+// a summary at three quarters, so the bar warns a little before that.
+function contextGauge(ctx) {
+  if (!ctx || !ctx[1]) return null;
+  const [used, window] = ctx;
+  const pct = Math.min(100, Math.round((100 * used) / window));
+  const tone = pct >= 75 ? "bad" : pct >= 60 ? "warn" : "ok";
+  return h("div", { class: "ctx-gauge small muted", title: "Forge summarises older steps when the context is three quarters full, so a small model keeps room to think." },
+    h("div", { class: "row spread" }, h("span", {}, "Context"), h("span", {}, compact(used) + " of " + compact(window) + " tokens (" + pct + "%)")),
+    h("div", { class: "track ctx-" + tone }, h("div", { style: `width:${Math.max(pct, 2)}%` })));
+}
+
 const FIT_TIP = {
   fits: "Fits in this GPU's memory with room to work.",
   tight: "Fits, just: long prompts may push part of it into RAM, which is slower.",
@@ -1514,7 +1528,8 @@ function backendModels(b, pulls) {
           m.trial && h("div", { class: "small" }, m.trial.waiting ? `Trial running: ${m.trial.done + m.trial.failed} of ${m.trial.tasks} tasks` : `Tried on ${m.trial.tasks} past tasks: ${m.trial.done} done`),
           m.remove && h("div", { class: "small warn-text" }, "Could remove: " + m.remove)),
         h("td", { class: "num" }, m.size_mb ? gb(m.size_mb) + " GB" : "–"),
-        h("td", {}, h("span", { class: "pill fit-" + m.fit, title: FIT_TIP[m.fit] }, FIT_TEXT[m.fit])),
+        h("td", {}, h("span", { class: "pill fit-" + m.fit, title: FIT_TIP[m.fit] }, FIT_TEXT[m.fit]),
+          m.needs_mb && h("div", { class: "muted small", title: "The model plus room for the context window set in [models] context." }, "needs " + gb(m.needs_mb) + " GB")),
         h("td", { class: "num" }, m.runs, h("div", { class: "muted small" }, m.last_used ? ago(m.last_used) : "never")),
         h("td", { class: "small" }, m.leads.join(", ") || h("span", { class: "muted" }, "–")),
         h("td", { class: "num" }, m.tokens_per_second ? m.tokens_per_second.toFixed(1) : "–"),
