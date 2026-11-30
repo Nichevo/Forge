@@ -53,4 +53,6 @@ pub fn router() -> Router<Arc<Shared>> {
             "/manifest.webmanifest",
             get(|| async { page("application/manifest+json", MANIFEST) }),
         )
+        // A mockup, by a short-lived ticket: sandboxed, with no network.
+        .route("/frame/:ticket", get(crate::mockups_api::frame))
 }

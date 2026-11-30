@@ -171,6 +171,17 @@ The **Project** switcher at the top of the sidebar shows one project at a time: 
 
 **Priority** decides whose work starts when a GPU frees up: a task marked **Do this next** first, then high, normal and low projects. Projects at the same level take turns, so one busy project cannot hold the GPUs, and a task that has waited two hours moves up a level, so nothing waits forever.
 
+### Mockup studio
+
+When a task writes an HTML page (the designer role, or the **ui-change** playbook), each file it writes is kept as a numbered version with a screenshot. **Mockups** in the sidebar lists them, and a task's page shows its own. Open one to:
+
+- switch between versions, or **Compare with…** an earlier one side by side;
+- **Add comments**: click a spot on the page and say what to change there; the comment remembers what you clicked (for example the Save button);
+- **Ask for changes**: your comments (and an overall note) go back to the task that made it, which edits the same file and makes the next version;
+- **Approve this version**: in a playbook, your approval step is done for you and the build steps after it are told which mockup to build from.
+
+Mockups run in a locked-down frame with no network and no access to Forge.
+
 ### Schedules, run later and quiet hours
 
 You can also just ask: "every weekday at 7am, summarise …" sets up a schedule (an Allow / Refuse card asks you first), and "remember that …" saves a fact to memory. The chips above the Home ask box (**Remember**, **Schedule**, **Python**, **Search web**) start an ask like that for you.
@@ -393,3 +404,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 5 Model management (done) | Every PC's models with GPU fit, download and remove from the window, overnight trials of new models, removal suggestions | New models are tried and judged without you |
 | 6 Second PC, Gemini, scheduling (done) | Both PCs work at once with automatic placement (off by default), Gemini next to Claude, a Schedules page, run later, quiet hours, schedules and memory from plain words | A week of scheduled work runs across both PCs without you |
 | 7 Projects (done) | Project switcher, All projects overview, a home per project, colours and defaults, project priority with turns and no starving, Do this next | Several projects share the PCs fairly |
+| 8 Mockup studio (done) | Every mockup kept as a version with a screenshot, compare versions, comments pinned on the page, Ask for changes, Approve to let a playbook build it | See and steer a design before anything is built |

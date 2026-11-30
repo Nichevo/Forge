@@ -247,3 +247,22 @@ tr.suggest td { background: #b7791f0d; }
 .card.form > div { margin-bottom: 10px; }
 a.button { display: inline-block; text-decoration: none; border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; color: var(--text); background: var(--panel); }
 input[type="color"] { width: 64px; height: 40px; padding: 3px; cursor: pointer; }
+
+/* Mockup studio */
+.mcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+.mcard { display: flex; flex-direction: column; gap: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; color: inherit; text-decoration: none; }
+.mcard:hover { border-color: var(--accent); }
+.thumbbox { height: 130px; border-radius: 6px; background: var(--panel-2); overflow: hidden; display: flex; align-items: center; justify-content: center; }
+.thumb { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.studio { display: grid; gap: 12px; }
+.studio.split { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.mbox { position: relative; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #fff; }
+.mframe { display: block; width: 100%; height: 640px; border: 0; background: #fff; }
+.pins { position: absolute; inset: 0; pointer-events: none; }
+.pin { position: absolute; transform: translate(-50%, -50%); width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: center; box-shadow: 0 1px 4px #0006; pointer-events: auto; cursor: help; }
+.pin.sent { background: var(--muted); }
+.pinform { margin-top: 12px; border-color: var(--accent); }
+ol.comments { padding-left: 22px; }
+ol.comments li { margin: 6px 0; }
+a.button.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.studio-bar select { width: auto; }
