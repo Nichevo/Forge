@@ -276,6 +276,13 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
                 continue;
             }
         };
+        if *shared.on_hold.lock().unwrap() {
+            shared.set_waiting_reason(
+                task.id,
+                Some("new tasks are on hold; resume them from the tray or Home".into()),
+            );
+            continue;
+        }
         if let Err(why) = check_room(shared, &backend, &choice.model).await {
             shared.set_waiting_reason(task.id, Some(why));
             continue;
@@ -641,6 +648,10 @@ pub(crate) async fn run_schedules(shared: Arc<Shared>) {
                 shared.error("worktree tidy", &e);
             }
         }
+        // Stop idle shared containers and remove finished tasks' own ones.
+        if let Err(e) = tidy_containers(&shared).await {
+            shared.error("containers", &e);
+        }
         // A panic inside one task leaves a crash file; log it now.
         if let Ok(store) = shared.store() {
             if let Err(e) = forge_core::problems::import_crashes(
@@ -653,6 +664,16 @@ pub(crate) async fn run_schedules(shared: Arc<Shared>) {
         }
         tokio::time::sleep(Duration::from_secs(30)).await;
     }
+}
+
+async fn tidy_containers(shared: &Shared) -> Result<()> {
+    let store = shared.store()?;
+    let (cfg, _) = forge_core::sandbox::effective(&store, &shared.env.config.sandbox)?;
+    let running: Vec<i64> = shared.running.lock().unwrap().keys().copied().collect();
+    for done in forge_core::sandbox::tidy(&cfg, &shared.paths.data_dir, &running).await? {
+        println!("containers: {done}");
+    }
+    Ok(())
 }
 
 /// When the last morning report was written.

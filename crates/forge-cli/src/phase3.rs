@@ -269,3 +269,87 @@ pub fn diagnostics(
     }
     Ok(())
 }
+
+pub fn costs(store: &Store, cfg: &ForgeConfig, days: i64, task: Option<i64>) -> Result<()> {
+    use forge_core::costs;
+    let money = |v: Option<f64>| match v {
+        Some(v) if v.abs() >= 1.0 => format!("{v:.2}"),
+        Some(v) if v.abs() >= 0.01 => format!("{v:.3}"),
+        Some(v) => format!("{v:.5}"),
+        None => "-".into(),
+    };
+    if let Some(id) = task {
+        let settings = costs::effective(store, &cfg.costs)?;
+        let list = costs::runs(store, cfg, chrono::DateTime::<Utc>::MIN_UTC, Some(id))?;
+        if list.is_empty() {
+            println!("Task {id} has no finished runs.");
+        }
+        for r in list {
+            println!(
+                "run {:<5} {:<24} {:>9} in {:>8} out  {:>6.0} s  {}  {} {}",
+                r.run_id,
+                truncate(&r.model, 24),
+                r.prompt_tokens,
+                r.completion_tokens,
+                r.model_seconds,
+                r.energy_wh
+                    .map(|w| format!("{w:.2} Wh"))
+                    .unwrap_or_else(|| "power not measured".into()),
+                settings.currency,
+                money(r.cost)
+            );
+            for (m, c) in &r.would_cost {
+                println!(
+                    "          on {m}: {} {}",
+                    settings.currency,
+                    money(Some(*c))
+                );
+            }
+        }
+        return Ok(());
+    }
+    let r = costs::report(store, cfg, Utc::now() - Duration::days(days.clamp(1, 3650)))?;
+    let cur = &r.settings.currency;
+    println!(
+        "The last {days} days. Electricity at {cur} {:.2} per kWh; cloud prices at {cur} {:.2} per US dollar.\n",
+        r.settings.electricity_per_kwh, r.settings.per_usd
+    );
+    if r.total.runs == 0 {
+        println!("No finished runs.");
+        return Ok(());
+    }
+    println!(
+        "{:<28} {:>5} {:>12} {:>11} {:>8} {:>10} {:>10}",
+        "Model", "Runs", "Tokens in", "Tokens out", "Tok/s", "Energy", "Cost"
+    );
+    for m in r.models.iter().chain(std::iter::once(&r.total)) {
+        println!(
+            "{:<28} {:>5} {:>12} {:>11} {:>8} {:>10} {:>10}",
+            truncate(&m.model, 28),
+            m.runs,
+            m.prompt_tokens,
+            m.completion_tokens,
+            m.tokens_per_second
+                .map(|s| format!("{s:.1}"))
+                .unwrap_or_else(|| "-".into()),
+            format!("{:.1} Wh", m.energy_wh),
+            money(Some(m.cost))
+        );
+    }
+    println!();
+    for (m, c) in &r.total.would_cost {
+        println!(
+            "On {m} the same tokens would cost {cur} {}; running here saved {cur} {}.",
+            money(Some(*c)),
+            money(r.saved.get(m).copied())
+        );
+    }
+    if !r.unpriced.is_empty() {
+        println!(
+            "No price known for {}; add one under [cloud] prices.",
+            r.unpriced.join(", ")
+        );
+    }
+    println!("Only the GPU's power is counted, so the electricity cost is a floor.");
+    Ok(())
+}

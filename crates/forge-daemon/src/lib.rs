@@ -16,6 +16,10 @@ mod auth;
 pub mod desktop;
 mod gui_api;
 mod plan_api;
+mod review_api;
+mod sandbox_api;
+#[cfg(windows)]
+pub mod tray;
 mod ui;
 mod worker;
 
@@ -154,11 +158,67 @@ pub struct Shared {
     pub(crate) shutdown: Notify,
     /// A newer release, if the daily check found one.
     pub(crate) update: Mutex<Option<AvailableUpdate>>,
+    /// Container profiles whose image is being built.
+    pub(crate) building: Mutex<std::collections::HashSet<String>>,
     /// The latest readings of this PC, newest last (10 minutes' worth).
     pub(crate) readings: Mutex<std::collections::VecDeque<forge_core::resources::Reading>>,
     /// Why each queued task has not started yet.
     pub(crate) waiting_reasons: Mutex<HashMap<i64, String>>,
+    /// The latest notifications, for the tray icon and the window.
+    pub(crate) notices: Mutex<std::collections::VecDeque<Notice>>,
+    /// When the tray icon last asked for notifications.
+    pub(crate) tray_seen: Mutex<Option<std::time::Instant>>,
+    /// True while you have put new tasks on hold.
+    pub(crate) on_hold: Mutex<bool>,
     http: reqwest::Client,
+}
+
+/// A notification: a task finished, failed or needs you, and so on.
+#[derive(Debug, Clone, Serialize)]
+pub struct Notice {
+    pub id: u64,
+    pub at: chrono::DateTime<chrono::Utc>,
+    pub title: String,
+    pub body: String,
+    /// done, failed, question, waiting, info.
+    pub kind: String,
+    /// Where in the window it leads, e.g. `#/tasks/12`.
+    pub link: String,
+}
+
+/// Notifications kept for the tray and the window.
+const NOTICES_KEPT: usize = 100;
+
+/// The kind of notification from its ntfy tags.
+fn notice_kind(tags: &str) -> &'static str {
+    match tags {
+        "white_check_mark" => "done",
+        "x" | "warning" => "failed",
+        "question" | "raising_hand" => "question",
+        "hourglass" => "waiting",
+        _ => "info",
+    }
+}
+
+/// The page a notification leads to: the task it names, if any.
+fn notice_link(title: &str) -> String {
+    let lower = title.to_lowercase();
+    if let Some(i) = lower.find("task ") {
+        let digits: String = lower[i + 5..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if !digits.is_empty() {
+            return format!("#/tasks/{digits}");
+        }
+    }
+    if lower.contains("morning report") {
+        return "#/report".into();
+    }
+    if lower.contains("memory") {
+        return "#/memory".into();
+    }
+    "#/".into()
 }
 
 /// Readings kept for the window's charts: one every 2 seconds for 10 minutes.
@@ -191,7 +251,11 @@ impl Shared {
             shutdown: Notify::new(),
             update: Mutex::new(None),
             readings: Mutex::new(std::collections::VecDeque::new()),
+            building: Mutex::new(std::collections::HashSet::new()),
             waiting_reasons: Mutex::new(HashMap::new()),
+            notices: Mutex::new(std::collections::VecDeque::new()),
+            tray_seen: Mutex::new(None),
+            on_hold: Mutex::new(false),
             http: reqwest::Client::new(),
         }
     }
@@ -242,13 +306,40 @@ impl Shared {
         }
     }
 
+    pub(crate) fn add_notice(&self, title: &str, body: &str, tags: &str) {
+        let mut list = self.notices.lock().unwrap();
+        let id = list.back().map_or(1, |n| n.id + 1);
+        list.push_back(Notice {
+            id,
+            at: chrono::Utc::now(),
+            title: title.to_string(),
+            body: self.env.secrets.redact(body),
+            kind: notice_kind(tags).into(),
+            link: notice_link(title),
+        });
+        while list.len() > NOTICES_KEPT {
+            list.pop_front();
+        }
+    }
+
+    /// True if the tray icon has asked for notifications in the last 30
+    /// seconds, so the window leaves notifying to it.
+    pub(crate) fn tray_running(&self) -> bool {
+        self.tray_seen
+            .lock()
+            .unwrap()
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(30))
+    }
+
     pub fn store(&self) -> Result<Store> {
         Store::open(&self.paths.db)
     }
 
-    /// Send a phone notification through ntfy, if configured. Failures are
-    /// ignored: a notification is a convenience, not part of the work.
+    /// Notify you: in the tray and the window on this PC, and on your phone
+    /// through ntfy if it is set up. Failures are ignored: a notification is
+    /// a convenience, not part of the work.
     pub(crate) async fn notify(&self, title: &str, body: &str, tags: &str) {
+        self.add_notice(title, body, tags);
         let Some(url) = self.env.config.daemon.ntfy_url.as_deref() else {
             return;
         };
@@ -316,6 +407,9 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
 pub fn prepare(shared: &Shared) -> Result<()> {
     let store = shared.store()?;
     forge_core::problems::import_crashes(&store, &shared.env.secrets, &shared.paths.data_dir)?;
+    if let Some(held) = store.get_setting("on_hold")? {
+        *shared.on_hold.lock().unwrap() = held.as_bool().unwrap_or(false);
+    }
     if let Some(list) = store.get_setting("step_aside_for")? {
         *shared.step_aside_list.lock().unwrap() = serde_json::from_value(list).unwrap_or_default();
     }

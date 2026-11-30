@@ -201,6 +201,67 @@ async fn devices_need_tokens_and_remote_ones_cannot_manage_devices() {
     let (_, aside) = phone.get("/api/step-aside").await;
     assert_eq!(aside["list"], json!(["Game.exe", "Resolve.exe"]));
     assert_eq!(aside["enabled"], true);
+    let rate = json!({"electricity_per_kwh": 0.32, "currency": "nzd", "per_usd": 1.7});
+    assert_eq!(phone.post("/api/costs/settings", rate.clone()).await.0, 403);
+    let (code, saved) = local.post("/api/costs/settings", rate).await;
+    assert_eq!(code, 200, "{saved}");
+    assert_eq!(saved["currency"], "NZD");
+    let (_, costs) = phone.get("/api/costs?days=7").await;
+    assert_eq!(costs["settings"]["electricity_per_kwh"], 0.32);
+    assert_eq!(costs["total"]["runs"], 0);
+    assert_eq!(
+        phone
+            .post("/api/sandbox/enabled", json!({"enabled": false}))
+            .await
+            .0,
+        403,
+        "only the main PC switches Python off"
+    );
+    let (code, sb) = phone.get("/api/sandbox").await;
+    assert_eq!(code, 200, "{sb}");
+    assert!(sb["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "data"));
+    let (code, t) = local
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Chart it", "queue": false, "python": "own", "python_profile": "data"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{t}");
+    assert_eq!(t["sandbox"], "own:data");
+    let id = t["id"].as_i64().unwrap();
+    let (code, _) = local
+        .post(
+            &format!("/api/tasks/{id}/sandbox"),
+            json!({"mode": "own", "profile": "nope"}),
+        )
+        .await;
+    assert_eq!(code, 400);
+    let (_, r) = local
+        .post(&format!("/api/tasks/{id}/sandbox"), json!({"mode": "off"}))
+        .await;
+    assert_eq!(r["sandbox"], "off");
+    let (code, r) = local
+        .post(
+            "/api/sandbox/profiles",
+            json!({"name": "web", "packages": ["requests", "x; rm -rf /"]}),
+        )
+        .await;
+    assert_eq!(code, 400, "{r}");
+    let (code, r) = local
+        .post(
+            "/api/sandbox/profiles",
+            json!({"name": "web", "packages": ["requests"]}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert!(r["image"]
+        .as_str()
+        .unwrap()
+        .starts_with("forge-sandbox-web:"));
     let (_, status) = local.get("/api/status").await;
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
 
@@ -595,4 +656,184 @@ async fn failures_are_logged_with_their_context_and_diagnostics_stay_on_this_pc(
     assert_eq!(phone.post("/api/problems/seen", json!({})).await.0, 200);
     let (_, status) = c.get("/api/status").await;
     assert_eq!(status["problems_unseen"], 0);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_model_runs_python_in_the_shared_container() {
+    if !forge_core::sandbox::status("docker").await.running {
+        eprintln!("Docker is not running; skipping");
+        return;
+    }
+    let ollama = fake_ollama(vec![
+        call_tool("run_python", json!({"code": "print(6 * 7)"})),
+        say("It is 42."),
+    ])
+    .await;
+    let paths = temp_paths("python");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (_, task) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Work out 6 times 7"}),
+        )
+        .await;
+    let id = task["id"].as_i64().unwrap();
+    let t = wait_for_status(&c, id, "done").await;
+    let run = t["runs"][0]["id"].as_i64().unwrap();
+    let events = shared.store().unwrap().list_events(run).unwrap();
+    let all = serde_json::to_string(&events).unwrap();
+    let result = events
+        .iter()
+        .find(|e| {
+            e.kind == "message" && e.data["role"] == "tool" && e.data["tool_name"] == "run_python"
+        })
+        .map(|e| e.data.to_string())
+        .unwrap_or_default();
+    assert!(
+        result.contains("42"),
+        "the code's output reaches the model: {all}"
+    );
+    let (_, sb) = c.get("/api/sandbox").await;
+    assert!(
+        sb["containers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "forge-shared-python" && c["running"] == true),
+        "{sb}"
+    );
+    let _ = forge_core::sandbox::remove("docker", "forge-shared-python").await;
+}
+
+#[tokio::test]
+async fn a_tasks_changes_are_reviewed_then_merged() {
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    };
+    let paths = temp_paths("review");
+    let data = paths.data_dir.clone();
+    let repo = data.join("project");
+    std::fs::create_dir_all(&repo).unwrap();
+    if !git(&repo, &["init", "-q", "-b", "main"]) {
+        eprintln!("git is not installed; skipping");
+        return;
+    }
+    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+    assert!(git(&repo, &["add", "-A"]) && git(&repo, &["commit", "-q", "-m", "start"]));
+
+    let ollama = fake_ollama(vec!["not a model".into(); 4]).await;
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (_, first) = c.get("/api/notices").await;
+    assert_eq!(first["notices"], json!([]));
+    let latest = first["latest"].as_u64().unwrap();
+    let (_, task) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Say hello louder"}),
+        )
+        .await;
+    let id = task["id"].as_i64().unwrap();
+    wait_for_status(&c, id, "failed").await;
+
+    // The failure is a notification for the tray icon, leading to the task.
+    let (_, news) = c
+        .get(&format!("/api/notices?tray=true&after={latest}"))
+        .await;
+    let failed = news["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["kind"] == "failed")
+        .cloned()
+        .unwrap_or_else(|| panic!("{news}"));
+    assert_eq!(failed["link"], format!("#/tasks/{id}"));
+    let (_, s) = c.get("/api/status").await;
+    assert_eq!(s["tray"], true, "the window leaves notifying to the tray");
+
+    // On hold, new tasks wait; running ones would carry on.
+    c.post("/api/hold", json!({"on_hold": true})).await;
+    let (_, held) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Wait for me"}),
+        )
+        .await;
+    let held = held["id"].as_i64().unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let (_, s) = c.get("/api/status").await;
+    assert_eq!(s["on_hold"], true);
+    assert!(
+        s["waiting_reasons"][held.to_string()]
+            .as_str()
+            .unwrap_or_default()
+            .contains("on hold"),
+        "{s}"
+    );
+    c.post("/api/hold", json!({"on_hold": false})).await;
+    wait_for_status(&c, held, "failed").await;
+
+    // No repository: nothing to review.
+    let (_, none) = c.get(&format!("/api/tasks/{id}/changes")).await;
+    assert_eq!(none["available"], false, "{none}");
+
+    // Give the task a worktree in a git project, as a coding run would.
+    shared
+        .store()
+        .unwrap()
+        .set_project("p", Some(&repo.to_string_lossy()), None)
+        .unwrap();
+    let ws = forge_core::workspace::prepare(&data, "p", Some(&repo), id, None)
+        .await
+        .unwrap();
+    shared
+        .store()
+        .unwrap()
+        .set_task_workspace(id, &ws.path.to_string_lossy(), ws.branch.as_deref())
+        .unwrap();
+    std::fs::write(ws.path.join("README.md"), "HELLO\n").unwrap();
+
+    let (code, review) = c.get(&format!("/api/tasks/{id}/changes")).await;
+    assert_eq!(code, 200);
+    let ch = &review["changes"];
+    assert_eq!(ch["uncommitted"], 1, "{review}");
+    assert_eq!(ch["files"][0]["path"], "README.md");
+    assert!(ch["diff"].as_str().unwrap().contains("+HELLO"));
+
+    let (code, merged) = c
+        .post(&format!("/api/tasks/{id}/changes/merge"), json!({}))
+        .await;
+    assert_eq!(code, 200, "{merged}");
+    assert_eq!(
+        std::fs::read_to_string(repo.join("README.md"))
+            .unwrap()
+            .trim(),
+        "HELLO"
+    );
+    let (_, after) = c.get(&format!("/api/tasks/{id}/changes")).await;
+    assert_eq!(after["changes"]["merged"], true, "{after}");
 }

@@ -89,11 +89,24 @@ fn app_browser(cfg: &ForgeConfig) -> Option<PathBuf> {
 
 /// Open the window, starting the service first if needed.
 pub async fn open_window(paths: &Paths, cfg: &ForgeConfig) -> Result<()> {
+    open_window_at(paths, cfg, "/").await
+}
+
+/// Open the window on one of its pages, e.g. `/tasks/12`.
+pub async fn open_window_at(paths: &Paths, cfg: &ForgeConfig, page: &str) -> Result<()> {
     ensure_service(paths, cfg).await?;
     let token = crate::read_local_token(&paths.data_dir)
         .context("the service started but its token is missing; try again in a moment")?;
+    let page: String = page
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_'))
+        .collect();
     // The token goes after #, which browsers never send to a server.
-    let url = format!("{}/#token={token}", base_url(cfg));
+    let url = if page.len() > 1 {
+        format!("{}/#token={token}&go={page}", base_url(cfg))
+    } else {
+        format!("{}/#token={token}", base_url(cfg))
+    };
     match app_browser(cfg) {
         Some(browser) => {
             // Forge's own browser profile, opened as a guest: Edge signs a
@@ -117,6 +130,17 @@ pub async fn open_window(paths: &Paths, cfg: &ForgeConfig) -> Result<()> {
         None => open_in_default_browser(&url)?,
     }
     Ok(())
+}
+
+/// Start the tray icon in the background (Windows only). A second copy
+/// sees the first and quits, so this is safe to call every time.
+pub fn start_tray() {
+    if !cfg!(windows) {
+        return;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe).arg("--tray").spawn();
+    }
 }
 
 fn open_in_default_browser(url: &str) -> Result<()> {

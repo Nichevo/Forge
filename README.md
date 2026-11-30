@@ -11,7 +11,7 @@ The pieces:
 - `forged` (or `forge serve`), the background service that owns the queue, schedules and approvals
 - `forge top`, a dashboard in the terminal
 
-Status: Phase 3 done, with the desktop window from Phase 4. See the roadmap below.
+Status: Phase 4 done. See the roadmap below.
 
 ## Install on Windows
 
@@ -28,14 +28,17 @@ To keep Forge's database, memory and settings somewhere other than `%APPDATA%\Fo
 The window is a page served by the background service, shown in an Edge or Chrome app window with no tabs or address bar. Its pages are:
 
 - **Home:** start a task, answer what is waiting for you (approvals, questions, steps assigned to you), and watch running tasks write live.
-- **Tasks:** every task, with its conversation, runs and walkthroughs. Rate a run with 👍 or 👎.
+- **Tasks:** every task, with its conversation, runs, walkthroughs and what each run cost. Rate a run with 👍 or 👎. For a coding task, **Changes** lists the files it changed with their diff; **Merge into main** brings them into your copy (a merge that would conflict is undone) and **Throw away** deletes the task's branch and folder.
 - **Epics:** give a big goal, and follow its requirements and planned tasks to the end.
 - **Playbooks:** start a chain of roles, such as a mockup or a new feature.
-- **Models:** scores by kind of work, and the models Forge has seen.
+- **Models:** cost and speed for each model (tokens, tokens per second, GPU energy, what you paid and what the cloud would have charged) with charts, scores by kind of work, and the models Forge has seen.
+- **Containers:** Docker's state, the containers running Python for tasks with stop buttons, container profiles, and turning Python on or off.
 - **Memory:** search, add, approve and forget facts. Memory is only shown on the main PC.
 - **This PC:** what the PC and Forge are using right now and over the last ten minutes (CPU, RAM, VRAM, network, free disk), what each running task holds, why a queued task is waiting, and the limits. CPU, RAM and network are also always shown at the bottom of the sidebar.
 - **Problems:** every failure, with its cause and what was going on at the time, and **Copy diagnostics**.
-- **Settings:** install an update, pair a phone, and change the prompts Forge gives models.
+- **Settings:** notifications, install an update, pair a phone, your electricity rate and currency, and the prompts Forge gives models.
+
+**Tray icon and notifications.** On Windows, Forge sits in the taskbar tray. Its tooltip says what is running. It shows a Windows notification when a task finishes, fails or needs you; click it to open that task. Right-click for **Open Forge**, **Hold new tasks** (running tasks carry on, nothing new starts) and **Close this icon**. It starts with the window and at sign-in. Without the tray, the window shows notifications itself. **Hold new tasks** is also on Home.
 
 On a phone, pair it in Settings, run `tailscale serve 7171` on the main PC, and open `https://<main-pc>.<tailnet>.ts.net` on the phone. Paste the token once and the same page works there. `forge app` opens the window from PowerShell.
 
@@ -87,6 +90,32 @@ Rules that hold whatever the profile says:
 **Where a task works.** If its project folder is a git repository, each task gets its own git worktree on a branch `forge/task-<id>`. The profile's `git_freedom` decides what happens at the end: `advise` (leave changes uncommitted), `branch` (commit on the branch), `merge-on-green` (merge when the project's check passes and the review accepts), or `full` (also push).
 
 **Checks and review.** After the model finishes, Forge runs the project's check command (`forge project set ... --check`). With `--review-with <model>`, a different model then reviews the result against the task. A failed check or review hands the task back to be retried; after three hand-backs it waits for you.
+
+### Everyday tools
+
+Every task, even a plain chat, can tell the time in your time zone, do sums (`calculate`), work with dates (`date_math`: add days or months, days until, weekdays) and read this PC's details (`system_info`), with no permission needed. Every prompt also says the current date and time. Forge uses Windows' time zone; set `timezone = "Pacific/Auckland"` (or any name like `NZ` or `Europe/London`) in `forge.toml` to change it.
+
+### Python in containers
+
+Models can run Python (`run_python`) in Docker containers, so they can calculate, analyse data and make charts rather than guess. Turn it on or off on the **Containers** page. Each container:
+
+- has no internet, a read-only system, no extra privileges, and capped CPU, memory, processes and time (2 CPUs, 4 GB and 2 minutes a run by default, under `[sandbox]` in `forge.toml`)
+- sees only the task's own folder, at `/work`, and only read-only if the task may not write files
+
+Ordinary tasks share one container per profile, kept running while it is used and stopped after 10 idle minutes (change it on the page). Tasks in an epic, and tasks you choose, get a container of their own, removed when they finish. Pick a task's container on Home or on its page: shared, its own, off, and which profile.
+
+Profiles say what is installed: `python` (the standard library) and `data` (numpy, pandas, scipy, matplotlib, openpyxl) come built in; add your own on the page with PyPI packages, a different base image, or an existing image used as it is. Forge builds images itself the first time they are needed. Docker Desktop needs to be installed; Forge starts it if it is not running. Python is allowed in every built-in profile; for your own profiles set `python = "allow"` or `"ask"`.
+
+### Costs and benchmarks
+
+Forge records each run's tokens in and out, its speed, and the GPU's power while it ran. A local run costs the electricity: average GPU watts × time × your rate per kWh. Set the rate and currency in Settings (or `[costs]` in `forge.toml`); `per_usd` converts cloud list prices into your currency. Each run, each model and the total also show what the same tokens would cost on the compared cloud models (Claude Opus, Sonnet and Haiku by default), so you can see what running locally saves.
+
+```powershell
+forge costs --days 30     # per model and in total
+forge costs --task 12     # each run of one task
+```
+
+Runs on another PC without a power reading count as free and are marked.
 
 ### Talking to a task
 
@@ -296,4 +325,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 1 Daemon, tools, permissions (done) | Background service and queue, tools, permission profiles, secrets, git worktree per task, checks, review, hand-backs, event log and fork, approvals, schedules with catch-up, device pairing | 10 small tasks finish unattended overnight |
 | 2 Terminal UI, router, roles, memory (done) | ratatui dashboard, model registry, scorecards, bake-offs, roles and playbooks, walkthroughs, mockups, image generation, remote agent for the second PC, private memory with an MCP server, `forge update` | The router picks models from measured results |
 | 3 Splitting, prompts, escalation (done) | Safe limits, the This PC page, stepping aside for games and busy programs, planner, epics with requirement coverage, versioned prompts, capped cloud escalation to Claude, morning report, failure log and diagnostics | An epic is split and completed overnight |
-| 4 Desktop app (window done early) | Done: the Forge window, phone page, Windows installer. Still to do: diff review, charts, tray icon and notifications | Daily use without opening a terminal |
+| 4 Desktop app (done) | The Forge window, phone page, Windows installer, everyday tools, local cost benchmarks, Python in locked-down containers, diff review, charts, tray icon and notifications | Daily use without opening a terminal |

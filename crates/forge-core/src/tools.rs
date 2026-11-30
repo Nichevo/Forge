@@ -67,6 +67,10 @@ pub struct Toolbox {
     pub net_bytes: Arc<std::sync::atomic::AtomicU64>,
     /// Most this task may download in all ([limits] max_web_mb_per_task).
     pub max_download_bytes: u64,
+    /// The person's time zone, for the everyday tools.
+    pub timezone: chrono_tz::Tz,
+    /// Where this task's Python runs, if it may.
+    pub sandbox: Option<crate::sandbox::Plan>,
 }
 
 /// Most one web response may be.
@@ -114,6 +118,8 @@ impl Toolbox {
             free_before_image: Vec::new(),
             net_bytes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             max_download_bytes: 200 * 1024 * 1024,
+            timezone: crate::everyday::local_zone(None),
+            sandbox: None,
         })
     }
 
@@ -273,6 +279,18 @@ impl Toolbox {
                     "confidence":{"type":"string","enum":["high","medium","low"]}},"required":["fact"]}),
             ));
         }
+        if p.python != Mode::Off && self.sandbox.is_some() {
+            out.push(spec(
+                "run_python",
+                "Run Python 3 code in a sandbox and get what it prints. Use it for calculations, \
+                 data, files and anything easier to work out in code. The sandbox has no internet; \
+                 its working folder is this task's folder, and files written there are kept. \
+                 Print what you need to see. Each call starts a fresh Python process.",
+                json!({"type":"object","properties":{"code":{"type":"string"}},"required":["code"]}),
+            ));
+        }
+        // The date and time, a calculator, date sums and this PC: every task.
+        out.extend(crate::everyday::specs());
         out.push(spec(
             "ask_human",
             "Ask the person a question when the task is unclear or a decision is theirs. The task waits for the answer.",
@@ -353,10 +371,22 @@ impl Toolbox {
                 Action::GenerateImage(s("prompt")?),
                 Action::WriteFile(self.image_dir().join("image.png")),
             ]),
+            "run_python" => {
+                let code = s("code")?;
+                let first = code
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                Plan::Act(vec![Action::Python(first)])
+            }
             "recall" => Plan::Act(vec![Action::Recall(s("query")?)]),
             "remember" => Plan::Act(vec![Action::Remember(s("fact")?)]),
             "ask_human" => Plan::AskHuman(s("question")?),
             "hand_back" => Plan::HandBack(s("reason")?),
+            // Read nothing and send nothing, so always allowed.
+            name if crate::everyday::NAMES.contains(&name) => Plan::Act(Vec::new()),
             other => bail!("there is no tool named '{other}'"),
         })
     }
@@ -407,6 +437,40 @@ impl Toolbox {
             images: Vec::new(),
         };
         match call.name.as_str() {
+            name if crate::everyday::NAMES.contains(&name) => {
+                let (name, args, zone) = (name.to_string(), a.clone(), self.timezone);
+                let text =
+                    tokio::task::spawn_blocking(move || crate::everyday::run(&name, &args, zone))
+                        .await??;
+                Ok(local(text))
+            }
+            "run_python" => {
+                let plan = self
+                    .sandbox
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("Python is off for this task"))?;
+                let r = crate::sandbox::run_python(plan, &s("code")).await?;
+                let mut text = match (r.timed_out, r.exit_code) {
+                    (true, _) => format!(
+                        "Stopped after {} seconds, the most code may run.\n",
+                        plan.timeout.as_secs()
+                    ),
+                    (_, Some(0)) => String::new(),
+                    (_, Some(c)) => format!("Exit code {c}.\n"),
+                    (_, None) => "The process ended without an exit code.\n".into(),
+                };
+                if !r.stdout.trim().is_empty() {
+                    text.push_str(&r.stdout);
+                }
+                if !r.stderr.trim().is_empty() {
+                    text.push_str("\n--- errors ---\n");
+                    text.push_str(&r.stderr);
+                }
+                if text.trim().is_empty() {
+                    text = "(no output; print what you want to see)".into();
+                }
+                Ok(local(text))
+            }
             "list_dir" => {
                 let raw = s("path");
                 let dir = self.guard.path(if raw.is_empty() { "." } else { &raw });
@@ -980,7 +1044,7 @@ const MAX_COMMAND_OUTPUT: usize = 2_000_000;
 
 /// Read a stream to the end, keeping only the first `MAX_COMMAND_OUTPUT`
 /// bytes; the rest is read and dropped so the command does not stall.
-async fn read_capped<R: tokio::io::AsyncRead + Unpin>(stream: Option<R>) -> Vec<u8> {
+pub(crate) async fn read_capped<R: tokio::io::AsyncRead + Unpin>(stream: Option<R>) -> Vec<u8> {
     use tokio::io::AsyncReadExt;
     let Some(mut r) = stream else {
         return Vec::new();
@@ -1082,11 +1146,38 @@ mod tests {
     fn tools_offered_follow_the_profile() {
         let names =
             |p: &str| -> Vec<String> { toolbox(p).0.specs().into_iter().map(|s| s.name).collect() };
-        assert_eq!(names("chat"), vec!["ask_human", "hand_back"]);
+        assert_eq!(
+            names("chat"),
+            vec![
+                "current_time",
+                "calculate",
+                "date_math",
+                "system_info",
+                "ask_human",
+                "hand_back"
+            ]
+        );
         let research = names("research");
         assert!(research.contains(&"web_search".to_string()));
         assert!(!research.contains(&"run_command".to_string()));
         assert!(names("coder").contains(&"git".to_string()));
+    }
+
+    #[tokio::test]
+    async fn everyday_tools_need_no_permission() {
+        let (mut tb, _dir) = toolbox("chat");
+        tb.timezone = chrono_tz::Tz::Pacific__Auckland;
+        let c = call("current_time", json!({}));
+        match tb.plan(&c).unwrap() {
+            Plan::Act(actions) => assert_eq!(tb.decide(&actions), Decision::Allow),
+            _ => panic!("expected an action"),
+        }
+        let out = tb.execute(&c).await;
+        assert!(out.text.contains("Pacific/Auckland"), "{}", out.text);
+        let out = tb
+            .execute(&call("calculate", json!({"expression": "2 + 2 * 10"})))
+            .await;
+        assert_eq!(out.text, "2 + 2 * 10 = 22");
     }
 
     #[tokio::test]

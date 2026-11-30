@@ -243,6 +243,31 @@ impl Sampler {
 /// The opening messages for a task: instructions, the task, and its
 /// conversation so far (your corrections, answers and attachments, and
 /// earlier hand-backs).
+/// Put the date and time now into the instructions, replacing any earlier
+/// note of it (a resumed run). `everyday_only` says the model has only the
+/// everyday tools, so it is told what they are for.
+pub fn note_the_time(messages: &mut [ChatMessage], zone: chrono_tz::Tz, everyday_only: bool) {
+    let Some(system) = messages.iter_mut().find(|m| m.role == "system") else {
+        return;
+    };
+    let kept: Vec<&str> = system
+        .content
+        .split("\n\n")
+        .filter(|p| !p.starts_with("It is now ") && !p.starts_with(EVERYDAY_NOTE))
+        .collect();
+    let mut text = kept.join("\n\n");
+    text.push_str("\n\n");
+    text.push_str(&crate::everyday::now_line(zone));
+    if everyday_only {
+        text.push_str("\n\n");
+        text.push_str(EVERYDAY_NOTE);
+    }
+    system.content = text;
+}
+
+const EVERYDAY_NOTE: &str = "You have tools for the current time anywhere, exact arithmetic, \
+date sums and this PC's details, and may have sandboxed Python. Use them instead of guessing.";
+
 pub fn build_messages(
     task: &Task,
     notes: &[Note],
@@ -422,6 +447,28 @@ pub async fn run_task<H: RunHooks>(
         toolbox.brave_url = url;
     }
     toolbox.task_id = Some(task.id);
+    toolbox.timezone = crate::everyday::local_zone(env.config.timezone.as_deref());
+    // Python in a container, where the profile allows it and Docker is here.
+    if profile.python != crate::permissions::Mode::Off {
+        let (sb, extra) = crate::sandbox::effective(store, &env.config.sandbox)?;
+        if sb.enabled && crate::sandbox::status(&sb.docker).await.installed {
+            match crate::sandbox::plan(
+                &sb,
+                &extra,
+                &env.data_dir,
+                task.id,
+                task.sandbox.as_deref(),
+                task.epic_id.is_some(),
+                ws.as_ref().map(|w| w.path.as_path()),
+                profile.write_files != crate::permissions::Mode::Off,
+            ) {
+                Ok(plan) => toolbox.sandbox = plan,
+                Err(e) => {
+                    store.add_event(run_id, "note", &json!({"python": format!("{e:#}")}))?;
+                }
+            }
+        }
+    }
     toolbox.max_download_bytes = env.config.limits.max_web_mb_per_task.max(1) * 1024 * 1024;
     if let Some(n) = &opts.net_bytes {
         toolbox.net_bytes = n.clone();
@@ -453,7 +500,14 @@ pub async fn run_task<H: RunHooks>(
             }
         }
     }
-    let specs = if uses_tools {
+    // Every task gets the everyday tools (date and time, calculator, …),
+    // unless the model is known not to take tools at all.
+    let model_takes_tools = store
+        .list_models(Some(backend.name()))?
+        .iter()
+        .find(|m| m.name == opts.model)
+        .map_or(true, |m| m.can_use_tools());
+    let mut specs = if model_takes_tools {
         toolbox.specs()
     } else {
         Vec::new()
@@ -486,6 +540,12 @@ pub async fn run_task<H: RunHooks>(
             &prompts,
         ),
     };
+    // The date and time now, in the person's time zone.
+    note_the_time(
+        &mut messages,
+        toolbox.timezone,
+        !uses_tools && !specs.is_empty(),
+    );
     // What memory knows that bears on this task, for a fresh start.
     if opts.resume_from.is_none() {
         if let Some(m) = toolbox.memory.as_ref() {
@@ -589,12 +649,28 @@ pub async fn run_task<H: RunHooks>(
                 }
             }
             steps += 1;
-            let reply = match backend
+            let mut result = backend
                 .chat(&opts.model, &messages, &specs, &chat_opts, |t| {
                     hooks.token(t)
                 })
-                .await
-            {
+                .await;
+            // A model that takes no tools: ask again without them.
+            if let Err(e) = &result {
+                if !specs.is_empty() && format!("{e:#}").contains("does not support tools") {
+                    store.add_event(
+                        run_id,
+                        "note",
+                        &json!({"tools": "this model takes no tools"}),
+                    )?;
+                    specs.clear();
+                    result = backend
+                        .chat(&opts.model, &messages, &specs, &chat_opts, |t| {
+                            hooks.token(t)
+                        })
+                        .await;
+                }
+            }
+            let reply = match result {
                 Ok(r) => r,
                 Err(e) => break LoopEnd::Failed(format!("{e:#}")),
             };
@@ -730,6 +806,14 @@ pub async fn run_task<H: RunHooks>(
         }
     };
 
+    // A task's own container goes when its run ends.
+    if let Some(p) = toolbox
+        .sandbox
+        .as_ref()
+        .filter(|p| p.mode == crate::sandbox::Mode::Own)
+    {
+        let _ = crate::sandbox::remove(&p.docker, &p.container).await;
+    }
     let samples = sampler.map(Sampler::finish).unwrap_or_default();
     store.add_samples(Some(run_id), &samples)?;
     let stats = got_stats.then_some(stats);

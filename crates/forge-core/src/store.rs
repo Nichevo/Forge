@@ -12,7 +12,7 @@ use crate::monitor::Sample;
 use crate::ollama::ChatStats;
 
 /// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -227,6 +227,12 @@ CREATE TABLE problems (
 CREATE INDEX idx_problems_last ON problems(last_at);
 "#;
 
+/// Version 6: Phase 4. How each task runs Python: `shared`, `own:data`,
+/// `off`; empty for the default.
+const MIGRATION_6: &str = r#"
+ALTER TABLE tasks ADD COLUMN sandbox TEXT;
+"#;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TaskStatus {
@@ -362,6 +368,8 @@ pub struct Task {
     pub epic_id: Option<i64>,
     /// The epic's requirements this task covers, e.g. `["R1", "R3"]`.
     pub covers: Vec<String>,
+    /// How it runs Python (see `sandbox::parse_choice`).
+    pub sandbox: Option<String>,
     pub status: TaskStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -384,6 +392,7 @@ pub struct NewTask {
     pub batch: Option<String>,
     pub epic_id: Option<i64>,
     pub covers: Vec<String>,
+    pub sandbox: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -481,6 +490,9 @@ impl Store {
         if version < 5 {
             self.conn.execute_batch(MIGRATION_5)?;
         }
+        if version < 6 {
+            self.conn.execute_batch(MIGRATION_6)?;
+        }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(())
@@ -510,8 +522,8 @@ impl Store {
         let project_id = self.ensure_project(&new.project)?;
         let ts = now();
         self.conn.execute(
-            "INSERT INTO tasks (project_id, title, spec, kind, model, status, created_at, updated_at, backend, profile, reviewer, role, after_task, batch, epic_id, covers)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            "INSERT INTO tasks (project_id, title, spec, kind, model, status, created_at, updated_at, backend, profile, reviewer, role, after_task, batch, epic_id, covers, sandbox)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 project_id,
                 new.title.trim(),
@@ -528,6 +540,7 @@ impl Store {
                 new.batch,
                 new.epic_id,
                 (!new.covers.is_empty()).then(|| new.covers.join(",")),
+                new.sandbox,
             ],
         )?;
         let id = self.conn.last_insert_rowid();
@@ -538,7 +551,7 @@ impl Store {
     const TASK_COLUMNS: &'static str =
         "t.id, p.name, t.title, t.spec, t.kind, t.model, t.status, t.created_at, t.updated_at, t.backend,
          t.profile, t.reviewer, t.handbacks, t.workspace, t.branch, t.resume_run, t.role, t.after_task, t.batch,
-         t.epic_id, t.covers";
+         t.epic_id, t.covers, t.sandbox";
 
     fn task_from_row(r: &Row<'_>) -> rusqlite::Result<Task> {
         let status: String = r.get(6)?;
@@ -566,6 +579,7 @@ impl Store {
                 .get::<_, Option<String>>(20)?
                 .map(|c| c.split(',').map(str::to_string).collect())
                 .unwrap_or_default(),
+            sandbox: r.get(21)?,
             status: status.parse().map_err(to_sql_err)?,
             created_at: parse_time(&created).map_err(to_sql_err)?,
             updated_at: parse_time(&updated).map_err(to_sql_err)?,
@@ -935,6 +949,14 @@ impl Store {
             .ok_or_else(|| anyhow!("project vanished"))
     }
 
+    pub fn set_task_sandbox(&self, id: i64, choice: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tasks SET sandbox = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, choice, now()],
+        )?;
+        Ok(())
+    }
+
     pub fn set_task_workspace(&self, id: i64, workspace: &str, branch: Option<&str>) -> Result<()> {
         self.conn.execute(
             "UPDATE tasks SET workspace = ?2, branch = ?3, updated_at = ?4 WHERE id = ?1",
@@ -1146,6 +1168,25 @@ impl Store {
         self.conn
             .execute("UPDATE problems SET seen = 1 WHERE seen = 0", [])?;
         Ok(())
+    }
+
+    /// The average GPU power sampled during each run that has samples.
+    pub fn average_power_by_run(&self) -> Result<std::collections::HashMap<i64, f64>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT run_id, AVG(power_w) FROM resource_samples
+             WHERE run_id IS NOT NULL AND power_w IS NOT NULL GROUP BY run_id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// US dollars each run spent on cloud models.
+    pub fn spend_by_run(&self) -> Result<std::collections::HashMap<i64, f64>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT run_id, SUM(usd) FROM spend WHERE run_id IS NOT NULL GROUP BY run_id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// US dollars spent on cloud models since `since`.
