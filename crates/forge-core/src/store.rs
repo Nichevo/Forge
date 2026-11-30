@@ -12,7 +12,7 @@ use crate::monitor::Sample;
 use crate::ollama::ChatStats;
 
 /// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 13;
+const SCHEMA_VERSION: i64 = 14;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -279,6 +279,11 @@ CREATE TABLE mockup_comments (
 /// milestones and the assumptions it runs on, and a log of what its
 /// supervisor did. A step can wait for several others (lanes) and belongs
 /// to a milestone.
+/// Schema 14: steps that split into child steps.
+const MIGRATION_14: &str = r#"
+ALTER TABLE tasks ADD COLUMN parent_id INTEGER REFERENCES tasks(id);
+"#;
+
 /// Schema 13: tasks that start only when you are away from the PC.
 const MIGRATION_13: &str = r#"
 ALTER TABLE tasks ADD COLUMN away INTEGER NOT NULL DEFAULT 0;
@@ -497,6 +502,9 @@ pub struct Task {
     /// Starts only when you have been away from the PC for a while.
     #[serde(default)]
     pub away: bool,
+    /// The step this one was split from.
+    #[serde(default)]
+    pub parent_id: Option<i64>,
     /// Start this one next, ahead of the queue ("do this next").
     #[serde(default)]
     pub bump: bool,
@@ -668,6 +676,9 @@ impl Store {
         if version < 13 {
             self.conn.execute_batch(MIGRATION_13)?;
         }
+        if version < 14 {
+            self.conn.execute_batch(MIGRATION_14)?;
+        }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(())
@@ -728,7 +739,7 @@ impl Store {
     const TASK_COLUMNS: &'static str =
         "t.id, p.name, t.title, t.spec, t.kind, t.model, t.status, t.created_at, t.updated_at, t.backend,
          t.profile, t.reviewer, t.handbacks, t.workspace, t.branch, t.resume_run, t.role, t.after_task, t.batch,
-         t.epic_id, t.covers, t.sandbox, t.not_before, t.bump, t.wait_for, t.milestone, t.retries, t.away";
+         t.epic_id, t.covers, t.sandbox, t.not_before, t.bump, t.wait_for, t.milestone, t.retries, t.away, t.parent_id";
 
     fn task_from_row(r: &Row<'_>) -> rusqlite::Result<Task> {
         let status: String = r.get(6)?;
@@ -766,6 +777,7 @@ impl Store {
             milestone: r.get(25)?,
             retries: r.get(26)?,
             away: r.get::<_, i64>(27)? != 0,
+            parent_id: r.get(28)?,
             status: status.parse().map_err(to_sql_err)?,
             created_at: parse_time(&created).map_err(to_sql_err)?,
             updated_at: parse_time(&updated).map_err(to_sql_err)?,
@@ -796,6 +808,40 @@ impl Store {
     }
 
     /// Hold a task until `at` (None: run as soon as there is room).
+    /// Make `id` a child step of `parent`.
+    pub fn set_parent(&self, id: i64, parent: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tasks SET parent_id = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, parent, now()],
+        )?;
+        Ok(())
+    }
+
+    /// The child steps a step was split into, in order.
+    pub fn children_of(&self, parent: i64) -> Result<Vec<Task>> {
+        let sql = format!(
+            "SELECT {} FROM tasks t JOIN projects p ON p.id = t.project_id
+             WHERE t.parent_id = ?1 ORDER BY t.id",
+            Self::TASK_COLUMNS
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![parent], Self::task_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// The tasks a task waits for, besides the one before it.
+    pub fn set_wait_for(&self, id: i64, wait_for: &[i64]) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tasks SET wait_for = ?2, updated_at = ?3 WHERE id = ?1",
+            params![
+                id,
+                (!wait_for.is_empty()).then(|| serde_json::to_string(wait_for).unwrap_or_default()),
+                now()
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Start the task only when you are away from the PC, or at any time.
     pub fn set_away(&self, id: i64, away: bool) -> Result<()> {
         self.conn.execute(
@@ -2059,7 +2105,7 @@ impl Store {
     pub fn prompt_results(&self, name: &str) -> Result<Vec<PromptResult>> {
         let mut stmt = self.conn.prepare(
             "SELECT prompts, outcome, check_passed, review_accepted, rating, model
-             FROM runs WHERE prompts IS NOT NULL AND outcome IS NOT NULL AND outcome != 'waiting'",
+             FROM runs WHERE prompts IS NOT NULL AND outcome IS NOT NULL AND outcome NOT IN ('waiting', 'split')",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
@@ -2143,7 +2189,7 @@ impl Store {
                     SUM(check_passed = 1), SUM(check_passed IS NOT NULL),
                     SUM(review_accepted = 1), SUM(review_accepted = 0)
              FROM runs
-             WHERE outcome IS NOT NULL AND outcome != 'waiting' AND (?1 IS NULL OR COALESCE(skill, role, kind) = ?1)
+             WHERE outcome IS NOT NULL AND outcome NOT IN ('waiting', 'split') AND (?1 IS NULL OR COALESCE(skill, role, kind) = ?1)
              GROUP BY 1, 2, 3
              ORDER BY 3, 2",
         )?;

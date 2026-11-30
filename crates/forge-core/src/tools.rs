@@ -37,6 +37,9 @@ pub enum Plan {
     /// The model cannot do the task as asked and hands it back: why, and
     /// what kind of reason (`too_hard`, `needs_you` or `not_possible`).
     HandBack(String, String),
+    /// The step is too big for one go: split it into child steps, given as
+    /// (title, what to do), for this reason.
+    Split(Vec<(String, String)>, String),
 }
 
 /// A tool's result.
@@ -66,6 +69,8 @@ pub struct Toolbox {
     pub task_id: Option<i64>,
     /// The model can look at images (screenshots are shown to it).
     pub vision: bool,
+    /// The task may be split into child steps (see `steps::may_split`).
+    pub can_split: bool,
     /// The image backend, if this task may make pictures.
     pub images: Option<crate::images::Comfy>,
     /// Model backends to unload before an image job, to free VRAM.
@@ -144,6 +149,7 @@ impl Toolbox {
             memory: None,
             task_id: None,
             vision: false,
+            can_split: false,
             images: None,
             free_before_image: Vec::new(),
             net_bytes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -334,6 +340,20 @@ impl Toolbox {
         out.extend(crate::everyday::specs());
         out.push(schedule_spec());
         out.push(ask_human_spec());
+        if self.can_split {
+            out.push(spec(
+                "split_task",
+                "If this step is clearly too big to finish well in one go, split it into 2 to 6 smaller steps \
+                 that together do all of it, in the order they must happen. Each runs separately in this same \
+                 folder; afterwards this step runs again with their results to finish up. Split before doing \
+                 the work, not halfway.",
+                json!({"type":"object","properties":{
+                    "steps":{"type":"array","items":{"type":"object","properties":{
+                        "title":{"type":"string"},"spec":{"type":"string","description":"What to do and how to tell it is done."}},
+                        "required":["title"]}},
+                    "reason":{"type":"string"}},"required":["steps"]}),
+            ));
+        }
         out.push(spec(
             "hand_back",
             "Hand the task back honestly instead of guessing. Use kind too_hard when it is beyond you \
@@ -514,6 +534,46 @@ impl Toolbox {
                     reason.push_str(&format!(" (tried: {})", t.trim()));
                 }
                 Plan::HandBack(reason, kind)
+            }
+            "split_task" => {
+                if !self.can_split {
+                    bail!("this step cannot be split; do it, or hand it back");
+                }
+                let steps: Vec<(String, String)> = a
+                    .get("steps")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| anyhow!("split_task needs a 'steps' list"))?
+                    .iter()
+                    .map(|st| match st {
+                        Value::String(t) => (t.clone(), String::new()),
+                        _ => (
+                            st.get("title")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                            st.get("spec")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                        ),
+                    })
+                    .filter(|(t, _)| !t.trim().is_empty())
+                    .collect();
+                if steps.len() < crate::steps::MIN_CHILDREN
+                    || steps.len() > crate::steps::MAX_CHILDREN
+                {
+                    bail!(
+                        "split into {} to {} steps, each with a title",
+                        crate::steps::MIN_CHILDREN,
+                        crate::steps::MAX_CHILDREN
+                    );
+                }
+                let reason = a
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                Plan::Split(steps, reason)
             }
             // Read nothing and send nothing, so always allowed.
             name if crate::everyday::NAMES.contains(&name) => Plan::Act(Vec::new()),

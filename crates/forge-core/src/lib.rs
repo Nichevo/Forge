@@ -37,6 +37,7 @@ pub mod sandbox;
 pub mod schedule;
 pub mod secrets;
 pub mod service;
+pub mod steps;
 pub mod store;
 pub mod tasks_md;
 pub mod tools;
