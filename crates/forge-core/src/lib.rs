@@ -38,6 +38,7 @@ pub mod schedule;
 pub mod secrets;
 pub mod service;
 pub mod sessions;
+pub mod snapshot;
 pub mod steps;
 pub mod store;
 pub mod tasks_md;

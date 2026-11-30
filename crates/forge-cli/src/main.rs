@@ -250,6 +250,8 @@ enum Command {
         #[arg(last = true)]
         command: Vec<String>,
     },
+    /// Undo what a task changed in a folder without git (Forge kept copies)
+    Undo { task: i64 },
     /// Serve Forge to Claude Code and other MCP clients over stdin/stdout,
     /// so they can hand it jobs: `claude mcp add forge -- forge mcp`
     Mcp,
@@ -769,6 +771,7 @@ async fn real_main() -> Result<()> {
             command,
         } => commands::notify(&cfg, message, title, done, failed, command).await,
         Command::Mcp => commands::mcp(&cfg).await,
+        Command::Undo { task } => commands::undo(&cfg, task).await,
         Command::Sessions { days } => commands::sessions(&open_store()?, &cfg, days),
         Command::Rate { run, verdict, note } => {
             phase2::rate(&open_store()?, run, &verdict, note.as_deref())

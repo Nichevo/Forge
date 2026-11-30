@@ -65,7 +65,26 @@ pub async fn run(cfg: &ForgeConfig, check_only: bool, now: bool) -> Result<()> {
         wait_until_stopped(cfg).await;
     }
 
-    let replaced = update::install(&zip, &dir)?;
+    // The window and tray run from the same folder; stop them so their
+    // files can be swapped, and bring the tray back afterwards.
+    let tray_was_running = update::stop_desktop(&dir);
+    let installed = update::install(&zip, &dir);
+    if tray_was_running {
+        let [_, _, desktop] = update::program_names();
+        let _ = std::process::Command::new(dir.join(desktop))
+            .arg("--tray")
+            .spawn();
+    }
+    let replaced = match installed {
+        Ok(r) => r,
+        Err(e) => {
+            // Leave things running as they were, on the old version.
+            if service_was_running {
+                let _ = forge_core::service::start_service(&dir, &config::data_dir()?);
+            }
+            return Err(e);
+        }
+    };
     for f in &replaced {
         println!("Replaced {}", f.display());
     }

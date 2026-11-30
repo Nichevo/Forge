@@ -158,6 +158,11 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/changes", get(review_api::changes))
         .route("/api/tasks/:id/changes/merge", post(review_api::accept))
         .route("/api/tasks/:id/changes/discard", post(review_api::discard))
+        .route("/api/tasks/:id/snapshot", get(review_api::snapshot))
+        .route(
+            "/api/tasks/:id/snapshot/undo",
+            post(review_api::undo_snapshot),
+        )
         .route("/api/tasks/:id/changes/pr", post(review_api::pull_request))
         .route("/api/notices", get(gui_api::notices))
         .route("/api/models/installed", get(models_api::installed))

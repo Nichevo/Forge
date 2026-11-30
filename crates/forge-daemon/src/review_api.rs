@@ -180,3 +180,58 @@ pub async fn pull_request(
     )?;
     Ok(Json(json!(pr)))
 }
+
+/// What a task changed in a folder without git, from its snapshot.
+pub async fn snapshot(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let data = &shared.paths.data_dir;
+    if !forge_core::snapshot::exists(data, id) {
+        return Ok(Json(json!({"exists": false})));
+    }
+    let s = forge_core::snapshot::Snapshot::open(data, id, std::path::Path::new(""))
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    let (changes, partial, root) = tokio::task::spawn_blocking(move || {
+        (
+            s.changes(),
+            s.partial(),
+            s.root().to_string_lossy().to_string(),
+        )
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(
+        json!({"exists": true, "folder": root, "changes": changes, "partial": partial}),
+    ))
+}
+
+/// Put a folder without git back as it was before the task.
+pub async fn undo_snapshot(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    require_local(&device)?;
+    not_while_running(&shared, id)?;
+    let data = shared.paths.data_dir.clone();
+    if !forge_core::snapshot::exists(&data, id) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "this task has no changes kept to undo".into(),
+        ));
+    }
+    let done = tokio::task::spawn_blocking(move || {
+        forge_core::snapshot::Snapshot::open(&data, id, std::path::Path::new(""))?.undo()
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| ApiError(StatusCode::CONFLICT, format!("{e:#}")))?;
+    shared.store()?.add_note(
+        id,
+        &device.name,
+        "message",
+        &format!(
+            "Changes undone: {} file(s) put back, {} added file(s) removed.",
+            done.restored, done.removed
+        ),
+    )?;
+    Ok(Json(json!({"undone": done})))
+}
