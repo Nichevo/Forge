@@ -28,5 +28,6 @@ sha2 = "0.10"
 getrandom = "0.2"
 axum = "0.7"
 ratatui = "0.29"
+winresource = { version = "0.1", default-features = false }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 keyring = { version = "3", features = ["windows-native"] }
