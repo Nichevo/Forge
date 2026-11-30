@@ -239,3 +239,7 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 2 Terminal UI, router, roles, memory (done) | ratatui dashboard, model registry, scorecards, bake-offs, roles and playbooks, walkthroughs, mockups, image generation, remote agent for the second PC, private memory with an MCP server, `forge update` | The router picks models from measured results |
 | 3 Splitting, prompts, escalation | Planner, epics with requirement coverage, versioned prompts, capped cloud escalation, morning report | An epic is split and completed overnight |
 | 4 Desktop app (window done early) | Done: the Forge window, phone page, Windows installer. Still to do: diff review, charts, tray icon and notifications | Daily use without opening a terminal |
+
+## Licence
+
+MIT; see [LICENSE](LICENSE). Code signing: see the [code signing policy](CODE_SIGNING_POLICY.md).
