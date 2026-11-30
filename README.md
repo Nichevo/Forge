@@ -11,7 +11,7 @@ The pieces:
 - `forged` (or `forge serve`), the background service that owns the queue, schedules and approvals
 - `forge top`, a dashboard in the terminal
 
-Status: Phase 2 done, with the desktop window from Phase 4. See the roadmap below.
+Status: Phase 3 done, with the desktop window from Phase 4. See the roadmap below.
 
 ## Install on Windows
 
@@ -29,11 +29,13 @@ The window is a page served by the background service, shown in an Edge or Chrom
 
 - **Home:** start a task, answer what is waiting for you (approvals, questions, steps assigned to you), and watch running tasks write live.
 - **Tasks:** every task, with its conversation, runs and walkthroughs. Rate a run with 👍 or 👎.
+- **Epics:** give a big goal, and follow its requirements and planned tasks to the end.
 - **Playbooks:** start a chain of roles, such as a mockup or a new feature.
 - **Models:** scores by kind of work, and the models Forge has seen.
 - **Memory:** search, add, approve and forget facts. Memory is only shown on the main PC.
 - **This PC:** what the PC and Forge are using right now and over the last ten minutes (CPU, RAM, VRAM, network, free disk), what each running task holds, why a queued task is waiting, and the limits. CPU, RAM and network are also always shown at the bottom of the sidebar.
-- **Settings:** install an update, and pair a phone.
+- **Problems:** every failure, with its cause and what was going on at the time, and **Copy diagnostics**.
+- **Settings:** install an update, pair a phone, and change the prompts Forge gives models.
 
 On a phone, pair it in Settings, run `tailscale serve 7171` on the main PC, and open `https://<main-pc>.<tailnet>.ts.net` on the phone. Paste the token once and the same page works there. `forge app` opens the window from PowerShell.
 
@@ -214,6 +216,48 @@ Forge checks the PC every two seconds and starts a task only when it fits within
 - **Background jobs:** schedules never fire more often than every 5 minutes and do not stack up while the last one is still queued or running. The memory tidy-up only runs when nothing else is and the PC has room.
 - **Growth:** the service log is started afresh past 10 MB, and finished tasks' worktree folders are removed after 7 days (their branches stay).
 
+### Stepping aside for your games and apps
+
+Forge also gives way to whatever you are doing. It starts nothing new, and pauses running tasks between model turns, while:
+
+- a full-screen game or app, or a presentation, is in front
+- a program on your step-aside list runs (add one on This PC with **Always step aside**, or under `step_aside_for`)
+- other programs use more than 60% of the CPU, hold more than 4 GB of VRAM, or keep the GPU over 50% busy while Forge is not using it
+
+Once every running task has paused, Forge unloads its models so their VRAM is yours, and it carries on about 30 seconds after the PC is free again. Paused time does not count towards a task's run time. Forge and the model server run at below-normal priority throughout. Set `step_aside = false` under `[limits]` to turn this off.
+
+### Epics: big goals in planned steps
+
+```powershell
+forge plan "A recipe app with a shopping list" --project recipes
+forge epic show 1
+```
+
+A planning task has a model write the goal's requirements and split it into up to 25 small tasks, each saying which requirements it covers and which role does it. The plan is checked: if a requirement is not covered or a task is vague, it goes back to the model with what is wrong. The tasks then run in order, and the Epics page shows each requirement ticked off as its tasks finish.
+
+### Prompts
+
+The instructions Forge gives every model (system, tools, review and planner) can be changed in Settings or with `forge prompt set <name> <file>`. Every version is kept, each run records the versions it used, and **Bring back** (or `forge prompt restore`) returns to any of them, including Forge's own.
+
+### Claude in the cloud, with a spend cap
+
+Cloud models are off until you set them up. To use Claude:
+
+1. Add your Anthropic API key as the secret `anthropic` (for example an item named `anthropic` in the `Forge` folder in Bitwarden).
+2. Add the `claude` backend from `forge backends --example`, and set `backend = "claude"` under `[cloud]`.
+
+A task handed back twice on this PC then goes to Claude (`claude-opus-5-5` unless you set `model`), or you send one yourself with **Send to claude** on its page or `forge escalate <task>`. Every cloud turn is priced and recorded. No cloud run starts, and a running one stops, once this month's spend reaches `monthly_usd` ($20) or the task's reaches `task_usd` ($2). A model with no known price is never used; give prices for others, such as Gemini, under `[[cloud.prices]]`. `forge spend` and the This PC page show what has been spent. Memory is never sent to cloud models.
+
+### Morning report
+
+Each morning at 7 (`[report] cron`), the service writes `reports/<date>.md` in the data folder: what finished and failed, what waits for you, how far each epic has got, the models used and the cloud spend. A one-line summary goes to your phone if ntfy is set. `forge report` or **Morning report** on Home shows it any time.
+
+### When something goes wrong
+
+Every task failure and every error inside the service goes to the failure log, with the chain of causes and what was going on: the task, model and backend, and the PC's CPU, RAM, VRAM and temperature. The same problem again within the hour is counted, not listed twice. If the service crashes, it leaves a file in `crashes/` that is added to the log, and only the task it was running fails. A service that was ended without shutting down is noted too.
+
+See them on the Problems page or with `forge problems -v`. **Copy diagnostics** (or `forge diagnostics --out diag.md`) gathers the problems, recent runs, settings and the end of the service log into one text for an issue or a chat. Secrets, key-shaped text, your user name, home folder and email addresses are taken out; read it before you share it.
+
 ### Dashboard
 
 `forge top` shows the GPUs on this PC and agents, the running tasks with their latest output, and what is waiting for you. Press `a` or `d` to approve or deny, `s` for scores and `q` to quit.
@@ -251,5 +295,5 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 0 Skeleton (done) | Cargo workspace, Ollama client, SQLite store, `forge run` on one task, GPU and RAM readout | One task runs end to end from the CLI and its run is stored |
 | 1 Daemon, tools, permissions (done) | Background service and queue, tools, permission profiles, secrets, git worktree per task, checks, review, hand-backs, event log and fork, approvals, schedules with catch-up, device pairing | 10 small tasks finish unattended overnight |
 | 2 Terminal UI, router, roles, memory (done) | ratatui dashboard, model registry, scorecards, bake-offs, roles and playbooks, walkthroughs, mockups, image generation, remote agent for the second PC, private memory with an MCP server, `forge update` | The router picks models from measured results |
-| 3 Splitting, prompts, escalation | Safe limits and the This PC page (done), planner, epics with requirement coverage, versioned prompts, capped cloud escalation, morning report | An epic is split and completed overnight |
+| 3 Splitting, prompts, escalation (done) | Safe limits, the This PC page, stepping aside for games and busy programs, planner, epics with requirement coverage, versioned prompts, capped cloud escalation to Claude, morning report, failure log and diagnostics | An epic is split and completed overnight |
 | 4 Desktop app (window done early) | Done: the Forge window, phone page, Windows installer. Still to do: diff review, charts, tray icon and notifications | Daily use without opening a terminal |

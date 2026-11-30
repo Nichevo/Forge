@@ -1034,6 +1034,13 @@ max_web_mb_per_task = 200   # most a task may download
 min_schedule_minutes = 5    # schedules never fire more often
 max_log_mb = 10             # start the service log afresh past this size
 keep_worktrees_days = 7     # remove finished tasks' worktree folders after this (branches stay)
+step_aside = true           # pause for full-screen games and apps, and for busy programs
+# step_aside_for = ["Resolve.exe"]  # always pause while these run (also in the window)
+max_other_cpu_percent = 60  # pause while other programs use more of the CPU than this
+max_other_vram_mb = 4096    # or hold more VRAM than this
+max_other_gpu_percent = 50  # or keep the GPU busier than this while Forge is not using it
+unload_when_stepping_aside = true  # free the VRAM of Forge's models while it waits
+lower_model_priority = true # run the model server at below-normal priority
 
 [cloud]                     # paid models: off until you name a backend
 # backend = "claude"        # where tasks go after repeated hand-backs, or with `forge escalate`

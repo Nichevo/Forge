@@ -8,13 +8,13 @@
 ## Layout
 
 - `crates/forge-core`: library shared by every front end.
-  - Model servers: backends (`backend.rs`: named places to run, from `forge.toml`), shared chat and tool-call types (`chat.rs`), Ollama client (`ollama.rs`), OpenAI-compatible client (`openai.rs`).
+  - Model servers: backends (`backend.rs`: named places to run, from `forge.toml`), shared chat and tool-call types (`chat.rs`), Ollama client (`ollama.rs`), OpenAI-compatible client (`openai.rs`), Anthropic Messages API client (`anthropic.rs`).
   - Running tasks: task runner and event log replay (`runner.rs`), tools (`tools.rs`), permission profiles and the guard (`permissions.rs`), git worktrees and checks (`workspace.rs`), second-model review (`review.rs`), headless browser (`browser.rs`), run walkthroughs (`walkthrough.rs`).
-  - Choosing and organising work: model registry and router (`router.rs`), roles and playbooks (`roles.rs`).
+  - Choosing and organising work: model registry and router (`router.rs`), roles and playbooks (`roles.rs`), the planner and epics (`planner.rs`), versioned prompts (`prompts.rs`), cloud prices, spend caps and escalation (`cloud.rs`), the morning report (`report.rs`).
   - Memory, images and other PCs: private Markdown memory (`memory.rs`), ComfyUI images (`images.rs`), GPU agent report (`agent.rs`), self-update (`update.rs`).
-  - Everything else: SQLite store (`store.rs`), secrets and redaction (`secrets.rs`), cron schedules (`schedule.rs`), GPU/RAM monitor (`monitor.rs`), PC readings and the `[limits]` checks (`resources.rs`), settings (`config.rs`).
-- `crates/forge-daemon`: the background service (`forged`): queue worker and scheduler (`worker.rs`), HTTP API (`api.rs`), device tokens (`auth.rs`), GPU agent for a second PC (`agent.rs`), the Forge window's page (`ui.rs` and `ui/`, plain HTML, CSS and JavaScript with no build step) and its API (`gui_api.rs`), and opening the window (`desktop.rs`, binary `forge-desktop`).
-- `crates/forge-cli`: the `forge` binary. Commands that talk to the service live in `commands.rs`; also `memory_cmd.rs` (memory and its MCP server), `phase2.rs` (roles, scores, images, walkthroughs), `top.rs` (dashboard), `update.rs`.
+  - Everything else: SQLite store (`store.rs`), secrets and redaction (`secrets.rs`), cron schedules (`schedule.rs`), GPU/RAM monitor (`monitor.rs`), PC readings, the `[limits]` checks and stepping aside (`resources.rs`), the failure log, crash records and diagnostics (`problems.rs`), settings (`config.rs`).
+- `crates/forge-daemon`: the background service (`forged`): queue worker and scheduler (`worker.rs`), HTTP API (`api.rs`), device tokens (`auth.rs`), GPU agent for a second PC (`agent.rs`), the Forge window's page (`ui.rs` and `ui/`, plain HTML, CSS and JavaScript with no build step) and its API (`gui_api.rs`, and `plan_api.rs` for epics, prompts, spend, the report, stepping aside and problems), and opening the window (`desktop.rs`, binary `forge-desktop`).
+- `crates/forge-cli`: the `forge` binary. Commands that talk to the service live in `commands.rs`; also `memory_cmd.rs` (memory and its MCP server), `phase2.rs` (roles, scores, images, walkthroughs), `phase3.rs` (plan, epics, prompts, escalate, spend, report, problems, diagnostics), `top.rs` (dashboard), `update.rs`.
 
 ## Checks
 
