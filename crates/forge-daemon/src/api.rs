@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::auth::{hash_token, new_token};
-use crate::{gui_api, plan_api, Shared};
+use crate::{gui_api, plan_api, sandbox_api, Shared};
 
 pub struct ApiError(pub(crate) StatusCode, pub(crate) String);
 
@@ -80,6 +80,23 @@ pub fn router(shared: Arc<Shared>) -> Router {
             get(plan_api::step_aside).post(plan_api::set_step_aside),
         )
         .route("/api/report", get(plan_api::report))
+        .route("/api/sandbox", get(sandbox_api::overview))
+        .route("/api/sandbox/enabled", post(sandbox_api::set_enabled))
+        .route("/api/sandbox/shared", post(sandbox_api::start_shared))
+        .route(
+            "/api/sandbox/containers/:name/stop",
+            post(sandbox_api::stop),
+        )
+        .route("/api/sandbox/profiles", post(sandbox_api::save_profile))
+        .route(
+            "/api/sandbox/profiles/:name",
+            axum::routing::delete(sandbox_api::delete_profile),
+        )
+        .route(
+            "/api/sandbox/profiles/:name/build",
+            post(sandbox_api::build),
+        )
+        .route("/api/tasks/:id/sandbox", post(sandbox_api::set_task))
         .route("/api/costs", get(plan_api::costs))
         .route("/api/costs/settings", post(plan_api::save_cost_settings))
         .route("/api/problems", get(plan_api::problems))
@@ -274,6 +291,10 @@ struct AddTask {
     role: Option<String>,
     #[serde(default = "yes")]
     queue: bool,
+    /// How it runs Python: "shared", "own" or "off".
+    #[serde(default)]
+    python: String,
+    python_profile: Option<String>,
 }
 
 fn yes() -> bool {
@@ -290,6 +311,7 @@ async fn add_task(State(shared): State<Arc<Shared>>, Json(b): Json<AddTask>) -> 
     if let Some(r) = &b.role {
         forge_core::roles::find_role(&shared.env.config.roles, r)?;
     }
+    let sandbox = sandbox_api::choice(&shared, &b.python, b.python_profile.as_deref())?;
     let store = shared.store()?;
     let task = store.add_task(&NewTask {
         project: b.project,
@@ -302,6 +324,7 @@ async fn add_task(State(shared): State<Arc<Shared>>, Json(b): Json<AddTask>) -> 
         reviewer: b.reviewer,
         role: b.role,
         queued: b.queue,
+        sandbox,
         ..Default::default()
     })?;
     shared.wake.notify_one();

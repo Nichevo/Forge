@@ -24,6 +24,7 @@ pub mod review;
 pub mod roles;
 pub mod router;
 pub mod runner;
+pub mod sandbox;
 pub mod schedule;
 pub mod secrets;
 pub mod service;

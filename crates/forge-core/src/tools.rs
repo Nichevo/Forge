@@ -69,6 +69,8 @@ pub struct Toolbox {
     pub max_download_bytes: u64,
     /// The person's time zone, for the everyday tools.
     pub timezone: chrono_tz::Tz,
+    /// Where this task's Python runs, if it may.
+    pub sandbox: Option<crate::sandbox::Plan>,
 }
 
 /// Most one web response may be.
@@ -117,6 +119,7 @@ impl Toolbox {
             net_bytes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             max_download_bytes: 200 * 1024 * 1024,
             timezone: crate::everyday::local_zone(None),
+            sandbox: None,
         })
     }
 
@@ -276,6 +279,16 @@ impl Toolbox {
                     "confidence":{"type":"string","enum":["high","medium","low"]}},"required":["fact"]}),
             ));
         }
+        if p.python != Mode::Off && self.sandbox.is_some() {
+            out.push(spec(
+                "run_python",
+                "Run Python 3 code in a sandbox and get what it prints. Use it for calculations, \
+                 data, files and anything easier to work out in code. The sandbox has no internet; \
+                 its working folder is this task's folder, and files written there are kept. \
+                 Print what you need to see. Each call starts a fresh Python process.",
+                json!({"type":"object","properties":{"code":{"type":"string"}},"required":["code"]}),
+            ));
+        }
         // The date and time, a calculator, date sums and this PC: every task.
         out.extend(crate::everyday::specs());
         out.push(spec(
@@ -358,6 +371,16 @@ impl Toolbox {
                 Action::GenerateImage(s("prompt")?),
                 Action::WriteFile(self.image_dir().join("image.png")),
             ]),
+            "run_python" => {
+                let code = s("code")?;
+                let first = code
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                Plan::Act(vec![Action::Python(first)])
+            }
             "recall" => Plan::Act(vec![Action::Recall(s("query")?)]),
             "remember" => Plan::Act(vec![Action::Remember(s("fact")?)]),
             "ask_human" => Plan::AskHuman(s("question")?),
@@ -419,6 +442,33 @@ impl Toolbox {
                 let text =
                     tokio::task::spawn_blocking(move || crate::everyday::run(&name, &args, zone))
                         .await??;
+                Ok(local(text))
+            }
+            "run_python" => {
+                let plan = self
+                    .sandbox
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("Python is off for this task"))?;
+                let r = crate::sandbox::run_python(plan, &s("code")).await?;
+                let mut text = match (r.timed_out, r.exit_code) {
+                    (true, _) => format!(
+                        "Stopped after {} seconds, the most code may run.\n",
+                        plan.timeout.as_secs()
+                    ),
+                    (_, Some(0)) => String::new(),
+                    (_, Some(c)) => format!("Exit code {c}.\n"),
+                    (_, None) => "The process ended without an exit code.\n".into(),
+                };
+                if !r.stdout.trim().is_empty() {
+                    text.push_str(&r.stdout);
+                }
+                if !r.stderr.trim().is_empty() {
+                    text.push_str("\n--- errors ---\n");
+                    text.push_str(&r.stderr);
+                }
+                if text.trim().is_empty() {
+                    text = "(no output; print what you want to see)".into();
+                }
                 Ok(local(text))
             }
             "list_dir" => {
@@ -994,7 +1044,7 @@ const MAX_COMMAND_OUTPUT: usize = 2_000_000;
 
 /// Read a stream to the end, keeping only the first `MAX_COMMAND_OUTPUT`
 /// bytes; the rest is read and dropped so the command does not stall.
-async fn read_capped<R: tokio::io::AsyncRead + Unpin>(stream: Option<R>) -> Vec<u8> {
+pub(crate) async fn read_capped<R: tokio::io::AsyncRead + Unpin>(stream: Option<R>) -> Vec<u8> {
     use tokio::io::AsyncReadExt;
     let Some(mut r) = stream else {
         return Vec::new();

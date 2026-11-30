@@ -209,6 +209,59 @@ async fn devices_need_tokens_and_remote_ones_cannot_manage_devices() {
     let (_, costs) = phone.get("/api/costs?days=7").await;
     assert_eq!(costs["settings"]["electricity_per_kwh"], 0.32);
     assert_eq!(costs["total"]["runs"], 0);
+    assert_eq!(
+        phone
+            .post("/api/sandbox/enabled", json!({"enabled": false}))
+            .await
+            .0,
+        403,
+        "only the main PC switches Python off"
+    );
+    let (code, sb) = phone.get("/api/sandbox").await;
+    assert_eq!(code, 200, "{sb}");
+    assert!(sb["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "data"));
+    let (code, t) = local
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Chart it", "queue": false, "python": "own", "python_profile": "data"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{t}");
+    assert_eq!(t["sandbox"], "own:data");
+    let id = t["id"].as_i64().unwrap();
+    let (code, _) = local
+        .post(
+            &format!("/api/tasks/{id}/sandbox"),
+            json!({"mode": "own", "profile": "nope"}),
+        )
+        .await;
+    assert_eq!(code, 400);
+    let (_, r) = local
+        .post(&format!("/api/tasks/{id}/sandbox"), json!({"mode": "off"}))
+        .await;
+    assert_eq!(r["sandbox"], "off");
+    let (code, r) = local
+        .post(
+            "/api/sandbox/profiles",
+            json!({"name": "web", "packages": ["requests", "x; rm -rf /"]}),
+        )
+        .await;
+    assert_eq!(code, 400, "{r}");
+    let (code, r) = local
+        .post(
+            "/api/sandbox/profiles",
+            json!({"name": "web", "packages": ["requests"]}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert!(r["image"]
+        .as_str()
+        .unwrap()
+        .starts_with("forge-sandbox-web:"));
     let (_, status) = local.get("/api/status").await;
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
 
@@ -603,4 +656,60 @@ async fn failures_are_logged_with_their_context_and_diagnostics_stay_on_this_pc(
     assert_eq!(phone.post("/api/problems/seen", json!({})).await.0, 200);
     let (_, status) = c.get("/api/status").await;
     assert_eq!(status["problems_unseen"], 0);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_model_runs_python_in_the_shared_container() {
+    if !forge_core::sandbox::status("docker").await.running {
+        eprintln!("Docker is not running; skipping");
+        return;
+    }
+    let ollama = fake_ollama(vec![
+        call_tool("run_python", json!({"code": "print(6 * 7)"})),
+        say("It is 42."),
+    ])
+    .await;
+    let paths = temp_paths("python");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (_, task) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Work out 6 times 7"}),
+        )
+        .await;
+    let id = task["id"].as_i64().unwrap();
+    let t = wait_for_status(&c, id, "done").await;
+    let run = t["runs"][0]["id"].as_i64().unwrap();
+    let events = shared.store().unwrap().list_events(run).unwrap();
+    let all = serde_json::to_string(&events).unwrap();
+    let result = events
+        .iter()
+        .find(|e| {
+            e.kind == "message" && e.data["role"] == "tool" && e.data["tool_name"] == "run_python"
+        })
+        .map(|e| e.data.to_string())
+        .unwrap_or_default();
+    assert!(
+        result.contains("42"),
+        "the code's output reaches the model: {all}"
+    );
+    let (_, sb) = c.get("/api/sandbox").await;
+    assert!(
+        sb["containers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "forge-shared-python" && c["running"] == true),
+        "{sb}"
+    );
+    let _ = forge_core::sandbox::remove("docker", "forge-shared-python").await;
 }

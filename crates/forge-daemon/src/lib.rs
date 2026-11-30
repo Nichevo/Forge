@@ -16,6 +16,7 @@ mod auth;
 pub mod desktop;
 mod gui_api;
 mod plan_api;
+mod sandbox_api;
 mod ui;
 mod worker;
 
@@ -154,6 +155,8 @@ pub struct Shared {
     pub(crate) shutdown: Notify,
     /// A newer release, if the daily check found one.
     pub(crate) update: Mutex<Option<AvailableUpdate>>,
+    /// Container profiles whose image is being built.
+    pub(crate) building: Mutex<std::collections::HashSet<String>>,
     /// The latest readings of this PC, newest last (10 minutes' worth).
     pub(crate) readings: Mutex<std::collections::VecDeque<forge_core::resources::Reading>>,
     /// Why each queued task has not started yet.
@@ -191,6 +194,7 @@ impl Shared {
             shutdown: Notify::new(),
             update: Mutex::new(None),
             readings: Mutex::new(std::collections::VecDeque::new()),
+            building: Mutex::new(std::collections::HashSet::new()),
             waiting_reasons: Mutex::new(HashMap::new()),
             http: reqwest::Client::new(),
         }

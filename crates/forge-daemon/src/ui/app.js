@@ -210,7 +210,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { home, tasks, task, epics, epic, report, playbooks, models, memory, system, problems, settings };
+  const views = { home, tasks, task, epics, epic, report, playbooks, models, memory, containers, system, problems, settings };
   const fn = views[view.name] || home;
   try {
     const node = await fn(view.arg, fresh);
@@ -244,6 +244,7 @@ async function home() {
   const waiting = s.waiting || [];
   const prompt = h("textarea", { "data-keep": "new-prompt", placeholder: "What do you want done? e.g. Compare SQLite and DuckDB for a small app" });
   const role = select(await roleOptions(), "", { "data-keep": "new-role" });
+  const python = select(await pythonOptions(), "", { "data-keep": "new-python", title: "Where this task's Python runs" });
   return h("div", {},
     h("h1", {}, "Home"),
     h("div", { class: "row spread small", style: "margin:-6px 0 12px" },
@@ -262,12 +263,14 @@ async function home() {
       prompt,
       h("div", { class: "row", style: "margin-top:8px" },
         h("div", { class: "grow" }, role),
+        h("div", {}, python),
         h("button", { class: "primary", onclick: act(async () => {
           const text = prompt.value.trim();
           if (!text) throw new Error("Say what you want done first.");
           const firstLine = text.split("\n")[0].slice(0, 80);
           const t = await api("POST", "/api/tasks", {
             project: "inbox", title: firstLine, spec: text, role: role.value || null, queue: true,
+            ...pythonChoice(python.value),
           });
           prompt.value = "";
           location.hash = "#/tasks/" + t.id;
@@ -339,13 +342,14 @@ async function task(id, fresh) {
     status.cloud_ready && !running && t.backend !== "you" && t.backend !== status.cloud_backend && ["waiting", "failed", "handed-back", "ready", "queued"].includes(t.status) &&
       h("button", { title: "Within the cloud spend caps", onclick: act(() => api("POST", `/api/tasks/${id}/escalate`), (r) => "Queued for " + r.model) }, "Send to " + status.cloud_backend),
     t.epic_id && h("a", { href: "#/epics/" + t.epic_id, class: "small" }, "Epic #" + t.epic_id),
+    !running && pythonPicker(id, t.sandbox, await pythonOptions()),
     t.backend === "you" && t.status !== "done" && h("button", { onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: message.value }), "Marked done") }, "Mark done"));
   return h("div", {},
     h("div", { class: "row spread" },
       h("h1", {}, "#" + t.id + " " + t.title),
       pill(t.status)),
     h("div", { class: "muted small", style: "margin:-8px 0 14px" },
-      [t.project, t.role && "role " + t.role, t.model && "model " + t.model, t.backend && "on " + t.backend, t.batch && "playbook " + t.batch]
+      [t.project, t.role && "role " + t.role, t.model && "model " + t.model, t.backend && "on " + t.backend, t.batch && "playbook " + t.batch, "Python: " + describeSandbox(t.sandbox, !!t.epic_id)]
         .filter(Boolean).join(" · ")),
     actions,
     isLive(id) && status.running.find((r) => String(r.task_id) === String(id)).paused && h("div", { class: "banner aside", style: "margin-top:14px" },
@@ -389,6 +393,110 @@ function runCard(r, isLatest, cost) {
     body);
   if (open) loadWalkthrough(r, body);
   return card;
+}
+
+// ---------- Containers: Python in Docker ----------
+
+let sandboxCache = null;
+async function pythonOptions() {
+  try {
+    if (!sandboxCache) sandboxCache = await api("GET", "/api/sandbox");
+  } catch (e) { if (e instanceof NeedToken) throw e; return [["", "Python: shared"]]; }
+  const opts = [["", "Python: shared"]];
+  for (const p of sandboxCache.profiles) {
+    if (p.name !== sandboxCache.default_profile) opts.push(["shared:" + p.name, "Python: shared " + p.name]);
+  }
+  for (const p of sandboxCache.profiles) opts.push(["own:" + p.name, "Python: own " + p.name + " container"]);
+  opts.push(["off", "No Python"]);
+  return opts;
+}
+function pythonChoice(v) {
+  if (!v) return {};
+  const [mode, profile] = v.split(":");
+  return { python: mode, python_profile: profile || null };
+}
+// A task's Python choice, changed from its page.
+function pythonPicker(id, current, options) {
+  let value = current || "";
+  if (value === "shared" || value === "shared:" + (sandboxCache && sandboxCache.default_profile)) value = "";
+  if (value === "own" && sandboxCache) value = "own:" + sandboxCache.default_profile;
+  const sel = select(options, value, { title: "Where this task's Python runs, from its next run" });
+  sel.addEventListener("change", act(() => {
+    const c = pythonChoice(sel.value);
+    return api("POST", `/api/tasks/${id}/sandbox`, { mode: c.python || "", profile: c.python_profile || null });
+  }, "Saved for the next run"));
+  return sel;
+}
+function describeSandbox(choice, inEpic) {
+  if (choice === "off") return "no Python";
+  const [mode, profile] = (choice || "").split(":");
+  const m = mode || (inEpic ? "own" : "shared");
+  return (m === "own" ? "own container" : "shared container") + (profile ? " (" + profile + ")" : "");
+}
+
+async function containers() {
+  const r = await api("GET", "/api/sandbox");
+  sandboxCache = r;
+  const d = r.docker;
+  const shared = r.containers.filter((c) => c.kind === "shared");
+  const idle = h("input", { type: "number", min: "1", max: "1440", value: String(r.idle_minutes), style: "width:80px" });
+  const onSwitch = h("input", { type: "checkbox", checked: r.enabled ? "checked" : null });
+  onSwitch.addEventListener("change", act(() => api("POST", "/api/sandbox/enabled", { enabled: onSwitch.checked }),
+    (x) => x.enabled ? "Python is on" : "Python is off for every task"));
+  const name = h("input", { placeholder: "name, e.g. web-scraping", "data-keep": "sb-name" });
+  const pkgs = h("input", { placeholder: "packages, e.g. requests, beautifulsoup4", "data-keep": "sb-pkgs" });
+  const base = h("input", { placeholder: "python:3.12-slim", "data-keep": "sb-base" });
+  const image = h("input", { placeholder: "or an existing image to use as it is", "data-keep": "sb-image" });
+  return h("div", {},
+    h("h1", {}, "Containers"),
+    h("p", { class: "muted" }, "Models can run Python in Docker containers: no internet, only the task's own folder, and capped CPU, memory and time. ",
+      "Ordinary tasks share one container that starts when needed and stops when idle. Epic tasks, and tasks you choose, get a container of their own that is removed when they finish."),
+    h("div", { class: "card " + (d.running ? "" : "attention") },
+      h("div", { class: "row spread" },
+        h("div", {}, h("strong", {}, d.running ? "Docker " + d.version + " is running" : d.installed ? "Docker is not running" : "Docker is not installed"),
+          d.problem && h("div", { class: "muted small" }, d.problem)),
+        h("label", { class: "row small", style: "gap:6px;margin:0" }, onSwitch, "Let tasks run Python")),
+      h("div", { class: "row small", style: "margin-top:10px" },
+        h("span", { class: "muted" }, "Stop the shared container after"), idle, h("span", { class: "muted" }, "minutes unused"),
+        h("button", { class: "small", onclick: act(() => api("POST", "/api/sandbox/enabled", { enabled: r.enabled, idle_minutes: Number(idle.value) }), "Saved") }, "Save"))),
+    h("h2", {}, "Running now"),
+    r.containers.length ? h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, "Container"), h("th", {}, "For"), h("th", {}, "State"), h("th", { class: "num" }, "CPU"), h("th", {}, "Memory"), h("th", {}, "")),
+      r.containers.map((c) => h("tr", {},
+        h("td", {}, c.name, h("div", { class: "muted small" }, c.profile)),
+        h("td", {}, c.kind === "shared" ? "Every ordinary task" : h("a", { href: "#/tasks/" + c.task_id }, "Task #" + c.task_id)),
+        h("td", {}, pill(c.running ? "running" : "stopped"), h("div", { class: "muted small" }, c.status + (c.idle_minutes !== null && c.idle_minutes !== undefined ? " · used " + c.idle_minutes + " min ago" : ""))),
+        h("td", { class: "num" }, c.cpu_percent !== null && c.cpu_percent !== undefined ? c.cpu_percent.toFixed(1) + "%" : "–"),
+        h("td", { class: "small" }, c.memory || "–"),
+        h("td", {}, c.running && h("button", { class: "small", onclick: act(() => api("POST", "/api/sandbox/containers/" + encodeURIComponent(c.name) + "/stop", {}), "Stopped") }, c.kind === "shared" ? "Stop" : "Remove"))))))
+      : empty(d.running ? "None. The shared container starts when a task first runs Python." : "None."),
+    h("h2", {}, "Container profiles"),
+    h("p", { class: "muted small" }, "What a container has installed. Pick one for a task on Home or on the task's page. Forge builds each image the first time it is used, or when you press Build."),
+    h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, "Profile"), h("th", {}, "Packages"), h("th", {}, "Limits"), h("th", {}, "Image"), h("th", {}, "")),
+      r.profiles.map((p) => h("tr", {},
+        h("td", {}, h("strong", {}, p.name), p.name === r.default_profile && h("span", { class: "muted small" }, " (default)"), h("div", { class: "muted small" }, p.description)),
+        h("td", { class: "small" }, p.custom_image ? "your image" : (p.packages.length ? p.packages.join(", ") : "standard library") , h("div", { class: "muted small" }, p.custom_image ? p.image : p.base)),
+        h("td", { class: "small" }, p.cpus + " CPUs, " + gb(p.memory_mb) + " GB"),
+        h("td", {}, pill(p.building ? "running" : p.built ? "done" : "queued"), h("span", { class: "muted small" }, p.building ? " building" : p.built ? " ready" : " not built yet")),
+        h("td", {}, h("div", { class: "row" },
+          d.running && !p.building && h("button", { class: "small", onclick: act(() => api("POST", "/api/sandbox/profiles/" + p.name + "/build", {}), "Building; this can take a few minutes") }, p.built ? "Rebuild" : "Build"),
+          d.running && !shared.some((c) => c.profile === p.name && c.running) && h("button", { class: "small", onclick: act(() => api("POST", "/api/sandbox/shared", { profile: p.name }), "Started") }, "Start shared"),
+          p.from_window && h("button", { class: "small danger", onclick: act(() => api("DELETE", "/api/sandbox/profiles/" + p.name), "Removed") }, "Remove"))))))),
+    h("div", { class: "card" },
+      h("h3", {}, "Add a profile"),
+      h("div", { class: "grid2" }, field("Name", name), field("Packages", pkgs), field("Base image", base), field("Use an image as it is", image)),
+      h("div", { class: "row", style: "margin-top:10px" },
+        h("button", { class: "primary", onclick: act(async () => {
+          const r2 = await api("POST", "/api/sandbox/profiles", {
+            name: name.value, base: base.value || null, image: image.value || null,
+            packages: pkgs.value.split(",").map((x) => x.trim()).filter(Boolean),
+          });
+          name.value = ""; pkgs.value = ""; base.value = ""; image.value = "";
+          sandboxCache = null;
+          return r2;
+        }, (x) => "Added " + x.profile.name) }, "Add"),
+        h("span", { class: "muted small" }, "Packages are installed from PyPI when the image is built; the container itself never has the internet."))));
 }
 
 // ---------- Costs ----------

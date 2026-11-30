@@ -266,7 +266,7 @@ pub fn note_the_time(messages: &mut [ChatMessage], zone: chrono_tz::Tz, everyday
 }
 
 const EVERYDAY_NOTE: &str = "You have tools for the current time anywhere, exact arithmetic, \
-date sums and this PC's details. Use them instead of guessing.";
+date sums and this PC's details, and may have sandboxed Python. Use them instead of guessing.";
 
 pub fn build_messages(
     task: &Task,
@@ -448,6 +448,27 @@ pub async fn run_task<H: RunHooks>(
     }
     toolbox.task_id = Some(task.id);
     toolbox.timezone = crate::everyday::local_zone(env.config.timezone.as_deref());
+    // Python in a container, where the profile allows it and Docker is here.
+    if profile.python != crate::permissions::Mode::Off {
+        let (sb, extra) = crate::sandbox::effective(store, &env.config.sandbox)?;
+        if sb.enabled && crate::sandbox::status(&sb.docker).await.installed {
+            match crate::sandbox::plan(
+                &sb,
+                &extra,
+                &env.data_dir,
+                task.id,
+                task.sandbox.as_deref(),
+                task.epic_id.is_some(),
+                ws.as_ref().map(|w| w.path.as_path()),
+                profile.write_files != crate::permissions::Mode::Off,
+            ) {
+                Ok(plan) => toolbox.sandbox = plan,
+                Err(e) => {
+                    store.add_event(run_id, "note", &json!({"python": format!("{e:#}")}))?;
+                }
+            }
+        }
+    }
     toolbox.max_download_bytes = env.config.limits.max_web_mb_per_task.max(1) * 1024 * 1024;
     if let Some(n) = &opts.net_bytes {
         toolbox.net_bytes = n.clone();
@@ -785,6 +806,14 @@ pub async fn run_task<H: RunHooks>(
         }
     };
 
+    // A task's own container goes when its run ends.
+    if let Some(p) = toolbox
+        .sandbox
+        .as_ref()
+        .filter(|p| p.mode == crate::sandbox::Mode::Own)
+    {
+        let _ = crate::sandbox::remove(&p.docker, &p.container).await;
+    }
     let samples = sampler.map(Sampler::finish).unwrap_or_default();
     store.add_samples(Some(run_id), &samples)?;
     let stats = got_stats.then_some(stats);

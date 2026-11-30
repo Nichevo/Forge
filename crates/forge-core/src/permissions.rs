@@ -104,6 +104,10 @@ pub struct Profile {
     /// for your approval.
     #[serde(default = "off")]
     pub memory: Mode,
+    /// Run Python in a locked-down container (no network, only the task's
+    /// folder).
+    #[serde(default = "off")]
+    pub python: Mode,
     /// Extra folders the task may read (never write).
     #[serde(default)]
     pub folders: Vec<String>,
@@ -152,6 +156,7 @@ impl Profile {
             mcp: Mode::Off,
             image: Mode::Off,
             memory: Mode::Off,
+            python: Mode::Off,
             folders: Vec::new(),
             sites: Vec::new(),
             commands: Vec::new(),
@@ -192,6 +197,7 @@ impl Profile {
             ("mcp", self.mcp),
             ("image", self.image),
             ("memory", self.memory),
+            ("python", self.python),
         ]
     }
 }
@@ -220,7 +226,7 @@ const SAFE_DEV_COMMANDS: &[&str] = &[
 pub fn builtin_profiles() -> Vec<Profile> {
     let chat = Profile::closed(
         "chat",
-        "No tools: the model only answers from the task text.",
+        "No file, web or shell tools: the model answers from the task text, with the everyday tools and sandboxed Python.",
     );
 
     let mut read_only = Profile::closed(
@@ -301,9 +307,14 @@ pub fn builtin_profiles() -> Vec<Profile> {
     writer.write_only = vec!["docs".into()];
     writer.memory = Mode::Allow;
 
-    vec![
+    // Python runs sandboxed in a container, so every built-in profile has it.
+    let mut all = vec![
         chat, read_only, research, coder, builder, designer, tester, writer,
-    ]
+    ];
+    for p in &mut all {
+        p.python = Mode::Allow;
+    }
+    all
 }
 
 /// Something a tool wants to do.
@@ -328,6 +339,8 @@ pub enum Action {
     Remember(String),
     /// Make pictures with the image backend.
     GenerateImage(String),
+    /// Run Python in the task's container; the first line of the code.
+    Python(String),
 }
 
 impl Action {
@@ -349,6 +362,7 @@ impl Action {
             ),
             Self::Recall(q) => format!("look up \"{q}\" in memory"),
             Self::Remember(f) => format!("remember \"{}\"", crate::tools::truncate_middle(f, 80)),
+            Self::Python(c) => format!("run Python: {}", crate::tools::truncate_middle(c, 80)),
         }
     }
 }
@@ -509,6 +523,7 @@ impl Guard {
             // Reading and adding facts never blocks a task: with `ask`, new
             // facts are saved as pending for you to approve instead.
             Action::GenerateImage(_) => gate(p.image, "image generation"),
+            Action::Python(_) => gate(p.python, "Python"),
             Action::Recall(_) | Action::Remember(_) => match p.memory {
                 Mode::Off => Decision::Deny("memory is off for this task".into()),
                 _ => Decision::Allow,

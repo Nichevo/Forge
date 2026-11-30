@@ -210,6 +210,8 @@ pub struct ForgeConfig {
     pub report: crate::report::ReportConfig,
     #[serde(default)]
     pub costs: crate::costs::CostsConfig,
+    #[serde(default)]
+    pub sandbox: crate::sandbox::SandboxConfig,
     /// Your time zone, such as "Pacific/Auckland". Unset: the one Windows
     /// is set to.
     #[serde(default)]
