@@ -422,7 +422,7 @@ async function activity() {
     const ag = (status.agents || []).find((x) => x.backend === lane.name);
     return ag && ag.report && (ag.report.gpus || [])[0];
   };
-  const where = (lane) => lane.cloud ? "Cloud" : lane.local ? "This PC" : lane.agent ? "Other PC" : "Server";
+  const where = (lane) => lane.cloud ? "Cloud" : lane.local ? "This PC" : "Other PC";
   const lastLines = (text, n) => text.split("\n").filter((l) => l.trim()).slice(-n).join("\n");
   const taskLink = (t, extra) => h("div", { class: "act-item clickable", onclick: () => (location.hash = "#/tasks/" + t.id) },
     h("div", { class: "row spread" },
