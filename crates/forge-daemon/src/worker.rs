@@ -896,8 +896,19 @@ pub(crate) async fn check_updates(shared: Arc<Shared>) {
     tokio::time::sleep(Duration::from_secs(60)).await;
     let mut told = None;
     loop {
+        let mut wait = Duration::from_secs(24 * 3600);
         if let Ok(r) = updater.latest().await {
-            if forge_core::update::is_newer(&r.version, forge_core::update::CURRENT_VERSION) {
+            let built = r
+                .assets
+                .iter()
+                .any(|a| a.name == forge_core::update::asset_name());
+            if forge_core::update::is_newer(&r.version, forge_core::update::CURRENT_VERSION)
+                && !built
+            {
+                // Just published: its downloads are still being built.
+                wait = Duration::from_secs(30 * 60);
+            } else if forge_core::update::is_newer(&r.version, forge_core::update::CURRENT_VERSION)
+            {
                 *shared.update.lock().unwrap() = Some(AvailableUpdate {
                     version: r.version.clone(),
                     page: r.page.clone(),
@@ -915,7 +926,7 @@ pub(crate) async fn check_updates(shared: Arc<Shared>) {
                 }
             }
         }
-        tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
+        tokio::time::sleep(wait).await;
     }
 }
 

@@ -32,6 +32,10 @@ pub struct CostsConfig {
     pub per_usd: f64,
     /// Cloud models to price every run against.
     pub compare: Vec<String>,
+    /// True when the currency and rates were guessed from your time zone
+    /// because neither `forge.toml` nor Settings gives them.
+    #[serde(skip_deserializing)]
+    pub guessed: bool,
 }
 
 impl Default for CostsConfig {
@@ -45,6 +49,57 @@ impl Default for CostsConfig {
                 "claude-sonnet-5-5".into(),
                 "claude-haiku-5-5".into(),
             ],
+            guessed: false,
+        }
+    }
+}
+
+/// A rough starting point for places Forge knows: currency, how much of it
+/// one US dollar buys, and a typical household price per kWh. Only used
+/// until you set your own in Settings.
+fn local_rates(zone: &str) -> Option<(&'static str, f64, f64)> {
+    let euro = [
+        "Europe/Paris",
+        "Europe/Berlin",
+        "Europe/Madrid",
+        "Europe/Rome",
+        "Europe/Amsterdam",
+        "Europe/Brussels",
+        "Europe/Vienna",
+        "Europe/Dublin",
+        "Europe/Lisbon",
+        "Europe/Helsinki",
+        "Europe/Athens",
+        "Europe/Luxembourg",
+    ];
+    Some(match zone {
+        "Pacific/Auckland" | "Pacific/Chatham" => ("NZD", 1.70, 0.33),
+        z if z.starts_with("Australia/") => ("AUD", 1.53, 0.30),
+        "Europe/London" => ("GBP", 0.79, 0.25),
+        z if euro.contains(&z) => ("EUR", 0.92, 0.28),
+        "America/Toronto" | "America/Vancouver" | "America/Edmonton" | "America/Winnipeg"
+        | "America/Halifax" | "America/St_Johns" | "America/Regina" => ("CAD", 1.38, 0.17),
+        _ => return None,
+    })
+}
+
+impl CostsConfig {
+    /// Left at the defaults, take your currency and a typical rate from your
+    /// time zone, so costs are not shown in US dollars to someone in, say,
+    /// New Zealand. Settings still win.
+    pub fn guess_from_zone(&mut self, zone: chrono_tz::Tz) {
+        let d = Self::default();
+        let untouched = self.currency == d.currency
+            && self.per_usd == d.per_usd
+            && self.electricity_per_kwh == d.electricity_per_kwh;
+        if !untouched {
+            return;
+        }
+        if let Some((currency, per_usd, kwh)) = local_rates(zone.name()) {
+            self.currency = currency.into();
+            self.per_usd = per_usd;
+            self.electricity_per_kwh = kwh;
+            self.guessed = true;
         }
     }
 }
@@ -53,6 +108,7 @@ impl Default for CostsConfig {
 pub fn effective(store: &Store, cfg: &CostsConfig) -> Result<CostsConfig> {
     let mut out = cfg.clone();
     if let Some(saved) = store.get_setting("costs")? {
+        out.guessed = false;
         if let Some(v) = saved.get("electricity_per_kwh").and_then(|v| v.as_f64()) {
             out.electricity_per_kwh = v.max(0.0);
         }
@@ -467,5 +523,28 @@ mod tests {
             .unwrap();
         let r = &runs(&store, &cfg, since, None).unwrap()[0];
         assert!((r.cost.unwrap() - 0.03).abs() < 1e-9);
+    }
+
+    #[test]
+    fn costs_start_in_your_own_currency() {
+        let mut c = CostsConfig::default();
+        c.guess_from_zone(chrono_tz::Pacific::Auckland);
+        assert_eq!(
+            (c.currency.as_str(), c.per_usd, c.guessed),
+            ("NZD", 1.70, true)
+        );
+        // Your own settings in forge.toml are kept.
+        let mut mine = CostsConfig {
+            currency: "USD".into(),
+            electricity_per_kwh: 0.12,
+            ..Default::default()
+        };
+        mine.guess_from_zone(chrono_tz::Pacific::Auckland);
+        assert_eq!(mine.currency, "USD");
+        // Somewhere Forge has no figures for stays in US dollars.
+        let mut other = CostsConfig::default();
+        other.guess_from_zone(chrono_tz::Asia::Tokyo);
+        assert_eq!(other.currency, "USD");
+        assert!(!other.guessed);
     }
 }
