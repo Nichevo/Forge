@@ -396,6 +396,8 @@ pub struct Guard {
     read_roots: Vec<PathBuf>,
     /// Set once the task has read web content.
     tainted: bool,
+    /// What `.forgeignore` keeps tasks away from.
+    ignore: crate::forgeignore::Ignore,
 }
 
 impl Guard {
@@ -406,12 +408,37 @@ impl Guard {
             .iter()
             .map(|f| resolve(&expand_home(f), Path::new(".")))
             .collect();
+        let ignore = crate::forgeignore::Ignore::load(&[workspace.as_path()]);
         Self {
             profile,
             workspace,
             read_roots,
             tainted: false,
+            ignore,
         }
+    }
+
+    /// Also keep away from what the `.forgeignore` in `dir` lists (the
+    /// project's own folder, when the task works in a copy of it).
+    pub fn also_ignore(&mut self, dir: &Path) {
+        if dir.join(crate::forgeignore::FILE).is_file() {
+            let mut dirs = vec![self.workspace.clone()];
+            if dir != self.workspace {
+                dirs.push(dir.to_path_buf());
+            }
+            let refs: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
+            self.ignore = crate::forgeignore::Ignore::load(&refs);
+        }
+    }
+
+    /// Whether `.forgeignore` covers this path.
+    pub fn ignored(&self, p: &Path) -> bool {
+        self.ignore.covers(&self.workspace, p)
+    }
+
+    /// The `.forgeignore` patterns in force.
+    pub fn ignore_patterns(&self) -> Vec<String> {
+        self.ignore.patterns()
     }
 
     pub fn profile(&self) -> &Profile {
@@ -450,7 +477,9 @@ impl Guard {
         match action {
             Action::ListDir(path) | Action::ReadFile(path) => gate(p.read_files, "reading files")
                 .and_then(|| {
-                    if self.readable(path) {
+                    if self.ignored(path) {
+                        Decision::Deny(ignored_reason(path, &self.workspace))
+                    } else if self.readable(path) {
                         Decision::Allow
                     } else {
                         Decision::Deny(format!(
@@ -460,7 +489,9 @@ impl Guard {
                     }
                 }),
             Action::WriteFile(path) => gate(p.write_files, "writing files").and_then(|| {
-                if !self.in_workspace(path) {
+                if self.ignored(path) {
+                    Decision::Deny(ignored_reason(path, &self.workspace))
+                } else if !self.in_workspace(path) {
                     Decision::Deny(format!(
                         "{} is outside the task's workspace; tasks only write there",
                         path.display()
@@ -491,6 +522,11 @@ impl Guard {
                 }
                 if let Some(why) = destructive_reason(command) {
                     return Decision::Ask(format!("destructive command: {why}"));
+                }
+                if let Some(path) = self.ignore.named_in(command) {
+                    return Decision::Ask(format!(
+                        "the command names {path}, which .forgeignore keeps tasks away from"
+                    ));
                 }
                 if self.tainted && uses_network(command) {
                     return Decision::Ask(
@@ -717,6 +753,14 @@ fn uses_network(command: &str) -> bool {
     .is_match(command)
 }
 
+fn ignored_reason(path: &Path, workspace: &Path) -> String {
+    let shown = path
+        .strip_prefix(workspace)
+        .map(|r| r.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| path.display().to_string());
+    format!("{shown} is listed in .forgeignore, so tasks leave it alone")
+}
+
 fn is_protected_path(p: &Path) -> bool {
     let name = p
         .file_name()
@@ -730,6 +774,7 @@ fn is_protected_path(p: &Path) -> bool {
         || name.ends_with(".key")
         || name == "id_rsa"
         || name == "id_ed25519"
+        || name == crate::forgeignore::FILE
 }
 
 /// Host name of an http(s) URL, lower-cased.
@@ -1064,6 +1109,54 @@ mod tests {
             g.check(&Action::Run("python script.py".into())),
             Decision::Ask(_)
         ));
+    }
+
+    #[test]
+    fn forgeignore_keeps_tasks_away() {
+        let task = std::env::temp_dir().join(format!("forge-ignore-ws-{}", std::process::id()));
+        let project =
+            std::env::temp_dir().join(format!("forge-ignore-project-{}", std::process::id()));
+        std::fs::create_dir_all(task.join("secrets")).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(task.join(".forgeignore"), "secrets/\n").unwrap();
+        std::fs::write(project.join(".forgeignore"), "/private.md\n").unwrap();
+        let mut p = profile("coder");
+        p.shell = Mode::Allow;
+        let mut g = Guard::new(p, &task);
+        assert!(matches!(
+            g.check(&Action::ReadFile(g.path("secrets/key.txt"))),
+            Decision::Deny(why) if why.contains(".forgeignore")
+        ));
+        assert!(matches!(
+            g.check(&Action::ListDir(g.path("secrets"))),
+            Decision::Deny(_)
+        ));
+        assert_eq!(
+            g.check(&Action::ReadFile(g.path("private.md"))),
+            Decision::Allow
+        );
+        // The project's own .forgeignore counts too, committed or not.
+        g.also_ignore(&project);
+        assert!(matches!(
+            g.check(&Action::WriteFile(g.path("private.md"))),
+            Decision::Deny(_)
+        ));
+        assert!(matches!(
+            g.check(&Action::ReadFile(g.path("secrets/key.txt"))),
+            Decision::Deny(_)
+        ));
+        assert!(matches!(
+            g.check(&Action::Run("cat secrets/key.txt".into())),
+            Decision::Ask(_)
+        ));
+        assert_eq!(g.check(&Action::Run("cargo test".into())), Decision::Allow);
+        // Changing the list itself asks.
+        assert!(matches!(
+            g.check(&Action::WriteFile(g.path(".forgeignore"))),
+            Decision::Ask(_)
+        ));
+        let _ = std::fs::remove_dir_all(&task);
+        let _ = std::fs::remove_dir_all(&project);
     }
 
     #[test]

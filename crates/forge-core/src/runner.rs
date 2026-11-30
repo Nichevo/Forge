@@ -518,7 +518,12 @@ pub async fn run_task<H: RunHooks>(
         .map(|w| w.path.clone())
         .unwrap_or_else(|| env.data_dir.join("scratch"));
 
-    let guard = Guard::new(profile.clone(), &ws_path);
+    let mut guard = Guard::new(profile.clone(), &ws_path);
+    // A .forgeignore in your copy of the project counts even before it is
+    // committed (the task works in a fresh copy of the branch).
+    if let Some(repo) = ws.as_ref().and_then(|w| w.repo.as_deref()) {
+        guard.also_ignore(repo);
+    }
     let browser = crate::browser::find_browser(env.config.browser.path.as_deref());
     let mut toolbox = Toolbox::new(
         guard,

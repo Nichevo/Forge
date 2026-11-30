@@ -807,7 +807,7 @@ impl Toolbox {
             "list_dir" => {
                 let raw = s("path");
                 let dir = self.guard.path(if raw.is_empty() { "." } else { &raw });
-                Ok(local(list_dir(&dir)?))
+                Ok(local(list_dir(&dir, &|p| self.guard.ignored(p))?))
             }
             "read_file" => Ok(local(read_text(&self.guard.path(&s("path")))?)),
             "screenshot_page" => {
@@ -981,6 +981,7 @@ impl Toolbox {
                     &dir,
                     &s("pattern"),
                     self.guard.workspace(),
+                    &|p| self.guard.ignored(p),
                 )?))
             }
             "write_file" => {
@@ -1547,10 +1548,11 @@ const SKIP_DIRS: &[&str] = &[
     "build",
 ];
 
-fn list_dir(dir: &Path) -> Result<String> {
+fn list_dir(dir: &Path, hidden: &dyn Fn(&Path) -> bool) -> Result<String> {
     let mut entries: Vec<(bool, String, u64)> = std::fs::read_dir(dir)
         .with_context(|| format!("reading folder {}", dir.display()))?
         .filter_map(|e| e.ok())
+        .filter(|e| !hidden(&e.path()))
         .map(|e| {
             let md = e.metadata().ok();
             (
@@ -1586,7 +1588,12 @@ fn read_text(p: &Path) -> Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn search_files(dir: &Path, pattern: &str, root: &Path) -> Result<String> {
+fn search_files(
+    dir: &Path,
+    pattern: &str,
+    root: &Path,
+    hidden: &dyn Fn(&Path) -> bool,
+) -> Result<String> {
     let re = Regex::new(pattern)
         .with_context(|| format!("'{pattern}' is not a valid regular expression"))?;
     let mut hits = Vec::new();
@@ -1599,6 +1606,9 @@ fn search_files(dir: &Path, pattern: &str, root: &Path) -> Result<String> {
         for e in rd.flatten() {
             let p = e.path();
             let name = e.file_name().to_string_lossy().into_owned();
+            if hidden(&p) {
+                continue;
+            }
             if p.is_dir() {
                 if !SKIP_DIRS.contains(&name.as_str()) {
                     stack.push(p);
