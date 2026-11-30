@@ -332,6 +332,66 @@ impl OllamaClient {
         Ok(ModelFacts::from_show(&v))
     }
 
+    /// Download a model (`/api/pull`). `on_progress` gets Ollama's status
+    /// line and, while layers download, bytes done and total.
+    pub async fn pull(
+        &self,
+        model: &str,
+        mut on_progress: impl FnMut(&str, Option<u64>, Option<u64>),
+    ) -> Result<()> {
+        let resp = self
+            .http
+            .post(self.url("/api/pull"))
+            .json(&serde_json::json!({ "model": model, "stream": true }))
+            .send()
+            .await
+            .with_context(|| format!("could not reach Ollama at {}", self.base))?;
+        let resp = check_status(resp).await?;
+        let mut stream = resp.bytes_stream();
+        let mut buf: Vec<u8> = Vec::new();
+        let mut handle = |line: &[u8]| -> Result<()> {
+            let text = std::str::from_utf8(line).context("Ollama sent invalid UTF-8")?;
+            if text.trim().is_empty() {
+                return Ok(());
+            }
+            let v: serde_json::Value =
+                serde_json::from_str(text.trim()).context("Ollama sent a line that is not JSON")?;
+            if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
+                bail!("Ollama could not download {model}: {err}");
+            }
+            on_progress(
+                v.get("status").and_then(|s| s.as_str()).unwrap_or(""),
+                v.get("completed").and_then(|n| n.as_u64()),
+                v.get("total").and_then(|n| n.as_u64()),
+            );
+            Ok(())
+        };
+        while let Some(bytes) = stream.next().await {
+            let bytes = bytes.context("reading Ollama's download progress")?;
+            buf.extend_from_slice(&bytes);
+            while let Some(pos) = buf.iter().position(|b| *b == b'\n') {
+                let line: Vec<u8> = buf.drain(..=pos).collect();
+                handle(&line)?;
+            }
+        }
+        handle(&buf)?;
+        Ok(())
+    }
+
+    /// Remove an installed model (`/api/delete`).
+    pub async fn delete(&self, model: &str) -> Result<()> {
+        let resp = self
+            .http
+            .delete(self.url("/api/delete"))
+            .json(&serde_json::json!({ "model": model }))
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await
+            .with_context(|| format!("could not reach Ollama at {}", self.base))?;
+        check_status(resp).await?;
+        Ok(())
+    }
+
     /// Unload a model from memory now (used before an image job needs the GPU).
     pub async fn unload(&self, model: &str) -> Result<()> {
         let resp = self

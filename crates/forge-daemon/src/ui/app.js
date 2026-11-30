@@ -192,16 +192,25 @@ function notificationSettings() {
   const supported = "Notification" in window;
   const allowed = supported && Notification.permission === "granted";
   const on = h("input", { type: "checkbox" });
-  on.checked = notificationsOn();
+  // With the tray icon running, Forge itself remembers the choice, because
+  // the tray shows the notifications, not this window.
+  on.checked = status.tray ? status.tray_notify !== false : notificationsOn();
   on.onchange = async () => {
-    writeStore("forge-notify", on.checked ? "on" : "off");
-    if (on.checked && supported && Notification.permission === "default") await Notification.requestPermission();
+    if (status.tray) {
+      await api("POST", "/api/notify", { tray: on.checked });
+      status.tray_notify = on.checked;
+    } else {
+      writeStore("forge-notify", on.checked ? "on" : "off");
+      if (on.checked && supported && Notification.permission === "default") await Notification.requestPermission();
+    }
     render();
   };
   return h("div", { class: "card" },
     h("label", { class: "row", style: "gap:8px;margin:0" }, on, "Tell me when a task finishes, fails or needs me"),
     h("div", { class: "muted small", style: "margin-top:6px" },
-      status.tray ? "The Forge icon in the taskbar tray shows them as Windows notifications." :
+      status.tray ? (on.checked
+        ? "The Forge icon in the taskbar tray pops up a Windows notification when a task finishes, fails or needs your answer. Click one to open that task. While this window is in front, they also show as a note at the bottom of the window."
+        : "Off: the tray icon stays quiet. While this window is in front, notes still show at the bottom of the window.") :
       !supported ? "This browser cannot show notifications; they appear in the window instead." :
       allowed ? "They show as notifications when this window is in the background, and in the window when it is in front." :
       Notification.permission === "denied" ? "Notifications are blocked for this page in the browser's site settings." :
@@ -331,7 +340,7 @@ async function home() {
       approvals.map(approvalCard),
       waiting.map((t) => h("div", { class: "card attention clickable", onclick: () => (location.hash = "#/tasks/" + t.id) },
         h("div", { class: "row spread" }, h("h3", {}, "#" + t.id + " " + t.title), pill(t.status)),
-        h("div", { class: "muted small" }, t.backend === "you" ? "Assigned to you" : "Has a question for you")))
+        h("div", { class: "muted small" }, t.waiting ? t.waiting.why : t.backend === "you" ? "Assigned to you" : "Waiting for you")))
     ) : empty("Nothing needs you right now."),
     h("h2", {}, "Running"),
     s.running.length ? s.running.map((r) => h("div", { class: "card clickable", onclick: () => (location.hash = "#/tasks/" + r.task_id) },
@@ -405,6 +414,7 @@ async function task(id, fresh) {
     actions,
     isLive(id) && status.running.find((r) => String(r.task_id) === String(id)).paused && h("div", { class: "banner aside", style: "margin-top:14px" },
       "Paused: Forge is stepping aside because " + status.running.find((r) => String(r.task_id) === String(id)).paused + "."),
+    d.waiting && waitingBanner(d.waiting, t),
     waitingReason(t) && h("div", { class: "banner", style: "margin-top:14px" },
       h("strong", {}, "Waiting to start: "), waitingReason(t), " ",
       h("a", { href: "#/system" }, "See this PC")),
@@ -426,6 +436,17 @@ async function task(id, fresh) {
     h("h2", {}, "Runs"),
     runs.length ? runs.map((r) => runCard(r, r === latest, (d.costs || []).find((c) => c.run_id === r.id))) : empty("Not run yet.")
   );
+}
+
+// Why a task is waiting for you and what to do, with Allow and Refuse
+// right here when it needs your OK.
+function waitingBanner(w, t) {
+  return h("div", { class: "banner attention", style: "margin-top:14px" },
+    h("div", {}, h("strong", {}, "Waiting for you: "), w.why),
+    h("div", { class: "small", style: "margin-top:4px" }, h("strong", {}, "What to do: "), w.todo),
+    w.approval && h("div", { class: "row", style: "margin-top:8px" },
+      h("button", { class: "primary", onclick: act(() => api("POST", "/api/approvals/" + w.approval, { allow: true }), "Allowed") }, "Allow"),
+      h("button", { class: "danger", onclick: act(() => api("POST", "/api/approvals/" + w.approval, { allow: false }), "Refused") }, "Refuse")));
 }
 
 function runCard(r, isLatest, cost) {
@@ -845,10 +866,11 @@ async function playbooks() {
 // ---------- Models ----------
 
 async function models() {
-  const [scores, list] = await Promise.all([api("GET", "/api/scores"), api("GET", "/api/models")]);
+  const scores = await api("GET", "/api/scores");
   scores.sort((a, b) => a.key.localeCompare(b.key) || b.score - a.score);
   return h("div", {},
     h("h1", {}, "Models"),
+    installedSection(),
     await costSection(),
     h("h2", {}, "How each model has done"),
     h("p", { class: "muted small" }, "A run counts as good when it finished, passed its check and its review. Your 👍 and 👎 count too. When a task names no model, Forge picks the best one that fits."),
@@ -860,15 +882,72 @@ async function models() {
         h("td", { class: "num" }, (100 * s.score).toFixed(0)), h("td", { class: "num" }, s.runs), h("td", { class: "num" }, s.done),
         h("td", { class: "num" }, s.handed_back), h("td", { class: "num" }, s.thumbs_up + "/" + s.thumbs_down),
         h("td", { class: "num" }, s.tokens_per_second ? s.tokens_per_second.toFixed(1) : "")))))
-      : empty("No finished runs yet. Scores appear as tasks finish."),
-    h("h2", {}, "Models Forge has seen"),
-    list.length ? h("div", { class: "table-wrap" }, h("table", {},
-      h("tr", {}, h("th", {}, "Model"), h("th", {}, "Where"), h("th", { class: "num" }, "Size"), h("th", {}, "Can")),
-      list.map((m) => h("tr", {},
-        h("td", {}, m.name, h("div", { class: "muted small" }, [m.parameter_size, m.quantization].filter(Boolean).join(" · "))),
-        h("td", {}, m.backend), h("td", { class: "num" }, m.size_mb ? gb(m.size_mb) + " GB" : ""),
-        h("td", {}, (m.capabilities || []).join(", "))))))
-      : empty("None yet. Forge lists models the first time it chooses one."));
+      : empty("No finished runs yet. Scores appear as tasks finish."));
+}
+
+const FIT_TEXT = { fits: "fits", tight: "just fits", spills: "too big", unknown: "size unknown" };
+const FIT_TIP = {
+  fits: "Fits in this GPU's memory with room to work.",
+  tight: "Fits, just: long prompts may push part of it into RAM, which is slower.",
+  spills: "Bigger than this GPU: part of it runs from RAM, which is much slower.",
+  unknown: "Forge does not know this GPU's size or the model's.",
+};
+
+// Each PC's installed models, loaded after the rest of the page because it
+// asks every model server.
+function installedSection() {
+  const box = h("div", {}, h("h2", {}, "Installed models"), h("div", { class: "muted small" }, "Asking each PC what it has…"));
+  api("GET", "/api/models/installed").then((r) => {
+    box.replaceChildren(h("h2", {}, "Installed models"),
+      h("p", { class: "muted small" }, "What each PC has, whether it fits that PC's GPU, and how it has done. ",
+        r.settings.trials ? `New models are tried on a few of your past tasks between ${r.settings.trial_hours.replace("-", ":00 and ")}:00, when the PC is free. ` : "Overnight trials are off. ",
+        "Nothing is removed unless you press Remove."),
+      ...r.backends.map((b) => backendModels(b, r.pulls.filter((p) => p.backend === b.backend))));
+    if (r.pulls.some((p) => !p.done)) setTimeout(() => { if (view.name === "models") render(); }, 2000);
+  }).catch((e) => { if (e instanceof NeedToken) throw e; box.replaceChildren(h("h2", {}, "Installed models"), h("div", { class: "card bad small" }, e.message)); });
+  return box;
+}
+
+function backendModels(b, pulls) {
+  const name = h("input", { placeholder: "model name, e.g. qwen3:30b", "data-keep": "pull-" + b.backend, style: "width:240px" });
+  const ref = (m) => ({ backend: b.backend, model: m });
+  return h("div", { class: "card" },
+    h("div", { class: "row spread" },
+      h("div", {}, h("h3", { style: "margin:0" }, b.backend + (b.note ? " · " + b.note : "")),
+        h("div", { class: "muted small" }, b.vram_mb ? gb(b.vram_mb) + " GB of GPU memory" : "GPU size unknown; set vram_gb for this backend in forge.toml")),
+      b.manages && b.reachable && h("div", { class: "row" }, name,
+        h("button", { class: "primary", onclick: act(async () => {
+          if (!name.value.trim()) throw new Error("Write a model's name first, as Ollama lists it.");
+          const r = await api("POST", "/api/models/pull", ref(name.value.trim()));
+          name.value = "";
+          return r;
+        }, (r) => "Downloading " + r.downloading) }, "Download"))),
+    !b.reachable && h("div", { class: "banner", style: "margin-top:10px" }, "Not reachable: " + (b.problem || "no answer")),
+    pulls.map((p) => h("div", { class: "pull" },
+      h("div", { class: "row spread small" }, h("span", {}, h("strong", {}, p.model), " · " + (p.error || p.status)),
+        h("span", { class: "muted" }, p.total ? gb(p.completed / 1048576) + " of " + gb(p.total / 1048576) + " GB" : "")),
+      !p.done && h("div", { class: "track" }, h("div", { style: `width:${p.total ? (100 * p.completed) / p.total : 3}%` })))),
+    b.reachable && (b.models.length ? h("div", { class: "table-wrap", style: "margin-top:10px" }, h("table", {},
+      h("tr", {}, h("th", {}, "Model"), h("th", { class: "num" }, "Size"), h("th", {}, "GPU"), h("th", { class: "num" }, "Runs"), h("th", {}, "Best at"), h("th", { class: "num" }, "Tokens/s"), h("th", {}, "")),
+      b.models.map((m) => h("tr", { class: m.remove ? "suggest" : "" },
+        h("td", {}, h("strong", {}, m.name), m.loaded && h("span", { class: "pill running", style: "margin-left:6px" }, "loaded"),
+          h("div", { class: "muted small" }, [m.parameter_size, m.quantization, m.context_length && compact(m.context_length) + " context"].filter(Boolean).join(" · ")),
+          m.trial && h("div", { class: "small" }, m.trial.waiting ? `Trial running: ${m.trial.done + m.trial.failed} of ${m.trial.tasks} tasks` : `Tried on ${m.trial.tasks} past tasks: ${m.trial.done} done`),
+          m.remove && h("div", { class: "small warn-text" }, "Could remove: " + m.remove)),
+        h("td", { class: "num" }, m.size_mb ? gb(m.size_mb) + " GB" : "–"),
+        h("td", {}, h("span", { class: "pill fit-" + m.fit, title: FIT_TIP[m.fit] }, FIT_TEXT[m.fit])),
+        h("td", { class: "num" }, m.runs, h("div", { class: "muted small" }, m.last_used ? ago(m.last_used) : "never")),
+        h("td", { class: "small" }, m.leads.join(", ") || h("span", { class: "muted" }, "–")),
+        h("td", { class: "num" }, m.tokens_per_second ? m.tokens_per_second.toFixed(1) : "–"),
+        h("td", {}, b.manages && h("div", { class: "row", style: "justify-content:flex-end" },
+          h("button", { class: "small", title: "Run a few of your past tasks with this model now", onclick: act(() => api("POST", "/api/models/trial", ref(m.name)), (r) => "Queued " + r.queued + " past tasks") }, "Try"),
+          h("button", { class: "small danger", disabled: m.loaded ? "" : null, title: m.in_use ? "The default, a role's model, or pinned to a waiting task" : "Delete it from " + b.backend, onclick: act(async () => {
+            const warn = m.in_use ? " It is the default, a role's model, or pinned to a waiting task." : "";
+            if (!confirm(`Remove ${m.name} from ${b.backend}? It frees ${m.size_mb ? gb(m.size_mb) + " GB" : "its space"}; you can download it again later.` + warn)) throw new Error("Kept.");
+            return api("POST", "/api/models/remove", ref(m.name));
+          }, "Removed") }, "Remove")))))))
+      : empty("No models installed here yet.")),
+    b.reclaimable_mb > 0 && h("p", { class: "muted small", style: "margin-bottom:0" }, "Removing the suggested models frees " + gb(b.reclaimable_mb) + " GB."));
 }
 
 // ---------- Epics ----------
@@ -915,6 +994,7 @@ async function epic(id) {
       h("div", { class: "row spread small" }, h("span", {}, c.done + " of " + c.total + " tasks done"),
         h("span", {}, c.requirements.filter((r) => r.met).length + " of " + c.requirements.length + " requirements met")),
       h("div", { class: "bar light" }, h("div", { style: "width:" + pct + "%" }))),
+    c.setup && epicSetup(c.setup, byId),
     h("h2", {}, "Requirements"),
     c.requirements.length ? h("div", { class: "table-wrap" }, h("table", {},
       h("tr", {}, h("th", {}, ""), h("th", {}, "Requirement"), h("th", {}, "Covered by")),
@@ -927,6 +1007,28 @@ async function epic(id) {
     c.tasks.map((t) => h("div", { class: "card clickable", onclick: () => (location.hash = "#/tasks/" + t.id) },
       h("div", { class: "row spread" }, h("h3", {}, "#" + t.id + " " + t.title), pill(t.status)),
       h("div", { class: "muted small" }, [t.kind === "plan" ? "writes the plan" : t.role && "role " + t.role, t.backend === "you" && "for you", t.covers.length && "covers " + t.covers.join(", ")].filter(Boolean).join(" · ")))));
+}
+
+// Where an epic's tasks work and what each one may do.
+function epicSetup(s, byId) {
+  const folder = s.folder
+    ? [h("code", {}, s.folder), " ", s.git ? h("span", { class: "pill done" }, "git repo") : h("span", { class: "pill" }, "not a git repo")]
+    : [h("span", { class: "muted" }, "No folder set for project " + (s.project || "?") + ", so tasks work in their own scratch folder.")];
+  const note = s.git ? "Each task works on its own branch, in its own copy of the repo." : s.folder ? "Tasks change files in this folder directly; there are no branches." : "";
+  const rows = s.tasks.filter((r) => byId[r.task] && byId[r.task].kind !== "plan");
+  const t = (r) => r.tools || {};
+  return h("div", { class: "card setup" },
+    h("div", { class: "row spread" }, h("h3", {}, "Setup"), h("span", { class: "muted small" }, "Project " + (s.project || "?"))),
+    h("div", { class: "row small", style: "gap:6px;flex-wrap:wrap" }, h("span", {}, "Folder:"), ...folder),
+    note && h("p", { class: "muted small" }, note),
+    rows.length ? h("div", { class: "table-wrap" }, h("table", { class: "small" },
+      h("tr", {}, ["Task", "Role", "Branch", "Files", "Commands", "Git", "Web", "Python"].map((x) => h("th", {}, x))),
+      rows.map((r) => h("tr", {},
+        h("td", {}, h("a", { href: "#/tasks/" + r.task }, "#" + r.task)),
+        h("td", {}, byId[r.task].backend === "you" ? "you" : (r.role || "none"), t(r).profile && h("div", { class: "muted" }, "profile " + t(r).profile)),
+        h("td", {}, r.branch ? h("code", {}, r.branch) : h("span", { class: "muted" }, "none"), r.branch_planned && h("div", { class: "muted" }, "when it starts")),
+        ["files", "commands", "git", "web", "python"].map((k) => h("td", { class: t(r)[k] === "off" ? "muted" : "" }, t(r)[k] || "?")))))
+    ) : h("p", { class: "muted small" }, "Tasks appear here once the plan is written."));
 }
 
 // ---------- Morning report ----------

@@ -366,6 +366,21 @@ async fn questions_wait_for_your_answer_then_resume() {
         .unwrap()
         .iter()
         .any(|n| n["kind"] == "question" && n["body"] == "Blue or green?"));
+    // The task, Home and the walkthrough all say why it waits.
+    assert_eq!(t["waiting"]["kind"], "question", "{t}");
+    assert!(t["waiting"]["why"]
+        .as_str()
+        .unwrap()
+        .contains("Blue or green?"));
+    let (_, s) = c.get("/api/status").await;
+    assert_eq!(s["waiting"][0]["waiting"]["kind"], "question", "{s}");
+    let run = t["runs"][0]["id"].as_i64().unwrap();
+    let (_, w) = c.get(&format!("/api/runs/{run}/walkthrough")).await;
+    let page = w.to_string();
+    assert!(
+        page.contains("Blue or green?") && page.contains("What to do"),
+        "{page}"
+    );
 
     let (_, r) = c
         .post(
@@ -396,7 +411,8 @@ async fn tasks_for_you_wait_and_missed_schedules_are_caught_up() {
         )
         .await;
     let id = task["id"].as_i64().unwrap();
-    wait_for_status(&c, id, "waiting").await;
+    let t = wait_for_status(&c, id, "waiting").await;
+    assert_eq!(t["waiting"]["kind"], "you", "{t}");
     let (code, _) = c
         .post(
             &format!("/api/tasks/{id}/done"),
@@ -564,6 +580,17 @@ async fn a_goal_is_planned_into_an_epic_and_every_requirement_is_met() {
         .unwrap()
         .iter()
         .all(|r| r["met"] == true));
+    // The setup card: no folder for the inbox project, so no git or branches,
+    // and every task's tools are listed.
+    let setup = &e["setup"];
+    assert_eq!(setup["project"], "inbox", "{setup}");
+    assert_eq!(setup["git"], false);
+    let rows = setup["tasks"].as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{setup}");
+    assert!(
+        rows.iter().all(|r| r["tools"]["python"].is_string()),
+        "{setup}"
+    );
 
     let (_, list) = c.get("/api/epics").await;
     assert_eq!(list[0]["requirements_met"], 2);
@@ -774,6 +801,19 @@ async fn a_tasks_changes_are_reviewed_then_merged() {
     assert_eq!(failed["link"], format!("#/tasks/{id}"));
     let (_, s) = c.get("/api/status").await;
     assert_eq!(s["tray"], true, "the window leaves notifying to the tray");
+    assert_eq!(s["tray_notify"], true);
+
+    // Turned off, the tray gets nothing to show; the window still does.
+    let (code, _) = c.post("/api/notify", json!({"tray": false})).await;
+    assert_eq!(code, 200);
+    let (_, quiet) = c
+        .get(&format!("/api/notices?tray=true&after={latest}"))
+        .await;
+    assert_eq!(quiet["notices"], json!([]), "{quiet}");
+    let (_, window) = c.get(&format!("/api/notices?after={latest}")).await;
+    assert!(!window["notices"].as_array().unwrap().is_empty());
+    assert_eq!(c.get("/api/status").await.1["tray_notify"], false);
+    c.post("/api/notify", json!({"tray": true})).await;
 
     // On hold, new tasks wait; running ones would carry on.
     c.post("/api/hold", json!({"on_hold": true})).await;
@@ -836,4 +876,228 @@ async fn a_tasks_changes_are_reviewed_then_merged() {
     );
     let (_, after) = c.get(&format!("/api/tasks/{id}/changes")).await;
     assert_eq!(after["changes"]["merged"], true, "{after}");
+}
+
+/// A fake Ollama with installed models that can be downloaded and removed.
+async fn fake_ollama_models(installed: Vec<(&str, u64)>) -> String {
+    let models = Arc::new(std::sync::Mutex::new(
+        installed
+            .into_iter()
+            .map(|(n, gb)| (n.to_string(), gb * 1024 * 1024 * 1024))
+            .collect::<Vec<_>>(),
+    ));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let models = models.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = vec![0u8; 65536];
+                // Read the head, then the body by Content-Length.
+                let (head, body) = loop {
+                    let n = match tokio::time::timeout(
+                        Duration::from_millis(500),
+                        sock.read(&mut chunk),
+                    )
+                    .await
+                    {
+                        Ok(Ok(n)) if n > 0 => n,
+                        _ => break (String::from_utf8_lossy(&buf).to_string(), String::new()),
+                    };
+                    buf.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&buf).to_string();
+                    if let Some(i) = text.find("\r\n\r\n") {
+                        let head = text[..i].to_string();
+                        let len: usize = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= i + 4 + len {
+                            break (head, text[i + 4..].to_string());
+                        }
+                    }
+                };
+                let first = head.lines().next().unwrap_or("").to_string();
+                let req: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                let name = req["model"].as_str().unwrap_or("").to_string();
+                let reply = if first.starts_with("GET /api/tags") {
+                    let list: Vec<Value> = models
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|(n, size)| json!({"name": n, "size": size, "details": {"parameter_size": "7B", "quantization_level": "Q4_K_M"}}))
+                        .collect();
+                    json!({ "models": list }).to_string()
+                } else if first.starts_with("GET /api/ps") {
+                    "{\"models\":[]}".to_string()
+                } else if first.starts_with("POST /api/show") {
+                    json!({"capabilities": ["completion", "tools"], "details": {"family": "test"}})
+                        .to_string()
+                } else if first.starts_with("POST /api/pull") {
+                    models
+                        .lock()
+                        .unwrap()
+                        .push((name.clone(), 5 * 1024 * 1024 * 1024));
+                    [
+                        json!({"status": "pulling manifest"}),
+                        json!({"status": "pulling abc", "completed": 100, "total": 200}),
+                        json!({"status": "success"}),
+                    ]
+                    .iter()
+                    .map(|v| v.to_string() + "\n")
+                    .collect()
+                } else if first.starts_with("DELETE /api/delete") {
+                    models.lock().unwrap().retain(|(n, _)| *n != name);
+                    "{}".to_string()
+                } else if first.starts_with("POST /api/chat") {
+                    say("Done, using the new model.")
+                } else {
+                    "{}".to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn models_are_listed_downloaded_tried_and_removed() {
+    let ollama = fake_ollama_models(vec![("small:7b", 5), ("huge:70b", 40)]).await;
+    let paths = temp_paths("models");
+    let data = paths.data_dir.clone();
+    let config = format!(
+        "default_model='small:7b'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\nvram_gb=32\n[models]\ntrials=false\n[limits]\nmin_free_disk_mb=0\n"
+    );
+    let (base, shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+
+    let (code, r) = c.get("/api/models/installed").await;
+    assert_eq!(code, 200, "{r}");
+    let pc = &r["backends"][0];
+    assert_eq!(pc["backend"], "main-pc");
+    assert_eq!(pc["manages"], true);
+    let fit = |r: &Value, name: &str| {
+        r["backends"][0]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["name"] == name)
+            .map(|m| m["fit"].clone())
+    };
+    assert_eq!(fit(&r, "small:7b"), Some(json!("fits")));
+    assert_eq!(fit(&r, "huge:70b"), Some(json!("spills")));
+    let small = r["backends"][0]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "small:7b")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        small["in_use"], true,
+        "the default model is never suggested"
+    );
+    assert_eq!(small["capabilities"], json!(["completion", "tools"]));
+
+    // Download one; the page follows its progress.
+    let (_, n0) = c.get("/api/notices").await;
+    let (code, _) = c
+        .post(
+            "/api/models/pull",
+            json!({"backend": "main-pc", "model": "new:8b"}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    let (code, _) = c
+        .post(
+            "/api/models/pull",
+            json!({"backend": "main-pc", "model": "rm -rf /"}),
+        )
+        .await;
+    assert_eq!(code, 400);
+    let mut done = false;
+    for _ in 0..50 {
+        let (_, r) = c.get("/api/models/installed").await;
+        if r["pulls"][0]["done"] == true {
+            assert_eq!(r["pulls"][0]["status"], "done", "{r}");
+            assert!(fit(&r, "new:8b").is_some());
+            done = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(done, "the download finished");
+    let (_, news) = c.get(&format!("/api/notices?after={}", n0["latest"])).await;
+    assert!(news.to_string().contains("Downloaded new:8b"), "{news}");
+
+    // Try it on a past task: the service runs the trial and says when it ends.
+    let store = shared.store().unwrap();
+    let past = store
+        .add_task(&forge_core::store::NewTask {
+            project: "p".into(),
+            title: "Summarise the notes".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    store.set_task_status(past.id, TaskStatus::Done).unwrap();
+    let (code, t) = c
+        .post(
+            "/api/models/trial",
+            json!({"backend": "main-pc", "model": "new:8b"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{t}");
+    assert_eq!(t["queued"], 1);
+    let mut tried = false;
+    for _ in 0..100 {
+        let (_, news) = c.get(&format!("/api/notices?after={}", n0["latest"])).await;
+        if news.to_string().contains("Tried new:8b") {
+            assert!(
+                !news.to_string().contains("Done: task"),
+                "trials do not notify per task: {news}"
+            );
+            tried = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (_, st) = c.get("/api/status").await;
+    assert!(tried, "the trial finished: {}", st["waiting_reasons"]);
+    let (_, r) = c.get("/api/models/installed").await;
+    let new = r["backends"][0]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "new:8b")
+        .unwrap()
+        .clone();
+    assert_eq!(new["trial"]["done"], 1, "{new}");
+    assert_eq!(new["runs"], 1);
+
+    // Remove the one that does not fit.
+    let (code, _) = c
+        .post(
+            "/api/models/remove",
+            json!({"backend": "main-pc", "model": "huge:70b"}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    let (_, r) = c.get("/api/models/installed").await;
+    assert!(fit(&r, "huge:70b").is_none());
 }

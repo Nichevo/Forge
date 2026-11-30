@@ -400,6 +400,17 @@ async fn run_job(
         }
     };
     let title = &task.title;
+    // A new model's overnight trial: one notice when the whole trial ends,
+    // not one per task.
+    let trial = task
+        .batch
+        .as_deref()
+        .filter(|b| b.starts_with("trial-"))
+        .map(str::to_string);
+    if let (Some(batch), Outcome::Done | Outcome::Failed(_)) = (&trial, &report.outcome) {
+        trial_finished(&shared, batch, task.model.as_deref().unwrap_or("the model")).await;
+        return Ok(());
+    }
     match &report.outcome {
         Outcome::Done => {
             shared
@@ -632,6 +643,7 @@ pub(crate) fn stop_task(shared: &Shared, task_id: i64, why: &str) -> Result<()> 
 pub(crate) async fn run_schedules(shared: Arc<Shared>) {
     let started = Utc::now();
     let mut worktrees_tidied: Option<std::time::Instant> = None;
+    let mut trials_checked: Option<std::time::Instant> = None;
     loop {
         if let Err(e) = fire_due(&shared).await {
             shared.error("schedules", &e);
@@ -646,6 +658,12 @@ pub(crate) async fn run_schedules(shared: Arc<Shared>) {
             worktrees_tidied = Some(std::time::Instant::now());
             if let Err(e) = tidy_worktrees(&shared).await {
                 shared.error("worktree tidy", &e);
+            }
+        }
+        if trials_checked.map_or(true, |t| t.elapsed() > Duration::from_secs(15 * 60)) {
+            trials_checked = Some(std::time::Instant::now());
+            if let Err(e) = trials_if_due(&shared).await {
+                shared.error("model trials", &e);
             }
         }
         // Stop idle shared containers and remove finished tasks' own ones.
@@ -664,6 +682,40 @@ pub(crate) async fn run_schedules(shared: Arc<Shared>) {
         }
         tokio::time::sleep(Duration::from_secs(30)).await;
     }
+}
+
+/// Tell you once a model's trial has no tasks left to run.
+async fn trial_finished(shared: &Shared, batch: &str, model: &str) {
+    let Ok(store) = shared.store() else { return };
+    let Ok(all) = forge_core::models::trials(&store) else {
+        return;
+    };
+    let Some(t) = all.get(batch) else { return };
+    if t.waiting > 0 {
+        return;
+    }
+    shared
+        .notify(
+            &format!("Tried {model}"),
+            &format!(
+                "{} of {} past tasks done. See how it compares on the Models page.",
+                t.done, t.tasks
+            ),
+            "white_check_mark",
+        )
+        .await;
+}
+
+/// Start a new model's overnight trial when one is due (see `[models]`).
+async fn trials_if_due(shared: &Shared) -> Result<()> {
+    if *shared.on_hold.lock().unwrap() {
+        return Ok(());
+    }
+    let queued = forge_core::models::queue_due_trials(&shared.paths.db, &shared.env.config).await?;
+    if !queued.is_empty() {
+        shared.wake.notify_one();
+    }
+    Ok(())
 }
 
 async fn tidy_containers(shared: &Shared) -> Result<()> {

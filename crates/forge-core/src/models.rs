@@ -1,0 +1,750 @@
+//! Managing the models on each PC: what is installed and whether it fits
+//! the GPU, trying new models overnight on your past tasks, and suggesting
+//! which ones to remove.
+//!
+//! Nothing here removes a model by itself: removal is always your call,
+//! from the window or `forge models remove`.
+
+use std::collections::{HashMap, HashSet};
+
+use anyhow::Result;
+use chrono::{DateTime, Timelike, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::backend::{Backend, BackendKind, ForgeConfig};
+use crate::permissions::{find_profile, GitFreedom, Mode};
+use crate::store::{ModelRecord, NewTask, Score, Store, Task, TaskStatus};
+
+/// `[models]` in `forge.toml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ModelsConfig {
+    /// Try new models on a few of your past tasks, overnight.
+    pub trials: bool,
+    /// When trials may start, as local hours "from-to", e.g. "1-6".
+    pub trial_hours: String,
+    /// Past tasks each new model is tried on.
+    pub trial_tasks: usize,
+    /// A model counts as new for this many days after it is installed.
+    pub new_for_days: i64,
+    /// Suggest removing a model unused for this many days.
+    pub unused_days: i64,
+}
+
+impl Default for ModelsConfig {
+    fn default() -> Self {
+        Self {
+            trials: true,
+            trial_hours: "1-6".into(),
+            trial_tasks: 3,
+            new_for_days: 14,
+            unused_days: 30,
+        }
+    }
+}
+
+impl ModelsConfig {
+    /// The trial window as (from, to) hours, `to` excluded. Bad text falls
+    /// back to 1-6.
+    pub fn hours(&self) -> (u32, u32) {
+        let parse = || -> Option<(u32, u32)> {
+            let (a, b) = self.trial_hours.split_once('-')?;
+            let a: u32 = a.trim().parse().ok()?;
+            let b: u32 = b.trim().parse().ok()?;
+            (a < 24 && b <= 24 && a != b).then_some((a, b))
+        };
+        parse().unwrap_or((1, 6))
+    }
+
+    /// True if `hour` (0-23, local) is inside the trial window. A window
+    /// such as "22-5" runs over midnight.
+    pub fn in_trial_hours(&self, hour: u32) -> bool {
+        let (a, b) = self.hours();
+        if a < b {
+            hour >= a && hour < b
+        } else {
+            hour >= a || hour < b
+        }
+    }
+}
+
+/// Whether a model fits the GPU it would run on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Fit {
+    /// Fits with room for its working memory.
+    Fits,
+    /// Fits, just: long prompts may push part of it into RAM.
+    Tight,
+    /// Bigger than the GPU: part runs from RAM, much slower.
+    Spills,
+    /// The GPU's size or the model's is not known.
+    Unknown,
+}
+
+/// Room a loaded model needs beyond its file: working memory for a modest
+/// context, and the runtime itself.
+fn needed_mb(size_mb: u64) -> u64 {
+    size_mb + size_mb / 7 + 600
+}
+
+/// Does a model of `size_mb` fit a GPU with `vram_mb`?
+pub fn fit(size_mb: Option<u64>, vram_mb: Option<u64>) -> Fit {
+    let (Some(size), Some(vram)) = (size_mb, vram_mb) else {
+        return Fit::Unknown;
+    };
+    let need = needed_mb(size);
+    if need * 10 <= vram * 9 {
+        Fit::Fits
+    } else if size + 600 <= vram {
+        Fit::Tight
+    } else {
+        Fit::Spills
+    }
+}
+
+/// How each installed model has been used: runs and the last one.
+#[derive(Debug, Clone, Default)]
+pub struct Usage {
+    pub runs: i64,
+    pub last: Option<DateTime<Utc>>,
+}
+
+/// One installed model, for the Models page.
+#[derive(Debug, Clone, Serialize)]
+pub struct ModelRow {
+    pub name: String,
+    pub size_mb: Option<u64>,
+    pub parameter_size: Option<String>,
+    pub quantization: Option<String>,
+    pub context_length: Option<u64>,
+    pub capabilities: Vec<String>,
+    pub fit: Fit,
+    pub loaded: bool,
+    pub runs: i64,
+    pub last_used: Option<DateTime<Utc>>,
+    pub installed: Option<DateTime<Utc>>,
+    /// Kinds of work this model is the best at on this PC.
+    pub leads: Vec<String>,
+    /// Share of its runs that finished, with the usual small-sample prior.
+    pub score: Option<f64>,
+    pub tokens_per_second: Option<f64>,
+    /// A model you or a role pinned, or the default: never suggested for removal.
+    pub in_use: bool,
+    pub trial: Option<Trial>,
+    /// Why removing it might be worth it.
+    pub remove: Option<String>,
+}
+
+/// A new model's trial: its tasks and how they went.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Trial {
+    pub batch: String,
+    pub tasks: usize,
+    pub done: usize,
+    pub failed: usize,
+    pub waiting: usize,
+}
+
+/// One PC's (backend's) models.
+#[derive(Debug, Clone, Serialize)]
+pub struct BackendModels {
+    pub backend: String,
+    pub note: Option<String>,
+    pub vram_mb: Option<u64>,
+    pub reachable: bool,
+    pub problem: Option<String>,
+    /// Forge can download and remove models here (Ollama).
+    pub manages: bool,
+    pub models: Vec<ModelRow>,
+    /// Space freed by removing every suggested model.
+    pub reclaimable_mb: u64,
+}
+
+/// The batch name of a model's trial tasks.
+pub fn trial_batch(backend: &str, model: &str) -> String {
+    let clean: String = format!("{backend}-{model}")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    format!("trial-{clean}")
+}
+
+/// Models nothing should suggest removing: the default, role models, and
+/// any a task waiting to run is pinned to.
+pub fn models_in_use(store: &Store, cfg: &ForgeConfig) -> Result<HashSet<String>> {
+    let mut keep: HashSet<String> = HashSet::new();
+    if let Some(m) = &cfg.default_model {
+        keep.insert(m.clone());
+    }
+    for r in crate::roles::all_roles(&cfg.roles) {
+        if let Some(m) = r.model {
+            keep.insert(m);
+        }
+    }
+    if let Some(m) = &cfg.memory.tidy_model {
+        keep.insert(m.clone());
+    }
+    for t in store.list_tasks(None)? {
+        let open = !matches!(
+            t.status,
+            TaskStatus::Done | TaskStatus::Failed | TaskStatus::Cancelled
+        );
+        if open {
+            if let Some(m) = t.model {
+                keep.insert(m);
+            }
+        }
+    }
+    Ok(keep)
+}
+
+/// The kinds of work each model leads on a backend: the best score among
+/// models with at least three runs of that kind.
+pub fn leaders(scores: &[Score], backend: &str) -> HashMap<String, Vec<String>> {
+    let mut best: HashMap<&str, (&str, f64)> = HashMap::new();
+    for s in scores
+        .iter()
+        .filter(|s| s.backend == backend && s.runs >= 3)
+    {
+        let v = s.value();
+        let e = best.entry(s.key.as_str()).or_insert((s.model.as_str(), v));
+        if v > e.1 {
+            *e = (s.model.as_str(), v);
+        }
+    }
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
+    for (key, (model, _)) in best {
+        out.entry(model.to_string())
+            .or_default()
+            .push(key.to_string());
+    }
+    for v in out.values_mut() {
+        v.sort();
+    }
+    out
+}
+
+/// Why a model might be worth removing, if it is.
+pub fn removal_reason(
+    row: &ModelRow,
+    others_fit: bool,
+    now: DateTime<Utc>,
+    cfg: &ModelsConfig,
+) -> Option<String> {
+    if row.in_use || row.loaded {
+        return None;
+    }
+    if row.trial.as_ref().is_some_and(|t| t.waiting > 0) {
+        return None;
+    }
+    let days = |t: DateTime<Utc>| (now - t).num_days();
+    let idle = days(row.last_used.or(row.installed)?);
+    if !row.leads.is_empty() {
+        return None;
+    }
+    if row.runs == 0 && idle >= cfg.unused_days {
+        return Some(format!(
+            "never used in the {idle} days since it was installed"
+        ));
+    }
+    if row.runs > 0 && idle >= cfg.unused_days {
+        return Some(format!(
+            "not used for {idle} days, and other models do better at everything it has done"
+        ));
+    }
+    if row.fit == Fit::Spills && others_fit && row.runs >= 3 {
+        return Some(
+            "too big for this GPU, so it runs slowly from RAM, and other models lead".into(),
+        );
+    }
+    None
+}
+
+/// Runs and last use of every model, by backend.
+pub fn usage(store: &Store) -> Result<HashMap<(String, String), Usage>> {
+    let mut out: HashMap<(String, String), Usage> = HashMap::new();
+    for r in store.list_runs(None)? {
+        let u = out
+            .entry((r.backend.clone().unwrap_or_default(), r.model.clone()))
+            .or_default();
+        u.runs += 1;
+        if u.last.map_or(true, |l| r.started_at > l) {
+            u.last = Some(r.started_at);
+        }
+    }
+    Ok(out)
+}
+
+/// Trials, by batch name.
+pub fn trials(store: &Store) -> Result<HashMap<String, Trial>> {
+    let mut out: HashMap<String, Trial> = HashMap::new();
+    for t in store.list_tasks(None)? {
+        let Some(batch) = t.batch.filter(|b| b.starts_with("trial-")) else {
+            continue;
+        };
+        let e = out.entry(batch.clone()).or_insert_with(|| Trial {
+            batch,
+            ..Default::default()
+        });
+        e.tasks += 1;
+        match t.status {
+            TaskStatus::Done => e.done += 1,
+            TaskStatus::Failed | TaskStatus::Cancelled => e.failed += 1,
+            _ => e.waiting += 1,
+        }
+    }
+    Ok(out)
+}
+
+/// What one PC's model server said, gathered before anything is read
+/// from or written to the database.
+#[derive(Debug, Clone, Default)]
+pub struct Live {
+    pub backend: String,
+    pub note: Option<String>,
+    pub vram_mb: Option<u64>,
+    pub manages: bool,
+    pub problem: Option<String>,
+    pub installed: Vec<crate::backend::ModelEntry>,
+    pub loaded: HashSet<String>,
+    /// Details of models the registry does not know yet.
+    pub facts: HashMap<String, crate::ollama::ModelFacts>,
+}
+
+/// Ask every local or network backend what it has installed and loaded.
+pub async fn probe(cfg: &ForgeConfig, known: &[ModelRecord]) -> Vec<Live> {
+    let mut out = Vec::new();
+    for bc in &cfg.backends {
+        if bc.kind == BackendKind::Human || bc.cloud {
+            continue;
+        }
+        let mut live = Live {
+            backend: bc.name.clone(),
+            note: bc.note.clone(),
+            ..Default::default()
+        };
+        let backend = match Backend::connect(bc) {
+            Ok(b) => b,
+            Err(e) => {
+                live.problem = Some(format!("{e:#}"));
+                out.push(live);
+                continue;
+            }
+        };
+        live.manages = backend.manages_models();
+        live.vram_mb = crate::router::vram_mb(&backend);
+        match backend.list_models().await {
+            Ok(m) => live.installed = m,
+            Err(e) => {
+                live.problem = Some(format!("{e:#}"));
+                out.push(live);
+                continue;
+            }
+        }
+        live.loaded = backend
+            .loaded_models()
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| m.name)
+            .collect();
+        for m in &live.installed {
+            let seen = known
+                .iter()
+                .any(|r| r.backend == bc.name && r.name == m.name && !r.capabilities.is_empty());
+            if !seen {
+                if let Ok(Some(f)) = backend.model_facts(&m.name).await {
+                    live.facts.insert(m.name.clone(), f);
+                }
+            }
+        }
+        out.push(live);
+    }
+    out
+}
+
+/// Every backend's installed models, with fit, use, scores and suggestions.
+/// Models seen for the first time are added to the registry.
+pub fn assemble(store: &Store, cfg: &ForgeConfig, lives: &[Live]) -> Result<Vec<BackendModels>> {
+    for live in lives {
+        for m in &live.installed {
+            let facts = live.facts.get(&m.name);
+            let new = !store
+                .list_models(Some(&live.backend))?
+                .iter()
+                .any(|r| r.name == m.name);
+            if new || facts.is_some() {
+                store.upsert_model(
+                    &live.backend,
+                    &m.name,
+                    m.size_bytes.map(|b| b / 1_048_576),
+                    facts,
+                )?;
+            }
+        }
+    }
+    let scores = store.scorecards(None)?;
+    let used = usage(store)?;
+    let keep = models_in_use(store, cfg)?;
+    let trials = trials(store)?;
+    let registry = store.list_models(None)?;
+    let now = Utc::now();
+    let mut out = Vec::new();
+    for live in lives {
+        let mut entry = BackendModels {
+            backend: live.backend.clone(),
+            note: live.note.clone(),
+            vram_mb: live.vram_mb,
+            reachable: live.problem.is_none(),
+            problem: live.problem.clone(),
+            manages: live.manages,
+            models: Vec::new(),
+            reclaimable_mb: 0,
+        };
+        let leads = leaders(&scores, &live.backend);
+        let mut rows: Vec<ModelRow> = live
+            .installed
+            .iter()
+            .map(|m| {
+                let rec: Option<&ModelRecord> = registry
+                    .iter()
+                    .find(|r| r.backend == live.backend && r.name == m.name);
+                let size_mb = m
+                    .size_bytes
+                    .map(|b| b / 1_048_576)
+                    .or(rec.and_then(|r| r.size_mb));
+                let u = used
+                    .get(&(live.backend.clone(), m.name.clone()))
+                    .cloned()
+                    .unwrap_or_default();
+                let mine: Vec<&Score> = scores
+                    .iter()
+                    .filter(|s| s.backend == live.backend && s.model == m.name)
+                    .collect();
+                let runs: i64 = mine.iter().map(|s| s.runs).sum();
+                let done: i64 = mine.iter().map(|s| s.done).sum();
+                let speeds: Vec<f64> = mine.iter().filter_map(|s| s.tokens_per_second).collect();
+                ModelRow {
+                    name: m.name.clone(),
+                    size_mb,
+                    parameter_size: m
+                        .parameter_size
+                        .clone()
+                        .or(rec.and_then(|r| r.parameter_size.clone())),
+                    quantization: m
+                        .quantization
+                        .clone()
+                        .or(rec.and_then(|r| r.quantization.clone())),
+                    context_length: rec.and_then(|r| r.context_length),
+                    capabilities: rec.map(|r| r.capabilities.clone()).unwrap_or_default(),
+                    fit: fit(size_mb, live.vram_mb),
+                    loaded: live.loaded.contains(&m.name),
+                    runs: u.runs,
+                    last_used: u.last,
+                    installed: rec.map(|r| r.first_seen),
+                    leads: leads.get(&m.name).cloned().unwrap_or_default(),
+                    score: (runs > 0).then(|| (done as f64 + 1.0) / (runs as f64 + 2.0)),
+                    tokens_per_second: (!speeds.is_empty())
+                        .then(|| speeds.iter().sum::<f64>() / speeds.len() as f64),
+                    in_use: keep.contains(&m.name),
+                    trial: trials.get(&trial_batch(&live.backend, &m.name)).cloned(),
+                    remove: None,
+                }
+            })
+            .collect();
+        let any_fit = rows.iter().any(|r| r.fit == Fit::Fits);
+        for r in &mut rows {
+            r.remove = removal_reason(r, any_fit, now, &cfg.models);
+        }
+        rows.sort_by(|a, b| {
+            b.leads
+                .len()
+                .cmp(&a.leads.len())
+                .then(b.runs.cmp(&a.runs))
+                .then(a.name.cmp(&b.name))
+        });
+        entry.reclaimable_mb = rows
+            .iter()
+            .filter(|r| r.remove.is_some())
+            .filter_map(|r| r.size_mb)
+            .sum();
+        entry.models = rows;
+        out.push(entry);
+    }
+    Ok(out)
+}
+
+/// `probe` then `assemble`, opening the database only around the parts
+/// that need it.
+pub async fn overview(db: &std::path::Path, cfg: &ForgeConfig) -> Result<Vec<BackendModels>> {
+    let known = Store::open(db)?.list_models(None)?;
+    let lives = probe(cfg, &known).await;
+    assemble(&Store::open(db)?, cfg, &lives)
+}
+
+/// Past tasks that are safe to repeat with another model: finished, not
+/// already a trial or bake-off, not yours to do, and with a profile that
+/// cannot merge, push or act on the web, so a repeat changes nothing you
+/// rely on (code work stays on the trial task's own branch).
+pub fn trial_candidates(
+    store: &Store,
+    cfg: &ForgeConfig,
+    backend: &str,
+    n: usize,
+) -> Result<Vec<Task>> {
+    let mut seen_titles = HashSet::new();
+    let mut out = Vec::new();
+    for t in store.list_tasks(None)? {
+        if out.len() >= n {
+            break;
+        }
+        if t.status != TaskStatus::Done || t.batch.is_some() || t.epic_id.is_some() {
+            continue;
+        }
+        if let Some(b) = &t.backend {
+            if b != backend {
+                continue;
+            }
+        }
+        let env_profile = t
+            .profile
+            .clone()
+            .or_else(|| {
+                t.role.as_ref().and_then(|r| {
+                    crate::roles::all_roles(&cfg.roles)
+                        .into_iter()
+                        .find(|x| &x.name == r)
+                        .map(|x| x.profile)
+                })
+            })
+            .or(cfg.default_profile.clone())
+            .unwrap_or_else(|| "chat".into());
+        let Ok(p) = find_profile(&cfg.profiles, &env_profile) else {
+            continue;
+        };
+        if p.git_freedom > GitFreedom::Branch || p.act != Mode::Off || p.cloud != Mode::Off {
+            continue;
+        }
+        if t.role.as_deref() == Some("you") {
+            continue;
+        }
+        if seen_titles.insert(t.title.clone()) {
+            out.push(t);
+        }
+    }
+    Ok(out)
+}
+
+/// Queue a trial of `model` on `backend`: a few past tasks, run again with
+/// it pinned. Returns how many were queued.
+pub fn queue_trial(store: &Store, cfg: &ForgeConfig, backend: &str, model: &str) -> Result<usize> {
+    let batch = trial_batch(backend, model);
+    let tasks = trial_candidates(store, cfg, backend, cfg.models.trial_tasks.max(1))?;
+    for t in &tasks {
+        store.add_task(&NewTask {
+            project: t.project.clone(),
+            title: format!("[trial] {}", t.title),
+            spec: t.spec.clone(),
+            kind: Some(t.kind.clone()),
+            model: Some(model.to_string()),
+            backend: Some(backend.to_string()),
+            profile: t.profile.clone(),
+            reviewer: t.reviewer.clone().filter(|r| r != model),
+            role: t.role.clone(),
+            batch: Some(batch.clone()),
+            queued: true,
+            ..Default::default()
+        })?;
+    }
+    Ok(tasks.len())
+}
+
+/// The new models that should be tried now: installed within
+/// `new_for_days`, never tried, with almost no runs, able to chat, and not
+/// too big for the GPU. At most one, so a night's trials stay small.
+pub fn due_trial(
+    rows: &[ModelRow],
+    tried: &HashSet<String>,
+    backend: &str,
+    now: DateTime<Utc>,
+    cfg: &ModelsConfig,
+) -> Option<String> {
+    rows.iter()
+        .filter(|r| {
+            r.installed
+                .is_some_and(|t| (now - t).num_days() < cfg.new_for_days)
+        })
+        .filter(|r| r.runs < 3)
+        .filter(|r| !tried.contains(&trial_batch(backend, &r.name)))
+        .filter(|r| r.fit != Fit::Spills)
+        .filter(|r| r.capabilities.is_empty() || r.capabilities.iter().any(|c| c == "completion"))
+        .map(|r| r.name.clone())
+        .next()
+}
+
+/// Start overnight trials that are due: inside the trial hours, one new
+/// model per backend at most, and only when no trial is still running.
+/// Returns the (backend, model) pairs queued.
+pub async fn queue_due_trials(
+    db: &std::path::Path,
+    cfg: &ForgeConfig,
+) -> Result<Vec<(String, String)>> {
+    if !cfg.models.trials {
+        return Ok(Vec::new());
+    }
+    let zone = crate::everyday::local_zone(cfg.timezone.as_deref());
+    let hour = Utc::now().with_timezone(&zone).hour();
+    if !cfg.models.in_trial_hours(hour) {
+        return Ok(Vec::new());
+    }
+    {
+        let store = Store::open(db)?;
+        if trials(&store)?.values().any(|t| t.waiting > 0) {
+            return Ok(Vec::new());
+        }
+    }
+    let list = overview(db, cfg).await?;
+    let store = Store::open(db)?;
+    let tried: HashSet<String> = trials(&store)?.into_keys().collect();
+    let now = Utc::now();
+    let mut queued = Vec::new();
+    for b in list.iter().filter(|b| b.reachable) {
+        if let Some(model) = due_trial(&b.models, &tried, &b.backend, now, &cfg.models) {
+            if queue_trial(&store, cfg, &b.backend, &model)? > 0 {
+                queued.push((b.backend.clone(), model));
+            }
+        }
+    }
+    Ok(queued)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(name: &str) -> ModelRow {
+        ModelRow {
+            name: name.into(),
+            size_mb: Some(10_000),
+            parameter_size: None,
+            quantization: None,
+            context_length: None,
+            capabilities: vec!["completion".into(), "tools".into()],
+            fit: Fit::Fits,
+            loaded: false,
+            runs: 0,
+            last_used: None,
+            installed: None,
+            leads: Vec::new(),
+            score: None,
+            tokens_per_second: None,
+            in_use: false,
+            trial: None,
+            remove: None,
+        }
+    }
+
+    #[test]
+    fn models_fit_the_gpu_or_spill() {
+        // A 20 GB model on a 32 GB 5090 fits; on an 8 GB 2080 it spills.
+        assert_eq!(fit(Some(20_000), Some(32_768)), Fit::Fits);
+        assert_eq!(fit(Some(20_000), Some(8_192)), Fit::Spills);
+        assert_eq!(fit(Some(28_000), Some(32_768)), Fit::Tight);
+        assert_eq!(fit(Some(5_000), None), Fit::Unknown);
+    }
+
+    #[test]
+    fn trial_hours_can_run_over_midnight() {
+        let mut c = ModelsConfig::default();
+        assert!(c.in_trial_hours(3) && !c.in_trial_hours(6) && !c.in_trial_hours(0));
+        c.trial_hours = "22-5".into();
+        assert!(c.in_trial_hours(23) && c.in_trial_hours(2) && !c.in_trial_hours(12));
+        c.trial_hours = "nonsense".into();
+        assert_eq!(c.hours(), (1, 6));
+    }
+
+    #[test]
+    fn idle_models_that_lead_nothing_are_suggested_for_removal() {
+        let now = Utc::now();
+        let cfg = ModelsConfig::default();
+        let mut r = row("old");
+        r.installed = Some(now - chrono::Duration::days(60));
+        assert!(removal_reason(&r, true, now, &cfg)
+            .unwrap()
+            .contains("never used"));
+        r.runs = 5;
+        r.last_used = Some(now - chrono::Duration::days(40));
+        assert!(removal_reason(&r, true, now, &cfg)
+            .unwrap()
+            .contains("40 days"));
+        // A leader, the default model, or a recent one is kept.
+        r.leads = vec!["coder".into()];
+        assert!(removal_reason(&r, true, now, &cfg).is_none());
+        r.leads.clear();
+        r.in_use = true;
+        assert!(removal_reason(&r, true, now, &cfg).is_none());
+        r.in_use = false;
+        r.last_used = Some(now - chrono::Duration::days(2));
+        assert!(removal_reason(&r, true, now, &cfg).is_none());
+        // Too big for the GPU and beaten.
+        r.fit = Fit::Spills;
+        assert!(removal_reason(&r, true, now, &cfg)
+            .unwrap()
+            .contains("too big"));
+    }
+
+    #[test]
+    fn one_new_untried_model_is_picked_for_a_trial() {
+        let now = Utc::now();
+        let cfg = ModelsConfig::default();
+        let mut old = row("old");
+        old.installed = Some(now - chrono::Duration::days(90));
+        let mut big = row("big");
+        big.installed = Some(now - chrono::Duration::days(1));
+        big.fit = Fit::Spills;
+        let mut embed = row("embed");
+        embed.installed = Some(now - chrono::Duration::days(1));
+        embed.capabilities = vec!["embedding".into()];
+        let mut new = row("new:7b");
+        new.installed = Some(now - chrono::Duration::days(1));
+        let rows = vec![old, big, embed, new];
+        let mut tried = HashSet::new();
+        assert_eq!(
+            due_trial(&rows, &tried, "main", now, &cfg).as_deref(),
+            Some("new:7b")
+        );
+        tried.insert(trial_batch("main", "new:7b"));
+        assert_eq!(due_trial(&rows, &tried, "main", now, &cfg), None);
+    }
+
+    #[test]
+    fn leaders_need_three_runs() {
+        let s = |model: &str, runs, done| Score {
+            backend: "main".into(),
+            model: model.into(),
+            key: "coder".into(),
+            runs,
+            done,
+            handed_back: 0,
+            failed: runs - done,
+            thumbs_up: 0,
+            thumbs_down: 0,
+            tokens_per_second: None,
+            minutes: None,
+            checks_passed: 0,
+            checks_run: 0,
+        };
+        let l = leaders(&[s("a", 10, 9), s("b", 2, 2), s("c", 10, 5)], "main");
+        assert_eq!(l.get("a"), Some(&vec!["coder".to_string()]));
+        assert!(!l.contains_key("b"));
+    }
+}

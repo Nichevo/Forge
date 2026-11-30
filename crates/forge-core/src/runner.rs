@@ -991,7 +991,7 @@ pub async fn run_task<H: RunHooks>(
         },
     )?;
     let walkthrough =
-        crate::walkthrough::write(store, &env.data_dir, run_id, outcome_name(&outcome))
+        crate::walkthrough::write(store, &env.data_dir, run_id, &outcome_text(&outcome))
             .ok()
             .map(|p| p.to_string_lossy().into_owned());
     let outcome = settle_task(store, env, &task, outcome)?;
@@ -1013,6 +1013,19 @@ pub async fn run_task<H: RunHooks>(
         git: git_summary,
         walkthrough,
     })
+}
+
+/// The outcome for the walkthrough: a waiting run says why and what to do.
+fn outcome_text(o: &Outcome) -> String {
+    match o {
+        Outcome::Waiting(why) => {
+            let w = crate::waiting::explain(why);
+            format!("waiting for you. {}  \n**What to do:** {}", w.why, w.todo)
+        }
+        Outcome::Failed(e) => format!("failed: {e}"),
+        Outcome::HandedBack(why) => format!("handed back, will be retried: {why}"),
+        Outcome::Done => "done".into(),
+    }
 }
 
 fn outcome_name(o: &Outcome) -> &'static str {

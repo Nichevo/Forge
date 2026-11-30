@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::auth::{hash_token, new_token};
-use crate::{gui_api, plan_api, review_api, sandbox_api, Shared};
+use crate::{gui_api, models_api, plan_api, review_api, sandbox_api, Shared};
 
 pub struct ApiError(pub(crate) StatusCode, pub(crate) String);
 
@@ -101,7 +101,12 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/changes/merge", post(review_api::accept))
         .route("/api/tasks/:id/changes/discard", post(review_api::discard))
         .route("/api/notices", get(gui_api::notices))
+        .route("/api/models/installed", get(models_api::installed))
+        .route("/api/models/pull", post(models_api::pull))
+        .route("/api/models/remove", post(models_api::remove))
+        .route("/api/models/trial", post(models_api::trial))
         .route("/api/hold", post(gui_api::set_hold))
+        .route("/api/notify", post(gui_api::set_notify))
         .route("/api/costs", get(plan_api::costs))
         .route("/api/costs/settings", post(plan_api::save_cost_settings))
         .route("/api/problems", get(plan_api::problems))
@@ -202,7 +207,16 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
     Ok(Json(json!({
         "running": running,
         "queued": store.tasks_with_status(TaskStatus::Queued)?.len() + store.tasks_with_status(TaskStatus::HandedBack)?.len(),
-        "waiting": store.tasks_with_status(TaskStatus::Waiting)?,
+        "waiting": store
+            .tasks_with_status(TaskStatus::Waiting)?
+            .into_iter()
+            .map(|t| {
+                let why = forge_core::waiting::for_task(&store, &t).ok().flatten();
+                let mut v = json!(t);
+                v["waiting"] = json!(why);
+                v
+            })
+            .collect::<Vec<_>>(),
         "pending_approvals": store.list_approvals(Some(ApprovalStatus::Pending))?,
         "missed_schedules": *shared.missed.lock().unwrap(),
         "gpus": gpus,
@@ -216,6 +230,7 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "cloud_backend": shared.env.config.cloud.backend,
         "on_hold": *shared.on_hold.lock().unwrap(),
         "tray": shared.tray_running(),
+        "tray_notify": crate::gui_api::tray_notify(&store)?,
         "latest_notice": shared.notices.lock().unwrap().back().map(|n| n.id),
         "agents": agents(&shared).await,
         "version": forge_core::update::CURRENT_VERSION,
@@ -361,6 +376,7 @@ async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> Api
             Some(id),
         )?,
         "live": live,
+        "waiting": forge_core::waiting::for_task(&store, &task)?,
     })))
 }
 
