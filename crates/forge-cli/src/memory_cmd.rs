@@ -38,9 +38,23 @@ pub enum MemoryCommand {
         confidence: String,
         #[arg(long, value_delimiter = ',')]
         tags: Vec<String>,
+        /// Keep it to models on your own PCs (facts about you are private anyway)
+        #[arg(long)]
+        private: bool,
     },
     /// Approve a fact that is waiting (merged facts replace the ones they merge)
     Approve { ids: Vec<String> },
+    /// Keep facts to models on your own PCs: never other tools or exports
+    Private { ids: Vec<String> },
+    /// Let other tools and exports use facts
+    Share { ids: Vec<String> },
+    /// Every saved version of a fact
+    History {
+        /// A fact id; leave out for the latest changes to the memory
+        id: Option<String>,
+    },
+    /// Bring back a fact as it was in an earlier version (see `history`)
+    Restore { id: String, version: String },
     /// Stop using a fact; it is kept, marked archived
     Archive { ids: Vec<String> },
     /// Write every active fact as one Markdown file, to give to Claude
@@ -65,6 +79,38 @@ pub enum MemoryCommand {
     Serve,
     /// Print where the memory folder is
     Where,
+}
+
+/// `forge backup`: make one now, or list them.
+pub fn backup(store: &Store, cfg: &ForgeConfig, list: bool) -> Result<()> {
+    let data = forge_core::config::data_dir()?;
+    if !list {
+        let mem = open(store, cfg).ok();
+        let config = forge_core::config::config_path()?;
+        let b = forge_core::backup::run(
+            store,
+            &cfg.backup,
+            &data,
+            Some(&config),
+            mem.as_ref().map(|m| m.dir.as_path()),
+        )?;
+        println!(
+            "Backed up to {} ({:.1} MB).",
+            b.path.display(),
+            b.bytes as f64 / 1e6
+        );
+    }
+    let all = forge_core::backup::list(&cfg.backup, &data);
+    println!(
+        "{} backup(s) in {}, the newest {} kept:",
+        all.len(),
+        forge_core::backup::dir(&cfg.backup, &data).display(),
+        cfg.backup.keep
+    );
+    for b in all {
+        println!("  {}  {:>8.1} MB", b.made, b.bytes as f64 / 1e6);
+    }
+    Ok(())
 }
 
 fn open(store: &Store, cfg: &ForgeConfig) -> Result<Memory> {
@@ -93,6 +139,10 @@ pub async fn run(
 ) -> Result<()> {
     let env = crate::commands::env(cfg)?;
     let mem = open(store, cfg)?;
+    let cmd_kind = match &cmd {
+        MemoryCommand::Private { .. } => "private",
+        _ => "",
+    };
     match cmd {
         MemoryCommand::Where => {
             println!("{}", mem.dir.display());
@@ -140,6 +190,7 @@ pub async fn run(
             kind,
             confidence,
             tags,
+            private,
         } => {
             let f = mem.add(
                 &NewFact {
@@ -149,6 +200,7 @@ pub async fn run(
                     confidence,
                     tags,
                     pending: false,
+                    privacy: private.then_some(forge_core::memory::Privacy::Private),
                 },
                 &env.secrets,
             )?;
@@ -162,6 +214,41 @@ pub async fn run(
                     println!("  It replaces {}, now archived.", replaced.join(", "));
                 }
             }
+        }
+        MemoryCommand::Private { ids } | MemoryCommand::Share { ids } => {
+            let p = if matches!(cmd_kind, "private") {
+                forge_core::memory::Privacy::Private
+            } else {
+                forge_core::memory::Privacy::Shared
+            };
+            for id in ids {
+                mem.set_privacy(&id, p)?;
+                println!("{id} is now {}.", p.as_str());
+            }
+        }
+        MemoryCommand::History { id } => {
+            if !mem.has_history() {
+                println!("No history: install git (https://git-scm.com) and Forge keeps every change from then on.");
+            }
+            let list = match &id {
+                Some(id) => mem.history(id)?,
+                None => mem.changes(30),
+            };
+            for c in list {
+                println!(
+                    "{}  {}  {}",
+                    &c.commit[..c.commit.len().min(8)],
+                    c.date.get(..16).unwrap_or(&c.date).replace('T', " "),
+                    c.message
+                );
+            }
+            if let Some(id) = id {
+                println!("\nBring one back with `forge memory restore {id} <version>`.");
+            }
+        }
+        MemoryCommand::Restore { id, version } => {
+            mem.restore(&id, &version)?;
+            println!("Brought back {id} as it was in {version}.");
         }
         MemoryCommand::Archive { ids } => {
             for id in ids {
@@ -202,7 +289,8 @@ pub async fn run(
             }
             println!("Nothing changes until you approve: `forge memory list --pending`.");
         }
-        MemoryCommand::Serve => serve(&mem, cfg, &env.secrets)?,
+        // Other tools (and the cloud models behind them) never see private facts.
+        MemoryCommand::Serve => serve(&mem.clone().shared_only(), cfg, &env.secrets)?,
     }
     Ok(())
 }

@@ -2219,6 +2219,14 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Write a consistent copy of the whole database to `path` (which must
+    /// not exist), while Forge keeps using it.
+    pub fn vacuum_into(&self, path: &Path) -> Result<()> {
+        self.conn
+            .execute("VACUUM INTO ?1", params![path.to_string_lossy()])?;
+        Ok(())
+    }
+
     /// Count one more try of an epic step.
     pub fn add_task_retry(&self, id: i64) -> Result<()> {
         self.conn.execute(

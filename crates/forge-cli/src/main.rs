@@ -284,6 +284,11 @@ enum Command {
     },
     /// What cloud models have cost, against the caps
     Spend,
+    /// Back up the database, settings and memory now (`--list` shows them)
+    Backup {
+        #[arg(long)]
+        list: bool,
+    },
     /// The morning report: what happened, what waits for you, epics and cost
     Report {
         /// Cover the last this many hours (default: since the last report, or a day)
@@ -684,6 +689,7 @@ async fn real_main() -> Result<()> {
             phase3::escalate(&open_store()?, &cfg, task, to.as_deref())
         }
         Command::Spend => phase3::spend(&open_store()?, &cfg),
+        Command::Backup { list } => memory_cmd::backup(&open_store()?, &cfg, list),
         Command::Report { hours } => phase3::report(&open_store()?, &cfg, hours),
         Command::Costs { days, task } => phase3::costs(&open_store()?, &cfg, days, task),
         Command::Problems { all, verbose } => phase3::problems(&open_store()?, all, verbose),

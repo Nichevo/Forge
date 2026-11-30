@@ -281,6 +281,14 @@ forge memory import notes.md         # bring facts back; they wait for approval
 
 Tasks are given the facts that match them, and can save new ones. Facts from models, web pages or other tools wait for your approval. Once a week a local model tidies the memory: it writes a summary, flags facts that look out of date and proposes merges, which also wait for you. Run it any time with `forge memory tidy`.
 
+**Private facts.** Facts about you (and any you mark with **Make private**, or `forge memory private <id>`) are used only by models on your own PCs. Other tools reading the memory server, and `forge memory export`, never see them. Cloud models get no memory at all.
+
+**History.** When git is installed, the memory folder is its own local git repository (it never gets a remote) and every change is committed: added, edited, approved, archived, merged. **History** on a fact shows each version, and **Bring back** restores one. From the command line: `forge memory history <id>` and `forge memory restore <id> <version>`.
+
+**The gardener's merges** show the facts they would replace, struck through, above the merged fact: **Approve merge** archives the old ones. Facts it thinks are out of date are listed for you to **Archive** or **Keep**.
+
+**Backups.** Every night at 2:30 (`[backup] cron`) Forge copies its database, `forge.toml` and the memory folder, with its history, into `backups` in the data folder, and keeps the newest 14 (`keep`). Set `dir` to another drive or a OneDrive folder to keep them off this PC. **Back up now** is in Settings; `forge backup` does the same, and `forge backup --list` lists them. To bring one back, stop Forge, copy `forge.db` and `forge.toml` into the data folder and `memory` over the memory folder, then start it again.
+
 Other tools, such as Claude Desktop or Claude Code, can read and add to the memory through its MCP server. Add this to their MCP settings:
 
 ```json
@@ -416,3 +424,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 7 Projects (done) | Project switcher, All projects overview, a home per project, colours and defaults, project priority with turns and no starving, Do this next | Several projects share the PCs fairly |
 | 8 Mockup studio (done) | Every mockup kept as a version with a screenshot, compare versions, comments pinned on the page, Ask for changes, Approve to let a playbook build it | See and steer a design before anything is built |
 | 9 Epics that finish on their own (done) | Approve the plan and answer its questions, milestones, steps side by side, retries, re-plans with what they change, a final check against every requirement, a log and notices | A big goal runs to a checked finish without you |
+| 10 Memory you can trust (done) | Private facts kept to your own PCs, every change kept with git and any version brought back, the gardener's merges shown side by side, nightly backups of the database, settings and memory | You can see, undo and recover anything Forge remembers |

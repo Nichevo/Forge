@@ -286,3 +286,10 @@ a.button.on { background: var(--accent); color: var(--accent-text); border-color
 .banner.warn { border-color: var(--warn); color: var(--warn); }
 .pill.review, .pill.stuck { background: #d9661f22; color: var(--accent); }
 .pill.stopped, .pill.replaced { background: var(--panel-2); color: var(--muted); }
+
+/* Memory: privacy, history, gardener merges */
+.pill.private { background: #8e44ad1f; color: #8e44ad; }
+.old-text { color: var(--muted); text-decoration: line-through; }
+.merge { margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px dashed var(--line); }
+.fact-history:not(:empty) { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 6px; }
+.version-row { display: flex; gap: 10px; align-items: center; padding: 6px 0; }

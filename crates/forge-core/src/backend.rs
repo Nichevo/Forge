@@ -201,6 +201,8 @@ pub struct ForgeConfig {
     #[serde(default)]
     pub memory: crate::memory::MemoryConfig,
     #[serde(default)]
+    pub backup: crate::backup::BackupConfig,
+    #[serde(default)]
     pub images: crate::images::ImagesConfig,
     #[serde(default)]
     pub limits: crate::resources::LimitsConfig,

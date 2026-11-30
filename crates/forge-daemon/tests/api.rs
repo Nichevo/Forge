@@ -73,7 +73,23 @@ fn call_tool(name: &str, args: Value) -> String {
 }
 
 async fn start(paths: Paths, config: &str) -> (String, Arc<Shared>) {
-    let cfg = ForgeConfig::parse(config).unwrap();
+    let mut cfg = ForgeConfig::parse(config).unwrap();
+    // The PC's own load is not under test: on a busy CI runner the other
+    // tests would make Forge step aside or wait for room. A test that sets
+    // one of these limits keeps its own value.
+    let l = &mut cfg.limits;
+    if !config.contains("step_aside") {
+        l.step_aside = false;
+    }
+    if !config.contains("max_cpu_percent") {
+        l.max_cpu_percent = 100.0;
+    }
+    if !config.contains("min_free_ram_mb") {
+        l.min_free_ram_mb = 0;
+    }
+    if !config.contains("min_free_disk_mb") {
+        l.min_free_disk_mb = 0;
+    }
     let shared = Arc::new(Shared::new(paths, cfg));
     prepare(&shared).unwrap();
     spawn_workers(shared.clone());
@@ -163,7 +179,8 @@ async fn wait_for_status(c: &Client, task: i64, want: &str) -> Value {
 async fn devices_need_tokens_and_remote_ones_cannot_manage_devices() {
     let paths = temp_paths("auth");
     let data = paths.data_dir.clone();
-    let (base, _shared) = start(paths, "").await;
+    // Step-aside on, as by default, to check what the setting reports.
+    let (base, _shared) = start(paths, "[limits]\nstep_aside = true\n").await;
     let http = reqwest::Client::new();
 
     let health: Value = http

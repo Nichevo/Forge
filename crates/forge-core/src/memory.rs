@@ -12,6 +12,14 @@
 //! never committed with your code. Text that looks like a secret is refused.
 //! Facts that came from the web, from a task that read the web, or from
 //! another tool start as `pending` and are only used once you approve them.
+//!
+//! A fact is `shared` or `private`. Private facts (by default, facts about
+//! you) are used only by models on your own PCs: never by a cloud model,
+//! never through the memory server, and never in an export.
+//!
+//! When git is installed, the folder is its own local git repository and
+//! every change is committed, so each fact's history can be read and any
+//! earlier version brought back.
 
 use std::path::{Path, PathBuf};
 
@@ -71,6 +79,36 @@ impl Status {
     }
 }
 
+/// Who may see a fact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Privacy {
+    /// Any model may use it, and it is exported.
+    #[default]
+    Shared,
+    /// Only models on your own PCs; never cloud models, the memory server
+    /// or exports.
+    Private,
+}
+
+impl Privacy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Shared => "shared",
+            Self::Private => "private",
+        }
+    }
+
+    /// The default for a new fact: facts about you are private.
+    pub fn default_for(kind: &str, tags: &[String]) -> Self {
+        if kind == "user" || tags.iter().any(|t| t == "about-you") {
+            Self::Private
+        } else {
+            Self::Shared
+        }
+    }
+}
+
 /// One remembered fact.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Fact {
@@ -87,6 +125,8 @@ pub struct Fact {
     pub status: Status,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub privacy: Privacy,
     #[serde(skip)]
     pub body: String,
 }
@@ -96,13 +136,14 @@ const KINDS: &[&str] = &["user", "preference", "project", "reference", "fact"];
 impl Fact {
     pub fn render(&self) -> String {
         format!(
-            "---\nid: {}\ntype: {}\nsource: {}\ndate: {}\nconfidence: {}\nstatus: {}\ntags: [{}]\n---\n\n{}\n",
+            "---\nid: {}\ntype: {}\nsource: {}\ndate: {}\nconfidence: {}\nstatus: {}\nprivacy: {}\ntags: [{}]\n---\n\n{}\n",
             self.id,
             self.kind,
             self.source.replace('\n', " "),
             self.date,
             self.confidence,
             self.status.as_str(),
+            self.privacy.as_str(),
             self.tags.join(", "),
             self.body.trim()
         )
@@ -124,8 +165,10 @@ impl Fact {
             confidence: "medium".into(),
             status: Status::Active,
             tags: Vec::new(),
+            privacy: Privacy::Shared,
             body: body.trim_start_matches('-').trim().to_string(),
         };
+        let mut privacy = None;
         for line in head.lines() {
             let Some((k, v)) = line.split_once(':') else {
                 continue;
@@ -144,6 +187,13 @@ impl Fact {
                         _ => Status::Active,
                     }
                 }
+                "privacy" => {
+                    privacy = Some(if v == "private" {
+                        Privacy::Private
+                    } else {
+                        Privacy::Shared
+                    })
+                }
                 "tags" => {
                     f.tags = v
                         .trim_matches(['[', ']'])
@@ -158,6 +208,8 @@ impl Fact {
         if f.id.is_empty() {
             bail!("the fact has no id");
         }
+        // Facts written before privacy existed get the default.
+        f.privacy = privacy.unwrap_or_else(|| Privacy::default_for(&f.kind, &f.tags));
         Ok(f)
     }
 
@@ -178,12 +230,25 @@ pub struct NewFact {
     pub tags: Vec<String>,
     /// Hold it for your approval.
     pub pending: bool,
+    /// Who may see it; the default for its kind if unset.
+    pub privacy: Option<Privacy>,
 }
 
 /// The memory folder.
 #[derive(Debug, Clone)]
 pub struct Memory {
     pub dir: PathBuf,
+    /// The reader is a cloud model or another tool: private facts are
+    /// left out of searches.
+    pub shared_only: bool,
+}
+
+/// One saved version of a fact, or one change to the memory.
+#[derive(Debug, Clone, Serialize)]
+pub struct Change {
+    pub commit: String,
+    pub date: String,
+    pub message: String,
 }
 
 impl Memory {
@@ -211,7 +276,136 @@ impl Memory {
         if !ignore.exists() {
             let _ = std::fs::write(&ignore, "summary.md\n.last-tidy\n");
         }
-        Ok(Self { dir: resolved })
+        let m = Self {
+            dir: resolved,
+            shared_only: false,
+        };
+        m.start_history();
+        Ok(m)
+    }
+
+    /// The same memory, seen by a cloud model or another tool.
+    pub fn shared_only(mut self) -> Self {
+        self.shared_only = true;
+        self
+    }
+
+    fn git(&self, args: &[&str]) -> Option<std::process::Output> {
+        let mut cmd = std::process::Command::new("git");
+        cmd.arg("-C")
+            .arg(&self.dir)
+            .args([
+                "-c",
+                "user.name=Forge",
+                "-c",
+                "user.email=forge@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.autocrlf=false",
+            ])
+            .args(args)
+            .stdin(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        cmd.output().ok()
+    }
+
+    /// Whether every change is kept (git is installed and the folder is a
+    /// repository).
+    pub fn has_history(&self) -> bool {
+        self.dir.join(".git").exists()
+    }
+
+    /// Make the folder a local git repository, keeping what is there, if
+    /// git is installed. Never adds a remote.
+    fn start_history(&self) {
+        if self.has_history() {
+            return;
+        }
+        let ok = self
+            .git(&["init", "-q"])
+            .is_some_and(|o| o.status.success());
+        if ok {
+            self.commit("Memory as it was when history started");
+        }
+    }
+
+    /// Commit every change in the folder with this message.
+    fn commit(&self, message: &str) {
+        if !self.has_history() {
+            return;
+        }
+        let _ = self.git(&["add", "-A"]);
+        let _ = self.git(&["commit", "-q", "--allow-empty-message", "-m", message]);
+    }
+
+    /// The saved versions of a fact, newest first.
+    pub fn history(&self, id: &str) -> Result<Vec<Change>> {
+        self.path_of(id)?;
+        Ok(self.log(&[&format!("facts/{id}.md")], 50))
+    }
+
+    /// The latest changes to the memory, newest first.
+    pub fn changes(&self, limit: usize) -> Vec<Change> {
+        self.log(&[], limit)
+    }
+
+    fn log(&self, paths: &[&str], limit: usize) -> Vec<Change> {
+        if !self.has_history() {
+            return Vec::new();
+        }
+        let n = format!("-n{limit}");
+        let mut args = vec!["log", &n, "--format=%H%x1f%cI%x1f%s", "--"];
+        args.extend_from_slice(paths);
+        let Some(out) = self.git(&args).filter(|o| o.status.success()) else {
+            return Vec::new();
+        };
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| {
+                let mut p = l.split('\x1f');
+                Some(Change {
+                    commit: p.next()?.to_string(),
+                    date: p.next()?.to_string(),
+                    message: p.next().unwrap_or("").to_string(),
+                })
+            })
+            .collect()
+    }
+
+    /// A fact as it was at `commit`.
+    pub fn version(&self, id: &str, commit: &str) -> Result<Fact> {
+        self.path_of(id)?;
+        if commit.is_empty() || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+            bail!("'{commit}' is not a version");
+        }
+        let spec = format!("{commit}:facts/{id}.md");
+        let out = self
+            .git(&["show", &spec])
+            .filter(|o| o.status.success())
+            .ok_or_else(|| anyhow!("there is no such version of '{id}'"))?;
+        Fact::parse(&String::from_utf8_lossy(&out.stdout))
+    }
+
+    /// Bring back a fact as it was at `commit`.
+    pub fn restore(&self, id: &str, commit: &str) -> Result<Fact> {
+        let f = self.version(id, commit)?;
+        let short: String = commit.chars().take(7).collect();
+        self.write(&f, &format!("Brought back {id} as it was in {short}"))?;
+        Ok(f)
+    }
+
+    /// Make a fact private or shared.
+    pub fn set_privacy(&self, id: &str, privacy: Privacy) -> Result<Fact> {
+        let mut f = self.get(id)?;
+        f.privacy = privacy;
+        self.write(&f, &format!("Made {id} {}", privacy.as_str()))?;
+        Ok(f)
     }
 
     fn facts_dir(&self) -> PathBuf {
@@ -235,6 +429,7 @@ impl Memory {
             }
             if let Ok(text) = std::fs::read_to_string(&p) {
                 match Fact::parse(&text) {
+                    Ok(f) if self.shared_only && f.privacy == Privacy::Private => {}
                     Ok(f) => out.push(f),
                     Err(e) => eprintln!("skipping {}: {e:#}", p.display()),
                 }
@@ -247,7 +442,11 @@ impl Memory {
     pub fn get(&self, id: &str) -> Result<Fact> {
         let p = self.path_of(id)?;
         let text = std::fs::read_to_string(&p).with_context(|| format!("no fact '{id}'"))?;
-        Fact::parse(&text)
+        let f = Fact::parse(&text)?;
+        if self.shared_only && f.privacy == Privacy::Private {
+            bail!("no fact '{id}'");
+        }
+        Ok(f)
     }
 
     /// Save a new fact. Refuses secrets; returns the stored fact.
@@ -297,21 +496,39 @@ impl Memory {
                 Status::Active
             },
             tags: new.tags.clone(),
+            privacy: new
+                .privacy
+                .unwrap_or_else(|| Privacy::default_for(&new.kind, &new.tags)),
             body: body.to_string(),
         };
-        self.save(&fact)?;
+        self.write(
+            &fact,
+            &format!("Remembered {} (from {})", fact.id, fact.source),
+        )?;
         Ok(fact)
     }
 
+    /// Save a fact as it is now (an edit).
     pub fn save(&self, f: &Fact) -> Result<()> {
+        self.write(f, &format!("Changed {}", f.id))
+    }
+
+    fn write(&self, f: &Fact, message: &str) -> Result<()> {
         let p = self.path_of(&f.id)?;
-        std::fs::write(&p, f.render()).with_context(|| format!("writing {}", p.display()))
+        std::fs::write(&p, f.render()).with_context(|| format!("writing {}", p.display()))?;
+        self.commit(message);
+        Ok(())
     }
 
     pub fn set_status(&self, id: &str, status: Status) -> Result<Fact> {
         let mut f = self.get(id)?;
         f.status = status;
-        self.save(&f)?;
+        let verb = match status {
+            Status::Active => "Approved",
+            Status::Pending => "Held back",
+            Status::Archived => "Archived",
+        };
+        self.write(&f, &format!("{verb} {id}"))?;
         Ok(f)
     }
 
@@ -339,7 +556,7 @@ impl Memory {
         let facts: Vec<Fact> = self
             .all()?
             .into_iter()
-            .filter(|f| f.status == Status::Active)
+            .filter(|f| f.status == Status::Active && f.privacy == Privacy::Shared)
             .collect();
         let mut out = String::from(
             "# What I want you to remember about me and my work\n\n\
@@ -546,6 +763,10 @@ impl Memory {
                 continue;
             }
             let replaced = ids.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(",");
+            // A merge of anything private stays private.
+            let private = ids
+                .iter()
+                .any(|i| self.get(i).is_ok_and(|f| f.privacy == Privacy::Private));
             match self.add(
                 &NewFact {
                     body: m.into.clone(),
@@ -556,6 +777,7 @@ impl Memory {
                     source: format!("tidy:{replaced}"),
                     confidence: "medium".into(),
                     pending: true,
+                    privacy: private.then_some(Privacy::Private),
                     ..Default::default()
                 },
                 secrets,
@@ -600,7 +822,13 @@ pub async fn tidy(
     model: &str,
     secrets: &Secrets,
 ) -> Result<Vec<String>> {
-    let facts: Vec<Fact> = memory
+    // A cloud model tidies only the shared facts.
+    let seen = if backend.config().cloud {
+        memory.clone().shared_only()
+    } else {
+        memory.clone()
+    };
+    let facts: Vec<Fact> = seen
         .all()?
         .into_iter()
         .filter(|f| f.status == Status::Active)
@@ -756,5 +984,90 @@ mod tests {
             .unwrap();
         assert_eq!((n, skipped.len()), (3, 0));
         assert!(m.all().unwrap().iter().all(|f| f.status == Status::Pending));
+    }
+
+    #[test]
+    fn private_facts_stay_off_other_tools_and_exports() {
+        let m = mem("privacy");
+        let s = Secrets::fixed(&[]);
+        let about = m
+            .add(
+                &NewFact {
+                    kind: "user".into(),
+                    ..fact("Lives in Auckland and has two PCs")
+                },
+                &s,
+            )
+            .unwrap();
+        assert_eq!(
+            about.privacy,
+            Privacy::Private,
+            "facts about you are private"
+        );
+        let tool = m.add(&fact("Builds run on the RTX 5090 PC"), &s).unwrap();
+        assert_eq!(tool.privacy, Privacy::Shared);
+        let secret_plan = m
+            .add(
+                &NewFact {
+                    privacy: Some(Privacy::Private),
+                    ..fact("The PC upgrade budget is tight this year")
+                },
+                &s,
+            )
+            .unwrap();
+        let export = m.export().unwrap();
+        assert!(
+            export.contains("RTX 5090")
+                && !export.contains("Auckland")
+                && !export.contains("budget")
+        );
+        // Another tool sees only shared facts.
+        let other = m.clone().shared_only();
+        assert_eq!(other.all().unwrap().len(), 1);
+        assert!(other.get(&secret_plan.id).is_err());
+        assert!(other
+            .search("Auckland PCs", 5)
+            .unwrap()
+            .iter()
+            .all(|f| f.id == tool.id));
+        // A file written before privacy existed gets the default for its kind.
+        let old = Fact::parse("---\nid: x\ntype: user\n---\nOld").unwrap();
+        assert_eq!(old.privacy, Privacy::Private);
+        assert_eq!(
+            m.set_privacy(&tool.id, Privacy::Private).unwrap().privacy,
+            Privacy::Private
+        );
+        assert!(m
+            .get(&tool.id)
+            .unwrap()
+            .render()
+            .contains("privacy: private"));
+    }
+
+    #[test]
+    fn every_change_is_kept_and_can_be_brought_back() {
+        let m = mem("history");
+        if !m.has_history() {
+            eprintln!("git is not installed; skipping");
+            return;
+        }
+        let s = Secrets::fixed(&[]);
+        let f = m.add(&fact("Prefers dark mode"), &s).unwrap();
+        let mut changed = f.clone();
+        changed.body = "Prefers light mode".into();
+        m.save(&changed).unwrap();
+        m.set_status(&f.id, Status::Archived).unwrap();
+        let h = m.history(&f.id).unwrap();
+        assert_eq!(h.len(), 3, "{h:?}");
+        assert!(h[0].message.starts_with("Archived"));
+        assert_eq!(
+            m.version(&f.id, &h[2].commit).unwrap().body,
+            "Prefers dark mode"
+        );
+        let back = m.restore(&f.id, &h[2].commit).unwrap();
+        assert_eq!(back.status, Status::Active);
+        assert_eq!(m.get(&f.id).unwrap().body, "Prefers dark mode");
+        assert!(m.changes(10)[0].message.starts_with("Brought back"));
+        assert!(m.version(&f.id, "not-a-commit").is_err());
     }
 }
