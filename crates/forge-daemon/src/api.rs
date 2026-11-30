@@ -80,6 +80,9 @@ pub fn router(shared: Arc<Shared>) -> Router {
             get(plan_api::step_aside).post(plan_api::set_step_aside),
         )
         .route("/api/report", get(plan_api::report))
+        .route("/api/problems", get(plan_api::problems))
+        .route("/api/problems/seen", post(plan_api::problems_seen))
+        .route("/api/diagnostics", get(plan_api::diagnostics))
         .route("/api/scores", get(gui_api::scores))
         .route("/api/models", get(gui_api::models))
         .route("/api/roles", get(gui_api::roles))
@@ -184,6 +187,7 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "limits": shared.env.config.limits,
         "cloud_ready": shared.env.config.cloud.backend.is_some(),
         "stepping_aside": *shared.stepping_aside.lock().unwrap(),
+        "problems_unseen": store.unseen_problems()?,
         "cloud_backend": shared.env.config.cloud.backend,
         "agents": agents(&shared).await,
         "version": forge_core::update::CURRENT_VERSION,

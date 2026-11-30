@@ -672,6 +672,7 @@ dependencies = [
  "axum",
  "chrono",
  "forge-core",
+ "futures-util",
  "getrandom 0.2.17",
  "reqwest",
  "serde",

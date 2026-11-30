@@ -165,3 +165,13 @@ td.warn { color: var(--warn); font-weight: 600; }
   #gpus, #meters, #version { display: none; }
   main { padding: 16px; }
 }
+
+.pill.error { background: #c0392b22; color: var(--bad); }
+.pill.warning { background: #b7791f22; color: var(--warn); }
+.banner.problems { border-left: 4px solid var(--bad); }
+.card.problem { border-left: 4px solid var(--bad); }
+.card.problem.warning { border-left-color: var(--warn); }
+.card.problem.seen { opacity: .75; }
+.card.problem .summary { margin: 8px 0 4px; font-weight: 600; overflow-wrap: anywhere; }
+.card.problem .facts { margin-bottom: 4px; }
+.card.problem pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; background: var(--panel-2); padding: 8px 10px; border-radius: 8px; max-height: 360px; overflow: auto; }

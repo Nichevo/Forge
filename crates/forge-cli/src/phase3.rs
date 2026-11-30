@@ -1,5 +1,5 @@
 //! Commands added in Phase 3: planning epics, versioned prompts, cloud
-//! escalation and spend, and the morning report.
+//! escalation and spend, the morning report, and the failure log.
 
 use anyhow::{anyhow, bail, Result};
 use chrono::{Duration, Utc};
@@ -200,5 +200,72 @@ pub fn report(store: &Store, cfg: &ForgeConfig, hours: Option<i64>) -> Result<()
     let since = Utc::now() - Duration::hours(hours.unwrap_or(24).clamp(1, 24 * 31));
     let r = forge_core::report::gather(store, cfg, since)?;
     print!("{}", r.markdown());
+    Ok(())
+}
+
+pub fn problems(store: &Store, all: bool, verbose: bool) -> Result<()> {
+    let list = store.list_problems(if verbose { 20 } else { 50 }, all)?;
+    if list.is_empty() {
+        println!(
+            "{}",
+            if all {
+                "No problems recorded."
+            } else {
+                "No new problems. `forge problems --all` shows earlier ones."
+            }
+        );
+        return Ok(());
+    }
+    for p in &list {
+        let when = p
+            .last_at
+            .with_timezone(&chrono::Local)
+            .format("%a %e %b %H:%M");
+        let times = if p.count > 1 {
+            format!(" (×{})", p.count)
+        } else {
+            String::new()
+        };
+        let task = p.task_id.map(|t| format!(" task {t}")).unwrap_or_default();
+        println!(
+            "{:>4}  {when}  {:<7} {}{task}: {}{times}",
+            p.id,
+            p.level.as_str(),
+            p.source,
+            truncate(&p.summary, 100)
+        );
+        if verbose {
+            if !p.detail.is_empty() && p.detail != p.summary {
+                for line in p.detail.lines().take(40) {
+                    println!("        {line}");
+                }
+            }
+            if p.context != serde_json::json!({}) {
+                println!("        context: {}", p.context);
+            }
+            println!();
+        }
+    }
+    println!("\n`forge diagnostics --out forge-diagnostics.md` gathers these with settings and the log, with secrets and personal paths taken out.");
+    Ok(())
+}
+
+pub fn diagnostics(
+    store: &Store,
+    cfg: &ForgeConfig,
+    out: Option<std::path::PathBuf>,
+) -> Result<()> {
+    let env = crate::commands::env(cfg)?;
+    let text = forge_core::problems::diagnostics(store, &env, serde_json::Value::Null)?;
+    match out {
+        Some(path) => {
+            std::fs::write(&path, &text)?;
+            println!(
+                "Wrote {}. Secrets, your user name, home folder and email addresses are taken out; read it before sharing.",
+                path.display()
+            );
+        }
+        None => print!("{text}"),
+    }
     Ok(())
 }

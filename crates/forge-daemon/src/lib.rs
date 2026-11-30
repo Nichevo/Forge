@@ -201,6 +201,35 @@ impl Shared {
         self.readings.lock().unwrap().back().cloned()
     }
 
+    /// Write a problem to the service's log and the failure log.
+    pub(crate) fn problem(&self, p: forge_core::problems::NewProblem) {
+        let store = self.store().ok();
+        forge_core::problems::log(store.as_ref(), &self.env.secrets, p);
+    }
+
+    /// Log an error from one of the service's own loops.
+    pub(crate) fn error(&self, source: &str, e: &anyhow::Error) {
+        self.problem(forge_core::problems::NewProblem::from_error(source, e));
+    }
+
+    /// What the PC was doing, for a problem's context.
+    pub(crate) fn pc_now(&self) -> serde_json::Value {
+        let r = self.reading();
+        serde_json::json!({
+            "cpu_percent": r.as_ref().map(|r| r.cpu_percent),
+            "ram_used_mb": r.as_ref().map(|r| r.ram_used_mb),
+            "ram_total_mb": r.as_ref().map(|r| r.ram_total_mb),
+            "disk_free_mb": r.as_ref().and_then(|r| r.disk_free_mb),
+            "gpus": r.as_ref().map(|r| &r.gpus),
+            "forge": r.as_ref().map(|r| &r.forge),
+            "model_server": r.as_ref().map(|r| &r.model_server),
+            "others_cpu_percent": r.as_ref().map(|r| r.others.cpu_percent),
+            "fullscreen": r.as_ref().and_then(|r| r.others.fullscreen.clone()),
+            "stepping_aside": *self.stepping_aside.lock().unwrap(),
+            "running": self.running.lock().unwrap().len(),
+        })
+    }
+
     pub(crate) fn set_waiting_reason(&self, task_id: i64, why: Option<String>) {
         let mut w = self.waiting_reasons.lock().unwrap();
         match why {
@@ -286,6 +315,7 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
 /// token for the CLI.
 pub fn prepare(shared: &Shared) -> Result<()> {
     let store = shared.store()?;
+    forge_core::problems::import_crashes(&store, &shared.env.secrets, &shared.paths.data_dir)?;
     if let Some(list) = store.get_setting("step_aside_for")? {
         *shared.step_aside_list.lock().unwrap() = serde_json::from_value(list).unwrap_or_default();
     }
@@ -327,6 +357,8 @@ pub async fn serve(paths: Paths) -> Result<()> {
     let addr = check_listen_address(&config.daemon.listen)?;
     std::fs::create_dir_all(&paths.data_dir)?;
     start_log_afresh_if_big(&paths.data_dir, config.limits.max_log_mb);
+    forge_core::problems::install_panic_hook(&paths.data_dir);
+    let unclean = forge_core::problems::mark_started(&paths.data_dir);
     if let Ok(dir) = forge_core::update::install_dir() {
         forge_core::update::remove_leftovers(&dir);
     }
@@ -335,6 +367,13 @@ pub async fn serve(paths: Paths) -> Result<()> {
     let shared = Arc::new(Shared::new(paths, config));
 
     prepare(&shared)?;
+    if unclean {
+        shared.problem(forge_core::problems::NewProblem::new(
+            forge_core::problems::Level::Warning,
+            "service",
+            "The service did not shut down cleanly last time: it was ended from outside, crashed, or the PC lost power",
+        ));
+    }
 
     let listener = tokio::net::TcpListener::bind(addr)
         .await
@@ -370,6 +409,7 @@ pub async fn serve(paths: Paths) -> Result<()> {
     for id in running {
         worker::stop_task(&shared, id, "Forge was stopped")?;
     }
+    forge_core::problems::mark_stopped(&shared.paths.data_dir);
     println!("Forge stopped.");
     Ok(())
 }

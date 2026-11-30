@@ -1,5 +1,6 @@
 //! Phase 3 calls: epics the planner splits, versioned prompts, sending a
-//! task to the cloud, cloud spend and the morning report.
+//! task to the cloud, cloud spend, the morning report, stepping aside and
+//! the failure log.
 
 use std::sync::Arc;
 
@@ -215,4 +216,53 @@ pub async fn set_step_aside(
         .set_setting("step_aside_for", &json!(list))?;
     *shared.step_aside_list.lock().unwrap() = list.clone();
     Ok(Json(json!({"list": list})))
+}
+
+#[derive(Deserialize)]
+pub struct ProblemsQuery {
+    #[serde(default)]
+    all: bool,
+}
+
+/// The failure log, newest first. `?all=true` includes problems already seen.
+pub async fn problems(
+    State(shared): State<Arc<Shared>>,
+    Query(q): Query<ProblemsQuery>,
+) -> ApiResult {
+    let store = shared.store()?;
+    Ok(Json(json!({
+        "problems": store.list_problems(200, q.all)?,
+        "unseen": store.unseen_problems()?,
+    })))
+}
+
+pub async fn problems_seen(State(shared): State<Arc<Shared>>) -> ApiResult {
+    shared.store()?.mark_problems_seen()?;
+    Ok(Json(json!({"unseen": 0})))
+}
+
+/// Everything useful for working out a problem, with secrets, your user
+/// name, home folder and email addresses taken out. Only this PC may ask,
+/// since it includes the service's log.
+pub async fn diagnostics(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let running: Vec<_> = shared
+        .running
+        .lock()
+        .unwrap()
+        .values()
+        .map(|(t, _)| t.snapshot())
+        .collect();
+    let live = json!({
+        "running": running,
+        "waiting_reasons": *shared.waiting_reasons.lock().unwrap(),
+        "pc": shared.pc_now(),
+        "others": shared.reading().map(|r| r.others),
+    });
+    let text = forge_core::problems::diagnostics(&store, &shared.env, live)?;
+    Ok(Json(json!({"text": text})))
 }

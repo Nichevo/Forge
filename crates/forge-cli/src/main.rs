@@ -272,6 +272,22 @@ enum Command {
         #[arg(long)]
         hours: Option<i64>,
     },
+    /// Recent failures, with their causes and what was going on at the time
+    Problems {
+        /// Include problems already seen
+        #[arg(long)]
+        all: bool,
+        /// Show the chain of causes and context for each
+        #[arg(long, short)]
+        verbose: bool,
+    },
+    /// Gather everything useful for working out a problem, with secrets,
+    /// your user name and home folder taken out
+    Diagnostics {
+        /// Write it to this file instead of the screen
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
     /// Open the Forge window (starts the background service if needed)
     App,
     /// Live dashboard: GPUs, running tasks, approvals, scores
@@ -579,6 +595,8 @@ async fn real_main() -> Result<()> {
         Command::Escalate { task } => phase3::escalate(&open_store()?, &cfg, task),
         Command::Spend => phase3::spend(&open_store()?, &cfg),
         Command::Report { hours } => phase3::report(&open_store()?, &cfg, hours),
+        Command::Problems { all, verbose } => phase3::problems(&open_store()?, all, verbose),
+        Command::Diagnostics { out } => phase3::diagnostics(&open_store()?, &cfg, out),
         Command::Roles => phase2::roles(&cfg),
         Command::Playbook(cmd) => phase2::playbook(&open_store()?, &cfg, cmd),
         Command::Scores { kind } => phase2::scores(&open_store()?, kind.as_deref()),

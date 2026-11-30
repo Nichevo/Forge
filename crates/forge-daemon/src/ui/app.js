@@ -187,6 +187,9 @@ function drawSidebar() {
   const home = document.querySelector('#nav a[data-view="home"]');
   home.replaceChildren("Home", waiting ? h("span", { class: "count" }, waiting) : "");
   document.title = waiting ? `(${waiting}) Forge` : "Forge";
+  const problems = document.querySelector('#nav a[data-view="problems"]');
+  const unseen = status.problems_unseen || 0;
+  problems.replaceChildren("Problems", unseen ? h("span", { class: "count" }, unseen) : "");
 }
 
 // ---------- routing ----------
@@ -207,7 +210,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { home, tasks, task, epics, epic, report, playbooks, models, memory, system, settings };
+  const views = { home, tasks, task, epics, epic, report, playbooks, models, memory, system, problems, settings };
   const fn = views[view.name] || home;
   try {
     const node = await fn(view.arg, fresh);
@@ -249,6 +252,9 @@ async function home() {
     s.stepping_aside && h("div", { class: "banner aside row spread" },
       h("span", {}, "Forge is stepping aside: " + s.stepping_aside + ". Nothing new starts, and running tasks pause, until it is over."),
       h("a", { href: "#/system" }, "This PC")),
+    s.problems_unseen > 0 && h("div", { class: "banner problems row spread" },
+      h("span", {}, s.problems_unseen === 1 ? "1 new problem was logged." : s.problems_unseen + " new problems were logged."),
+      h("a", { href: "#/problems" }, "Problems")),
     s.update_available && h("div", { class: "banner row spread" },
       h("span", {}, "Forge " + s.update_available.version + " is out."),
       h("a", { href: "#/settings" }, "Update")),
@@ -578,6 +584,69 @@ async function report() {
     h("div", { class: "row spread" }, h("h1", {}, "Morning report"), h("span", { class: "muted small" }, "since " + new Date(r.since).toLocaleString())),
     h("div", { class: "banner" }, r.markdown.split("\n").find((l) => /\d+ done/.test(l)) || ""),
     h("div", { class: "card md" }, markdown(r.markdown, null)));
+}
+
+// ---------- Problems: the failure log ----------
+
+let problemsAll = false;
+async function problems() {
+  const r = await api("GET", "/api/problems" + (problemsAll ? "?all=true" : ""));
+  const list = r.problems;
+  const copy = h("button", { class: "primary", onclick: act(async () => {
+    const d = await api("GET", "/api/diagnostics");
+    try {
+      await navigator.clipboard.writeText(d.text);
+    } catch {
+      // No clipboard here: show the text to copy by hand.
+      const box = h("textarea", { class: "prompt", readonly: "readonly" });
+      box.value = d.text;
+      document.getElementById("diag").replaceChildren(h("div", { class: "card" },
+        h("p", { class: "muted small" }, "Select all of this and copy it."), box));
+      box.select();
+      return null;
+    }
+    return d;
+  }, (d) => d ? "Copied. Secrets, your user name, home folder and email addresses were taken out." : "Copy the text below") }, "Copy diagnostics");
+  return h("div", {},
+    h("div", { class: "row spread" },
+      h("h1", {}, "Problems"),
+      h("div", { class: "row" },
+        h("label", { class: "row small", style: "gap:6px;margin:0" },
+          h("input", { type: "checkbox", checked: problemsAll ? "checked" : null, onchange: (e) => { problemsAll = e.target.checked; render(); } }),
+          "Show seen ones"),
+        r.unseen > 0 && h("button", { onclick: act(() => api("POST", "/api/problems/seen", {}), "Marked as seen") }, "Mark all seen"),
+        copy)),
+    h("p", { class: "muted" }, "Every failure Forge hits, with what caused it and what was going on at the time. ",
+      "Copy diagnostics puts these, your settings and the service log on the clipboard, with secrets and personal paths taken out, ready to paste into an issue or a chat."),
+    h("div", { id: "diag" }),
+    list.length === 0 ? empty(problemsAll ? "No problems recorded." : "No new problems.") :
+      h("div", {}, list.map(problemCard)));
+}
+
+function problemCard(p) {
+  const ctx = p.context || {};
+  const pc = ctx.pc || {};
+  const facts = [
+    p.task_id && h("a", { href: "#/tasks/" + p.task_id }, "Task " + p.task_id + (ctx.title ? ": " + ctx.title : "")),
+    ctx.model && (ctx.model + (ctx.backend ? " on " + ctx.backend : "")),
+    ctx.minutes !== undefined && ctx.minutes !== null && ctx.minutes + " min in",
+    pc.cpu_percent !== undefined && pc.cpu_percent !== null && "CPU " + Math.round(pc.cpu_percent) + "%",
+    pc.ram_used_mb && "RAM " + gb(pc.ram_used_mb) + "/" + gb(pc.ram_total_mb) + " GB",
+    pc.gpus && pc.gpus[0] && "VRAM " + gb(pc.gpus[0].vram_used_mb) + "/" + gb(pc.gpus[0].vram_total_mb) + " GB",
+    pc.stepping_aside && "stepping aside",
+  ].filter(Boolean);
+  const hasMore = (p.detail && p.detail !== p.summary) || Object.keys(ctx).length > 0;
+  return h("div", { class: "card problem " + p.level + (p.seen ? " seen" : "") },
+    h("div", { class: "row spread" },
+      h("div", { class: "row" }, pill(p.level), h("span", { class: "muted small" }, p.source)),
+      h("span", { class: "muted small", title: new Date(p.last_at).toLocaleString() },
+        ago(p.last_at) + (p.count > 1 ? " · " + p.count + " times since " + new Date(p.first_at).toLocaleString() : ""))),
+    h("div", { class: "summary" }, p.summary),
+    facts.length > 0 && h("div", { class: "muted small facts" }, facts.flatMap((f, i) => i ? [" · ", f] : [f])),
+    hasMore && h("details", {},
+      h("summary", { class: "small" }, "Cause and context"),
+      p.detail && p.detail !== p.summary && h("pre", {}, p.detail),
+      Object.keys(ctx).length > 0 && h("pre", {}, JSON.stringify(ctx, null, 2))));
 }
 
 // ---------- This PC: what Forge is using ----------

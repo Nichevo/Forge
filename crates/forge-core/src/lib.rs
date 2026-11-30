@@ -14,6 +14,7 @@ pub mod ollama;
 pub mod openai;
 pub mod permissions;
 pub mod planner;
+pub mod problems;
 pub mod prompts;
 pub mod report;
 pub mod resources;

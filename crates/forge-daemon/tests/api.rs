@@ -532,3 +532,67 @@ async fn a_goal_is_planned_into_an_epic_and_every_requirement_is_met() {
     assert_eq!(code, 400, "no cloud backend is set: {e}");
     assert_eq!(c.get("/api/spend").await.0, 200);
 }
+
+#[tokio::test]
+async fn failures_are_logged_with_their_context_and_diagnostics_stay_on_this_pc() {
+    let ollama = fake_ollama(vec!["this is not what a model server says".into(); 4]).await;
+    let paths = temp_paths("problems");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let http = reqwest::Client::new();
+    let c = Client {
+        base: base.clone(),
+        token: read_local_token(&data).unwrap(),
+        http: http.clone(),
+    };
+    let (_, task) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Break things"}),
+        )
+        .await;
+    let id = task["id"].as_i64().unwrap();
+    wait_for_status(&c, id, "failed").await;
+
+    let mut found = Value::Null;
+    for _ in 0..50 {
+        let (_, p) = c.get("/api/problems").await;
+        if let Some(hit) = p["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["task_id"] == id)
+        {
+            found = hit.clone();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(found["source"], "task", "{found}");
+    assert_eq!(found["level"], "error");
+    assert!(!found["summary"].as_str().unwrap().is_empty());
+    assert_eq!(found["context"]["model"], "m", "{found}");
+    assert_eq!(found["context"]["backend"], "main-pc", "{found}");
+    assert!(found["context"]["pc"].is_object(), "{found}");
+    let (_, status) = c.get("/api/status").await;
+    assert!(status["problems_unseen"].as_i64().unwrap() >= 1);
+
+    let (code, d) = c.get("/api/diagnostics").await;
+    assert_eq!(code, 200);
+    let text = d["text"].as_str().unwrap();
+    assert!(text.contains("# Forge diagnostics"), "{text}");
+    assert!(text.contains(&format!("task {id}")), "{text}");
+
+    let (_, paired) = c.post("/api/devices", json!({"name": "phone"})).await;
+    let phone = Client {
+        base,
+        token: paired["token"].as_str().unwrap().into(),
+        http,
+    };
+    assert_eq!(phone.get("/api/diagnostics").await.0, 403);
+    assert_eq!(phone.post("/api/problems/seen", json!({})).await.0, 200);
+    let (_, status) = c.get("/api/status").await;
+    assert_eq!(status["problems_unseen"], 0);
+}

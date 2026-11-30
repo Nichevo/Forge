@@ -178,7 +178,7 @@ pub(crate) fn fits(model_mb: Option<u64>, free_mb: Option<u64>) -> bool {
 pub(crate) async fn run_queue(shared: Arc<Shared>) {
     loop {
         if let Err(e) = start_ready(&shared).await {
-            eprintln!("queue: {e:#}");
+            shared.error("queue", &e);
         }
         tokio::select! {
             _ = shared.wake.notified() => {}
@@ -333,13 +333,23 @@ fn start(
                 tokio::time::sleep(left.min(Duration::from_secs(15))).await;
             }
         };
+        // A bug that panics fails this task only, not the service.
+        let job = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(run_job(
+            sh.clone(),
+            task,
+            backend,
+            opts,
+        )));
         let result = tokio::select! {
-            r = run_job(sh.clone(), task, backend, opts) => r,
+            r = job => r.unwrap_or_else(|_| crashed(&sh, task_id)),
             _ = watchdog => timed_out(&sh, task_id, minutes),
         };
-        sh.running.lock().unwrap().remove(&task_id);
+        let info = sh.running.lock().unwrap().remove(&task_id).map(|(t, _)| t);
         if let Err(e) = result {
-            eprintln!("task {task_id}: {e:#}");
+            let mut p =
+                forge_core::problems::NewProblem::from_error("task", &e).task(task_id, None);
+            p.context = task_context(&sh, info.as_ref());
+            sh.problem(p);
         }
         sh.wake.notify_one();
     });
@@ -394,6 +404,21 @@ async fn run_job(
                 .await
         }
         Outcome::Failed(e) => {
+            let info = shared
+                .running
+                .lock()
+                .unwrap()
+                .get(&task.id)
+                .map(|(t, _)| t.clone());
+            let mut p = forge_core::problems::NewProblem::new(
+                forge_core::problems::Level::Error,
+                "task",
+                format!("Task {} failed: {}", task.id, first_line(e)),
+            )
+            .task(task.id, Some(report.run_id))
+            .detail(e.clone());
+            p.context = task_context(&shared, info.as_ref());
+            shared.problem(p);
             shared
                 .notify(
                     &format!("Failed: task {}", task.id),
@@ -418,6 +443,42 @@ async fn run_job(
     Ok(())
 }
 
+fn first_line(s: &str) -> &str {
+    s.lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+}
+
+/// What a task was doing when it failed, and what the PC was doing.
+fn task_context(shared: &Shared, info: Option<&RunningTask>) -> Value {
+    serde_json::json!({
+        "title": info.map(|t| t.title.clone()),
+        "backend": info.map(|t| t.backend.clone()),
+        "model": info.map(|t| t.model.clone()),
+        "minutes": info.map(|t| t.clock.active().as_secs() / 60),
+        "pc": shared.pc_now(),
+    })
+}
+
+/// Record a task whose run hit a bug in Forge (a panic). The panic itself
+/// is in a crash file.
+fn crashed(shared: &Shared, task_id: i64) -> Result<()> {
+    let store = shared.store()?;
+    let why = "Forge hit a bug while running this task; the details are on the Problems page";
+    for run in store.list_runs(Some(task_id))? {
+        if run.status == RunStatus::Running {
+            store.finish_run(run.id, RunStatus::Failed, "", Some(why), None)?;
+            store.expire_approvals(Some(run.id))?;
+        }
+    }
+    store.set_task_status(task_id, TaskStatus::Failed)?;
+    store.add_note(task_id, "forge", "message", &format!("Stopped: {why}."))?;
+    Err(anyhow!(
+        "task {task_id} stopped: Forge hit a bug (see the crash record)"
+    ))
+}
+
 /// Record a run stopped for taking longer than `[limits] max_task_minutes`.
 fn timed_out(shared: &Shared, task_id: i64, minutes: u64) -> Result<()> {
     let store = shared.store()?;
@@ -432,7 +493,7 @@ fn timed_out(shared: &Shared, task_id: i64, minutes: u64) -> Result<()> {
     }
     store.set_task_status(task_id, TaskStatus::Failed)?;
     store.add_note(task_id, "forge", "message", &format!("Stopped: {why}."))?;
-    Ok(())
+    Err(anyhow!("task {task_id} {why}"))
 }
 
 /// While Forge steps aside: tell you once, and when every running task has
@@ -566,18 +627,28 @@ pub(crate) async fn run_schedules(shared: Arc<Shared>) {
     let mut worktrees_tidied: Option<std::time::Instant> = None;
     loop {
         if let Err(e) = fire_due(&shared).await {
-            eprintln!("schedules: {e:#}");
+            shared.error("schedules", &e);
         }
         if let Err(e) = tidy_memory_if_due(&shared, started).await {
-            eprintln!("memory tidy: {e:#}");
+            shared.error("memory tidy", &e);
         }
         if let Err(e) = write_report_if_due(&shared, started).await {
-            eprintln!("morning report: {e:#}");
+            shared.error("morning report", &e);
         }
         if worktrees_tidied.map_or(true, |t| t.elapsed() > Duration::from_secs(3600)) {
             worktrees_tidied = Some(std::time::Instant::now());
             if let Err(e) = tidy_worktrees(&shared).await {
-                eprintln!("worktree tidy: {e:#}");
+                shared.error("worktree tidy", &e);
+            }
+        }
+        // A panic inside one task leaves a crash file; log it now.
+        if let Ok(store) = shared.store() {
+            if let Err(e) = forge_core::problems::import_crashes(
+                &store,
+                &shared.env.secrets,
+                &shared.paths.data_dir,
+            ) {
+                shared.error("crash files", &e);
             }
         }
         tokio::time::sleep(Duration::from_secs(30)).await;
