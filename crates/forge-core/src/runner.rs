@@ -595,7 +595,9 @@ pub async fn run_task<H: RunHooks>(
     let cloud = backend.config().cloud;
     if profile.memory != crate::permissions::Mode::Off && !cloud {
         match env.memory(store) {
-            Ok(m) => toolbox.memory = Some(m),
+            // A model on your second PC never sees facts kept to this one.
+            Ok(m) if backend.config().is_local() => toolbox.memory = Some(m),
+            Ok(m) => toolbox.memory = Some(m.reached_by(crate::memory::Reach::OwnPcs)),
             Err(e) => {
                 store.add_event(run_id, "note", &json!({"memory": format!("{e:#}")}))?;
             }
