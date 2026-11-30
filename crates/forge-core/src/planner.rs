@@ -163,8 +163,8 @@ pub fn is_decision_step(t: &PlannedTask) -> bool {
 }
 
 /// Turn steps that only ask you to decide or sign off into questions with
-/// the answer assumed, so the epic does not stop for them. You can still
-/// change the answer on the epic page. The requirements such a step covered
+/// the answer assumed, so the epic does not stop for them.
+/// The requirements such a step covered
 /// pass to the step after it (or before it, if it was last), and steps that
 /// came after it wait for what it waited for. Returns how many were folded.
 pub fn fold_decision_steps(plan: &mut Plan) -> usize {
