@@ -204,3 +204,13 @@ pre.diff .hunk { color: var(--info); background: #2f6fb014; }
 .hbar .track { height: 8px; background: var(--panel-2); border-radius: 4px; overflow: hidden; }
 .hbar .track > div { height: 100%; border-radius: 4px; }
 .hbar .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* Installed models */
+.pill.fit-fits { background: #2f8a4c22; color: var(--ok); }
+.pill.fit-tight { background: #b7791f22; color: var(--warn); }
+.pill.fit-spills { background: #c0392b22; color: var(--bad); }
+tr.suggest td { background: #b7791f0d; }
+.warn-text { color: var(--warn); }
+.pull { margin-top: 10px; }
+.pull .track { height: 6px; background: var(--panel-2); border-radius: 3px; overflow: hidden; margin-top: 4px; }
+.pull .track > div { height: 100%; background: var(--accent); transition: width .4s; }

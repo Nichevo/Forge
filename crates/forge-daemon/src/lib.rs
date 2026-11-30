@@ -15,6 +15,7 @@ mod api;
 mod auth;
 pub mod desktop;
 mod gui_api;
+mod models_api;
 mod plan_api;
 mod review_api;
 mod sandbox_api;
@@ -170,6 +171,8 @@ pub struct Shared {
     pub(crate) tray_seen: Mutex<Option<std::time::Instant>>,
     /// True while you have put new tasks on hold.
     pub(crate) on_hold: Mutex<bool>,
+    /// Model downloads, by "backend/model".
+    pub(crate) pulls: Mutex<HashMap<String, models_api::Pull>>,
     http: reqwest::Client,
 }
 
@@ -256,6 +259,7 @@ impl Shared {
             notices: Mutex::new(std::collections::VecDeque::new()),
             tray_seen: Mutex::new(None),
             on_hold: Mutex::new(false),
+            pulls: Mutex::new(HashMap::new()),
             http: reqwest::Client::new(),
         }
     }

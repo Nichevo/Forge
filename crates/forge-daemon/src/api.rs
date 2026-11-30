@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::auth::{hash_token, new_token};
-use crate::{gui_api, plan_api, review_api, sandbox_api, Shared};
+use crate::{gui_api, models_api, plan_api, review_api, sandbox_api, Shared};
 
 pub struct ApiError(pub(crate) StatusCode, pub(crate) String);
 
@@ -101,6 +101,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/changes/merge", post(review_api::accept))
         .route("/api/tasks/:id/changes/discard", post(review_api::discard))
         .route("/api/notices", get(gui_api::notices))
+        .route("/api/models/installed", get(models_api::installed))
+        .route("/api/models/pull", post(models_api::pull))
+        .route("/api/models/remove", post(models_api::remove))
+        .route("/api/models/trial", post(models_api::trial))
         .route("/api/hold", post(gui_api::set_hold))
         .route("/api/costs", get(plan_api::costs))
         .route("/api/costs/settings", post(plan_api::save_cost_settings))
