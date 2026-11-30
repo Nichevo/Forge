@@ -703,9 +703,40 @@ pub async fn activity(State(shared): State<Arc<Shared>>) -> ApiResult {
         .filter(|t| matches!(t.status, TaskStatus::Queued | TaskStatus::HandedBack))
         .collect();
     queued.sort_by_key(|t| t.id);
+    // What a queued step still waits for: its parts, or earlier steps.
+    let open = |id: &i64| {
+        tasks
+            .iter()
+            .find(|t| t.id == *id)
+            .is_some_and(|t| !matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled))
+    };
     let queued_json = |t: &forge_core::store::Task| {
         let mut v = brief(t);
-        v["why"] = json!(reasons.get(&t.id));
+        let parts = tasks
+            .iter()
+            .filter(|c| c.parent_id == Some(t.id) && open(&c.id))
+            .count();
+        let before: Vec<String> = t
+            .wait_for
+            .iter()
+            .chain(t.after_task.iter())
+            .filter(|id| {
+                open(id)
+                    && tasks
+                        .iter()
+                        .all(|c| c.id != **id || c.parent_id != Some(t.id))
+            })
+            .map(|id| format!("#{id}"))
+            .collect();
+        v["why"] = if parts > 0 {
+            json!(format!(
+                "waits for its {parts} part(s) to finish, then puts them together"
+            ))
+        } else if !before.is_empty() {
+            json!(format!("waits for {}", before.join(", ")))
+        } else {
+            json!(reasons.get(&t.id))
+        };
         v
     };
     let lanes: Vec<Value> = shared
