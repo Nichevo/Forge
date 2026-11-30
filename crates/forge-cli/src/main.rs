@@ -153,6 +153,9 @@ enum Command {
     /// Rules every task follows, for one project or all of them
     #[command(subcommand)]
     Rules(RulesCommand),
+    /// Reference docs tasks can search, such as the Python guide
+    #[command(subcommand)]
+    Docs(DocsCommand),
     /// Pair, list and revoke devices that can reach this PC's Forge
     #[command(subcommand)]
     Devices(DeviceCommand),
@@ -529,6 +532,51 @@ enum ProjectCommand {
     },
     /// List projects
     List,
+}
+
+#[derive(Subcommand)]
+enum DocsCommand {
+    /// List doc packs, what each is used for, and the ready-made ones
+    List,
+    /// Add a pack from folders, files or links, and build it
+    Add {
+        /// The pack's name, e.g. "Our API notes"
+        name: String,
+        /// Folders, files or web links
+        #[arg(required = true)]
+        sources: Vec<String>,
+        /// For a link: fetch the pages under it too, not just the one page
+        #[arg(long)]
+        site: bool,
+        /// Most pages to fetch from a site
+        #[arg(long)]
+        pages: Option<usize>,
+        #[arg(long, default_value = "")]
+        description: String,
+    },
+    /// Add a ready-made pack (python, python-tutorial, pandas, numpy) and build it
+    Get { slug: String },
+    /// Build a pack again, e.g. after its folder changed
+    Build { slug: String },
+    /// Choose the work a pack is used for (replaces what was set)
+    Use {
+        slug: String,
+        /// Every task
+        #[arg(long)]
+        all: bool,
+        #[arg(long = "project")]
+        projects: Vec<String>,
+        #[arg(long = "role")]
+        roles: Vec<String>,
+    },
+    /// Search packs as a task would
+    Search {
+        query: String,
+        #[arg(long)]
+        pack: Option<String>,
+    },
+    /// Remove a pack and its index
+    Remove { slug: String },
 }
 
 #[derive(Subcommand)]
@@ -1030,6 +1078,7 @@ async fn real_main() -> Result<()> {
         Command::Deny { id, note } => commands::decide(&cfg, id, false, note).await,
         Command::Serve => forge_daemon::serve(forge_daemon::Paths::from_env()?).await,
         Command::Rules(cmd) => commands::rules(&open_store()?, cmd),
+        Command::Docs(cmd) => commands::docs(&open_store()?, cmd).await,
         Command::Devices(cmd) => commands::devices(&cfg, cmd).await,
         Command::Schedule(cmd) => commands::schedule(&open_store()?, &cfg, cmd),
         Command::Profiles => commands::profiles(&cfg),

@@ -928,11 +928,16 @@ pub async fn run_task<H: RunHooks>(
                     };
                 }
                 Ok(Plan::Act(actions)) => {
-                    let desc = actions
+                    let mut desc = actions
                         .iter()
                         .map(|a| a.describe())
                         .collect::<Vec<_>>()
                         .join(", ");
+                    // Tools that need no permission (search the docs, the
+                    // calculator…) still get a line saying what they did.
+                    if desc.is_empty() {
+                        desc = quiet_step(&call.name, &call.arguments);
+                    }
                     let decision = toolbox.decide(&actions);
                     store.add_event(run_id, "decision", &json!({
                         "tool": call.name, "action": desc,
@@ -1668,6 +1673,23 @@ fn nudge_text(why: &str, has_tools: bool) -> String {
         )
     } else {
         format!("You stopped there: you {why}. Carry on and give your final answer now.")
+    }
+}
+
+/// A line for a step that needed no permission, for the walkthrough.
+fn quiet_step(tool: &str, args: &serde_json::Value) -> String {
+    let arg = |k: &str| {
+        args.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    match tool {
+        "search_docs" => format!("search the docs for \"{}\"", arg("query")),
+        "read_doc" => format!("read {} in the docs", arg("ref")),
+        "calculate" => format!("work out {}", arg("expression")),
+        "current_time" => "check the date and time".into(),
+        other => format!("use {}", other.replace('_', " ")),
     }
 }
 
