@@ -2745,3 +2745,94 @@ async fn other_tools_and_pcs_reach_memory_with_their_own_keys() {
     let (code, r) = laptop.post("/api/memory/sync", json!({})).await;
     assert_ne!(code, 200, "{r}");
 }
+
+#[tokio::test]
+async fn prompts_are_ab_tested_and_numbers_go_to_prometheus() {
+    let paths = temp_paths("measure");
+    let data = paths.data_dir.clone();
+    let (base, _s) = start(paths, "").await;
+    let c = Client {
+        base: base.clone(),
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    c.post("/api/prompts/system", json!({"body": "Be terse."}))
+        .await;
+    c.post("/api/prompts/system", json!({"body": "Be very terse."}))
+        .await;
+    let (code, t) = c
+        .post(
+            "/api/prompts/system/trial",
+            json!({"version": 1, "share": 30}),
+        )
+        .await;
+    assert_eq!(code, 200, "{t}");
+    let (code, _) = c
+        .post("/api/prompts/system/trial", json!({"version": 2}))
+        .await;
+    assert_eq!(
+        code, 400,
+        "the version in use can't be tested against itself"
+    );
+    let (_, list) = c.get("/api/prompts").await;
+    let sys = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "system")
+        .unwrap();
+    assert_eq!(sys["trial"]["version"], 1);
+    assert_eq!(sys["trial"]["share"], 30);
+    assert!(sys["trial"]["verdict"]
+        .as_str()
+        .unwrap()
+        .starts_with("Not enough runs"));
+    assert_eq!(c.delete("/api/prompts/system/trial").await.0, 200);
+    let (_, list) = c.get("/api/prompts").await;
+    assert!(list[0]["trial"].is_null());
+
+    c.post("/api/tasks", json!({"project": "p", "title": "Count me"}))
+        .await;
+    // Metrics need a token, and come as Prometheus text.
+    let r = reqwest::get(format!("{base}/metrics")).await.unwrap();
+    assert_eq!(r.status().as_u16(), 401);
+    let r = c
+        .http
+        .get(format!("{base}/metrics"))
+        .bearer_auth(&c.token)
+        .send()
+        .await
+        .unwrap();
+    assert!(r.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .starts_with("text/plain"));
+    let text = r.text().await.unwrap();
+    assert!(text.contains("# TYPE forge_tasks gauge"), "{text}");
+    assert!(text.contains(",project=\"p\"} 1"), "{text}");
+    assert!(text.contains("forge_approvals_pending 0"), "{text}");
+    assert!(text.contains(&format!(
+        "forge_info{{version=\"{}\"}} 1",
+        env!("CARGO_PKG_VERSION")
+    )));
+    // A metrics key opens /metrics and nothing else.
+    let (_, k) = c
+        .post(
+            "/api/memory/keys",
+            json!({"name": "prometheus", "access": "metrics"}),
+        )
+        .await;
+    let key = k["key"].as_str().unwrap().to_string();
+    let with = |path: &str| c.http.get(format!("{base}{path}")).bearer_auth(&key).send();
+    assert_eq!(with("/metrics").await.unwrap().status().as_u16(), 200);
+    assert_eq!(with("/api/status").await.unwrap().status().as_u16(), 401);
+    let r = c
+        .http
+        .post(format!("{base}/mcp/memory"))
+        .bearer_auth(&key)
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 403);
+}

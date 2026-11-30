@@ -154,6 +154,14 @@ pub struct Toolbox {
     pub images: Option<crate::images::Comfy>,
     /// Model backends to unload before an image job, to free VRAM.
     pub free_before_image: Vec<crate::backend::Backend>,
+    /// Pictures from a cloud model when ComfyUI can't be reached, if you
+    /// turned that on and this task may use cloud models.
+    pub image_cloud: Option<crate::images::CloudImages>,
+    /// Most this task may spend on cloud pictures, in US dollars.
+    pub image_budget_usd: f64,
+    /// What cloud pictures cost so far, `(backend, model, usd)`, for the
+    /// runner to record.
+    pub spent: Arc<std::sync::Mutex<Vec<(String, String, f64)>>>,
     /// Bytes this task has downloaded with its web tools, shown live.
     pub net_bytes: Arc<std::sync::atomic::AtomicU64>,
     /// Most this task may download in all ([limits] max_web_mb_per_task).
@@ -313,6 +321,9 @@ impl Toolbox {
             can_split: false,
             images: None,
             free_before_image: Vec::new(),
+            image_cloud: None,
+            image_budget_usd: 0.0,
+            spent: Arc::default(),
             net_bytes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             max_download_bytes: 200 * 1024 * 1024,
             timezone: crate::everyday::local_zone(None),
@@ -1066,7 +1077,30 @@ impl Toolbox {
                     seed: a.get("seed").and_then(Value::as_u64),
                     count: a.get("count").and_then(Value::as_u64).unwrap_or(1) as u32,
                 };
-                let made = comfy.generate(&req, &self.image_dir()).await?;
+                let mut note = String::new();
+                let made = match (&self.image_cloud, comfy.reachable().await) {
+                    (Some(c), false) => {
+                        let cost = c.usd_per_image * req.count.clamp(1, 4) as f64;
+                        let so_far: f64 = self.spent.lock().unwrap().iter().map(|s| s.2).sum();
+                        if so_far + cost > self.image_budget_usd {
+                            bail!(
+                                "ComfyUI isn't running, and making this in the cloud (${cost:.2}) would pass the spend cap"
+                            );
+                        }
+                        let made = c.generate(&req, &self.image_dir()).await?;
+                        let usd = c.usd_per_image * made.len() as f64;
+                        self.spent
+                            .lock()
+                            .unwrap()
+                            .push((c.backend.clone(), c.model.clone(), usd));
+                        note = format!(
+                            "\nComfyUI wasn't running, so {} in the cloud made it (${usd:.2}).",
+                            c.model
+                        );
+                        made
+                    }
+                    _ => comfy.generate(&req, &self.image_dir()).await?,
+                };
                 let files: Vec<String> = made.iter().map(|m| m.file.clone()).collect();
                 let lines: Vec<String> = made
                     .iter()
@@ -1079,7 +1113,7 @@ impl Toolbox {
                     })
                     .collect();
                 Ok(ToolOutput {
-                    text: format!("Made {} image(s):\n{}", made.len(), lines.join("\n")),
+                    text: format!("Made {} image(s):\n{}{note}", made.len(), lines.join("\n")),
                     from_web: false,
                     images: files,
                 })
@@ -2386,6 +2420,70 @@ mod tests {
             .await;
         assert!(out.text.contains("exit code 0"), "{}", &out.text[..80]);
         assert!(out.text.contains("more bytes not kept"));
+    }
+
+    #[tokio::test]
+    async fn pictures_come_from_the_cloud_when_comfyui_is_off() {
+        use base64::Engine;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(String::new()));
+        let seen2 = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 64 * 1024];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                *seen2.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let png = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG fake picture");
+                let body = json!({"data": [{"b64_json": png}]}).to_string();
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.write_all(body.as_bytes()).await;
+            }
+        });
+        let (mut tb, dir) = toolbox("builder");
+        let cfg = crate::images::ImagesConfig {
+            // Nothing listens here: ComfyUI is off.
+            url: "http://127.0.0.1:9".into(),
+            cloud_fallback: true,
+            ..Default::default()
+        };
+        tb.images = Some(crate::images::Comfy::new(&cfg, &dir).unwrap());
+        tb.image_cloud = Some(
+            crate::images::CloudImages::new(
+                &cfg,
+                "openai",
+                &format!("http://{addr}/v1"),
+                Some("sk-test".into()),
+            )
+            .unwrap(),
+        );
+        tb.image_budget_usd = 0.05;
+        let c = call("generate_image", json!({"prompt": "a small red fox"}));
+        let out = tb.execute(&c).await;
+        assert!(
+            out.text
+                .contains("gpt-image-1 in the cloud made it ($0.04)"),
+            "{}",
+            out.text
+        );
+        assert_eq!(
+            std::fs::read(&out.images[0]).unwrap(),
+            b"\x89PNG fake picture"
+        );
+        let req = seen.lock().unwrap().clone();
+        assert!(
+            req.starts_with("POST /v1/images/generations") && req.contains("a small red fox"),
+            "{req}"
+        );
+        assert_eq!(tb.spent.lock().unwrap().len(), 1);
+        // A second would pass the cap.
+        let out = tb.execute(&c).await;
+        assert!(out.text.contains("spend cap"), "{}", out.text);
     }
 
     #[tokio::test]

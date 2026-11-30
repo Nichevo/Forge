@@ -33,6 +33,18 @@ pub struct ImagesConfig {
     pub width: u32,
     pub height: u32,
     pub steps: u32,
+    /// When ComfyUI can't be reached, make pictures with a cloud model
+    /// instead: off unless you turn it on, only for tasks whose profile has
+    /// `cloud` on, and within the `[cloud]` spend caps.
+    pub cloud_fallback: bool,
+    /// The cloud backend for pictures: an `openai`-kind backend whose API
+    /// has `/images/generations` (OpenAI, or Gemini's OpenAI-compatible
+    /// address).
+    pub cloud_backend: Option<String>,
+    /// The model there, e.g. `gpt-image-1` or `imagen-4.0-generate-001`.
+    pub cloud_model: String,
+    /// What one picture costs there, in US dollars.
+    pub cloud_usd_per_image: f64,
 }
 
 impl Default for ImagesConfig {
@@ -45,6 +57,10 @@ impl Default for ImagesConfig {
             width: 1024,
             height: 1024,
             steps: 25,
+            cloud_fallback: false,
+            cloud_backend: None,
+            cloud_model: "gpt-image-1".into(),
+            cloud_usd_per_image: 0.04,
         }
     }
 }
@@ -162,6 +178,120 @@ pub fn fill(v: &Value, vars: &[(&str, Value)]) -> Value {
     }
 }
 
+/// Pictures from a cloud model, through an OpenAI-style
+/// `/images/generations` API.
+pub struct CloudImages {
+    /// The backend's name, for the spend log.
+    pub backend: String,
+    pub model: String,
+    pub usd_per_image: f64,
+    url: String,
+    key: Option<String>,
+    size: String,
+    http: reqwest::Client,
+}
+
+impl CloudImages {
+    pub fn new(cfg: &ImagesConfig, backend: &str, url: &str, key: Option<String>) -> Result<Self> {
+        // The sizes these APIs take; the nearest to [images] width and height.
+        let size = match (cfg.width, cfg.height) {
+            (w, h) if w > h => "1536x1024",
+            (w, h) if h > w => "1024x1536",
+            _ => "1024x1024",
+        };
+        Ok(Self {
+            backend: backend.into(),
+            model: cfg.cloud_model.clone(),
+            usd_per_image: cfg.cloud_usd_per_image.max(0.0),
+            url: url.trim_end_matches('/').to_string(),
+            key,
+            size: size.into(),
+            http: reqwest::Client::builder()
+                .timeout(Duration::from_secs(300))
+                .build()?,
+        })
+    }
+
+    /// Make the pictures and save them in `out_dir`, like ComfyUI's.
+    pub async fn generate(&self, req: &ImageRequest, out_dir: &Path) -> Result<Vec<Made>> {
+        use base64::Engine;
+        if req.prompt.trim().is_empty() {
+            bail!("say what the image should show");
+        }
+        let count = req.count.clamp(1, 4);
+        let mut prompt = req.prompt.trim().to_string();
+        if !req.negative.trim().is_empty() {
+            prompt.push_str(&format!(". Avoid: {}", req.negative.trim()));
+        }
+        let mut r = self
+            .http
+            .post(format!("{}/images/generations", self.url))
+            .json(&json!({"model": self.model, "prompt": prompt, "n": count, "size": self.size}));
+        if let Some(k) = &self.key {
+            r = r.bearer_auth(k);
+        }
+        let resp = r
+            .send()
+            .await
+            .with_context(|| format!("reaching {} for pictures", self.backend))?;
+        let status = resp.status();
+        let body: Value = resp.json().await.unwrap_or(Value::Null);
+        if !status.is_success() {
+            let why = body["error"]["message"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| body.to_string());
+            bail!("{} refused the picture: {why}", self.model);
+        }
+        let items = body["data"]
+            .as_array()
+            .ok_or_else(|| anyhow!("{} returned no pictures", self.model))?;
+        std::fs::create_dir_all(out_dir)?;
+        let (w, h) = self
+            .size
+            .split_once('x')
+            .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+            .unwrap_or((1024, 1024));
+        let mut made = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            let bytes = if let Some(b) = item["b64_json"].as_str() {
+                base64::engine::general_purpose::STANDARD
+                    .decode(b)
+                    .context("reading the picture")?
+            } else if let Some(u) = item["url"].as_str() {
+                self.http.get(u).send().await?.bytes().await?.to_vec()
+            } else {
+                continue;
+            };
+            let seed = random_seed().wrapping_add(i as u64);
+            let stem = format!("{}-{seed}", slug(&req.prompt));
+            let file = out_dir.join(format!("{stem}.png"));
+            std::fs::write(&file, &bytes)?;
+            let m = Made {
+                file: file.to_string_lossy().into_owned(),
+                prompt: prompt.clone(),
+                negative: req.negative.trim().to_string(),
+                template: format!("cloud:{}", self.model),
+                seed,
+                checkpoint: self.model.clone(),
+                width: w,
+                height: h,
+                steps: 0,
+                created: chrono::Utc::now().to_rfc3339(),
+            };
+            std::fs::write(
+                out_dir.join(format!("{stem}.json")),
+                serde_json::to_string_pretty(&m)?,
+            )?;
+            made.push(m);
+        }
+        if made.is_empty() {
+            bail!("{} returned no pictures", self.model);
+        }
+        Ok(made)
+    }
+}
+
 pub struct Comfy {
     pub cfg: ImagesConfig,
     templates_dir: PathBuf,
@@ -182,6 +312,16 @@ impl Comfy {
                 .timeout(Duration::from_secs(120))
                 .build()?,
         })
+    }
+
+    /// Whether ComfyUI answers.
+    pub async fn reachable(&self) -> bool {
+        self.http
+            .get(self.url("/system_stats"))
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success())
     }
 
     pub fn templates_dir(&self) -> &Path {

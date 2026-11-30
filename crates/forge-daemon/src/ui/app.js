@@ -2825,7 +2825,7 @@ async function memoryKeysCard() {
   const s = d.last_sync;
   return h("div", { class: "card" },
     d.keys.length ? d.keys.map((x) => h("div", { class: "row spread tool-row" },
-      h("div", {}, h("strong", {}, x.name), " ", h("span", { class: "pill" }, { read: "reads", "read-write": "reads and adds", pc: "syncs" }[x.access] || x.access),
+      h("div", {}, h("strong", {}, x.name), " ", h("span", { class: "pill" }, { read: "reads", "read-write": "reads and adds", pc: "syncs", metrics: "metrics only" }[x.access] || x.access),
         h("div", { class: "muted small" }, "Made " + ago(x.created_at) + " · " + (x.last_used_at ? "last used " + ago(x.last_used_at) : "not used yet"))),
       h("button", { class: "danger small", onclick: act(() => api("DELETE", "/api/memory/keys/" + encodeURIComponent(x.name)), "Removed; that key no longer works") }, "Remove")))
       : h("p", { class: "muted small" }, "No keys yet."),
@@ -3070,12 +3070,32 @@ function promptCompare(p) {
   const show = () => out.replaceChildren(textDiff(textOf(Number(a.value)), textOf(Number(b.value))));
   a.addEventListener("change", show); b.addEventListener("change", show);
   show();
+  const others = opts.filter(([v]) => Number(v) !== p.version);
+  const t = p.trial;
+  const tryPick = select(others, others.length ? others[0][0] : "", { "aria-label": "Version to test", style: "width:auto" });
+  const share = select([["20", "20% of runs"], ["50", "half the runs"], ["80", "80% of runs"]], "50", { "aria-label": "Share of runs", style: "width:auto" });
+  const trialBox = t
+    ? h("div", { class: "card attention", style: "margin-top:12px" },
+      h("strong", {}, `Testing ${t.version === 0 ? "Forge's own" : "version " + t.version} on ${t.share}% of runs`),
+      h("span", { class: "muted small" }, " against version " + p.version + ", since " + ago(t.started)),
+      h("p", { class: "small" }, t.verdict),
+      h("div", { class: "row" },
+        h("button", { class: "small primary", onclick: act(async () => {
+          await api("POST", `/api/prompts/${p.name}/restore`, { version: t.version });
+          return api("DELETE", `/api/prompts/${p.name}/trial`);
+        }, "Now in use for every run") }, `Use ${t.version === 0 ? "Forge's own" : "version " + t.version}`),
+        h("button", { class: "small", onclick: act(() => api("DELETE", `/api/prompts/${p.name}/trial`), "Test ended") }, "End the test")))
+    : others.length > 0 && h("div", { class: "row", style: "margin-top:12px;flex-wrap:wrap" },
+      h("span", { class: "small" }, "Test"), tryPick, h("span", { class: "small" }, "on"), share,
+      h("button", { class: "small", onclick: act(() => api("POST", `/api/prompts/${p.name}/trial`, { version: Number(tryPick.value), share: Number(share.value) }), "Test started") }, "Start an A/B test"));
   return h("div", { style: "margin-top:12px" },
+    trialBox,
     h("h3", {}, "How each version has done"),
     (p.results || []).length ? h("div", { class: "table-wrap" }, h("table", {},
       h("tr", {}, h("th", {}, "Version"), h("th", { class: "num" }, "Runs"), h("th", { class: "num" }, "Finished"), h("th", { class: "num" }, "Checks passed"), h("th", { class: "num" }, "Reviews passed"), h("th", { class: "num" }, "👍 / 👎"), h("th", {}, "Models")),
       p.results.map((r) => h("tr", {},
-        h("td", {}, r.version === 0 ? "Forge's own" : "Version " + r.version, r.version === p.version && h("span", { class: "pill running", style: "margin-left:6px" }, "in use")),
+        h("td", {}, r.version === 0 ? "Forge's own" : "Version " + r.version, r.version === p.version && h("span", { class: "pill running", style: "margin-left:6px" }, "in use"),
+          t && r.version === t.version && h("span", { class: "pill", style: "margin-left:6px" }, "testing")),
         h("td", { class: "num" }, r.runs), h("td", { class: "num" }, pct(r.done, r.runs)),
         h("td", { class: "num" }, pct(r.checks_passed, r.checks_run)), h("td", { class: "num" }, pct(r.reviews_passed, r.reviews_passed + r.reviews_failed)),
         h("td", { class: "num" }, r.thumbs_up + " / " + r.thumbs_down),

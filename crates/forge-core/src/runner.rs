@@ -587,6 +587,45 @@ pub async fn run_task<H: RunHooks>(
             .filter_map(|b| Backend::connect(b).ok())
             .collect();
     }
+    // Pictures from the cloud when ComfyUI isn't running: only when you
+    // turned it on, the task may use cloud models, and within the caps.
+    let ic = &env.config.images;
+    if profile.image != crate::permissions::Mode::Off
+        && profile.cloud != crate::permissions::Mode::Off
+        && ic.cloud_fallback
+    {
+        let picked = ic
+            .cloud_backend
+            .as_deref()
+            .and_then(|n| env.config.backends.iter().find(|b| b.name == n));
+        match picked {
+            Some(bc) if bc.kind == crate::backend::BackendKind::OpenAi => {
+                let key = bc
+                    .api_key_env
+                    .as_deref()
+                    .and_then(|v| std::env::var(v).ok())
+                    .or_else(|| {
+                        bc.api_key
+                            .as_deref()
+                            .and_then(|r| env.secrets.resolve_reference(r).ok())
+                    });
+                let month = store.spend_since(crate::cloud::month_start(chrono::Utc::now()))?;
+                let this_task = store.spend_for_task(task.id)?;
+                toolbox.image_budget_usd = (env.config.cloud.monthly_usd - month)
+                    .min(env.config.cloud.task_usd - this_task)
+                    .max(0.0);
+                toolbox.image_cloud =
+                    Some(crate::images::CloudImages::new(ic, &bc.name, &bc.url, key)?);
+            }
+            _ => {
+                store.add_event(
+                    run_id,
+                    "note",
+                    &json!({"images": "cloud_fallback is on, but [images] cloud_backend does not name an openai-kind backend"}),
+                )?;
+            }
+        }
+    }
     toolbox.vision = store
         .list_models(Some(backend.name()))?
         .iter()
@@ -1047,6 +1086,12 @@ pub async fn run_task<H: RunHooks>(
                         Ok(()) => {
                             let out = toolbox.execute(&call).await;
                             images = out.images;
+                            let spent: Vec<_> = toolbox.spent.lock().unwrap().drain(..).collect();
+                            for (b, m, usd) in &spent {
+                                store.add_spend(Some(task.id), Some(run_id), b, m, 0, 0, *usd)?;
+                            }
+                            // Keep the budget right after recording.
+                            toolbox.image_budget_usd -= spent.iter().map(|s| s.2).sum::<f64>();
                             out.text
                         }
                         Err(text) => text,

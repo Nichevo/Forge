@@ -22,7 +22,7 @@ use crate::auth::{hash_token, new_token};
 use crate::Shared;
 
 /// The memory key a request carries, if it is in use.
-fn key_for(shared: &Shared, headers: &HeaderMap) -> Result<MemoryKey, ApiError> {
+pub(crate) fn key_for(shared: &Shared, headers: &HeaderMap) -> Result<MemoryKey, ApiError> {
     let token = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -67,6 +67,12 @@ pub async fn mcp(
     Json(req): Json<Value>,
 ) -> Result<Response, ApiError> {
     let key = key_for(&shared, &headers)?;
+    if !matches!(key.access.as_str(), "read" | "read-write") {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "this key is not for the memory server".into(),
+        ));
+    }
     let store = shared.store()?;
     let mem = shared.env.memory(&store)?.shared_only();
     let access = Access {

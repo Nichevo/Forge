@@ -595,6 +595,19 @@ pub async fn devices(cfg: &ForgeConfig, cmd: DeviceCommand) -> Result<()> {
             println!("To reach Forge from that device over Tailscale, run on this PC:\n  tailscale serve --bg {}", cfg.daemon.listen.rsplit(':').next().unwrap_or("7171"));
             println!("Then call https://<this-pc>.<your-tailnet>.ts.net/api/... with the header\n  Authorization: Bearer <token>");
         }
+        DeviceCommand::MetricsKey { name } => {
+            let v = api(
+                cfg,
+                reqwest::Method::POST,
+                "/api/memory/keys",
+                Some(serde_json::json!({"name": name, "access": "metrics"})),
+            )
+            .await?;
+            println!(
+                "Metrics key '{name}', shown once. It opens /metrics and nothing else:\n\n  {}\n\nSave it to a file and give Prometheus that file as credentials_file. Remove it with `forge memory keys remove {name}`.",
+                v["key"].as_str().unwrap_or("")
+            );
+        }
         DeviceCommand::Revoke { name } => {
             api(
                 cfg,

@@ -452,6 +452,16 @@ model = "qwen3:8b"
 
 `forge image "a cosy cabin in the snow" -n 4` makes pictures with ComfyUI on this PC (set its address under `[images]`). Templates are `concept`, `icon` and `sketch`, or your own ComfyUI API workflows with `{{prompt}}` placeholders. Forge unloads Ollama's models first so the GPU has room, and saves the settings next to each picture so `--seed` can make variations. Tasks with the designer profile can make pictures too.
 
+**When ComfyUI isn't running**, a task can have a cloud model make the picture instead, if you turn that on. It is off by default, only works for tasks whose profile has `cloud` on, and counts against the `[cloud]` spend caps (each picture's cost is added to the month's spend and shown on the task):
+
+```toml
+[images]
+cloud_fallback = true
+cloud_backend = "openai"          # an openai-kind backend with an API key
+cloud_model = "gpt-image-1"       # or imagen-4.0-generate-001 on Gemini's OpenAI-compatible address
+cloud_usd_per_image = 0.04
+```
+
 ### A second PC
 
 On the second PC, run `forge agent token`, then `forge agent serve`. On the main PC, add `agent_url` and `agent_token` (as a secret reference) to that PC's backend in `forge.toml`. The main PC then sees its GPU in `forge status` and only sends work there when the model fits.
@@ -557,6 +567,19 @@ Small local models tend to fail in a few familiar ways. Forge watches for them:
 
 The instructions Forge gives every model (system, tools, review and planner) can be changed in Settings or with `forge prompt set <name> <file>`. Every version is kept, each run records the versions it used, and **Bring back** (or `forge prompt restore`) returns to any of them, including Forge's own. Under each prompt, **How each version has done** compares the versions by their runs (finished, checks and reviews passed, your 👍 and 👎, and which models ran them), and **What changed** shows the lines that differ between any two.
 
+**A/B tests.** To find out whether a change helps, test it on real work instead of switching over: **Start an A/B test** under a prompt (or `forge prompt trial system 3 --share 50`) gives that share of new runs the version under test, and the rest keep the one in use. Both show in **How each version has done**, and the test says how it is going once each side has ten runs, for example "Version 3 is doing better: 82% of its runs finished and passed their checks, against 61% for version 2". **Use version 3** makes it the one for every run; **End the test** keeps the one in use. `forge prompt trial system` shows how it is going in PowerShell.
+
+### Metrics for Prometheus and Grafana
+
+`/metrics` gives Forge's numbers in Prometheus's format: tasks by status and project, runs by outcome and model, tokens and time per model, cloud spend, approvals waiting, memory facts and reads, and the PC's CPU, memory, network, disk and each GPU's memory, use, temperature and power. It takes a metrics key, which opens `/metrics` and nothing else: make one with `forge devices metrics-key prometheus`, save it to a file, and point Prometheus at it:
+
+```yaml
+scrape_configs:
+  - job_name: forge
+    static_configs: [{ targets: ["127.0.0.1:7171"] }]
+    authorization: { credentials_file: "D:/Forge/prometheus.token" }
+```
+
 ### Claude and Gemini in the cloud, with a spend cap
 
 Cloud models are off until you set them up. To use Claude:
@@ -636,4 +659,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 21 Memory that keeps itself right (done) | Stale facts flagged, clashing facts caught and asked about, repeated corrections turned into suggested rules, a tidy after 50 new facts, a preview before export | Memory stays correct without you combing through it |
 | 22 More tools inside tasks (done) | Your MCP servers as task tools, handing jobs to opencode or Aider, a local model's second opinion on approvals | Tasks can use the tools you already have |
 | 23 Memory on your other PCs (done) | The memory server reachable from paired PCs over your tailnet, access per tool, a log of reads, opt-in sync, a local-only privacy level | Your other PCs and tools share what Forge knows, safely |
-| 24 Measure and compare | Prompt A/B tests, a Prometheus metrics page, cloud fallback for pictures | You can prove a change helped |
+| 24 Measure and compare (done) | Prompt A/B tests, a Prometheus metrics page, cloud fallback for pictures | You can prove a change helped |

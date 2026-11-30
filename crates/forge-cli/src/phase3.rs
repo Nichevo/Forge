@@ -222,6 +222,46 @@ pub fn prompt(store: &Store, cmd: PromptCommand) -> Result<()> {
             let v = prompts::restore(store, &name, version)?;
             println!("{name} is back to version {version}, saved as version {v}.");
         }
+        PromptCommand::Trial {
+            name,
+            version,
+            share,
+            stop,
+        } => {
+            if stop {
+                prompts::stop_trial(store, &name)?;
+                println!("Test ended; every run uses the {name} prompt in use.");
+            } else if let Some(v) = version {
+                let t = prompts::start_trial(store, &name, v, share)?;
+                println!(
+                    "Testing {name} version {v} on {}% of runs. See how it goes with `forge prompt trial {name}`.",
+                    t.share
+                );
+            } else {
+                let now = prompts::current(store, &name)?;
+                match prompts::trial(store, &name)? {
+                    None => println!("No test running on {name}. Start one with `forge prompt trial {name} <version>`."),
+                    Some(t) => {
+                        let results = store.prompt_results(&name)?;
+                        let of = |v: i64| {
+                            results.iter().find(|r| r.version == v).cloned().unwrap_or(
+                                forge_core::store::PromptResult {
+                                    version: v,
+                                    ..Default::default()
+                                },
+                            )
+                        };
+                        println!(
+                            "Testing version {} on {}% of runs against version {}.\n{}",
+                            t.version,
+                            t.share,
+                            now.version,
+                            prompts::verdict(&of(now.version), &of(t.version))
+                        );
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }

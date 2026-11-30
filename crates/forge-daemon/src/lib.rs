@@ -18,6 +18,7 @@ pub(crate) mod docs_api;
 mod gui_api;
 pub mod mcp;
 mod memory_api;
+mod metrics;
 mod mockups_api;
 mod models_api;
 mod pairing;
