@@ -428,12 +428,51 @@ async fn questions_wait_for_your_answer_then_resume() {
     let (_, r) = c
         .post(
             &format!("/api/tasks/{id}/notes"),
-            json!({"kind": "answer", "body": "Green"}),
+            json!({"kind": "answer", "body": "Green", "remember": true}),
         )
         .await;
     assert_eq!(r["requeued"], true);
+    assert!(r["remembered"]["id"].is_string(), "{r}");
     let t = wait_for_status(&c, id, "done").await;
     assert_eq!(t["runs"][0]["output"], "Painted it green");
+    // The next task is told the remembered answer, and where the person is.
+    let run = t["runs"][0]["id"].as_i64().unwrap();
+    let (_, events) = c.get(&format!("/api/runs/{run}/events")).await;
+    let text = events.to_string();
+    assert!(text.contains("What Forge knows about the person"), "{text}");
+    assert!(text.contains("they answered: Green"), "{text}");
+}
+
+#[tokio::test]
+async fn try_forge_examples_start_tasks_and_can_be_turned_off() {
+    let paths = temp_paths("try");
+    let data = paths.data_dir.clone();
+    // Hold new tasks so the examples stay queued here.
+    let (base, _shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    c.post("/api/hold", json!({"on_hold": true})).await;
+    let (_, list) = c.get("/api/try").await;
+    assert_eq!(list["enabled"], true);
+    assert!(list["examples"].as_array().unwrap().len() >= 8);
+    assert!(list["examples"][0]["expect"].is_string());
+
+    let (code, r) = c.post("/api/try/time", json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["task"]["project"], "try-forge");
+    assert_eq!(r["task"]["profile"], "chat");
+    // A change to review runs in a practice git repository.
+    let (code, r) = c.post("/api/try/change", json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    assert!(data.join("try-forge-repo").join(".git").is_dir());
+    let (code, _) = c.post("/api/try/nope", json!({})).await;
+    assert_eq!(code, 404);
+
+    c.post("/api/try/enabled", json!({"on": false})).await;
+    assert_eq!(c.get("/api/try").await.1["enabled"], false);
 }
 
 #[tokio::test]
@@ -856,7 +895,38 @@ async fn a_tasks_changes_are_reviewed_then_merged() {
     let (_, window) = c.get(&format!("/api/notices?after={latest}")).await;
     assert!(!window["notices"].as_array().unwrap().is_empty());
     assert_eq!(c.get("/api/status").await.1["tray_notify"], false);
+    // A test you ask for still reaches the tray.
+    let (_, before) = c.get("/api/notices").await;
+    let (code, _) = c.post("/api/notify/test", json!({})).await;
+    assert_eq!(code, 200);
+    let (_, test) = c
+        .get(&format!(
+            "/api/notices?tray=true&after={}",
+            before["latest"]
+        ))
+        .await;
+    assert_eq!(test["notices"][0]["kind"], "test", "{test}");
     c.post("/api/notify", json!({"tray": true})).await;
+    // The tray says Windows held it back: the window shows why, and it is
+    // on the Problems page.
+    let (code, _) = c
+        .post(
+            "/api/tray/report",
+            json!({"shown": true, "windows": "full-screen", "title": "Test"}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    let (_, s) = c.get("/api/status").await;
+    assert_eq!(s["tray_report"]["windows"], "full-screen", "{s}");
+    let (_, problems) = c.get("/api/problems").await;
+    assert!(
+        problems["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["source"] == "tray"),
+        "{problems}"
+    );
 
     // On hold, new tasks wait; running ones would carry on.
     c.post("/api/hold", json!({"on_hold": true})).await;

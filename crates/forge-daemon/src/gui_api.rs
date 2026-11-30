@@ -407,9 +407,13 @@ pub async fn notices(
     let list = shared.notices.lock().unwrap();
     let latest = list.back().map_or(0, |n| n.id);
     let new: Vec<_> = match q.after {
-        _ if quiet => Vec::new(),
         None => Vec::new(),
-        Some(after) => list.iter().filter(|n| n.id > after).cloned().collect(),
+        // Turned off, the tray still gets a test you asked for.
+        Some(after) => list
+            .iter()
+            .filter(|n| n.id > after && (!quiet || n.kind == "test"))
+            .cloned()
+            .collect(),
     };
     Ok(Json(json!({
         "latest": latest,
@@ -439,6 +443,83 @@ pub async fn set_notify(
         .store()?
         .set_setting("tray_notify", &Value::Bool(b.tray))?;
     Ok(Json(json!({"tray": b.tray})))
+}
+
+/// Send a notification now, to check that they reach you.
+pub async fn test_notification(State(shared): State<Arc<Shared>>) -> ApiResult {
+    shared
+        .notify(
+            "Test notification from Forge",
+            "If you can see this, Windows notifications from Forge work.",
+            "test",
+        )
+        .await;
+    Ok(Json(json!({"sent": true, "tray": shared.tray_running()})))
+}
+
+#[derive(Deserialize)]
+pub struct TrayReport {
+    /// Windows took the notification.
+    shown: bool,
+    /// What Windows said it is doing: accepts, busy, full-screen, quiet…
+    #[serde(default)]
+    windows: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    error: String,
+}
+
+/// The tray icon says how its last notification went. A refusal, or
+/// Windows holding notifications back, goes on the Problems page.
+pub async fn tray_report(
+    State(shared): State<Arc<Shared>>,
+    Json(b): Json<TrayReport>,
+) -> ApiResult {
+    // Locked or away is normal; anything else holding them back is worth a note.
+    let held = !b.windows.is_empty() && b.windows != "accepts" && b.windows != "away";
+    if !b.shown || held {
+        let summary = if !b.shown {
+            format!("Windows did not take the notification \"{}\"", b.title)
+        } else {
+            format!(
+                "Windows is holding notifications back ({}), so \"{}\" may not pop up",
+                windows_state_words(&b.windows),
+                b.title
+            )
+        };
+        shared.problem(forge_core::problems::NewProblem {
+            level: forge_core::problems::Level::Warning,
+            source: "tray".into(),
+            task_id: None,
+            run_id: None,
+            summary,
+            detail: b.error.clone(),
+            context: json!({"windows_state": b.windows}),
+        });
+    }
+    *shared.tray_report.lock().unwrap() = Some(json!({
+        "at": chrono::Utc::now(),
+        "shown": b.shown,
+        "windows": b.windows,
+        "windows_words": windows_state_words(&b.windows),
+        "title": b.title,
+        "error": b.error,
+    }));
+    Ok(Json(json!({"ok": true})))
+}
+
+fn windows_state_words(s: &str) -> &'static str {
+    match s {
+        "accepts" => "Windows is showing notifications",
+        "busy" => "an app is in full-screen or busy mode",
+        "full-screen" => "a full-screen game or video is running",
+        "presentation" => "presentation mode is on",
+        "quiet" => "Windows' quiet time after an update or sign-in",
+        "app" => "a full-screen app asked for no interruptions",
+        "away" => "the screen is locked or no one is signed in",
+        _ => "unknown",
+    }
 }
 
 #[derive(Deserialize)]

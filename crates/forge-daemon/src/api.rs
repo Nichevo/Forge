@@ -107,6 +107,11 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/models/trial", post(models_api::trial))
         .route("/api/hold", post(gui_api::set_hold))
         .route("/api/notify", post(gui_api::set_notify))
+        .route("/api/notify/test", post(gui_api::test_notification))
+        .route("/api/try", get(crate::try_api::list))
+        .route("/api/try/enabled", post(crate::try_api::set_enabled))
+        .route("/api/try/:key", post(crate::try_api::start))
+        .route("/api/tray/report", post(gui_api::tray_report))
         .route("/api/costs", get(plan_api::costs))
         .route("/api/costs/settings", post(plan_api::save_cost_settings))
         .route("/api/problems", get(plan_api::problems))
@@ -231,6 +236,7 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "on_hold": *shared.on_hold.lock().unwrap(),
         "tray": shared.tray_running(),
         "tray_notify": crate::gui_api::tray_notify(&store)?,
+        "tray_report": *shared.tray_report.lock().unwrap(),
         "latest_notice": shared.notices.lock().unwrap().back().map(|n| n.id),
         "agents": agents(&shared).await,
         "version": forge_core::update::CURRENT_VERSION,
@@ -401,6 +407,9 @@ struct AddNote {
     #[serde(default = "message")]
     kind: String,
     body: String,
+    /// Also save it to memory, so models are told it next time.
+    #[serde(default)]
+    remember: bool,
 }
 
 fn message() -> String {
@@ -433,15 +442,50 @@ async fn add_note(
         }
     }
     let store = shared.store()?;
+    // The question this answers, for the memory fact.
+    let asked = store
+        .list_notes(id)?
+        .into_iter()
+        .rev()
+        .find(|n| n.kind == "question")
+        .map(|n| n.body);
     let note = store.add_note(id, "you", &b.kind, &b.body)?;
     let task = store.get_task(id)?.expect("note was added");
+    let mut remembered = Value::Null;
+    if b.remember && matches!(b.kind.as_str(), "answer" | "correction" | "message") {
+        let body = match (&b.kind[..], asked) {
+            ("answer", Some(q)) => {
+                format!("Asked \"{}\", they answered: {}", q.trim(), b.body.trim())
+            }
+            _ => b.body.trim().to_string(),
+        };
+        let fact = shared.env.memory(&store).and_then(|m| {
+            m.add(
+                &forge_core::memory::NewFact {
+                    body,
+                    kind: "preference".into(),
+                    source: format!("task:{id}"),
+                    confidence: "high".into(),
+                    tags: vec![forge_core::runner::ABOUT_YOU_TAG.into()],
+                    pending: false,
+                },
+                &shared.env.secrets,
+            )
+        });
+        remembered = match fact {
+            Ok(f) => json!({"id": f.id}),
+            Err(e) => json!({"error": format!("{e:#}")}),
+        };
+    }
     let mut requeued = false;
     if task.status == TaskStatus::Waiting && b.kind != "attachment" {
         store.set_task_status(id, TaskStatus::Queued)?;
         shared.wake.notify_one();
         requeued = true;
     }
-    Ok(Json(json!({"note": note, "requeued": requeued})))
+    Ok(Json(
+        json!({"note": note, "requeued": requeued, "remembered": remembered}),
+    ))
 }
 
 async fn stop_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
