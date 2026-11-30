@@ -898,6 +898,46 @@ async fn tasks_for_you_wait_and_missed_schedules_are_caught_up() {
     assert_eq!(code, 200);
     wait_for_status(&c, id, "done").await;
 
+    // A step after one that is yours says so, rather than "waiting for room
+    // on a GPU".
+    let (_, mine) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Choose the colours", "backend": "you"}),
+        )
+        .await;
+    let mine = mine["id"].as_i64().unwrap();
+    wait_for_status(&c, mine, "waiting").await;
+    let next = shared
+        .store()
+        .unwrap()
+        .add_task(&forge_core::store::NewTask {
+            project: "p".into(),
+            title: "Paint it".into(),
+            after_task: Some(mine),
+            queued: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let (_, status) = c.get("/api/status").await;
+    let q = status["queued_tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == next.id)
+        .cloned()
+        .unwrap();
+    let why = q["why"].as_str().unwrap();
+    assert!(
+        why.contains("not waiting for the GPU") && why.contains("yours to do"),
+        "{why}"
+    );
+    c.post(
+        &format!("/api/tasks/{}/done", mine),
+        json!({"result": "Orange"}),
+    )
+    .await;
+
     // A reply on a step that is yours hands it to a model, instead of
     // putting it straight back on your list.
     let (_, task) = c

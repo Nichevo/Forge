@@ -494,7 +494,7 @@ async function home() {
   const running = (s.running || []).filter((r) => inProject(tp[String(r.task_id)]));
   const projects = await loadProjects();
   const here = currentProject ? projectInfo(currentProject) : null;
-  const queuedHere = here ? (await api("GET", "/api/tasks?project=" + encodeURIComponent(currentProject))).filter((t) => ["queued", "handed-back"].includes(t.status)).sort((a, b) => (b.bump - a.bump) || (a.id - b.id)) : [];
+  const queuedHere = (s.queued_tasks || []).filter((t) => !here || t.project === currentProject).sort((a, b) => (b.bump - a.bump) || (a.id - b.id));
   const prompt = h("textarea", { "data-keep": "new-prompt", spellcheck: "true", placeholder: "What do you want done? e.g. Compare SQLite and DuckDB for a small app. Start with @coder, @researcher or another role to pick who does it." });
   const role = select(here ? [["", "Project default" + (here.defaults.role ? " (" + here.defaults.role + ")" : "")], ...(await roleOptions()).slice(1)] : await roleOptions(), "", { "data-keep": "new-role" });
   const python = select(await pythonOptions(), "", { "data-keep": "new-python", title: "Where this task's Python runs" });
@@ -563,12 +563,12 @@ async function home() {
       r.paused ? h("div", { class: "muted small" }, "Paused while Forge steps aside.") :
       r.live ? h("pre", { class: "live" }, r.live) : h("div", { class: "muted small" }, "Starting..."),
       contextGauge(r.context)))
-      : empty(here ? (here.queued ? here.queued + " queued in this project, waiting for room on a GPU." : "Nothing is running in this project.") : s.queued ? s.queued + " queued, waiting for room on a GPU." : "Nothing is running."),
+      : empty(queuedSummary(queuedHere, here)),
     queuedHere.length ? h("div", {},
       h("h2", {}, "Queued"),
       queuedHere.slice(0, 20).map((t) => h("div", { class: "card clickable small row spread", onclick: () => (location.hash = "#/tasks/" + t.id) },
-        h("span", {}, "#" + t.id + " " + t.title),
-        h("span", { class: "muted" }, t.bump ? "starts next" : waitingReason(t) || "waiting for room")))) : "",
+        h("span", {}, !currentProject && projectTag(t.project), "#" + t.id + " " + t.title),
+        h("span", { class: "muted" }, t.bump ? "starts next" : t.why || waitingReason(t) || "waiting for room")))) : "",
     here && projectExtras(here),
     (s.missed_schedules || []).length ? h("div", {},
       h("h2", {}, "Caught up"),
@@ -2392,6 +2392,19 @@ function moveSelect(t) {
     return r;
   }, (r) => "Moved to " + r.project));
   return sel;
+}
+
+// One line on why nothing runs, counting the queued tasks by what holds
+// them up; each task's own reason is listed under Queued.
+function queuedSummary(list, here) {
+  const where = here ? " in this project" : "";
+  if (!list.length) return "Nothing is running" + where + ".";
+  const steps = list.filter((t) => (t.why || "").startsWith("not waiting for the GPU")).length;
+  const room = list.length - steps;
+  const parts = [];
+  if (steps) parts.push(steps + " wait for earlier steps");
+  if (room) parts.push(room + " wait for room to run");
+  return "Nothing is running" + where + ". " + list.length + " queued: " + parts.join(", ") + ". Why each one waits is under Queued.";
 }
 
 function waitingReason(t) {

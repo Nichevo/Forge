@@ -357,9 +357,32 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
             task_projects.insert(id.to_string(), json!(t.project));
         }
     }
+    // Every queued task, with why it has not started.
+    let mut queued_list = store.tasks_with_status(TaskStatus::Queued)?;
+    queued_list.extend(store.tasks_with_status(TaskStatus::HandedBack)?);
+    queued_list.sort_by_key(|t| t.id);
+    let queue_why = {
+        let reasons = shared.waiting_reasons.lock().unwrap().clone();
+        let all = store.list_tasks(None)?;
+        crate::gui_api::queue_reasons(&all, &reasons)
+    };
+    let queued_tasks: Vec<Value> = queued_list
+        .iter()
+        .map(|t| {
+            json!({
+                "id": t.id,
+                "title": t.title,
+                "project": t.project,
+                "status": t.status,
+                "bump": t.bump,
+                "not_before": t.not_before,
+                "why": queue_why.get(&t.id),
+            })
+        })
+        .collect();
     Ok(Json(json!({
         "running": running,
-        "queued": store.tasks_with_status(TaskStatus::Queued)?.len() + store.tasks_with_status(TaskStatus::HandedBack)?.len(),
+        "queued": queued_list.len(),
         "waiting": store
             .tasks_with_status(TaskStatus::Waiting)?
             .into_iter()
@@ -382,7 +405,8 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         },
         "gpus": gpus,
         "reading": reading,
-        "waiting_reasons": *shared.waiting_reasons.lock().unwrap(),
+        "waiting_reasons": queue_why,
+        "queued_tasks": queued_tasks,
         "limits": shared.env.config.limits,
         "cloud_ready": shared.env.config.cloud.backend.is_some(),
         "stepping_aside": *shared.stepping_aside.lock().unwrap(),
