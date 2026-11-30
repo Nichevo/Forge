@@ -12,7 +12,7 @@ use crate::monitor::Sample;
 use crate::ollama::ChatStats;
 
 /// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -274,6 +274,37 @@ CREATE TABLE mockup_comments (
 );
 "#;
 
+/// Version 10: epics that finish on their own. An epic has a stage, may
+/// wait for you to approve its plan, keeps a proposed plan or re-plan, its
+/// milestones and the assumptions it runs on, and a log of what its
+/// supervisor did. A step can wait for several others (lanes) and belongs
+/// to a milestone.
+const MIGRATION_10: &str = r#"
+ALTER TABLE epics ADD COLUMN stage TEXT NOT NULL DEFAULT 'planning';
+ALTER TABLE epics ADD COLUMN review INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE epics ADD COLUMN proposal TEXT;
+ALTER TABLE epics ADD COLUMN rounds INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE epics ADD COLUMN milestones TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE epics ADD COLUMN assumptions TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE tasks ADD COLUMN wait_for TEXT;
+ALTER TABLE tasks ADD COLUMN milestone INTEGER;
+ALTER TABLE tasks ADD COLUMN retries INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE epic_log (
+    id       INTEGER PRIMARY KEY,
+    epic_id  INTEGER NOT NULL REFERENCES epics(id),
+    at       TEXT NOT NULL,
+    kind     TEXT NOT NULL,
+    text     TEXT NOT NULL
+);
+CREATE INDEX epic_log_epic ON epic_log(epic_id);
+UPDATE epics SET stage = 'running'
+ WHERE EXISTS (SELECT 1 FROM tasks t WHERE t.epic_id = epics.id AND t.kind != 'plan');
+UPDATE epics SET stage = 'done'
+ WHERE stage = 'running'
+   AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.epic_id = epics.id AND t.kind != 'plan'
+                   AND t.status NOT IN ('done', 'cancelled'));
+"#;
+
 /// One saved version of a mockup a task wrote.
 #[derive(Debug, Clone, Serialize)]
 pub struct Mockup {
@@ -450,6 +481,16 @@ pub struct Task {
     /// Start this one next, ahead of the queue ("do this next").
     #[serde(default)]
     pub bump: bool,
+    /// More tasks that must be done before this one starts, besides
+    /// `after_task` (an epic step that joins several lanes).
+    #[serde(default)]
+    pub wait_for: Vec<i64>,
+    /// The epic milestone this step belongs to, counted from 0.
+    #[serde(default)]
+    pub milestone: Option<i64>,
+    /// Times an epic's supervisor has tried this step again.
+    #[serde(default)]
+    pub retries: i64,
     pub status: TaskStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -473,6 +514,17 @@ pub struct NewTask {
     pub epic_id: Option<i64>,
     pub covers: Vec<String>,
     pub sandbox: Option<String>,
+    pub wait_for: Vec<i64>,
+    pub milestone: Option<i64>,
+}
+
+/// One line of an epic's log.
+#[derive(Debug, Clone, Serialize)]
+pub struct EpicLogEntry {
+    pub at: DateTime<Utc>,
+    /// `plan`, `retry`, `replan`, `check`, `milestone`, `done` or `stuck`.
+    pub kind: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -585,6 +637,9 @@ impl Store {
         if version < 9 {
             self.conn.execute_batch(MIGRATION_9)?;
         }
+        if version < 10 {
+            self.conn.execute_batch(MIGRATION_10)?;
+        }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(())
@@ -614,8 +669,8 @@ impl Store {
         let project_id = self.ensure_project(&new.project)?;
         let ts = now();
         self.conn.execute(
-            "INSERT INTO tasks (project_id, title, spec, kind, model, status, created_at, updated_at, backend, profile, reviewer, role, after_task, batch, epic_id, covers, sandbox)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            "INSERT INTO tasks (project_id, title, spec, kind, model, status, created_at, updated_at, backend, profile, reviewer, role, after_task, batch, epic_id, covers, sandbox, wait_for, milestone)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 project_id,
                 new.title.trim(),
@@ -633,6 +688,8 @@ impl Store {
                 new.epic_id,
                 (!new.covers.is_empty()).then(|| new.covers.join(",")),
                 new.sandbox,
+                (!new.wait_for.is_empty()).then(|| serde_json::to_string(&new.wait_for).unwrap_or_default()),
+                new.milestone,
             ],
         )?;
         let id = self.conn.last_insert_rowid();
@@ -643,7 +700,7 @@ impl Store {
     const TASK_COLUMNS: &'static str =
         "t.id, p.name, t.title, t.spec, t.kind, t.model, t.status, t.created_at, t.updated_at, t.backend,
          t.profile, t.reviewer, t.handbacks, t.workspace, t.branch, t.resume_run, t.role, t.after_task, t.batch,
-         t.epic_id, t.covers, t.sandbox, t.not_before, t.bump";
+         t.epic_id, t.covers, t.sandbox, t.not_before, t.bump, t.wait_for, t.milestone, t.retries";
 
     fn task_from_row(r: &Row<'_>) -> rusqlite::Result<Task> {
         let status: String = r.get(6)?;
@@ -674,6 +731,12 @@ impl Store {
             sandbox: r.get(21)?,
             not_before: opt_time(r.get(22)?)?,
             bump: r.get::<_, i64>(23)? != 0,
+            wait_for: r
+                .get::<_, Option<String>>(24)?
+                .and_then(|w| serde_json::from_str(&w).ok())
+                .unwrap_or_default(),
+            milestone: r.get(25)?,
+            retries: r.get(26)?,
             status: status.parse().map_err(to_sql_err)?,
             created_at: parse_time(&created).map_err(to_sql_err)?,
             updated_at: parse_time(&updated).map_err(to_sql_err)?,
@@ -2042,13 +2105,127 @@ impl Store {
 
     /// Tasks in a playbook run or bake-off, in order.
     /// Create an epic with no requirements yet (the planner adds them).
-    pub fn add_epic(&self, project: &str, goal: &str, spec: &str) -> Result<i64> {
+    /// With `review`, its plan waits for you to approve it.
+    pub fn add_epic(&self, project: &str, goal: &str, spec: &str, review: bool) -> Result<i64> {
         let project_id = self.ensure_project(project)?;
         self.conn.execute(
-            "INSERT INTO epics (project_id, goal, spec, requirements, created_at) VALUES (?1, ?2, ?3, '[]', ?4)",
-            params![project_id, goal, spec, now()],
+            "INSERT INTO epics (project_id, goal, spec, requirements, created_at, review) VALUES (?1, ?2, ?3, '[]', ?4, ?5)",
+            params![project_id, goal, spec, now(), review as i64],
         )?;
         Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Where an epic has got: `planning`, `review`, `running`, `checking`,
+    /// `stuck` or `done`.
+    pub fn set_epic_stage(&self, id: i64, stage: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE epics SET stage = ?2 WHERE id = ?1",
+            params![id, stage],
+        )?;
+        Ok(())
+    }
+
+    /// The plan or re-plan waiting for approval, or none.
+    pub fn set_epic_proposal(
+        &self,
+        id: i64,
+        proposal: Option<&crate::planner::Proposal>,
+    ) -> Result<()> {
+        let text = match proposal {
+            Some(p) => Some(serde_json::to_string(p)?),
+            None => None,
+        };
+        self.conn.execute(
+            "UPDATE epics SET proposal = ?2 WHERE id = ?1",
+            params![id, text],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_epic_plan_info(
+        &self,
+        id: i64,
+        milestones: &[String],
+        assumptions: &[crate::planner::Question],
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE epics SET milestones = ?2, assumptions = ?3 WHERE id = ?1",
+            params![
+                id,
+                serde_json::to_string(milestones)?,
+                serde_json::to_string(assumptions)?
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Count one more re-plan.
+    pub fn add_epic_round(&self, id: i64) -> Result<i64> {
+        self.conn.execute(
+            "UPDATE epics SET rounds = rounds + 1 WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(self
+            .conn
+            .query_row("SELECT rounds FROM epics WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })?)
+    }
+
+    /// Note what an epic's supervisor did, for the epic's page.
+    pub fn add_epic_log(&self, epic_id: i64, kind: &str, text: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO epic_log (epic_id, at, kind, text) VALUES (?1, ?2, ?3, ?4)",
+            params![epic_id, now(), kind, text],
+        )?;
+        Ok(())
+    }
+
+    /// An epic's log, oldest first.
+    pub fn epic_log(&self, epic_id: i64) -> Result<Vec<EpicLogEntry>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT at, kind, text FROM epic_log WHERE epic_id = ?1 ORDER BY id")?;
+        let rows = stmt.query_map(params![epic_id], |r| {
+            let at: String = r.get(0)?;
+            Ok(EpicLogEntry {
+                at: parse_time(&at).map_err(to_sql_err)?,
+                kind: r.get(1)?,
+                text: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Take an epic step out of the plan, for a re-plan. A step that is
+    /// done or still running is left as it is.
+    pub fn replace_task(&self, id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tasks SET kind = 'replaced', status = 'cancelled', updated_at = ?2
+             WHERE id = ?1 AND status NOT IN ('done', 'running', 'checking')",
+            params![id, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Epic log lines after `id`, with their ids and epics, for notices.
+    pub fn epic_log_after(&self, id: i64) -> Result<Vec<(i64, i64, String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, epic_id, kind, text FROM epic_log WHERE id > ?1 ORDER BY id")?;
+        let rows = stmt.query_map(params![id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Count one more try of an epic step.
+    pub fn add_task_retry(&self, id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tasks SET retries = retries + 1 WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(())
     }
 
     pub fn set_epic_requirements(
@@ -2065,7 +2242,8 @@ impl Store {
 
     const EPIC_SELECT: &'static str =
         "SELECT e.id, p.name, e.goal, e.spec, e.requirements, e.created_at,
-         (SELECT MIN(t.id) FROM tasks t WHERE t.epic_id = e.id AND t.kind = 'plan')
+         (SELECT MIN(t.id) FROM tasks t WHERE t.epic_id = e.id AND t.kind = 'plan'),
+         e.stage, e.review, e.proposal, e.rounds, e.milestones, e.assumptions
          FROM epics e JOIN projects p ON p.id = e.project_id";
 
     fn epic_from_row(r: &Row<'_>) -> rusqlite::Result<crate::planner::Epic> {
@@ -2078,6 +2256,14 @@ impl Store {
             requirements: serde_json::from_str(&reqs).unwrap_or_default(),
             created_at: r.get(5)?,
             planner_task: r.get(6)?,
+            stage: r.get(7)?,
+            review: r.get::<_, i64>(8)? != 0,
+            proposal: r
+                .get::<_, Option<String>>(9)?
+                .and_then(|p| serde_json::from_str(&p).ok()),
+            rounds: r.get(10)?,
+            milestones: serde_json::from_str(&r.get::<_, String>(11)?).unwrap_or_default(),
+            assumptions: serde_json::from_str(&r.get::<_, String>(12)?).unwrap_or_default(),
         })
     }
 

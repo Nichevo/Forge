@@ -270,7 +270,8 @@ mod tests {
             .unwrap();
         store.set_task_status(b.id, TaskStatus::Waiting).unwrap();
         let (epic, _) =
-            crate::planner::start(&store, &[], "p", "A new page", "", None, None, true).unwrap();
+            crate::planner::start(&store, &[], "p", "A new page", "", None, None, true, false)
+                .unwrap();
         store
             .add_spend(None, None, "claude", "claude-opus-5-5", 10, 10, 0.25)
             .unwrap();

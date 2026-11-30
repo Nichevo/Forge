@@ -1,0 +1,780 @@
+//! The epic supervisor: keeps an epic going without you. It tries a failed
+//! step once more, re-plans the rest of the work when a step still fails,
+//! notes each milestone, and when every step is done has a model check the
+//! results against each requirement. What the check finds unmet is
+//! re-planned too, a limited number of times, before the epic asks you.
+
+use anyhow::{anyhow, Result};
+use serde::Deserialize;
+
+use crate::planner::{self, Epic};
+use crate::roles::{all_roles, Role};
+use crate::store::{NewTask, Store, Task, TaskStatus};
+
+/// Times a failed step is tried again before the rest is re-planned.
+pub const MAX_RETRIES: i64 = 1;
+/// Re-plans an epic makes on its own before it asks you.
+pub const MAX_ROUNDS: i64 = 2;
+
+/// Instructions for the final check.
+pub const VERIFY: &str = "You check finished work for Forge. You are given a goal, its requirements and what each step reported. \
+For each requirement, decide whether the results show it is met. A requirement that is only claimed, or that no result mentions, is unmet. \
+Do not redo the work. Reply with only a JSON object: {\"met\": [\"R1\"], \"unmet\": [{\"id\": \"R2\", \"why\": \"what is missing\"}]}, \
+listing every requirement id exactly once.";
+
+/// Added to the planner's instructions for a re-plan.
+pub const REPLAN: &str = "\n\nThis is a re-plan. Part of the work is done; plan only what is left, so that every open requirement \
+is covered again. Keep the requirement ids given; do not add or change requirements (you may leave \"requirements\" out). \
+Learn from what failed: do it a different way, split it smaller, or give the person a \"you\" step when only they can unblock it.";
+
+const ACTIVE: [TaskStatus; 2] = [TaskStatus::Running, TaskStatus::Checking];
+
+fn finished(s: TaskStatus) -> bool {
+    matches!(
+        s,
+        TaskStatus::Done | TaskStatus::Failed | TaskStatus::Cancelled
+    )
+}
+
+/// Look after one epic: retry, re-plan, note milestones, check the end.
+pub fn supervise(store: &Store, custom_roles: &[Role], epic_id: i64) -> Result<()> {
+    let epic = store
+        .get_epic(epic_id)?
+        .ok_or_else(|| anyhow!("no epic {epic_id}"))?;
+    let tasks = store.tasks_for_epic(epic_id)?;
+    let latest = |kind: &str| tasks.iter().filter(|t| t.kind == kind).max_by_key(|t| t.id);
+    match epic.stage.as_str() {
+        "planning" => {
+            // A re-plan that did not get written leaves the epic to you.
+            if let Some(r) = latest("replan") {
+                if matches!(r.status, TaskStatus::Failed | TaskStatus::Cancelled) {
+                    stuck(
+                        store,
+                        &epic,
+                        &format!("The re-plan (task #{}) did not finish.", r.id),
+                    )?;
+                }
+            }
+            return Ok(());
+        }
+        "checking" => {
+            if let Some(v) = latest("verify") {
+                if matches!(v.status, TaskStatus::Failed | TaskStatus::Cancelled) {
+                    stuck(
+                        store,
+                        &epic,
+                        &format!("The final check (task #{}) did not finish.", v.id),
+                    )?;
+                }
+            }
+            return Ok(());
+        }
+        "running" => {}
+        _ => return Ok(()),
+    }
+    if tasks
+        .iter()
+        .any(|t| matches!(t.kind.as_str(), "replan" | "verify") && !finished(t.status))
+    {
+        return Ok(());
+    }
+    let steps: Vec<&Task> = planner::steps(&tasks).collect();
+    // 1. A failed step gets one more try.
+    for s in &steps {
+        if s.status == TaskStatus::Failed && s.retries < MAX_RETRIES {
+            let why = last_error(store, s.id)?.unwrap_or_else(|| "it failed".into());
+            store.add_task_retry(s.id)?;
+            store.add_note(
+                s.id,
+                "forge",
+                "message",
+                &format!("The last try failed ({}). Try again; if the same way fails, do it another way.", short(&why, 300)),
+            )?;
+            store.set_task_resume(s.id, None)?;
+            store.set_task_status(s.id, TaskStatus::Queued)?;
+            store.add_epic_log(
+                epic.id,
+                "retry",
+                &format!("Step #{} {} failed; trying it once more.", s.id, s.title),
+            )?;
+        }
+    }
+    // 2. A step that still fails, or that was cancelled: re-plan the rest
+    // once the other lanes have stopped.
+    let lost: Vec<&&Task> = steps
+        .iter()
+        .filter(|s| {
+            (s.status == TaskStatus::Failed && s.retries >= MAX_RETRIES)
+                || s.status == TaskStatus::Cancelled
+        })
+        .collect();
+    if !lost.is_empty() {
+        // Wait for the other lanes, and for steps being tried again.
+        if steps
+            .iter()
+            .any(|s| ACTIVE.contains(&s.status) || (s.retries > 0 && !finished(s.status)))
+        {
+            return Ok(());
+        }
+        let why: Vec<String> = lost
+            .iter()
+            .map(|s| {
+                let err = last_error(store, s.id).ok().flatten();
+                match (s.status, err) {
+                    (TaskStatus::Cancelled, _) => {
+                        format!("step #{} {} was cancelled", s.id, s.title)
+                    }
+                    (_, Some(e)) => format!(
+                        "step #{} {} failed twice: {}",
+                        s.id,
+                        s.title,
+                        short(&e, 300)
+                    ),
+                    _ => format!("step #{} {} failed twice", s.id, s.title),
+                }
+            })
+            .collect();
+        let why = why.join("; ");
+        if epic.rounds < MAX_ROUNDS {
+            start_replan(store, custom_roles, &epic, &why, None)?;
+        } else {
+            stuck(
+                store,
+                &epic,
+                &format!("{why}. It has re-planned {} times already.", epic.rounds),
+            )?;
+        }
+        return Ok(());
+    }
+    // 3. Milestones reached.
+    let log = store.epic_log(epic.id)?;
+    for (m, name) in epic.milestones.iter().enumerate() {
+        let mine: Vec<&&Task> = steps
+            .iter()
+            .filter(|s| s.milestone == Some(m as i64))
+            .collect();
+        let head = format!("Milestone {}:", m + 1);
+        if !mine.is_empty()
+            && mine.iter().all(|s| s.status == TaskStatus::Done)
+            && !log
+                .iter()
+                .any(|l| l.kind == "milestone" && l.text.starts_with(&head))
+        {
+            store.add_epic_log(epic.id, "milestone", &format!("{head} {name} is done."))?;
+        }
+    }
+    // 4. Every step done: check the results against the requirements.
+    if !steps.is_empty() && steps.iter().all(|s| s.status == TaskStatus::Done) {
+        start_verify(store, &epic, &steps)?;
+    }
+    Ok(())
+}
+
+fn stuck(store: &Store, epic: &Epic, why: &str) -> Result<()> {
+    store.set_epic_stage(epic.id, "stuck")?;
+    store.add_epic_log(
+        epic.id,
+        "stuck",
+        &format!("{why} It needs you: re-plan it, or stop it."),
+    )
+}
+
+fn short(s: &str, n: usize) -> String {
+    let s = s.trim();
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(n).collect::<String>())
+    }
+}
+
+fn last_error(store: &Store, task_id: i64) -> Result<Option<String>> {
+    Ok(store
+        .list_runs(Some(task_id))?
+        .into_iter()
+        .find_map(|r| r.error.filter(|e| !e.trim().is_empty())))
+}
+
+/// What a step reported: your result, or its last finished answer.
+pub fn result_of(store: &Store, task_id: i64) -> Result<String> {
+    if let Some(n) = store
+        .list_notes(task_id)?
+        .into_iter()
+        .rev()
+        .find(|n| n.kind == "result")
+    {
+        return Ok(n.body);
+    }
+    Ok(store
+        .list_runs(Some(task_id))?
+        .into_iter()
+        .find(|r| r.outcome.as_deref() == Some("done"))
+        .map(|r| r.output)
+        .unwrap_or_default())
+}
+
+fn requirements_text(epic: &Epic, open: Option<&[String]>) -> String {
+    epic.requirements
+        .iter()
+        .map(|r| match open {
+            Some(o) => format!(
+                "- {} ({}): {}",
+                r.id,
+                if o.contains(&r.id) { "open" } else { "met" },
+                r.text
+            ),
+            None => format!("- {}: {}", r.id, r.text),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Ask the planner to plan what is left. `open` names the requirements to
+/// cover; by default, those not met yet.
+pub fn start_replan(
+    store: &Store,
+    custom_roles: &[Role],
+    epic: &Epic,
+    why: &str,
+    open: Option<Vec<String>>,
+) -> Result<Task> {
+    let c = planner::coverage(store, epic.id)?;
+    let open = open.unwrap_or_else(|| {
+        c.requirements
+            .iter()
+            .filter(|r| !r.met)
+            .map(|r| r.id.clone())
+            .collect()
+    });
+    let round = store.add_epic_round(epic.id)?;
+    let mut spec = format!("Goal: {}", epic.goal);
+    if !epic.spec.trim().is_empty() {
+        spec.push_str(&format!("\n\nNotes:\n{}", epic.spec.trim()));
+    }
+    spec.push_str(&format!("\n\nWhy: {}", why.replace('\n', " ")));
+    spec.push_str(&format!("\nOpen requirements: {}", open.join(", ")));
+    spec.push_str(&format!(
+        "\n\nRequirements (keep these ids):\n{}",
+        requirements_text(epic, Some(&open))
+    ));
+    let mut done = Vec::new();
+    let mut not_done = Vec::new();
+    for t in planner::steps(&c.tasks) {
+        if t.status == TaskStatus::Done {
+            let r = result_of(store, t.id)?;
+            done.push(format!("- #{} {}: {}", t.id, t.title, short(&r, 400)));
+        } else {
+            let err = last_error(store, t.id)?
+                .map(|e| format!(": {}", short(&e, 300)))
+                .unwrap_or_default();
+            not_done.push(format!(
+                "- #{} {} ({}){err}",
+                t.id,
+                t.title,
+                t.status.as_str()
+            ));
+        }
+    }
+    if !done.is_empty() {
+        spec.push_str(&format!("\n\nDone so far:\n{}", done.join("\n")));
+    }
+    if !not_done.is_empty() {
+        spec.push_str(&format!(
+            "\n\nNot done (your plan replaces these):\n{}",
+            not_done.join("\n")
+        ));
+    }
+    if !epic.assumptions.is_empty() {
+        spec.push_str("\n\nDecided for this epic:");
+        for q in &epic.assumptions {
+            spec.push_str(&format!("\n- {} {}", q.q.trim(), q.decided()));
+        }
+    }
+    spec.push_str(&planner::roles_list(&all_roles(custom_roles)));
+    let planner_task = epic
+        .planner_task
+        .and_then(|id| store.get_task(id).ok().flatten());
+    let task = store.add_task(&NewTask {
+        project: epic.project.clone(),
+        title: format!("Re-plan {round}: {}", epic.goal),
+        spec,
+        kind: Some("replan".into()),
+        profile: Some("chat".into()),
+        backend: planner_task.as_ref().and_then(|t| t.backend.clone()),
+        queued: true,
+        epic_id: Some(epic.id),
+        batch: Some(format!("epic-{}", epic.id)),
+        ..Default::default()
+    })?;
+    store.set_epic_stage(epic.id, "planning")?;
+    store.add_epic_log(
+        epic.id,
+        "replan",
+        &format!("Re-planning the rest (round {round} of {MAX_ROUNDS}): {why}."),
+    )?;
+    Ok(task)
+}
+
+/// The requirements a re-plan must cover, from its task.
+pub fn open_of(task: &Task) -> Option<Vec<String>> {
+    task.spec
+        .lines()
+        .find_map(|l| l.strip_prefix("Open requirements: "))
+        .map(|l| {
+            l.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+}
+
+fn start_verify(store: &Store, epic: &Epic, steps: &[&Task]) -> Result<Task> {
+    let mut spec = format!("Goal: {}", epic.goal);
+    if !epic.spec.trim().is_empty() {
+        spec.push_str(&format!("\n\nNotes:\n{}", epic.spec.trim()));
+    }
+    spec.push_str(&format!(
+        "\n\nRequirements:\n{}\n\nWhat each step reported:",
+        requirements_text(epic, None)
+    ));
+    for s in steps {
+        let r = result_of(store, s.id)?;
+        spec.push_str(&format!(
+            "\n\n## #{} {} (covers {})\n{}",
+            s.id,
+            s.title,
+            s.covers.join(", "),
+            short(
+                if r.trim().is_empty() {
+                    "(no report)"
+                } else {
+                    &r
+                },
+                2000
+            )
+        ));
+    }
+    let task = store.add_task(&NewTask {
+        project: epic.project.clone(),
+        title: format!("Check: {}", epic.goal),
+        spec,
+        kind: Some("verify".into()),
+        profile: Some("chat".into()),
+        queued: true,
+        epic_id: Some(epic.id),
+        batch: Some(format!("epic-{}", epic.id)),
+        ..Default::default()
+    })?;
+    store.set_epic_stage(epic.id, "checking")?;
+    store.add_epic_log(
+        epic.id,
+        "check",
+        "Every step is done; checking the results against each requirement.",
+    )?;
+    Ok(task)
+}
+
+#[derive(Deserialize)]
+struct Unmet {
+    id: String,
+    #[serde(default)]
+    why: String,
+}
+
+#[derive(Deserialize)]
+struct Verdict {
+    #[serde(default)]
+    met: Vec<String>,
+    #[serde(default)]
+    unmet: Vec<Unmet>,
+}
+
+/// Read the final check's answer. `Err` says what to fix, and the check is
+/// handed back with it.
+pub fn on_verify(
+    store: &Store,
+    custom_roles: &[Role],
+    task: &Task,
+    answer: &str,
+) -> Result<(), String> {
+    let epic_id = task.epic_id.ok_or("this check belongs to no epic")?;
+    let epic = store
+        .get_epic(epic_id)
+        .map_err(|e| format!("{e:#}"))?
+        .ok_or_else(|| format!("epic {epic_id} is gone"))?;
+    let (Some(a), Some(b)) = (answer.find('{'), answer.rfind('}')) else {
+        return Err("reply with only the JSON object asked for".into());
+    };
+    let v: Verdict = serde_json::from_str(&answer[a..=b])
+        .map_err(|e| format!("the answer is not in the JSON shape asked for ({e})"))?;
+    let named = |id: &str| {
+        v.met.iter().any(|m| m.trim() == id) || v.unmet.iter().any(|u| u.id.trim() == id)
+    };
+    let missing: Vec<&str> = epic
+        .requirements
+        .iter()
+        .map(|r| r.id.as_str())
+        .filter(|id| !named(id))
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "say whether each requirement is met; missing: {}",
+            missing.join(", ")
+        ));
+    }
+    let run = |e: anyhow::Error| format!("{e:#}");
+    let unmet: Vec<&Unmet> = v
+        .unmet
+        .iter()
+        .filter(|u| epic.requirements.iter().any(|r| r.id == u.id.trim()))
+        .collect();
+    if unmet.is_empty() {
+        store.set_epic_stage(epic_id, "done").map_err(run)?;
+        store
+            .add_epic_log(
+                epic_id,
+                "done",
+                &format!(
+                    "Done: all {} requirements checked and met.",
+                    epic.requirements.len()
+                ),
+            )
+            .map_err(run)?;
+        return Ok(());
+    }
+    let why = unmet
+        .iter()
+        .map(|u| {
+            if u.why.trim().is_empty() {
+                u.id.trim().to_string()
+            } else {
+                format!("{}: {}", u.id.trim(), u.why.trim())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    store
+        .add_epic_log(epic_id, "check", &format!("The check found unmet: {why}."))
+        .map_err(run)?;
+    if epic.rounds < MAX_ROUNDS {
+        let open = unmet.iter().map(|u| u.id.trim().to_string()).collect();
+        start_replan(
+            store,
+            custom_roles,
+            &epic,
+            &format!("the final check found requirements unmet ({why})"),
+            Some(open),
+        )
+        .map_err(run)?;
+    } else {
+        stuck(store, &epic, "The final check found requirements unmet, and it has re-planned the most times it may.")
+            .map_err(run)?;
+    }
+    Ok(())
+}
+
+/// Approve the plan or re-plan waiting on an epic. `answers` are your
+/// answers to the planner's questions, in order (empty keeps what it
+/// assumed); `requirements` are the requirements with your wording.
+pub fn approve(
+    store: &Store,
+    custom_roles: &[Role],
+    epic_id: i64,
+    answers: &[String],
+    requirements: Option<Vec<planner::Requirement>>,
+) -> Result<Vec<Task>> {
+    let epic = store
+        .get_epic(epic_id)?
+        .ok_or_else(|| anyhow!("there is no epic {epic_id}"))?;
+    let Some(mut proposal) = epic.proposal.clone() else {
+        anyhow::bail!("epic {epic_id} has no plan waiting for approval");
+    };
+    for (q, a) in proposal.plan.questions.iter_mut().zip(answers) {
+        if !a.trim().is_empty() && a.trim() != q.assume.trim() {
+            q.answer = Some(a.trim().to_string());
+        }
+    }
+    if let Some(reqs) = requirements {
+        // Only the wording changes: the ids are what the steps cover.
+        for r in proposal.plan.requirements.iter_mut() {
+            if let Some(new) = reqs.iter().find(|n| n.id == r.id) {
+                if !new.text.trim().is_empty() {
+                    r.text = new.text.trim().to_string();
+                }
+            }
+        }
+    }
+    let answered = proposal
+        .plan
+        .questions
+        .iter()
+        .filter(|q| q.answer.is_some())
+        .count();
+    store.add_epic_log(
+        epic_id,
+        "approved",
+        &if answered > 0 {
+            format!("You approved the plan and answered {answered} question(s).")
+        } else {
+            "You approved the plan.".to_string()
+        },
+    )?;
+    let roles = all_roles(custom_roles);
+    planner::apply(store, &roles, &epic, &proposal, proposal.from_task)
+}
+
+/// Turn down the waiting plan and have it written again with your note.
+pub fn ask_again(store: &Store, epic_id: i64, note: &str) -> Result<i64> {
+    let epic = store
+        .get_epic(epic_id)?
+        .ok_or_else(|| anyhow!("there is no epic {epic_id}"))?;
+    let Some(p) = epic.proposal else {
+        anyhow::bail!("epic {epic_id} has no plan waiting for approval");
+    };
+    if note.trim().is_empty() {
+        anyhow::bail!("say what to change in the plan");
+    }
+    let mut body = format!("Write the plan again. {}", note.trim());
+    let answered: Vec<String> = p
+        .plan
+        .questions
+        .iter()
+        .filter_map(|q| q.answer.as_ref().map(|a| format!("{} {a}", q.q.trim())))
+        .collect();
+    if !answered.is_empty() {
+        body.push_str(&format!("\nAnswers: {}", answered.join(" / ")));
+    }
+    store.add_note(p.from_task, "you", "message", &body)?;
+    store.set_epic_proposal(epic_id, None)?;
+    store.set_epic_stage(epic_id, "planning")?;
+    store.set_task_resume(p.from_task, None)?;
+    store.set_task_status(p.from_task, TaskStatus::Queued)?;
+    store.add_epic_log(
+        epic_id,
+        "plan",
+        &format!("You asked for a new plan: {}", note.trim()),
+    )?;
+    Ok(p.from_task)
+}
+
+/// Re-plan a stuck (or any running) epic now, with your note.
+pub fn replan_now(store: &Store, custom_roles: &[Role], epic_id: i64, note: &str) -> Result<Task> {
+    let epic = store
+        .get_epic(epic_id)?
+        .ok_or_else(|| anyhow!("there is no epic {epic_id}"))?;
+    let tasks = store.tasks_for_epic(epic_id)?;
+    if tasks.iter().any(|t| ACTIVE.contains(&t.status)) {
+        anyhow::bail!("a step is running; re-plan when it stops");
+    }
+    let why = if note.trim().is_empty() {
+        "you asked for a re-plan".to_string()
+    } else {
+        format!("you asked for a re-plan: {}", note.trim())
+    };
+    store.set_epic_proposal(epic_id, None)?;
+    start_replan(store, custom_roles, &epic, &why, None)
+}
+
+/// Stop an epic: steps not started yet are cancelled, and nothing more is
+/// started for it. A step that is running finishes on its own.
+pub fn stop(store: &Store, epic_id: i64) -> Result<usize> {
+    store
+        .get_epic(epic_id)?
+        .ok_or_else(|| anyhow!("there is no epic {epic_id}"))?;
+    let mut n = 0;
+    for t in store.tasks_for_epic(epic_id)? {
+        if !finished(t.status) && !ACTIVE.contains(&t.status) {
+            store.set_task_status(t.id, TaskStatus::Cancelled)?;
+            n += 1;
+        }
+    }
+    store.set_epic_proposal(epic_id, None)?;
+    store.set_epic_stage(epic_id, "stopped")?;
+    store.add_epic_log(
+        epic_id,
+        "stopped",
+        &format!("You stopped the epic; {n} step(s) cancelled."),
+    )?;
+    Ok(n)
+}
+
+/// What a re-plan changes: steps kept (done), dropped, and new.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PlanDiff {
+    pub kept: Vec<String>,
+    pub dropped: Vec<String>,
+    pub added: Vec<String>,
+}
+
+pub fn diff(store: &Store, epic_id: i64) -> Result<Option<PlanDiff>> {
+    let epic = store
+        .get_epic(epic_id)?
+        .ok_or_else(|| anyhow!("there is no epic {epic_id}"))?;
+    let Some(p) = epic.proposal.filter(|p| p.kind == "replan") else {
+        return Ok(None);
+    };
+    let tasks = store.tasks_for_epic(epic_id)?;
+    let steps: Vec<&Task> = planner::steps(&tasks).collect();
+    Ok(Some(PlanDiff {
+        kept: steps
+            .iter()
+            .filter(|t| !p.replaces.contains(&t.id))
+            .map(|t| format!("#{} {}", t.id, t.title))
+            .collect(),
+        dropped: steps
+            .iter()
+            .filter(|t| p.replaces.contains(&t.id))
+            .map(|t| format!("#{} {}", t.id, t.title))
+            .collect(),
+        added: p
+            .plan
+            .tasks
+            .iter()
+            .map(|t| t.title.trim().to_string())
+            .collect(),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::planner::{accept, coverage, start, Accepted};
+
+    const PLAN: &str = r#"{"requirements": [{"id": "R1", "text": "A list"}, {"id": "R2", "text": "A total"}],
+ "tasks": [
+  {"title": "Make the list", "spec": "x", "covers": ["R1"]},
+  {"title": "Add the total", "spec": "x", "covers": ["R2"]}
+ ]}"#;
+
+    #[test]
+    fn a_failing_step_is_retried_then_re_planned_then_checked() {
+        let store = Store::open_in_memory().unwrap();
+        let (epic, plan) =
+            start(&store, &[], "p", "Shopping", "", None, None, true, false).unwrap();
+        let Accepted::Started(steps) = accept(&store, &[], &plan, PLAN).unwrap() else {
+            panic!()
+        };
+        store.set_task_status(plan.id, TaskStatus::Done).unwrap();
+        store
+            .set_task_status(steps[0].id, TaskStatus::Done)
+            .unwrap();
+        store
+            .set_task_status(steps[1].id, TaskStatus::Failed)
+            .unwrap();
+
+        // First failure: one more try.
+        supervise(&store, &[], epic.id).unwrap();
+        let t = store.get_task(steps[1].id).unwrap().unwrap();
+        assert_eq!((t.status, t.retries), (TaskStatus::Queued, 1));
+
+        // Second failure: the rest is re-planned.
+        store
+            .set_task_status(steps[1].id, TaskStatus::Failed)
+            .unwrap();
+        supervise(&store, &[], epic.id).unwrap();
+        let e = store.get_epic(epic.id).unwrap().unwrap();
+        assert_eq!((e.stage.as_str(), e.rounds), ("planning", 1));
+        let tasks = store.tasks_for_epic(epic.id).unwrap();
+        let replan = tasks.iter().find(|t| t.kind == "replan").unwrap();
+        assert!(
+            replan.spec.contains("Open requirements: R2"),
+            "{}",
+            replan.spec
+        );
+        assert!(replan.spec.contains("failed twice"), "{}", replan.spec);
+
+        // The re-plan must cover R2; then it replaces the failed step.
+        let only_r1 = r#"{"tasks": [{"title": "Again", "spec": "x", "covers": ["R1"]}]}"#;
+        assert!(accept(&store, &[], replan, only_r1)
+            .unwrap_err()
+            .contains("no task covers R2"));
+        let again =
+            r#"{"tasks": [{"title": "Add the total, simpler", "spec": "x", "covers": ["R2"]}]}"#;
+        let Accepted::Started(new) = accept(&store, &[], replan, again).unwrap() else {
+            panic!()
+        };
+        store.set_task_status(replan.id, TaskStatus::Done).unwrap();
+        assert_eq!(new[0].after_task, None, "the done steps need nothing more");
+        let old = store.get_task(steps[1].id).unwrap().unwrap();
+        assert_eq!(old.kind, "replaced");
+        let c = coverage(&store, epic.id).unwrap();
+        assert_eq!((c.status.as_str(), c.total, c.done), ("running", 2, 1));
+
+        // Done: checked; the check finds R2 unmet, so it re-plans again.
+        store.set_task_status(new[0].id, TaskStatus::Done).unwrap();
+        supervise(&store, &[], epic.id).unwrap();
+        let check = store
+            .tasks_for_epic(epic.id)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.kind == "verify")
+            .unwrap();
+        on_verify(
+            &store,
+            &[],
+            &check,
+            r#"{"met": ["R1"], "unmet": [{"id": "R2", "why": "no total shown"}]}"#,
+        )
+        .unwrap();
+        let e = store.get_epic(epic.id).unwrap().unwrap();
+        assert_eq!((e.stage.as_str(), e.rounds), ("planning", 2));
+        let log: Vec<String> = store
+            .epic_log(epic.id)
+            .unwrap()
+            .into_iter()
+            .map(|l| l.kind)
+            .collect();
+        assert!(
+            log.contains(&"retry".to_string()) && log.contains(&"check".to_string()),
+            "{log:?}"
+        );
+
+        // Out of rounds: a failure now leaves it to you.
+        let second = store
+            .tasks_for_epic(epic.id)
+            .unwrap()
+            .into_iter()
+            .filter(|t| t.kind == "replan")
+            .max_by_key(|t| t.id)
+            .unwrap();
+        assert!(second.spec.contains("Open requirements: R2"));
+        store
+            .set_task_status(second.id, TaskStatus::Failed)
+            .unwrap();
+        supervise(&store, &[], epic.id).unwrap();
+        assert_eq!(store.get_epic(epic.id).unwrap().unwrap().stage, "stuck");
+        // You can still re-plan it, or stop it.
+        let t = replan_now(&store, &[], epic.id, "use a simpler total").unwrap();
+        assert!(t.spec.contains("use a simpler total"));
+        // The new re-plan and the check that never ran are cancelled.
+        assert_eq!(stop(&store, epic.id).unwrap(), 2);
+        assert_eq!(store.get_epic(epic.id).unwrap().unwrap().stage, "stopped");
+    }
+
+    #[test]
+    fn a_re_plan_to_review_shows_what_it_changes() {
+        let store = Store::open_in_memory().unwrap();
+        let (epic, plan) = start(&store, &[], "p", "Shopping", "", None, None, true, true).unwrap();
+        accept(&store, &[], &plan, PLAN).unwrap();
+        let steps = approve(&store, &[], epic.id, &[], None).unwrap();
+        store.set_task_status(plan.id, TaskStatus::Done).unwrap();
+        store
+            .set_task_status(steps[0].id, TaskStatus::Done)
+            .unwrap();
+        let e = store.get_epic(epic.id).unwrap().unwrap();
+        let replan = start_replan(&store, &[], &e, "you asked", None).unwrap();
+        let again = r#"{"tasks": [{"title": "Total in cents", "spec": "x", "covers": ["R2"]}]}"#;
+        assert!(matches!(
+            accept(&store, &[], &replan, again).unwrap(),
+            Accepted::Proposed
+        ));
+        let d = diff(&store, epic.id).unwrap().unwrap();
+        assert_eq!(d.kept, vec![format!("#{} Make the list", steps[0].id)]);
+        assert_eq!(d.dropped, vec![format!("#{} Add the total", steps[1].id)]);
+        assert_eq!(d.added, vec!["Total in cents"]);
+        approve(&store, &[], epic.id, &[], None).unwrap();
+        let e = store.get_epic(epic.id).unwrap().unwrap();
+        assert_eq!(e.stage, "running");
+        assert!(e.proposal.is_none());
+    }
+}
