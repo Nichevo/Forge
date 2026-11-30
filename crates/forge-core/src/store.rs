@@ -413,6 +413,9 @@ pub struct Run {
     pub tokens_per_second: Option<f64>,
     pub load_ms: Option<u64>,
     pub total_ms: Option<u64>,
+    /// What the run came to for the task: `done`, `waiting`, `handed-back`
+    /// or `failed`. `status` only says whether the run itself went through.
+    pub outcome: Option<String>,
 }
 
 /// Summary of the resource samples taken during a run.
@@ -729,7 +732,7 @@ impl Store {
     pub fn list_runs(&self, task_id: Option<i64>) -> Result<Vec<Run>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, task_id, attempt, model, num_ctx, status, started_at, finished_at, output, error,
-                    prompt_tokens, completion_tokens, tokens_per_second, load_ms, total_ms, backend
+                    prompt_tokens, completion_tokens, tokens_per_second, load_ms, total_ms, backend, outcome
              FROM runs WHERE (?1 IS NULL OR task_id = ?1) ORDER BY id DESC",
         )?;
         let rows = stmt.query_map(params![task_id], |r| {
@@ -756,6 +759,7 @@ impl Store {
                 tokens_per_second: r.get(12)?,
                 load_ms: r.get::<_, Option<i64>>(13)?.map(|v| v as u64),
                 total_ms: r.get::<_, Option<i64>>(14)?.map(|v| v as u64),
+                outcome: r.get(16)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

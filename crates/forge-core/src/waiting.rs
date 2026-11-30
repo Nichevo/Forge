@@ -115,11 +115,12 @@ pub fn for_task(store: &Store, task: &Task) -> Result<Option<Waiting>> {
         out.approval = Some(a.id);
         return Ok(Some(out));
     }
-    let last = store
-        .list_notes(task.id)?
-        .into_iter()
-        .rev()
-        .find(|n| n.kind == "question" || n.kind == "hand-back");
+    let last = store.list_notes(task.id)?.into_iter().rev().find(|n| {
+        n.kind == "question"
+                || n.kind == "hand-back"
+                // Forge's own notes, e.g. it could not reach the backend.
+                || (n.author == "forge" && n.kind == "message")
+    });
     Ok(Some(match last {
         Some(n) if n.kind == "question" => explain(&format!("asked: {}", n.body)),
         Some(n) => explain(&n.body),

@@ -336,6 +336,49 @@ async fn a_phone_approves_an_action_and_the_task_finishes() {
 }
 
 #[tokio::test]
+async fn running_again_without_an_answer_carries_on_with_an_assumption() {
+    let ollama = fake_ollama(vec![
+        call_tool("ask_human", json!({"question": "Which country?"})),
+        say("Assuming New Zealand: the holiday is on 25 December."),
+    ])
+    .await;
+    let paths = temp_paths("noanswer");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (_, task) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "When is Christmas?"}),
+        )
+        .await;
+    let id = task["id"].as_i64().unwrap();
+    let t = wait_for_status(&c, id, "waiting").await;
+    // The run that asked is "waiting", not just "succeeded".
+    assert_eq!(t["runs"][0]["outcome"], "waiting", "{t}");
+    assert_eq!(t["waiting"]["kind"], "question");
+
+    // Run again with no answer: it does not stop at once with nothing done.
+    let (code, _) = c.post(&format!("/api/tasks/{id}/queue"), json!({})).await;
+    assert_eq!(code, 200);
+    let t = wait_for_status(&c, id, "done").await;
+    assert_eq!(t["runs"][0]["outcome"], "done", "{t}");
+    assert!(t["runs"][0]["output"]
+        .as_str()
+        .unwrap()
+        .starts_with("Assuming New Zealand"));
+    assert!(t["notes"].as_array().unwrap().iter().any(
+        |n| n["author"] == "forge" && n["body"].as_str().unwrap().contains("without an answer")
+    ));
+}
+
+#[tokio::test]
 async fn questions_wait_for_your_answer_then_resume() {
     let ollama = fake_ollama(vec![
         call_tool("ask_human", json!({"question": "Blue or green?"})),

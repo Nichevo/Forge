@@ -9,7 +9,9 @@ use serde::Serialize;
 use crate::store::Store;
 
 pub const SYSTEM: &str = "You are a careful assistant working on one task for Forge, \
-a local job runner. Do exactly what the task asks. If something is ambiguous, say what you assumed. \
+a local job runner. Do exactly what the task asks. If the answer depends on something only the person knows \
+(where they are, which one they mean, their budget) and a wrong guess would make the answer useless, \
+ask one short question with ask_human if you have it; otherwise make a sensible assumption and say what you assumed. \
 Keep the answer focused and complete.";
 
 pub const TOOLS: &str = "You have tools. Use them to look before you change anything, and check your work \
