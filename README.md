@@ -147,6 +147,13 @@ Downloading and removing work on Ollama backends; other servers are listed but m
 
 ### Talking to a task
 
+Each task reads as a conversation: what you asked on the right, the model's answers, questions and errors on the left. The model, time, tokens, cost and why that model was picked sit behind **Details** under each answer, and each run's full steps and checks are under **Runs** further down.
+
+- **Reply** in the box under the conversation. If the task has finished, your reply runs it again and the model sees what it said before, so you can follow up ("now add tax") without starting a new task. If it is working, it reads your message at its next step. If it asked you something, your reply is the answer. Ctrl+Enter sends.
+- **Tasks → Expanded** shows the newest 40 tasks as conversations you can reply to straight from the list, with **Expand all** and **Collapse all**; long answers are cut short with **Show full answer**. Forge remembers whether you like the List or the Expanded view.
+
+From the command line:
+
 ```powershell
 forge say 3 "Use British spelling" --correction  # overrides the task text from now on
 forge attach 3 C:\notes\style-guide.md           # files, folders or web links
@@ -167,6 +174,7 @@ A model asks you only when the right answer depends on something it cannot work 
 
 - A question shows at the top of the task with an answer box. Tick **Remember my answer** to save it to memory. **Carry on without answering** has the model assume and say what it assumed.
 - The task page lists the assumptions, each with a **Correct** button that runs the task again with your correction (and can remember it).
+- Typos are read as you meant them. When it matters, the model says how it read a word under Assumptions (*I read "grammer" as "grammar"*); when a typo could mean two different things, it asks. The ask and reply boxes underline misspellings as you type.
 - `forge check-asking --model <name>` sends a few vague and clear asks to a model and shows whether it asked exactly when it should.
 
 ### Try Forge
@@ -535,3 +543,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 16 Work with other tools (done) | Forge as an MCP server so Claude Code can hand it jobs, Claude Code and Codex sessions with what they would cost at API prices | Claude Code passes work to the local models, and you see every tool's cost in one place |
 | 17 Safer power tools (done) | Keys in commands by placeholder, undo for folders without git, code mode scripts that call Forge's reading tools | Tasks can use keys, change plain folders and do many steps at once without new risks |
 | 18 Docs library (done) | Doc packs from folders, files, links or docs sites, ready-made Python, pandas and NumPy packs, a local search index, search_docs and read_doc with references, packs used for projects, roles or one task | Local models look things up in the right docs instead of guessing |
+| 19 Tasks as conversations (done) | Each task as a chat with run stats behind Details, a reply box that follows up with what the model said before, messages read while a task works, an Expanded tasks list with Expand all, typos read as meant | Following up on an answer is as easy as replying to a message |
