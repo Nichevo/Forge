@@ -6,6 +6,11 @@
 //! the model server (Ollama). Before a task starts, `may_start` checks the
 //! reading against `[limits]`; a task that would overload the PC waits, and
 //! the reason is shown.
+//!
+//! Forge also steps aside for you: while a full-screen game or app runs,
+//! while another program keeps the CPU or GPU busy, or while a program on
+//! your "step aside for" list is open, no task starts and running tasks
+//! pause between steps.
 
 use std::path::{Path, PathBuf};
 
@@ -49,6 +54,22 @@ pub struct LimitsConfig {
     /// Remove a finished task's worktree folder after this many days. Its
     /// branch stays in your repository.
     pub keep_worktrees_days: u64,
+    /// Step aside for other programs: full-screen games and apps, programs
+    /// keeping the CPU or GPU busy, and the ones in `step_aside_for`.
+    pub step_aside: bool,
+    /// Programs Forge always steps aside for while they run, by name, e.g.
+    /// `["obs64", "Resolve", "Premiere"]`. The window adds to this list.
+    pub step_aside_for: Vec<String>,
+    /// Other programs together using more CPU than this.
+    pub max_other_cpu_percent: f32,
+    /// The GPU busier than this while Forge is not using it.
+    pub max_other_gpu_percent: u32,
+    /// Other programs holding more VRAM than this (where the driver says).
+    pub max_other_vram_mb: u64,
+    /// While stepping aside, unload Forge's models so the VRAM is free.
+    pub unload_when_stepping_aside: bool,
+    /// Run the model server (Ollama) at below-normal priority, like Forge.
+    pub lower_model_priority: bool,
 }
 
 impl Default for LimitsConfig {
@@ -66,6 +87,13 @@ impl Default for LimitsConfig {
             min_schedule_minutes: 5,
             max_log_mb: 10,
             keep_worktrees_days: 7,
+            step_aside: true,
+            step_aside_for: Vec::new(),
+            max_other_cpu_percent: 60.0,
+            max_other_gpu_percent: 50,
+            max_other_vram_mb: 4096,
+            unload_when_stepping_aside: true,
+            lower_model_priority: true,
         }
     }
 }
@@ -96,11 +124,89 @@ pub struct Reading {
     pub forge: ProcessUse,
     /// The model server on this PC (Ollama or llama.cpp).
     pub model_server: ProcessUse,
+    /// Everything else on the PC.
+    #[serde(default)]
+    pub others: Others,
+}
+
+/// Programs other than Forge, its model server and what its tasks started.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Others {
+    /// Their share of the whole CPU, 0 to 100.
+    pub cpu_percent: f32,
+    pub ram_mb: u64,
+    /// VRAM they hold, where the driver reports it per program.
+    pub vram_mb: Option<u64>,
+    /// The busiest few, for the window.
+    pub top: Vec<OtherApp>,
+    /// A full-screen game or app, a presentation, or nothing.
+    pub fullscreen: Option<String>,
+    /// Programs from the step-aside list that are running.
+    pub listed: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct OtherApp {
+    pub name: String,
+    pub processes: usize,
+    pub cpu_percent: f32,
+    pub ram_mb: u64,
+    pub vram_mb: Option<u64>,
 }
 
 impl Reading {
     pub fn ram_free_mb(&self) -> u64 {
         self.ram_total_mb.saturating_sub(self.ram_used_mb)
+    }
+
+    /// Why Forge should step aside for something else on the PC right now,
+    /// if it should. `forge_on_gpu`: a Forge task is generating, so a busy
+    /// GPU is Forge's own doing.
+    pub fn step_aside(&self, limits: &LimitsConfig, forge_on_gpu: bool) -> Option<String> {
+        if !limits.step_aside {
+            return None;
+        }
+        let o = &self.others;
+        if let Some(what) = &o.fullscreen {
+            return Some(format!("{what} is running"));
+        }
+        if let Some(name) = o.listed.first() {
+            return Some(format!(
+                "{name} is running, and it is on your step-aside list"
+            ));
+        }
+        if o.cpu_percent > limits.max_other_cpu_percent {
+            let top = o
+                .top
+                .first()
+                .map(|a| format!(", mostly {}", a.name))
+                .unwrap_or_default();
+            return Some(format!(
+                "other programs are using {:.0}% of the CPU{top} ([limits] max_other_cpu_percent is {:.0}%)",
+                o.cpu_percent, limits.max_other_cpu_percent
+            ));
+        }
+        if let Some(v) = o.vram_mb.filter(|v| *v > limits.max_other_vram_mb) {
+            return Some(format!(
+                "other programs hold {} of VRAM ([limits] max_other_vram_mb is {})",
+                fmt_mb(v),
+                fmt_mb(limits.max_other_vram_mb)
+            ));
+        }
+        if !forge_on_gpu {
+            if let Some(u) = self
+                .gpus
+                .iter()
+                .filter_map(|g| g.util_percent)
+                .find(|u| *u > limits.max_other_gpu_percent)
+            {
+                return Some(format!(
+                    "something else is keeping the GPU {u}% busy ([limits] max_other_gpu_percent is {}%)",
+                    limits.max_other_gpu_percent
+                ));
+            }
+        }
+        None
     }
 }
 
@@ -112,6 +218,8 @@ pub struct Sampler {
     networks: Networks,
     data_dir: PathBuf,
     last: Option<DateTime<Utc>>,
+    /// Model server processes already lowered to below-normal priority.
+    lowered: std::collections::HashSet<u32>,
 }
 
 impl Sampler {
@@ -124,10 +232,13 @@ impl Sampler {
             networks: Networks::new_with_refreshed_list(),
             data_dir: data_dir.to_path_buf(),
             last: None,
+            lowered: Default::default(),
         }
     }
 
-    pub fn read(&mut self) -> Reading {
+    /// Take a reading. `step_aside_for` names programs to look for;
+    /// `lower_model_priority` puts the model server at below-normal priority.
+    pub fn read(&mut self, step_aside_for: &[String], lower_model_priority: bool) -> Reading {
         let now = Utc::now();
         let system = self.monitor.system();
         self.sys.refresh_processes(ProcessesToUpdate::All, true);
@@ -149,21 +260,97 @@ impl Sampler {
         } else {
             cores
         };
+        let gpu_use = self.monitor.vram_by_process();
+        let procs = self.sys.processes();
+        // A process belongs to Forge if it or a parent is Forge's: commands
+        // a task runs count as Forge's work, not as someone else's.
+        let ours = |pid: sysinfo::Pid| -> Option<bool> {
+            let mut at = Some(pid);
+            for _ in 0..12 {
+                let p = procs.get(&at?)?;
+                let name = p.name().to_string_lossy().to_ascii_lowercase();
+                if is_forge(&name) {
+                    return Some(true);
+                }
+                if is_model_server(&name) {
+                    return Some(false);
+                }
+                at = p.parent();
+            }
+            None
+        };
         let mut forge = ProcessUse::default();
         let mut model_server = ProcessUse::default();
-        for p in self.sys.processes().values() {
-            let name = p.name().to_string_lossy().to_ascii_lowercase();
-            let group = if is_forge(&name) {
-                &mut forge
-            } else if is_model_server(&name) {
-                &mut model_server
-            } else {
+        let mut others = Others::default();
+        let mut by_name: std::collections::HashMap<String, OtherApp> = Default::default();
+        let wanted: Vec<String> = step_aside_for
+            .iter()
+            .map(|w| w.trim().trim_end_matches(".exe").to_ascii_lowercase())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let mut other_vram: Option<u64> = None;
+        for (pid, p) in procs {
+            let name = p.name().to_string_lossy().to_string();
+            let lower = name.to_ascii_lowercase();
+            let cpu = p.cpu_usage() / cores;
+            let ram = p.memory() / MB;
+            if is_model_server(&lower) {
+                model_server.processes += 1;
+                model_server.ram_mb += ram;
+                model_server.cpu_percent += cpu;
+                if lower_model_priority && self.lowered.insert(pid.as_u32()) {
+                    lower_priority(Some(pid.as_u32()));
+                }
                 continue;
-            };
-            group.processes += 1;
-            group.ram_mb += p.memory() / MB;
-            group.cpu_percent += p.cpu_usage() / cores;
+            }
+            match ours(*pid) {
+                Some(true) => {
+                    forge.processes += 1;
+                    forge.ram_mb += ram;
+                    forge.cpu_percent += cpu;
+                    continue;
+                }
+                Some(false) => continue,
+                None => {}
+            }
+            let vram = gpu_use.get(&pid.as_u32()).copied();
+            if let Some(v) = vram {
+                other_vram = Some(other_vram.unwrap_or(0) + v);
+            }
+            others.cpu_percent += cpu;
+            others.ram_mb += ram;
+            let short = lower.trim_end_matches(".exe");
+            if wanted
+                .iter()
+                .any(|w| short == w || short.contains(w.as_str()))
+                && !others.listed.contains(&name)
+            {
+                others.listed.push(name.clone());
+            }
+            let e = by_name.entry(lower.clone()).or_insert_with(|| OtherApp {
+                name: name.trim_end_matches(".exe").to_string(),
+                ..Default::default()
+            });
+            e.processes += 1;
+            e.cpu_percent += cpu;
+            e.ram_mb += ram;
+            if let Some(v) = vram {
+                e.vram_mb = Some(e.vram_mb.unwrap_or(0) + v);
+            }
         }
+        others.vram_mb = other_vram;
+        let mut top: Vec<OtherApp> = by_name.into_values().collect();
+        top.sort_by(|a, b| {
+            let score = |x: &OtherApp| {
+                x.cpu_percent as f64 * 100.0
+                    + x.vram_mb.unwrap_or(0) as f64 / 10.0
+                    + x.ram_mb as f64 / 100.0
+            };
+            score(b).total_cmp(&score(a))
+        });
+        top.truncate(8);
+        others.top = top;
+        others.fullscreen = fullscreen();
         Reading {
             at: now,
             cpu_percent: system.cpu_percent,
@@ -175,9 +362,72 @@ impl Sampler {
             gpus: self.monitor.gpus(),
             forge,
             model_server,
+            others,
         }
     }
 }
+
+/// What Windows says the person is doing: a full-screen game or app, or a
+/// presentation. `None` otherwise, and on other systems.
+#[cfg(windows)]
+pub fn fullscreen() -> Option<String> {
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHQueryUserNotificationState(state: *mut i32) -> i32;
+    }
+    let mut state = 0i32;
+    // SAFETY: a plain out-parameter call.
+    let hr = unsafe { SHQueryUserNotificationState(&mut state) };
+    if hr != 0 {
+        return None;
+    }
+    match state {
+        2 => Some("a full-screen app".into()),
+        3 => Some("a full-screen game".into()),
+        4 => Some("a presentation".into()),
+        7 => Some("a full-screen app".into()),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+pub fn fullscreen() -> Option<String> {
+    None
+}
+
+/// Put a process (this one when `None`) at below-normal priority, so the
+/// programs you are using come first. Windows only; elsewhere it does nothing.
+#[cfg(windows)]
+pub fn lower_priority(pid: Option<u32>) {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn SetPriorityClass(process: *mut c_void, class: u32) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+    const PROCESS_SET_INFORMATION: u32 = 0x0200;
+    // SAFETY: handles are checked before use and closed after.
+    unsafe {
+        match pid {
+            None => {
+                SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+            }
+            Some(pid) => {
+                let h = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
+                if !h.is_null() {
+                    SetPriorityClass(h, BELOW_NORMAL_PRIORITY_CLASS);
+                    CloseHandle(h);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn lower_priority(_pid: Option<u32>) {}
 
 fn is_forge(name: &str) -> bool {
     let n = name.trim_end_matches(".exe");
@@ -226,6 +476,9 @@ pub fn may_start(
     running_total: usize,
     need: &Need,
 ) -> Result<(), String> {
+    if let Some(why) = r.step_aside(limits, running_total > 0) {
+        return Err(format!("Forge is stepping aside: {why}"));
+    }
     if running_total >= limits.max_running.max(1) {
         return Err(format!(
             "{} task(s) already running; the limit is {} at a time ([limits] max_running)",
@@ -338,6 +591,7 @@ mod tests {
             }],
             forge: ProcessUse::default(),
             model_server: ProcessUse::default(),
+            others: Others::default(),
         }
     }
 
@@ -417,10 +671,55 @@ mod tests {
     }
 
     #[test]
+    fn forge_steps_aside_for_games_listed_apps_and_heavy_users() {
+        let l = LimitsConfig::default();
+        assert_eq!(reading().step_aside(&l, false), None);
+
+        let mut r = reading();
+        r.others.fullscreen = Some("A full-screen game or app".into());
+        let e = may_start(&r, &l, 0, &need(1)).unwrap_err();
+        assert!(
+            e.starts_with("Forge is stepping aside: A full-screen"),
+            "{e}"
+        );
+        let off = LimitsConfig {
+            step_aside: false,
+            ..Default::default()
+        };
+        assert!(may_start(&r, &off, 0, &need(1)).is_ok());
+
+        let mut r = reading();
+        r.others.listed = vec!["Resolve.exe".into()];
+        assert!(r.step_aside(&l, false).unwrap().contains("step-aside list"));
+
+        let mut r = reading();
+        r.others.cpu_percent = 75.0;
+        r.others.top = vec![OtherApp {
+            name: "HandBrake.exe".into(),
+            processes: 1,
+            cpu_percent: 70.0,
+            ram_mb: 900,
+            vram_mb: None,
+        }];
+        let why = r.step_aside(&l, false).unwrap();
+        assert!(why.contains("mostly HandBrake.exe"), "{why}");
+
+        let mut r = reading();
+        r.others.vram_mb = Some(8_000);
+        assert!(r.step_aside(&l, false).unwrap().contains("VRAM"));
+
+        // A busy GPU counts only when Forge is not the one using it.
+        let mut r = reading();
+        r.gpus[0].util_percent = Some(95);
+        assert!(r.step_aside(&l, false).unwrap().contains("GPU"));
+        assert_eq!(r.step_aside(&l, true), None);
+    }
+
+    #[test]
     fn readings_work_without_a_gpu() {
         let dir = std::env::temp_dir();
         let mut s = Sampler::new(&dir);
-        let r = s.read();
+        let r = s.read(&[], false);
         assert!(r.ram_total_mb > 0);
         assert!(r.disk_free_mb.is_some());
     }

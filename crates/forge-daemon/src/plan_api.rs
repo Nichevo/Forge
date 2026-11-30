@@ -176,3 +176,43 @@ pub async fn report(State(shared): State<Arc<Shared>>, Query(q): Query<ReportQue
     v["markdown"] = json!(markdown);
     Ok(Json(v))
 }
+
+/// What Forge is stepping aside for, the programs it always steps aside
+/// for, and the busiest other programs now.
+pub async fn step_aside(State(shared): State<Arc<Shared>>) -> ApiResult {
+    let limits = &shared.env.config.limits;
+    Ok(Json(json!({
+        "now": *shared.stepping_aside.lock().unwrap(),
+        "enabled": limits.step_aside,
+        "list": *shared.step_aside_list.lock().unwrap(),
+        "from_config": limits.step_aside_for,
+        "others": shared.reading().map(|r| r.others),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct StepAsideList {
+    list: Vec<String>,
+}
+
+pub async fn set_step_aside(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Json(b): Json<StepAsideList>,
+) -> ApiResult {
+    require_local(&device)?;
+    let mut list: Vec<String> = b
+        .list
+        .iter()
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty() && n.len() <= 100)
+        .collect();
+    list.sort_by_key(|n| n.to_ascii_lowercase());
+    list.dedup_by_key(|n| n.to_ascii_lowercase());
+    list.truncate(50);
+    shared
+        .store()?
+        .set_setting("step_aside_for", &json!(list))?;
+    *shared.step_aside_list.lock().unwrap() = list.clone();
+    Ok(Json(json!({"list": list})))
+}

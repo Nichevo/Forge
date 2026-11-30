@@ -206,6 +206,10 @@ CREATE TABLE spend (
 );
 CREATE INDEX idx_spend_at ON spend(at);
 CREATE INDEX idx_spend_task ON spend(task_id);
+CREATE TABLE settings (
+    key    TEXT PRIMARY KEY,
+    value  TEXT NOT NULL
+);
 "#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -973,6 +977,28 @@ impl Store {
         self.conn.execute(
             "UPDATE runs SET prompts = ?2 WHERE id = ?1",
             params![run_id, label],
+        )?;
+        Ok(())
+    }
+
+    /// A setting changed from the window, as JSON.
+    pub fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>> {
+        let v: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(v.and_then(|v| serde_json::from_str(&v).ok()))
+    }
+
+    pub fn set_setting(&self, key: &str, value: &serde_json::Value) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value.to_string()],
         )?;
         Ok(())
     }

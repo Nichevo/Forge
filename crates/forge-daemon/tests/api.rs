@@ -182,6 +182,25 @@ async fn devices_need_tokens_and_remote_ones_cannot_manage_devices() {
         403,
         "only the main PC can stop the service"
     );
+    assert_eq!(
+        phone
+            .post("/api/step-aside", json!({"list": ["game.exe"]}))
+            .await
+            .0,
+        403,
+        "only the main PC changes what Forge steps aside for"
+    );
+    let (code, saved) = local
+        .post(
+            "/api/step-aside",
+            json!({"list": [" Game.exe ", "game.exe", "", "Resolve.exe"]}),
+        )
+        .await;
+    assert_eq!(code, 200, "{saved}");
+    assert_eq!(saved["list"], json!(["Game.exe", "Resolve.exe"]));
+    let (_, aside) = phone.get("/api/step-aside").await;
+    assert_eq!(aside["list"], json!(["Game.exe", "Resolve.exe"]));
+    assert_eq!(aside["enabled"], true);
     let (_, status) = local.get("/api/status").await;
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
 

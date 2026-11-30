@@ -75,6 +75,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/prompts/:name/restore", post(plan_api::restore_prompt))
         .route("/api/tasks/:id/escalate", post(plan_api::escalate))
         .route("/api/spend", get(plan_api::spend))
+        .route(
+            "/api/step-aside",
+            get(plan_api::step_aside).post(plan_api::set_step_aside),
+        )
         .route("/api/report", get(plan_api::report))
         .route("/api/scores", get(gui_api::scores))
         .route("/api/models", get(gui_api::models))
@@ -178,6 +182,9 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "reading": reading,
         "waiting_reasons": *shared.waiting_reasons.lock().unwrap(),
         "limits": shared.env.config.limits,
+        "cloud_ready": shared.env.config.cloud.backend.is_some(),
+        "stepping_aside": *shared.stepping_aside.lock().unwrap(),
+        "cloud_backend": shared.env.config.cloud.backend,
         "agents": agents(&shared).await,
         "version": forge_core::update::CURRENT_VERSION,
         "update_available": *shared.update.lock().unwrap(),

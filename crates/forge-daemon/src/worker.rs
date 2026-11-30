@@ -31,6 +31,17 @@ impl RunHooks for DaemonHooks {
         }
     }
 
+    fn paused(&mut self, why: Option<&str>) {
+        if let Some((t, _)) = self.shared.running.lock().unwrap().get_mut(&self.task_id) {
+            t.paused = why.map(str::to_string);
+            // Time spent stepping aside does not count towards the run time limit.
+            match why {
+                Some(_) => t.clock.pause(),
+                None => t.clock.resume(),
+            }
+        }
+    }
+
     fn event(&mut self, kind: &str, data: &Value) {
         if kind == "tool-call" {
             if let Some((t, _)) = self.shared.running.lock().unwrap().get_mut(&self.task_id) {
@@ -286,6 +297,7 @@ fn start(
     opts.why_model = why;
     let net_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
     opts.net_bytes = Some(net_bytes.clone());
+    opts.step_aside = Some(shared.stepping_aside.clone());
     if let Some(run) = task.resume_run {
         opts.resume_from = Some((run, None));
     }
@@ -299,6 +311,7 @@ fn start(
         net_bytes,
         web_mb: 0.0,
         clock: Arc::new(crate::RunClock::default()),
+        paused: None,
     };
     let clock = info.clock.clone();
     let sh = shared.clone();
@@ -422,6 +435,55 @@ fn timed_out(shared: &Shared, task_id: i64, minutes: u64) -> Result<()> {
     Ok(())
 }
 
+/// While Forge steps aside: tell you once, and when every running task has
+/// paused, unload Forge's models so their VRAM is free for you.
+pub(crate) async fn watch_stepping_aside(shared: Arc<Shared>) {
+    let mut told = false;
+    let mut unloaded = false;
+    loop {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let why = shared.stepping_aside.lock().unwrap().clone();
+        let Some(why) = why else {
+            if told {
+                shared.wake.notify_one();
+            }
+            told = false;
+            unloaded = false;
+            continue;
+        };
+        if !told {
+            told = true;
+            eprintln!("stepping aside: {why}");
+        }
+        let all_paused = shared
+            .running
+            .lock()
+            .unwrap()
+            .values()
+            .all(|(t, _)| t.paused.is_some());
+        if !unloaded && all_paused && shared.env.config.limits.unload_when_stepping_aside {
+            unloaded = true;
+            for b in shared
+                .env
+                .config
+                .backends
+                .iter()
+                .filter(|b| b.is_local() && b.kind == BackendKind::Ollama)
+            {
+                if let Ok(backend) = Backend::connect(b) {
+                    match backend.unload_all().await {
+                        Ok(n) if n > 0 => {
+                            eprintln!("unloaded {n} model(s) from {} to step aside", b.name)
+                        }
+                        Ok(_) => {}
+                        Err(e) => eprintln!("could not unload models from {}: {e:#}", b.name),
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Take a reading of this PC every two seconds, for the limits and the
 /// window. Runs on its own thread: GPU and process readings block.
 pub(crate) fn start_sampler(shared: Arc<Shared>) {
@@ -430,8 +492,40 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
         .name("forge-sampler".into())
         .spawn(move || {
             let mut sampler = forge_core::resources::Sampler::new(&data_dir);
+            // Hits and clear readings in a row, so Forge neither jumps at a
+            // moment's spike nor carries on the moment it dips.
+            let (mut hits, mut clear) = (0u32, 0u32);
             loop {
-                let r = sampler.read();
+                let limits = &shared.env.config.limits;
+                let mut list = limits.step_aside_for.clone();
+                list.extend(shared.step_aside_list.lock().unwrap().iter().cloned());
+                let r = sampler.read(&list, limits.lower_model_priority);
+                let generating = shared
+                    .running
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .any(|(t, _)| t.paused.is_none());
+                let why = r.step_aside(limits, generating);
+                {
+                    let mut now = shared.stepping_aside.lock().unwrap();
+                    match why {
+                        Some(why) => {
+                            clear = 0;
+                            hits += 1;
+                            if hits >= 2 || now.is_some() {
+                                *now = Some(why);
+                            }
+                        }
+                        None => {
+                            hits = 0;
+                            clear += 1;
+                            if clear >= 15 {
+                                *now = None;
+                            }
+                        }
+                    }
+                }
                 {
                     let mut readings = shared.readings.lock().unwrap();
                     readings.push_back(r);

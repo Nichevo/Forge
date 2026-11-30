@@ -77,6 +77,8 @@ pub struct RunningTask {
     /// count towards the run time limit.
     #[serde(skip)]
     pub clock: Arc<RunClock>,
+    /// Why the task is paused to step aside for another program.
+    pub paused: Option<String>,
 }
 
 /// How long a run has been working, leaving out the time it waited for
@@ -141,6 +143,10 @@ pub struct Shared {
     pub paths: Paths,
     pub env: Env,
     pub(crate) approvals: Mutex<HashMap<i64, oneshot::Sender<Answer>>>,
+    /// Why Forge is stepping aside for another program right now, if it is.
+    pub(crate) stepping_aside: Arc<Mutex<Option<String>>>,
+    /// Programs you added in the window to always step aside for.
+    pub(crate) step_aside_list: Mutex<Vec<String>>,
     pub(crate) running: Mutex<HashMap<i64, (RunningTask, tokio::task::AbortHandle)>>,
     pub(crate) missed: Mutex<Vec<Missed>>,
     pub(crate) wake: Notify,
@@ -177,6 +183,8 @@ impl Shared {
             },
             paths,
             approvals: Mutex::new(HashMap::new()),
+            stepping_aside: Arc::new(Mutex::new(None)),
+            step_aside_list: Mutex::new(Vec::new()),
             running: Mutex::new(HashMap::new()),
             missed: Mutex::new(Vec::new()),
             wake: Notify::new(),
@@ -267,6 +275,7 @@ pub fn app(shared: Arc<Shared>) -> axum::Router {
 pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
     worker::start_sampler(shared.clone());
     vec![
+        tokio::spawn(worker::watch_stepping_aside(shared.clone())),
         tokio::spawn(worker::run_queue(shared.clone())),
         tokio::spawn(worker::run_schedules(shared.clone())),
         tokio::spawn(worker::check_updates(shared)),
@@ -277,6 +286,9 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
 /// token for the CLI.
 pub fn prepare(shared: &Shared) -> Result<()> {
     let store = shared.store()?;
+    if let Some(list) = store.get_setting("step_aside_for")? {
+        *shared.step_aside_list.lock().unwrap() = serde_json::from_value(list).unwrap_or_default();
+    }
     for run in store.list_runs(None)? {
         if run.status == forge_core::store::RunStatus::Running {
             store.expire_approvals(Some(run.id))?;
@@ -318,6 +330,8 @@ pub async fn serve(paths: Paths) -> Result<()> {
     if let Ok(dir) = forge_core::update::install_dir() {
         forge_core::update::remove_leftovers(&dir);
     }
+    // Forge runs at below-normal priority so the programs you use come first.
+    forge_core::resources::lower_priority(None);
     let shared = Arc::new(Shared::new(paths, config));
 
     prepare(&shared)?;

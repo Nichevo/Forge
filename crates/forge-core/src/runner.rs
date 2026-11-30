@@ -53,6 +53,9 @@ pub struct RunOptions {
     pub why_model: Option<String>,
     /// Counts what the task downloads, for the live view.
     pub net_bytes: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
+    /// Set while Forge steps aside for another program; the run waits
+    /// before its next model turn until it clears.
+    pub step_aside: Option<std::sync::Arc<std::sync::Mutex<Option<String>>>>,
 }
 
 impl RunOptions {
@@ -67,6 +70,7 @@ impl RunOptions {
             correction: None,
             why_model: None,
             net_bytes: None,
+            step_aside: None,
         }
     }
 }
@@ -141,6 +145,9 @@ pub trait RunHooks: Send {
     fn token(&mut self, _text: &str) {}
     /// Something happened: a tool call, a decision, a check.
     fn event(&mut self, _kind: &str, _data: &Value) {}
+    /// The run paused to step aside for another program (`Some(why)`),
+    /// or carried on (`None`).
+    fn paused(&mut self, _why: Option<&str>) {}
     /// An action needs approval. `id` is the approval's number.
     fn approve(
         &mut self,
@@ -559,6 +566,19 @@ pub async fn run_task<H: RunHooks>(
                     "stopped after {} model turns without finishing",
                     opts.max_steps
                 ));
+            }
+            // Step aside while something important uses the PC.
+            if let Some(flag) = &opts.step_aside {
+                let why = flag.lock().unwrap().clone();
+                if let Some(why) = why {
+                    store.add_event(run_id, "paused", &json!({"why": why}))?;
+                    hooks.paused(Some(&why));
+                    while flag.lock().unwrap().is_some() {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                    }
+                    store.add_event(run_id, "resumed", &json!({}))?;
+                    hooks.paused(None);
+                }
             }
             // A cloud model stops at the spend caps.
             if cloud {
