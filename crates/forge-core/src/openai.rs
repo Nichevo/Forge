@@ -404,6 +404,7 @@ impl OpenAiClient {
                 load_ns: 0,
                 total_ns: finished.duration_since(started).as_nanos() as u64,
             },
+            raw: None,
         })
     }
 }

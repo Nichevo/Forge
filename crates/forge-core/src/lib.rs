@@ -1,9 +1,11 @@
 //! Forge core: the pieces shared by the CLI, the daemon and the desktop app.
 
 pub mod agent;
+pub mod anthropic;
 pub mod backend;
 pub mod browser;
 pub mod chat;
+pub mod cloud;
 pub mod config;
 pub mod images;
 pub mod memory;
@@ -11,6 +13,9 @@ pub mod monitor;
 pub mod ollama;
 pub mod openai;
 pub mod permissions;
+pub mod planner;
+pub mod prompts;
+pub mod report;
 pub mod resources;
 pub mod review;
 pub mod roles;
