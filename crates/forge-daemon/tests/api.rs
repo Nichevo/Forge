@@ -595,6 +595,92 @@ async fn asking_for_a_schedule_in_words_adds_it_after_your_ok() {
 }
 
 #[tokio::test]
+async fn projects_have_defaults_priority_and_an_overview() {
+    let paths = temp_paths("projects");
+    let data = paths.data_dir.clone();
+    let folder = data.join("recipe");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (base, _shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    c.post("/api/hold", json!({"on_hold": true})).await;
+
+    let (code, p) = c
+        .post(
+            "/api/projects",
+            json!({"name": "Recipe app", "root": folder.to_string_lossy(), "color": "#2f6fb0",
+                   "priority": "high", "defaults": {"profile": "coder", "python": "off"}}),
+        )
+        .await;
+    assert_eq!(code, 200, "{p}");
+    assert_eq!(p["priority"], 1);
+    let (code, _) = c
+        .post("/api/projects", json!({"name": "x", "priority": "urgent"}))
+        .await;
+    assert_eq!(code, 400);
+    let (code, _) = c
+        .post(
+            "/api/projects",
+            json!({"name": "x", "root": "/no/such/folder"}),
+        )
+        .await;
+    assert_eq!(code, 400);
+
+    // A new task takes the project's defaults.
+    let (_, t) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "Recipe app", "title": "Add search", "queue": false}),
+        )
+        .await;
+    assert_eq!(t["profile"], "coder", "{t}");
+    assert_eq!(t["sandbox"], "off", "{t}");
+    let id = t["id"].as_i64().unwrap();
+    c.post(
+        "/api/tasks",
+        json!({"project": "inbox", "title": "Quick ask", "queue": false}),
+    )
+    .await;
+
+    let (_, o) = c.get("/api/projects").await;
+    let recipe = o["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "Recipe app")
+        .unwrap()
+        .clone();
+    assert_eq!(recipe["tasks"], 1, "{o}");
+    assert_eq!(recipe["priority"], "high");
+    assert_eq!(recipe["color"], "#2f6fb0");
+    assert!(o["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "inbox"));
+
+    // Tasks can be listed per project, bumped, and moved.
+    let (_, list) = c.get("/api/tasks?status=ready&project=inbox").await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    let (code, _) = c.post(&format!("/api/tasks/{id}/bump"), json!({})).await;
+    assert_eq!(code, 200);
+    assert_eq!(
+        c.get(&format!("/api/tasks/{id}")).await.1["task"]["bump"],
+        true
+    );
+    c.post(
+        &format!("/api/tasks/{id}/move"),
+        json!({"project": "inbox"}),
+    )
+    .await;
+    let (_, list) = c.get("/api/tasks?project=inbox").await;
+    assert_eq!(list.as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn schedules_from_words_run_later_and_quiet_hours() {
     let paths = temp_paths("sched");
     let data = paths.data_dir.clone();

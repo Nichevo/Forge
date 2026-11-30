@@ -12,7 +12,7 @@ use crate::monitor::Sample;
 use crate::ollama::ChatStats;
 
 /// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -238,6 +238,15 @@ const MIGRATION_7: &str = r#"
 ALTER TABLE tasks ADD COLUMN not_before TEXT;
 "#;
 
+/// Version 8: projects get a colour, a priority and defaults for new
+/// tasks; a task can be bumped to start next.
+const MIGRATION_8: &str = r#"
+ALTER TABLE projects ADD COLUMN color TEXT;
+ALTER TABLE projects ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE projects ADD COLUMN defaults TEXT;
+ALTER TABLE tasks ADD COLUMN bump INTEGER NOT NULL DEFAULT 0;
+"#;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TaskStatus {
@@ -377,6 +386,9 @@ pub struct Task {
     pub sandbox: Option<String>,
     /// Do not start before this time ("run later").
     pub not_before: Option<DateTime<Utc>>,
+    /// Start this one next, ahead of the queue ("do this next").
+    #[serde(default)]
+    pub bump: bool,
     pub status: TaskStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -506,6 +518,9 @@ impl Store {
         if version < 7 {
             self.conn.execute_batch(MIGRATION_7)?;
         }
+        if version < 8 {
+            self.conn.execute_batch(MIGRATION_8)?;
+        }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(())
@@ -564,7 +579,7 @@ impl Store {
     const TASK_COLUMNS: &'static str =
         "t.id, p.name, t.title, t.spec, t.kind, t.model, t.status, t.created_at, t.updated_at, t.backend,
          t.profile, t.reviewer, t.handbacks, t.workspace, t.branch, t.resume_run, t.role, t.after_task, t.batch,
-         t.epic_id, t.covers, t.sandbox, t.not_before";
+         t.epic_id, t.covers, t.sandbox, t.not_before, t.bump";
 
     fn task_from_row(r: &Row<'_>) -> rusqlite::Result<Task> {
         let status: String = r.get(6)?;
@@ -594,6 +609,7 @@ impl Store {
                 .unwrap_or_default(),
             sandbox: r.get(21)?,
             not_before: opt_time(r.get(22)?)?,
+            bump: r.get::<_, i64>(23)? != 0,
             status: status.parse().map_err(to_sql_err)?,
             created_at: parse_time(&created).map_err(to_sql_err)?,
             updated_at: parse_time(&updated).map_err(to_sql_err)?,
@@ -795,7 +811,42 @@ pub struct Project {
     pub root: Option<String>,
     /// Command that checks a task's work, e.g. `cargo test`.
     pub check_cmd: Option<String>,
+    /// Colour shown in the window, e.g. `#2f6fb0`.
+    pub color: Option<String>,
+    /// 1 high, 0 normal, -1 low: which project's work starts first.
+    pub priority: i64,
+    /// What new tasks in this project use unless they say otherwise.
+    pub defaults: ProjectDefaults,
 }
+
+/// A project's defaults for new tasks.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ProjectDefaults {
+    pub role: Option<String>,
+    pub profile: Option<String>,
+    /// Which PC or backend; none means wherever there is room.
+    pub backend: Option<String>,
+    /// Python choice, as on a task ("shared", "own:data", "off").
+    pub python: Option<String>,
+}
+
+fn project_from_row(r: &Row<'_>) -> rusqlite::Result<Project> {
+    Ok(Project {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        root: r.get(2)?,
+        check_cmd: r.get(3)?,
+        color: r.get(4)?,
+        priority: r.get(5)?,
+        defaults: r
+            .get::<_, Option<String>>(6)?
+            .and_then(|d| serde_json::from_str(&d).ok())
+            .unwrap_or_default(),
+    })
+}
+
+const PROJECT_COLUMNS: &str = "id, name, root, check_cmd, color, priority, defaults";
 
 /// One entry in a run's append-only event log.
 #[derive(Debug, Clone, Serialize)]
@@ -919,32 +970,18 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, name, root, check_cmd FROM projects WHERE name = ?1",
+                &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE name = ?1"),
                 params![name],
-                |r| {
-                    Ok(Project {
-                        id: r.get(0)?,
-                        name: r.get(1)?,
-                        root: r.get(2)?,
-                        check_cmd: r.get(3)?,
-                    })
-                },
+                project_from_row,
             )
             .optional()?)
     }
 
     pub fn list_projects(&self) -> Result<Vec<Project>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, name, root, check_cmd FROM projects ORDER BY name")?;
-        let rows = stmt.query_map([], |r| {
-            Ok(Project {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                root: r.get(2)?,
-                check_cmd: r.get(3)?,
-            })
-        })?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {PROJECT_COLUMNS} FROM projects ORDER BY name"
+        ))?;
+        let rows = stmt.query_map([], project_from_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
@@ -971,6 +1008,67 @@ impl Store {
         }
         self.get_project(name.trim())?
             .ok_or_else(|| anyhow!("project vanished"))
+    }
+
+    /// Set a project's colour, priority (clamped to -1..=1) and defaults.
+    /// `None` leaves that part as it is.
+    pub fn set_project_style(
+        &self,
+        name: &str,
+        color: Option<&str>,
+        priority: Option<i64>,
+        defaults: Option<&ProjectDefaults>,
+    ) -> Result<Project> {
+        let id = self.ensure_project(name)?;
+        if let Some(c) = color {
+            let c = (!c.trim().is_empty()).then_some(c.trim());
+            self.conn.execute(
+                "UPDATE projects SET color = ?2 WHERE id = ?1",
+                params![id, c],
+            )?;
+        }
+        if let Some(p) = priority {
+            self.conn.execute(
+                "UPDATE projects SET priority = ?2 WHERE id = ?1",
+                params![id, p.clamp(-1, 1)],
+            )?;
+        }
+        if let Some(d) = defaults {
+            self.conn.execute(
+                "UPDATE projects SET defaults = ?2 WHERE id = ?1",
+                params![id, serde_json::to_string(d)?],
+            )?;
+        }
+        self.get_project(name.trim())?
+            .ok_or_else(|| anyhow!("project vanished"))
+    }
+
+    /// Move a task to another project (made if it is new).
+    pub fn move_task(&self, id: i64, project: &str) -> Result<()> {
+        let pid = self.ensure_project(project)?;
+        self.conn.execute(
+            "UPDATE tasks SET project_id = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, pid, now()],
+        )?;
+        Ok(())
+    }
+
+    /// The project works in a scratch folder again.
+    pub fn clear_project_root(&self, name: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE projects SET root = NULL WHERE name = ?1",
+            params![name.trim()],
+        )?;
+        Ok(())
+    }
+
+    /// "Do this next": the task starts ahead of the queue.
+    pub fn set_task_bump(&self, id: i64, on: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tasks SET bump = ?2 WHERE id = ?1",
+            params![id, on as i64],
+        )?;
+        Ok(())
     }
 
     pub fn set_task_sandbox(&self, id: i64, choice: Option<&str>) -> Result<()> {

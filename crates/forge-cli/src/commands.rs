@@ -395,8 +395,9 @@ pub fn project_list(store: &Store) -> Result<()> {
     }
     for p in projects {
         println!(
-            "{:<16} folder {}   check {}",
+            "{:<16} {:<7} folder {}   check {}",
             p.name,
+            forge_core::queue::priority_name(p.priority),
             p.root.as_deref().unwrap_or("-"),
             p.check_cmd.as_deref().unwrap_or("-")
         );

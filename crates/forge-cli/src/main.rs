@@ -451,6 +451,9 @@ enum ProjectCommand {
         /// Command that checks a task's work, e.g. "cargo test"
         #[arg(long)]
         check: Option<String>,
+        /// Which project's work starts first: high, normal or low
+        #[arg(long)]
+        priority: Option<String>,
     },
     /// List projects
     List,
@@ -744,14 +747,27 @@ async fn real_main() -> Result<()> {
         Command::Project(cmd) => {
             let store = open_store()?;
             match cmd {
-                ProjectCommand::Set { name, root, check } => {
+                ProjectCommand::Set {
+                    name,
+                    root,
+                    check,
+                    priority,
+                } => {
                     let root = root.map(|r| commands::local_path(&r)).transpose()?;
-                    let p = store.set_project(&name, root.as_deref(), check.as_deref())?;
+                    let priority = priority
+                        .map(|p| {
+                            forge_core::queue::parse_priority(&p)
+                                .ok_or_else(|| anyhow::anyhow!("priority is high, normal or low"))
+                        })
+                        .transpose()?;
+                    store.set_project(&name, root.as_deref(), check.as_deref())?;
+                    let p = store.set_project_style(&name, None, priority, None)?;
                     println!(
-                        "Project {}: folder {}, check {}",
+                        "Project {}: folder {}, check {}, {} priority",
                         p.name,
                         p.root.as_deref().unwrap_or("(none)"),
-                        p.check_cmd.as_deref().unwrap_or("(none)")
+                        p.check_cmd.as_deref().unwrap_or("(none)"),
+                        forge_core::queue::priority_name(p.priority)
                     );
                     Ok(())
                 }

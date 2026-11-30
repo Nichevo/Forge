@@ -17,6 +17,7 @@ pub mod desktop;
 mod gui_api;
 mod models_api;
 mod plan_api;
+mod projects_api;
 mod review_api;
 mod sandbox_api;
 mod schedule_api;
@@ -167,6 +168,8 @@ pub struct Shared {
     pub(crate) readings: Mutex<std::collections::VecDeque<forge_core::resources::Reading>>,
     /// Why each queued task has not started yet.
     pub(crate) waiting_reasons: Mutex<HashMap<i64, String>>,
+    /// When each project last had a task started, so projects take turns.
+    pub(crate) last_start: Mutex<HashMap<String, chrono::DateTime<chrono::Utc>>>,
     /// The latest notifications, for the tray icon and the window.
     pub(crate) notices: Mutex<std::collections::VecDeque<Notice>>,
     /// When the tray icon last asked for notifications.
@@ -261,6 +264,7 @@ impl Shared {
             readings: Mutex::new(std::collections::VecDeque::new()),
             building: Mutex::new(std::collections::HashSet::new()),
             waiting_reasons: Mutex::new(HashMap::new()),
+            last_start: Mutex::new(HashMap::new()),
             notices: Mutex::new(std::collections::VecDeque::new()),
             tray_seen: Mutex::new(None),
             tray_report: Mutex::new(None),

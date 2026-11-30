@@ -206,6 +206,14 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
     let mut store = shared.store()?;
     let mut candidates = store.tasks_with_status(TaskStatus::Queued)?;
     candidates.extend(store.tasks_with_status(TaskStatus::HandedBack)?);
+    // Bumped tasks first, then project priority, taking turns.
+    let priority: std::collections::HashMap<String, i64> = store
+        .list_projects()?
+        .into_iter()
+        .map(|p| (p.name, p.priority))
+        .collect();
+    let last_start = shared.last_start.lock().unwrap().clone();
+    let candidates = forge_core::queue::order(candidates, &priority, &last_start, Utc::now());
     for task in candidates {
         if shared.running.lock().unwrap().contains_key(&task.id) {
             continue;
@@ -411,6 +419,14 @@ fn start(
     model: String,
     why: Option<String>,
 ) -> Result<()> {
+    shared
+        .last_start
+        .lock()
+        .unwrap()
+        .insert(task.project.clone(), Utc::now());
+    if task.bump {
+        shared.store()?.set_task_bump(task.id, false)?;
+    }
     let mut opts = RunOptions::new(&model);
     opts.why_model = why;
     let net_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));

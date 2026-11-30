@@ -163,6 +163,14 @@ Home shows one-click test asks (the clock, exact sums, Python, a vague ask, stat
 
 Settings → Notifications has **Send test notification**. If Windows holds notifications back (Do not disturb, a full-screen game, quiet time) or refuses one, Settings says so and it is logged on the Problems page.
 
+### Projects and priority
+
+The **Project** switcher at the top of the sidebar shows one project at a time: Home becomes that project's home (its folder, what needs you, what runs and is queued, epics, schedules and this month's cost), and Tasks, Epics and Schedules show only its work. **All projects** shows a card for each. Quick asks go to **inbox**; a task can be moved to another project from its page.
+
+**New project** (in the switcher) sets a name, an optional folder (a git repository gets a branch per task), a check command, a colour, a priority, and defaults for new tasks: role, which PC and Python. `forge project set <name> --priority high` sets the priority from the command line.
+
+**Priority** decides whose work starts when a GPU frees up: a task marked **Do this next** first, then high, normal and low projects. Projects at the same level take turns, so one busy project cannot hold the GPUs, and a task that has waited two hours moves up a level, so nothing waits forever.
+
 ### Schedules, run later and quiet hours
 
 You can also just ask: "every weekday at 7am, summarise …" sets up a schedule (an Allow / Refuse card asks you first), and "remember that …" saves a fact to memory. The chips above the Home ask box (**Remember**, **Schedule**, **Python**, **Search web**) start an ask like that for you.
@@ -383,4 +391,5 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 3 Splitting, prompts, escalation (done) | Safe limits, the This PC page, stepping aside for games and busy programs, planner, epics with requirement coverage, versioned prompts, capped cloud escalation to Claude, morning report, failure log and diagnostics | An epic is split and completed overnight |
 | 4 Desktop app (done) | The Forge window, phone page, Windows installer, everyday tools, local cost benchmarks, Python in locked-down containers, diff review, charts, tray icon and notifications | Daily use without opening a terminal |
 | 5 Model management (done) | Every PC's models with GPU fit, download and remove from the window, overnight trials of new models, removal suggestions | New models are tried and judged without you |
-| 6 Second PC, Gemini, scheduling | Both PCs work at once with automatic placement (off by default), Gemini next to Claude, a Schedules page, run later, quiet hours, schedules and memory from plain words | A week of scheduled work runs across both PCs without you |
+| 6 Second PC, Gemini, scheduling (done) | Both PCs work at once with automatic placement (off by default), Gemini next to Claude, a Schedules page, run later, quiet hours, schedules and memory from plain words | A week of scheduled work runs across both PCs without you |
+| 7 Projects (done) | Project switcher, All projects overview, a home per project, colours and defaults, project priority with turns and no starving, Do this next | Several projects share the PCs fairly |
