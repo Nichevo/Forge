@@ -271,7 +271,7 @@ forge update             # download it, check its checksum, swap it in
 
 `forge update` takes the latest release from GitHub, checks the download against the release's `SHA256SUMS`, and replaces `forge.exe` and `forged.exe` where they are. If the background service is running it is stopped first and started again afterwards; while tasks are running it waits, unless you add `--now`, in which case those tasks are put back in the queue. The service also looks once a day and tells you (in `forge status`, and on your phone if ntfy is set) when a new version is out. It never installs anything by itself. Turn this off with `check = false` under `[update]`.
 
-Releases are made on GitHub: Releases, Draft a new release, a new tag matching the version in `Cargo.toml` (such as `v0.2.0`), Publish. The downloads are built and attached a few minutes later. Pushing such a tag works too.
+Releases are made on GitHub: Releases, Draft a new release, a new tag matching the version in `Cargo.toml` (`v0.4.0` or `0.4.0`), Publish. The downloads are built and attached a few minutes later. Pushing such a tag works too. If a release ends up without its downloads, run the Release workflow from the Actions tab with that release's tag.
 
 Each CI run on Windows also builds `forge.exe` and `forged.exe` and attaches them to the workflow run as a download.
 
