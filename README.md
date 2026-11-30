@@ -11,7 +11,7 @@ The pieces:
 - `forged` (or `forge serve`), the background service that owns the queue, schedules and approvals
 - `forge top`, a dashboard in the terminal
 
-Status: Phase 4 done. See the roadmap below.
+Status: Phase 5 done. See the roadmap below.
 
 ## Install on Windows
 
@@ -31,7 +31,7 @@ The window is a page served by the background service, shown in an Edge or Chrom
 - **Tasks:** every task, with its conversation, runs, walkthroughs and what each run cost. Rate a run with 👍 or 👎. For a coding task, **Changes** lists the files it changed with their diff; **Merge into main** brings them into your copy (a merge that would conflict is undone) and **Throw away** deletes the task's branch and folder.
 - **Epics:** give a big goal, and follow its requirements and planned tasks to the end.
 - **Playbooks:** start a chain of roles, such as a mockup or a new feature.
-- **Models:** cost and speed for each model (tokens, tokens per second, GPU energy, what you paid and what the cloud would have charged) with charts, scores by kind of work, and the models Forge has seen.
+- **Models:** each PC's installed models (size, whether it fits that GPU, runs, what it is best at) with **Download**, **Try** and **Remove**; cost and speed for each model (tokens, tokens per second, GPU energy, what you paid and what the cloud would have charged) with charts, scores by kind of work, and the models Forge has seen.
 - **Containers:** Docker's state, the containers running Python for tasks with stop buttons, container profiles, and turning Python on or off.
 - **Memory:** search, add, approve and forget facts. Memory is only shown on the main PC.
 - **This PC:** what the PC and Forge are using right now and over the last ten minutes (CPU, RAM, VRAM, network, free disk), what each running task holds, why a queued task is waiting, and the limits. CPU, RAM and network are also always shown at the bottom of the sidebar.
@@ -116,6 +116,26 @@ forge costs --task 12     # each run of one task
 ```
 
 Runs on another PC without a power reading count as free and are marked.
+
+### Managing models
+
+The Models page, and `forge models overview`, list every PC's installed models with whether each fits that PC's GPU (**fits**, **just fits**, or **too big**, meaning part runs from RAM and much slower), how often it has run, and which kinds of work it is best at.
+
+- **Download** a model by name (as Ollama lists it, such as `qwen3:30b`) and follow its progress, or `forge models pull qwen3:30b`. Use `-b office-pc` from the command line for the second PC.
+- **Try** runs a model on a few of your past tasks now (`forge models try <name>`).
+- **New models are tried overnight**, between 1:00 and 6:00 by default, on up to three past tasks that are safe to repeat: finished, not part of an epic, and run with a profile that cannot merge, push, act on the web or use the cloud. One model per PC at a time, it respects **Hold new tasks** and stepping aside, and you get one notification when a trial ends.
+- **Remove** deletes a model after asking (`forge models remove <name>`). Forge suggests removing models that lead nothing and have not been used for 30 days, or that are too big for the GPU and beaten by others. It never suggests the default model, a role's model or one a waiting task is pinned to, and it never removes anything by itself.
+
+```toml
+[models]
+trials = true          # try new models overnight
+trial_hours = "1-6"    # local time; "22-5" runs over midnight
+trial_tasks = 3        # past tasks per trial
+new_for_days = 14      # a model counts as new for this long
+unused_days = 30       # suggest removing after this long unused
+```
+
+Downloading and removing work on Ollama backends; other servers are listed but managed with their own tools.
 
 ### Talking to a task
 
@@ -326,3 +346,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 2 Terminal UI, router, roles, memory (done) | ratatui dashboard, model registry, scorecards, bake-offs, roles and playbooks, walkthroughs, mockups, image generation, remote agent for the second PC, private memory with an MCP server, `forge update` | The router picks models from measured results |
 | 3 Splitting, prompts, escalation (done) | Safe limits, the This PC page, stepping aside for games and busy programs, planner, epics with requirement coverage, versioned prompts, capped cloud escalation to Claude, morning report, failure log and diagnostics | An epic is split and completed overnight |
 | 4 Desktop app (done) | The Forge window, phone page, Windows installer, everyday tools, local cost benchmarks, Python in locked-down containers, diff review, charts, tray icon and notifications | Daily use without opening a terminal |
+| 5 Model management (done) | Every PC's models with GPU fit, download and remove from the window, overnight trials of new models, removal suggestions | New models are tried and judged without you |

@@ -1081,6 +1081,11 @@ currency = "USD"            # e.g. "NZD"
 per_usd = 1.0               # how much of your currency one US dollar buys
 compare = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]  # cloud models to price every run against
 
+[models]                    # managing the models on each PC (the Models page)
+trials = true               # try new models overnight on a few past tasks
+trial_hours = "1-6"         # local hours; "22-5" runs over midnight
+unused_days = 30            # suggest removing a model unused this long
+
 [sandbox]                   # Python in Docker; the Containers page can change most of this
 enabled = true
 default_profile = "python"  # or "data", or one of yours

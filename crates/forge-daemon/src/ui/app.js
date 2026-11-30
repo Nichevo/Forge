@@ -886,7 +886,7 @@ function installedSection() {
 }
 
 function backendModels(b, pulls) {
-  const name = h("input", { placeholder: "model name, e.g. qwen3:30b", "data-keep": "pull-" + b.backend });
+  const name = h("input", { placeholder: "model name, e.g. qwen3:30b", "data-keep": "pull-" + b.backend, style: "width:240px" });
   const ref = (m) => ({ backend: b.backend, model: m });
   return h("div", { class: "card" },
     h("div", { class: "row spread" },
