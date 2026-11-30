@@ -348,6 +348,27 @@ pub enum Action {
         when: String,
         ask: String,
     },
+    /// Call a tool on one of your MCP servers.
+    Mcp {
+        server: String,
+        tool: String,
+        /// Listed as read-only in its server's settings.
+        read_only: bool,
+        /// A short view of the arguments, for the approval card.
+        args: String,
+    },
+}
+
+/// `[screen]`: a local model reads each action that needs your OK and says
+/// whether it looks like what the task needs. Its view is shown on the
+/// approval card; it never approves or refuses anything itself.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ScreenConfig {
+    /// The model, e.g. "qwen3:8b". Empty turns it off.
+    pub model: Option<String>,
+    /// The backend it runs on; the default one if unset.
+    pub backend: Option<String>,
 }
 
 impl Action {
@@ -373,6 +394,12 @@ impl Action {
             Self::Schedule { when, ask } => format!(
                 "add a schedule, {when}: \"{}\"",
                 crate::tools::truncate_middle(ask, 120)
+            ),
+            Self::Mcp {
+                server, tool, args, ..
+            } => format!(
+                "use {tool} on the {server} MCP server {}",
+                crate::tools::truncate_middle(args, 160)
             ),
         }
     }
@@ -578,6 +605,26 @@ impl Guard {
             Action::Recall(_) | Action::Remember(_) => match p.memory {
                 Mode::Off => Decision::Deny("memory is off for this task".into()),
                 _ => Decision::Allow,
+            },
+            Action::Mcp {
+                server,
+                tool,
+                read_only,
+                ..
+            } => match p.mcp {
+                Mode::Off => Decision::Deny("MCP tools are off for this task".into()),
+                Mode::Allow => Decision::Allow,
+                // Read-only tools run without asking, until the task has
+                // read untrusted content.
+                Mode::Ask if *read_only && !self.tainted => Decision::Allow,
+                Mode::Ask => Decision::Ask(format!(
+                    "{tool} on the {server} MCP server {}",
+                    if *read_only {
+                        "is read-only, but this task has read untrusted content"
+                    } else {
+                        "is not marked read-only"
+                    }
+                )),
             },
             Action::UseSecret(name) => {
                 if p.secrets.iter().any(|s| s == name) {
@@ -1008,6 +1055,29 @@ mod tests {
 
     fn profile(name: &str) -> Profile {
         find_profile(&[], name).unwrap()
+    }
+
+    #[test]
+    fn mcp_tools_follow_the_profile() {
+        let mcp = |read_only: bool| Action::Mcp {
+            server: "notes".into(),
+            tool: "search".into(),
+            read_only,
+            args: String::new(),
+        };
+        let mut p = profile("builder");
+        p.mcp = Mode::Off;
+        let g = Guard::new(p.clone(), &ws());
+        assert!(matches!(g.check(&mcp(true)), Decision::Deny(_)));
+        p.mcp = Mode::Ask;
+        let mut g = Guard::new(p.clone(), &ws());
+        assert_eq!(g.check(&mcp(true)), Decision::Allow);
+        assert!(matches!(g.check(&mcp(false)), Decision::Ask(_)));
+        g.taint();
+        assert!(matches!(g.check(&mcp(true)), Decision::Ask(_)));
+        p.mcp = Mode::Allow;
+        let g = Guard::new(p, &ws());
+        assert_eq!(g.check(&mcp(false)), Decision::Allow);
     }
 
     #[test]

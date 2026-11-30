@@ -612,6 +612,18 @@ pub async fn run_task<H: RunHooks>(
             store.add_event(run_id, "note", &json!({"docs": format!("{e:#}")}))?;
         }
     }
+    // Coding agents to hand work to, for tasks that may run commands.
+    if profile.shell != crate::permissions::Mode::Off {
+        toolbox.delegates = crate::tools::DelegateConfig::available(&env.config.delegates);
+    }
+    // Your MCP servers, started for this run when its profile allows them.
+    if profile.mcp != crate::permissions::Mode::Off && !env.config.mcp_servers.is_empty() {
+        let set = crate::mcp_client::McpSet::start(&env.config.mcp_servers, &env.secrets).await;
+        if !set.failed.is_empty() {
+            store.add_event(run_id, "note", &json!({"mcp": set.failed}))?;
+        }
+        toolbox.mcp = Some(std::sync::Arc::new(set));
+    }
     // Every task gets the everyday tools (date and time, calculator, …),
     // unless the model is known not to take tools at all.
     let model_takes_tools = store
@@ -987,6 +999,19 @@ pub async fn run_task<H: RunHooks>(
                                 let (_, allow, who) = decided.remove(i);
                                 if allow { Answer::Allow { by: who } } else { Answer::Deny { by: "you".into(), note: Some(who).filter(|s| !s.is_empty()) } }
                             } else {
+                                // A local model's second opinion, shown on the card.
+                                let why = match crate::screen::second_opinion(
+                                    &env.config,
+                                    &env.secrets,
+                                    &format!("{}\n{}", task.title, task.spec),
+                                    &desc,
+                                    &why,
+                                )
+                                .await
+                                {
+                                    Some(o) => format!("{why}\n{o}"),
+                                    None => why,
+                                };
                                 let id = store.create_approval(task.id, Some(run_id), &desc, &why)?;
                                 store.add_event(run_id, "approval", &json!({"id": id, "action": desc, "reason": why, "status": "pending"}))?;
                                 let answer = hooks.approve(id, &desc, &why).await;
@@ -1071,6 +1096,9 @@ pub async fn run_task<H: RunHooks>(
         }
     }
 
+    if let Some(m) = &toolbox.mcp {
+        m.stop().await;
+    }
     // A task's own container goes when its run ends.
     if let Some(p) = toolbox
         .sandbox
