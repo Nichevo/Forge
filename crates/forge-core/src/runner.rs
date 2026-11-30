@@ -713,6 +713,16 @@ pub async fn run_task<H: RunHooks>(
                 Ok(Plan::AskHuman(q)) => {
                     if let Some(answer) = answer_after_question(&notes, &q) {
                         answer
+                    } else if already_asked(&notes, &q) {
+                        // You pressed Run without answering: carry on
+                        // rather than stop again at once with nothing done.
+                        store.add_note(
+                            task.id,
+                            "forge",
+                            "message",
+                            "Run was pressed without an answer, so the model was told to make a sensible assumption, say what it assumed, and carry on.",
+                        )?;
+                        NO_ANSWER.to_string()
                     } else {
                         store.add_note(task.id, &opts.model, "question", &q)?;
                         store.add_event(run_id, "question", &json!({"question": q}))?;
@@ -1142,6 +1152,18 @@ fn unanswered_calls(messages: &[ChatMessage]) -> Vec<ToolCall> {
         .filter(|c| !answered.contains(&c.id.as_str()))
         .cloned()
         .collect()
+}
+
+/// What the model is told when you run a task again without answering
+/// its question.
+const NO_ANSWER: &str = "The person chose to carry on without answering. Make a sensible assumption, \
+say clearly at the start of your answer what you assumed (so they can correct it), and carry on. Do not ask again.";
+
+/// True if the model asked this question on an earlier run.
+fn already_asked(notes: &[Note], question: &str) -> bool {
+    notes
+        .iter()
+        .any(|n| n.kind == "question" && n.body.trim() == question.trim())
 }
 
 /// Your answer to a question the model asked, if you have given one.

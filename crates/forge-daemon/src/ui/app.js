@@ -395,9 +395,11 @@ async function task(id, fresh) {
   const runs = (d.runs || []).slice().sort((a, b) => b.id - a.id);
   const latest = runs[0];
   const running = t.status === "running" || t.status === "checking";
-  const message = h("textarea", { "data-keep": "task-msg-" + id, placeholder: t.status === "waiting" ? "Your answer" : "A message or correction for the task" });
+  const message = h("textarea", { "data-keep": "task-msg-" + id, placeholder: t.status === "waiting" && !(d.waiting && d.waiting.kind === "question") ? "Your answer" : "A message or correction for the task" });
   const actions = h("div", { class: "row" },
-    !running && t.status !== "queued" && h("button", { class: "primary", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Queued") }, t.status === "done" ? "Run again" : "Run"),
+    !running && t.status !== "queued" && (d.waiting && d.waiting.kind === "question"
+      ? h("button", { title: "The model makes a sensible assumption, says what it assumed, and carries on", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Carrying on") }, "Carry on without answering")
+      : h("button", { class: "primary", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Queued") }, t.status === "done" ? "Run again" : "Run")),
     running && h("button", { class: "danger", onclick: act(() => api("POST", `/api/tasks/${id}/stop`), "Stopped") }, "Stop"),
     status.cloud_ready && !running && t.backend !== "you" && t.backend !== status.cloud_backend && ["waiting", "failed", "handed-back", "ready", "queued"].includes(t.status) &&
       h("button", { title: "Within the cloud spend caps", onclick: act(() => api("POST", `/api/tasks/${id}/escalate`), (r) => "Queued for " + r.model) }, "Send to " + status.cloud_backend),
@@ -441,12 +443,36 @@ async function task(id, fresh) {
 // Why a task is waiting for you and what to do, with Allow and Refuse
 // right here when it needs your OK.
 function waitingBanner(w, t) {
+  if (w.kind === "question") {
+    // The question, big, with the answer box right under it.
+    const box = h("textarea", { "data-keep": "task-answer-" + t.id, placeholder: "Your answer" });
+    return h("div", { class: "banner attention question", style: "margin-top:14px" },
+      h("div", { class: "small muted" }, "The model asked you:"),
+      h("div", { class: "asked" }, w.why.replace(/^It asked you: /, "")),
+      box,
+      h("div", { class: "row", style: "margin-top:8px" },
+        h("button", { class: "primary", onclick: act(async () => {
+          if (!box.value.trim()) throw new Error("Write your answer first.");
+          const r = await api("POST", `/api/tasks/${t.id}/notes`, { kind: "answer", body: box.value });
+          box.value = "";
+          return r;
+        }, "Sent; the task carries on") }, "Send answer"),
+        h("span", { class: "muted small" }, "Or press Carry on without answering, and it will assume and say what it assumed.")));
+  }
   return h("div", { class: "banner attention", style: "margin-top:14px" },
     h("div", {}, h("strong", {}, "Waiting for you: "), w.why),
     h("div", { class: "small", style: "margin-top:4px" }, h("strong", {}, "What to do: "), w.todo),
     w.approval && h("div", { class: "row", style: "margin-top:8px" },
       h("button", { class: "primary", onclick: act(() => api("POST", "/api/approvals/" + w.approval, { allow: true }), "Allowed") }, "Allow"),
       h("button", { class: "danger", onclick: act(() => api("POST", "/api/approvals/" + w.approval, { allow: false }), "Refused") }, "Refuse")));
+}
+
+// A run's result for the task, not just whether the run went through:
+// a run that stopped to ask you is "waiting for you", never "succeeded".
+function runPill(r) {
+  const label = { waiting: "waiting for you", "handed-back": "handed back" }[r.outcome] || r.outcome;
+  if (!r.outcome || r.status !== "succeeded") return pill(r.status);
+  return h("span", { class: "pill " + r.outcome }, label);
 }
 
 function runCard(r, isLatest, cost) {
@@ -456,7 +482,7 @@ function runCard(r, isLatest, cost) {
   const card = h("div", { class: "card" },
     h("div", { class: "row spread" },
       h("div", { class: "row" },
-        h("strong", {}, "Run " + r.id), pill(r.outcome || r.status),
+        h("strong", {}, "Run " + r.id), runPill(r),
         h("span", { class: "muted small" }, r.model + (r.backend ? " on " + r.backend : "") + " · " + ago(r.started_at))),
       h("div", { class: "row" },
         h("button", { title: "Good result", onclick: act(() => api("POST", `/api/runs/${r.id}/rate`, { up: true }), "Thanks, noted") }, "👍"),
