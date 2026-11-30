@@ -340,7 +340,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { home, activity, tasks, task, epics, epic, report, playbooks, models, memory, containers, system, problems, settings, schedules, projectSettings, mockups, studio, capture };
+  const views = { home, activity, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, system, problems, settings, schedules, projectSettings, mockups, studio, capture };
   const fn = views[view.name] || home;
   try {
     const node = await fn(view.arg, fresh);
@@ -500,6 +500,8 @@ async function home() {
   const python = select(await pythonOptions(), "", { "data-keep": "new-python", title: "Where this task's Python runs" });
   const model = select(await modelOptions(), "", { "data-keep": "new-model", title: "Which model does it. Forge picks the best one for this kind of work unless you choose." });
   const when = select(WHEN_OPTIONS, "", { "data-keep": "new-when", title: "When it starts. For a repeating task, use Schedules." });
+  const docPacks = await readyDocs();
+  const docsPick = docPacks.length ? select([["", "Docs: as set up"], ...docPacks.map((p) => [p.slug, "Docs: + " + p.name])], "", { "data-keep": "new-docs", title: "Reference docs it can search, on top of the ones its project and role use (see Docs)" }) : null;
   let tries = null;
   try { tries = await api("GET", "/api/try"); } catch (e) { if (e instanceof NeedToken) throw e; }
   return h("div", {},
@@ -528,9 +530,10 @@ async function home() {
       askChips(prompt, role, python),
       prompt,
       h("div", { class: "row", style: "margin-top:8px" },
-        h("div", { class: "grow" }, role),
+        h("div", { class: "grow", style: "min-width:200px" }, role),
         h("div", {}, model),
         h("div", {}, python),
+        docsPick && h("div", {}, docsPick),
         h("div", {}, when),
         h("button", { class: "primary", onclick: act(async () => {
           const text = prompt.value.trim();
@@ -539,6 +542,7 @@ async function home() {
           const t = await api("POST", "/api/tasks", {
             project: currentProject || "inbox", title: firstLine, spec: text, role: role.value || null, queue: true,
             model: model.value || null, at: when.value || null, ...pythonChoice(python.value),
+            docs: docsPick && docsPick.value ? [docsPick.value] : [],
           });
           prompt.value = "";
           location.hash = "#/tasks/" + t.id;
@@ -990,7 +994,7 @@ async function task(id, fresh) {
       h("h1", {}, "#" + t.id + " " + t.title),
       pill(t.status)),
     h("div", { class: "muted small", style: "margin:-8px 0 14px" },
-      [t.project, d.skill && d.skill !== "general" && d.skill + " work", t.role && "role " + t.role, t.model && "model " + t.model, t.backend && "on " + t.backend, t.batch && "playbook " + t.batch, "Python: " + describeSandbox(t.sandbox, !!t.epic_id)]
+      [t.project, d.skill && d.skill !== "general" && d.skill + " work", t.role && "role " + t.role, d.docs && d.docs.packs && d.docs.packs.length && "docs: " + d.docs.packs.map((p) => p.slug).join(", "), t.model && "model " + t.model, t.backend && "on " + t.backend, t.batch && "playbook " + t.batch, "Python: " + describeSandbox(t.sandbox, !!t.epic_id)]
         .filter(Boolean).join(" · ")),
     actions,
     isLive(id) && status.running.find((r) => String(r.task_id) === String(id)).paused && h("div", { class: "banner aside", style: "margin-top:14px" },
@@ -2429,6 +2433,99 @@ function stepAsideTable(aside) {
 // ---------- Memory ----------
 
 let memoryQuery = "";
+// ---------- Docs library ----------
+
+// Packs ready to search, for the ask box.
+async function readyDocs() {
+  try { return (await api("GET", "/api/docs")).packs.filter((p) => p.state === "ready"); }
+  catch (e) { if (e instanceof NeedToken) throw e; return []; }
+}
+
+let docsTimer = null;
+let docsSearch = { q: "", hits: null };
+async function docsPage() {
+  const d = await api("GET", "/api/docs");
+  clearTimeout(docsTimer);
+  if (d.packs.some((p) => p.state === "building")) docsTimer = setTimeout(() => view.name === "docs" && render(), 1500);
+  const name = h("input", { "data-keep": "doc-name", placeholder: "Name, e.g. Our API notes" });
+  const sources = h("textarea", { "data-keep": "doc-sources", rows: 3, placeholder: "Folders, files or links, one per line\ne.g. D:\\Docs\\python-notes or https://docs.example.com/guide/" });
+  const site = h("input", { type: "checkbox", id: "doc-site" });
+  const q = h("input", { "data-keep": "doc-q", placeholder: "Try a search, e.g. read a csv file", value: docsSearch.q });
+  const runSearch = act(async () => {
+    if (!q.value.trim()) throw new Error("Type what to look for.");
+    docsSearch = { q: q.value, hits: await api("GET", "/api/docs/search?q=" + encodeURIComponent(q.value)) };
+  });
+  q.addEventListener("keydown", (e) => { if (e.key === "Enter") runSearch(e); });
+  const notAdded = d.catalog.filter((c) => !c.added);
+  return h("div", {},
+    h("h1", {}, "Docs library"),
+    h("p", { class: "muted", style: "margin-top:-8px;max-width:760px" },
+      "Reference docs your models can look things up in while they work, such as the Python guide for Python tasks. ",
+      "Each pack is indexed on this PC; a task searches it with search_docs and cites the section it used, instead of having the docs pasted in. ",
+      "Packs made from your own files stay private: cloud models don't search them."),
+    d.packs.length ? d.packs.map((p) => docPackCard(p, d)) : empty("No doc packs yet. Add a ready-made one below, or your own folder."),
+    notAdded.length ? h("div", {}, h("h2", {}, "Ready-made"),
+      h("div", { class: "grid" }, notAdded.map((c) => h("div", { class: "card" },
+        h("h3", {}, c.name),
+        h("p", { class: "muted small", style: "margin:4px 0 10px" }, c.description),
+        h("div", { class: "row spread" },
+          h("span", { class: "muted small" }, "Fetched once from " + new URL(c.url).host + (c.roles.length ? " · used by the " + c.roles.join(", ") + " role" : "")),
+          h("button", { class: "primary small", onclick: act(() => api("POST", "/api/docs/catalog/" + c.slug), "Fetching " + c.name) }, "Add")))))) : null,
+    h("h2", {}, "Add your own"),
+    h("div", { class: "card" },
+      h("div", { class: "row" }, h("div", { class: "grow" }, field("Name", name))),
+      h("div", { style: "margin-top:8px" }, field("From", sources)),
+      h("div", { class: "row spread", style: "margin-top:8px" },
+        h("label", { class: "row small", for: "doc-site", style: "gap:6px" }, site, "For links: also fetch the pages under each one (a whole docs site)"),
+        h("button", { class: "primary", onclick: act(async () => {
+          const list = sources.value.split("\n").map((x) => x.trim()).filter(Boolean);
+          if (!name.value.trim() || !list.length) throw new Error("Give it a name and at least one folder, file or link.");
+          const r = await api("POST", "/api/docs", { name: name.value, sources: list, whole_site: site.checked });
+          name.value = ""; sources.value = "";
+          return r;
+        }, (r) => "Building " + r.name) }, "Add and build")),
+      h("p", { class: "muted small", style: "margin-bottom:0" }, "Reads Markdown, text, reStructuredText, HTML and PDF files. Build again after the files change.")),
+    d.packs.some((p) => p.state === "ready") && h("div", {},
+      h("h2", {}, "Try a search"),
+      h("div", { class: "card" },
+        h("div", { class: "row" }, h("div", { class: "grow" }, q), h("button", { onclick: runSearch }, "Search")),
+        docsSearch.hits && (docsSearch.hits.length ? h("div", { class: "doc-hits" }, docsSearch.hits.map((x) => h("div", { class: "doc-hit" },
+          h("div", { class: "row spread" }, h("strong", {}, x.place), h("code", { class: "small" }, x.ref)),
+          h("div", { class: "muted small path" }, x.location),
+          h("div", { class: "small doc-text" }, x.text.length > 500 ? x.text.slice(0, 500) + "…" : x.text))))
+          : h("p", { class: "muted" }, "Nothing matched. Try a module or function name.")))));
+}
+
+function docPackCard(p, d) {
+  const used = p.used_for;
+  const state = p.state === "building" ? h("span", { class: "pill running" }, "building") : p.state === "ready" ? pill("ready") : p.state === "failed" ? pill("failed") : h("span", { class: "pill" }, "not built");
+  const toggle = (label, on, change) => h("button", { class: "small chip-toggle" + (on ? " on" : ""), onclick: act(change) }, label);
+  const save = (all, projects, roles) => api("POST", "/api/docs/" + p.slug + "/links", { all, projects, roles });
+  const flip = (list, x) => list.includes(x) ? list.filter((y) => y !== x) : [...list, x];
+  return h("div", { class: "card doc-pack" },
+    h("div", { class: "row spread" },
+      h("div", {}, h("h3", { style: "display:inline" }, p.name), " ", h("code", { class: "small muted" }, p.slug), p.private ? h("span", { class: "pill private", style: "margin-left:8px" }, "private") : null),
+      state),
+    p.description && h("div", { class: "muted small" }, p.description),
+    h("div", { class: "small", style: "margin-top:6px" },
+      p.state === "building" ? h("span", { class: "muted" }, (p.progress || "starting") + "…")
+      : p.state === "failed" ? h("span", { class: "bad" }, p.error || "The build failed.")
+      : p.sections ? h("span", { class: "muted" }, p.documents + " document" + (p.documents === 1 ? "" : "s") + " · " + p.sections + " sections · built " + ago(p.built_at) + (p.skipped.length ? " · " + p.skipped.length + " skipped" : "")) : null),
+    h("div", { class: "muted small path" }, p.sources.map((x) => (x.kind === "site" ? "site: " : "") + x.location).join(" · ")),
+    h("div", { class: "used-for" },
+      h("span", { class: "muted small" }, "Used for"),
+      toggle("Every task", used.all, () => save(!used.all, used.projects, used.roles)),
+      d.projects.map((pr) => toggle("Project " + pr, used.projects.includes(pr), () => save(used.all, flip(used.projects, pr), used.roles))),
+      d.roles.map((r) => toggle("@" + r, used.roles.includes(r), () => save(used.all, used.projects, flip(used.roles, r)))),
+      !used.all && !used.projects.length && !used.roles.length && h("span", { class: "muted small" }, "Only tasks that pick it on the ask box.")),
+    p.state !== "building" && h("div", { class: "row", style: "margin-top:10px" },
+      h("button", { class: "small", onclick: act(() => api("POST", "/api/docs/" + p.slug + "/build"), "Building " + p.name) }, p.state === "ready" ? "Build again" : "Build"),
+      h("button", { class: "small danger", onclick: act(async () => {
+        if (!confirm("Remove " + p.name + " and its index? Your own files are not touched.")) throw new Error("Kept.");
+        return api("DELETE", "/api/docs/" + p.slug);
+      }, "Removed") }, "Remove")));
+}
+
 async function memory() {
   const d = await api("GET", "/api/memory" + (memoryQuery ? "?q=" + encodeURIComponent(memoryQuery) : ""));
   const pending = d.facts.filter((f) => f.status === "pending");

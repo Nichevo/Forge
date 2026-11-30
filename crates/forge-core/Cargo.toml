@@ -22,6 +22,7 @@ toml.workspace = true
 tokio.workspace = true
 regex.workspace = true
 html2text.workspace = true
+pdf-extract.workspace = true
 cron.workspace = true
 sha2.workspace = true
 getrandom.workspace = true

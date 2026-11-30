@@ -85,6 +85,8 @@ pub struct Toolbox {
     pub sandbox: Option<crate::sandbox::Plan>,
     /// Copies of what the task changes, in a folder without git.
     pub snapshot: Option<Arc<crate::snapshot::Snapshot>>,
+    /// Reference docs this task can search (see `docs.rs`).
+    pub docs: Option<crate::docs::Attached>,
 }
 
 /// Tools a code-mode script may call: they read, and send nothing out
@@ -96,6 +98,8 @@ pub const CODE_MODE_TOOLS: &[&str] = &[
     "web_search",
     "web_fetch",
     "recall",
+    "search_docs",
+    "read_doc",
     "current_time",
     "calculate",
     "date_math",
@@ -210,6 +214,7 @@ impl Toolbox {
             timezone: crate::everyday::local_zone(None),
             snapshot: None,
             sandbox: None,
+            docs: None,
         })
     }
 
@@ -386,6 +391,30 @@ impl Toolbox {
                     "fact":{"type":"string"},
                     "type":{"type":"string","enum":["user","preference","project","reference","fact"]},
                     "confidence":{"type":"string","enum":["high","medium","low"]}},"required":["fact"]}),
+            ));
+        }
+        if let Some(d) = &self.docs {
+            let packs: Vec<String> = d
+                .packs
+                .iter()
+                .map(|(slug, name, _)| format!("{slug} ({name})"))
+                .collect();
+            out.push(spec(
+                "search_docs",
+                &format!(
+                    "Search the reference docs attached to this task: {}. Use it before guessing how a \
+                     library or function works. Returns the best matching sections, each with a \
+                     reference such as python#120 to cite or read in full with read_doc.",
+                    packs.join(", ")
+                ),
+                json!({"type":"object","properties":{
+                    "query":{"type":"string","description":"What to look up, e.g. a function name or 'merge keep all rows'."},
+                    "pack":{"type":"string","enum":d.slugs(),"description":"Search only this pack."}},"required":["query"]}),
+            ));
+            out.push(spec(
+                "read_doc",
+                "Read a section of the reference docs in full, and the sections after it, by the reference search_docs gave (e.g. python#120).",
+                json!({"type":"object","properties":{"ref":{"type":"string"}},"required":["ref"]}),
             ));
         }
         if p.python != Mode::Off && self.sandbox.is_some() {
@@ -664,6 +693,8 @@ impl Toolbox {
             }
             // Read nothing and send nothing, so always allowed.
             name if crate::everyday::NAMES.contains(&name) => Plan::Act(Vec::new()),
+            // Docs the person attached, read from Forge's own index.
+            "search_docs" | "read_doc" => Plan::Act(Vec::new()),
             other => bail!("there is no tool named '{other}'"),
         })
     }
@@ -719,6 +750,29 @@ impl Toolbox {
                 let text =
                     tokio::task::spawn_blocking(move || crate::everyday::run(&name, &args, zone))
                         .await??;
+                Ok(local(text))
+            }
+            "search_docs" | "read_doc" => {
+                let d = self
+                    .docs
+                    .clone()
+                    .ok_or_else(|| anyhow!("no reference docs are attached to this task"))?;
+                let (name, args) = (call.name.clone(), a.clone());
+                let text = tokio::task::spawn_blocking(move || {
+                    let s = |k: &str| {
+                        args.get(k)
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string()
+                    };
+                    if name == "search_docs" {
+                        let pack = s("pack");
+                        d.search_text(&s("query"), Some(pack.as_str()))
+                    } else {
+                        d.read_text(&s("ref"))
+                    }
+                })
+                .await??;
                 Ok(local(text))
             }
             "run_python" => {
@@ -1731,6 +1785,48 @@ mod tests {
         }
         let bad = call("create_schedule", json!({"when": "sometimes", "ask": "x"}));
         assert!(tb.plan(&bad).is_err());
+    }
+
+    #[tokio::test]
+    async fn attached_docs_are_searched_without_asking() {
+        let (mut tb, dir) = toolbox("chat");
+        let src = dir.join("guide");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("csv.md"),
+            "# csv\n\n## Reading\ncsv.DictReader reads each row as a dict keyed by the header.\n",
+        )
+        .unwrap();
+        let data = dir.join("data");
+        let lib = crate::docs::Library::new(&data);
+        let p = lib
+            .create(
+                "Guide",
+                "",
+                vec![crate::docs::Source::guess(&src.display().to_string())],
+            )
+            .unwrap();
+        lib.start_build(&p.slug).unwrap();
+        lib.build(&p.slug, &reqwest::Client::new()).await.unwrap();
+        assert!(!tb.specs().iter().any(|s| s.name == "search_docs"));
+        tb.docs = crate::docs::Attached::for_task(&data, &["guide".into()], false);
+        assert!(tb.specs().iter().any(|s| s.name == "search_docs"));
+        let c = call("search_docs", json!({"query": "read rows as dicts"}));
+        match tb.plan(&c).unwrap() {
+            Plan::Act(actions) => assert_eq!(tb.decide(&actions), Decision::Allow),
+            _ => panic!("expected an action"),
+        }
+        let out = tb.execute(&c).await;
+        assert!(out.text.contains("DictReader"), "{}", out.text);
+        assert!(out.text.contains("[guide#1] csv › Reading"), "{}", out.text);
+        let out = tb
+            .execute(&call("read_doc", json!({"ref": "guide#1"})))
+            .await;
+        assert!(out.text.contains("DictReader"), "{}", out.text);
+        let out = tb
+            .execute(&call("read_doc", json!({"ref": "python#1"})))
+            .await;
+        assert!(out.text.starts_with("Error:"), "{}", out.text);
     }
 
     #[tokio::test]

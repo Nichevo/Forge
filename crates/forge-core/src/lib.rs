@@ -10,6 +10,7 @@ pub mod clarify;
 pub mod cloud;
 pub mod config;
 pub mod costs;
+pub mod docs;
 pub mod epics;
 pub mod everyday;
 pub mod images;
