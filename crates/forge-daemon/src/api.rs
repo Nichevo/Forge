@@ -233,6 +233,14 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "problems_unseen": store.unseen_problems()?,
         "currency": forge_core::costs::effective(&store, &shared.env.config.costs)?.currency,
         "cloud_backend": shared.env.config.cloud.backend,
+        "cloud_backends": shared
+            .env
+            .config
+            .backends
+            .iter()
+            .filter(|b| b.cloud)
+            .map(|b| b.name.clone())
+            .collect::<Vec<_>>(),
         "on_hold": *shared.on_hold.lock().unwrap(),
         "tray": shared.tray_running(),
         "tray_notify": crate::gui_api::tray_notify(&store)?,

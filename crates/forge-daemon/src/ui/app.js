@@ -455,8 +455,9 @@ async function task(id, fresh) {
       ? h("button", { title: "The model makes a sensible assumption, says what it assumed, and carries on", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Carrying on") }, "Carry on without answering")
       : h("button", { class: "primary", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Queued") }, t.status === "done" ? "Run again" : "Run")),
     running && h("button", { class: "danger", onclick: act(() => api("POST", `/api/tasks/${id}/stop`), "Stopped") }, "Stop"),
-    status.cloud_ready && !running && t.backend !== "you" && t.backend !== status.cloud_backend && ["waiting", "failed", "handed-back", "ready", "queued"].includes(t.status) &&
-      h("button", { title: "Within the cloud spend caps", onclick: act(() => api("POST", `/api/tasks/${id}/escalate`), (r) => "Queued for " + r.model) }, "Send to " + status.cloud_backend),
+    !running && t.backend !== "you" && ["waiting", "failed", "handed-back", "ready", "queued"].includes(t.status) &&
+      (status.cloud_backends || []).filter((b) => b !== t.backend).map((b) =>
+        h("button", { title: "Within the cloud spend caps", onclick: act(() => api("POST", `/api/tasks/${id}/escalate`, { to: b }), (r) => "Queued for " + r.model + " on " + r.backend) }, "Send to " + b)),
     t.epic_id && h("a", { href: "#/epics/" + t.epic_id, class: "small" }, "Epic #" + t.epic_id),
     !running && pythonPicker(id, t.sandbox, await pythonOptions()),
     t.backend === "you" && t.status !== "done" && h("button", { onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: message.value }), "Marked done") }, "Mark done"));

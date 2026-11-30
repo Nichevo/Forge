@@ -302,14 +302,16 @@ A planning task has a model write the goal's requirements and split it into up t
 
 The instructions Forge gives every model (system, tools, review and planner) can be changed in Settings or with `forge prompt set <name> <file>`. Every version is kept, each run records the versions it used, and **Bring back** (or `forge prompt restore`) returns to any of them, including Forge's own.
 
-### Claude in the cloud, with a spend cap
+### Claude and Gemini in the cloud, with a spend cap
 
 Cloud models are off until you set them up. To use Claude:
 
 1. Add your Anthropic API key as the secret `anthropic` (for example an item named `anthropic` in the `Forge` folder in Bitwarden).
 2. Add the `claude` backend from `forge backends --example`, and set `backend = "claude"` under `[cloud]`.
 
-A task handed back twice on this PC then goes to Claude (`claude-opus-5-5` unless you set `model`), or you send one yourself with **Send to claude** on its page or `forge escalate <task>`. Every cloud turn is priced and recorded. No cloud run starts, and a running one stops, once this month's spend reaches `monthly_usd` ($20) or the task's reaches `task_usd` ($2). A model with no known price is never used; give prices for others, such as Gemini, under `[[cloud.prices]]`. `forge spend` and the This PC page show what has been spent. Memory is never sent to cloud models.
+A task handed back twice on this PC then goes to Claude (`claude-opus-5-5` unless you set `model`), or you send one yourself with **Send to claude** on its page or `forge escalate <task>`. Every cloud turn is priced and recorded. No cloud run starts, and a running one stops, once this month's spend reaches `monthly_usd` ($20) or the task's reaches `task_usd` ($2). A model with no known price is never used; give prices for others under `[[cloud.prices]]`. `forge spend` and the This PC page show what has been spent. Memory is never sent to cloud models.
+
+Gemini works the same way and is also off until you add it: put your Google AI Studio key in the secret `gemini` and add the `gemini` backend from `forge backends --example`. Every cloud backend gets its own **Send to** button on a task (or `forge escalate <task> --to gemini`). Gemini uses `gemini-3.5-flash` unless the task names a model, and Forge knows the list prices of the current Gemini models, so the same spend caps apply. Cost comparisons now include Gemini 3.5 Flash.
 
 ### Morning report
 

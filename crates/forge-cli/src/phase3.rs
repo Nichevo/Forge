@@ -155,14 +155,15 @@ pub fn prompt(store: &Store, cmd: PromptCommand) -> Result<()> {
     Ok(())
 }
 
-pub fn escalate(store: &Store, cfg: &ForgeConfig, task: i64) -> Result<()> {
+pub fn escalate(store: &Store, cfg: &ForgeConfig, task: i64, to: Option<&str>) -> Result<()> {
     let t = store
         .get_task(task)?
         .ok_or_else(|| anyhow!("there is no task {task}"))?;
     if matches!(t.status, TaskStatus::Running | TaskStatus::Checking) {
         bail!("task {task} is running; stop it first with `forge stop {task}`");
     }
-    let (to, model) = forge_core::cloud::escalation(cfg, store, &t).map_err(|e| anyhow!(e))?;
+    let (to, model) =
+        forge_core::cloud::escalation_to(cfg, store, &t, to).map_err(|e| anyhow!(e))?;
     store.route_task(task, &to, &model)?;
     store.add_note(task, "you", "message", &format!("Sent to {model} on {to}."))?;
     store.set_task_status(task, TaskStatus::Queued)?;

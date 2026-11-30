@@ -210,7 +210,18 @@ pub async fn restore_prompt(
 }
 
 /// Send a task to the cloud model now, within the spend caps.
-pub async fn escalate(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+#[derive(Deserialize, Default)]
+pub struct EscalateTo {
+    /// A cloud backend other than `[cloud] backend`, e.g. Gemini.
+    to: Option<String>,
+}
+
+pub async fn escalate(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    body: Option<Json<EscalateTo>>,
+) -> ApiResult {
+    let to = body.and_then(|Json(b)| b.to);
     let store = shared.store()?;
     let task = store
         .get_task(id)?
@@ -218,8 +229,9 @@ pub async fn escalate(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
     if matches!(task.status, TaskStatus::Running | TaskStatus::Checking) {
         return Err(crate::api::conflict("the task is running; stop it first"));
     }
-    let (to, model) = forge_core::cloud::escalation(&shared.env.config, &store, &task)
-        .map_err(|why| ApiError(StatusCode::BAD_REQUEST, why))?;
+    let (to, model) =
+        forge_core::cloud::escalation_to(&shared.env.config, &store, &task, to.as_deref())
+            .map_err(|why| ApiError(StatusCode::BAD_REQUEST, why))?;
     store.route_task(id, &to, &model)?;
     store.add_note(id, "you", "message", &format!("Sent to {model} on {to}."))?;
     store.set_task_status(id, TaskStatus::Queued)?;

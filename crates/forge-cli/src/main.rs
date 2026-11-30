@@ -273,7 +273,12 @@ enum Command {
     #[command(subcommand)]
     Prompt(PromptCommand),
     /// Send a task to the cloud model now, within the spend caps
-    Escalate { task: i64 },
+    Escalate {
+        task: i64,
+        /// Cloud backend to send it to, e.g. gemini; defaults to [cloud] backend
+        #[arg(long)]
+        to: Option<String>,
+    },
     /// What cloud models have cost, against the caps
     Spend,
     /// The morning report: what happened, what waits for you, epics and cost
@@ -642,7 +647,9 @@ async fn real_main() -> Result<()> {
         } => phase3::plan(&open_store()?, &cfg, &goal, &project, &spec, wanted, model),
         Command::Epic(cmd) => phase3::epic(&open_store()?, cmd),
         Command::Prompt(cmd) => phase3::prompt(&open_store()?, cmd),
-        Command::Escalate { task } => phase3::escalate(&open_store()?, &cfg, task),
+        Command::Escalate { task, to } => {
+            phase3::escalate(&open_store()?, &cfg, task, to.as_deref())
+        }
         Command::Spend => phase3::spend(&open_store()?, &cfg),
         Command::Report { hours } => phase3::report(&open_store()?, &cfg, hours),
         Command::Costs { days, task } => phase3::costs(&open_store()?, &cfg, days, task),
@@ -1041,8 +1048,10 @@ api_key = "secret:anthropic"
 cloud = true
 effort = "high"             # low, medium, high, xhigh or max
 
-# Gemini, through Google's OpenAI-compatible endpoint. Give its prices
-# under [cloud] so the spend cap can count them.
+# Gemini, through Google's OpenAI-compatible endpoint. Forge knows the
+# current Gemini prices, so the spend caps count it. Uses gemini-3.5-flash
+# unless a task names a model; send a task here with its "Send to gemini"
+# button or `forge escalate <task> --to gemini`.
 [[backends]]
 name = "gemini"
 kind = "openai"
