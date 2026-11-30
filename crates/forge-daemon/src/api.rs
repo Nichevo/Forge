@@ -211,6 +211,11 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/memory/:id/confirm", post(gui_api::memory_confirm))
         .route("/api/memory/settle", post(gui_api::memory_settle))
         .route("/api/memory/export", get(gui_api::memory_export))
+        .route("/api/task-tools", get(gui_api::task_tools))
+        .route(
+            "/api/task-tools/mcp/:name/check",
+            post(gui_api::check_mcp_server),
+        )
         .route(
             "/api/rules/suggestions/dismiss",
             post(gui_api::dismiss_rule_suggestion),
