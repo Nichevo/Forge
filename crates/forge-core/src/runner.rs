@@ -262,6 +262,7 @@ pub fn note_the_time(
             !p.starts_with("It is now ")
                 && !p.starts_with(EVERYDAY_NOTE)
                 && !p.starts_with(ABOUT_HEAD)
+                && !p.starts_with(crate::rules::HEAD)
         })
         .collect();
     let mut text = kept.join("\n\n");
@@ -619,7 +620,12 @@ pub async fn run_task<H: RunHooks>(
         ),
     };
     // The date and time now, in the person's time zone.
-    let about = about_person(env, store, toolbox.timezone, backend.config().cloud);
+    let mut about = about_person(env, store, toolbox.timezone, backend.config().cloud);
+    // Rules you saved for this project, or for all of them.
+    if let Some(rules) = crate::rules::paragraph(store, &task.project) {
+        about.push_str("\n\n");
+        about.push_str(&rules);
+    }
     note_the_time(
         &mut messages,
         toolbox.timezone,

@@ -12,7 +12,7 @@ use crate::monitor::Sample;
 use crate::ollama::ChatStats;
 
 /// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -279,6 +279,11 @@ CREATE TABLE mockup_comments (
 /// milestones and the assumptions it runs on, and a log of what its
 /// supervisor did. A step can wait for several others (lanes) and belongs
 /// to a milestone.
+/// Schema 13: tasks that start only when you are away from the PC.
+const MIGRATION_13: &str = r#"
+ALTER TABLE tasks ADD COLUMN away INTEGER NOT NULL DEFAULT 0;
+"#;
+
 /// Schema 12: how much GPU memory each token of context takes, per model.
 const MIGRATION_12: &str = r#"
 ALTER TABLE models ADD COLUMN kv_per_token INTEGER;
@@ -489,6 +494,9 @@ pub struct Task {
     pub sandbox: Option<String>,
     /// Do not start before this time ("run later").
     pub not_before: Option<DateTime<Utc>>,
+    /// Starts only when you have been away from the PC for a while.
+    #[serde(default)]
+    pub away: bool,
     /// Start this one next, ahead of the queue ("do this next").
     #[serde(default)]
     pub bump: bool,
@@ -657,6 +665,9 @@ impl Store {
         if version < 12 {
             self.conn.execute_batch(MIGRATION_12)?;
         }
+        if version < 13 {
+            self.conn.execute_batch(MIGRATION_13)?;
+        }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(())
@@ -717,7 +728,7 @@ impl Store {
     const TASK_COLUMNS: &'static str =
         "t.id, p.name, t.title, t.spec, t.kind, t.model, t.status, t.created_at, t.updated_at, t.backend,
          t.profile, t.reviewer, t.handbacks, t.workspace, t.branch, t.resume_run, t.role, t.after_task, t.batch,
-         t.epic_id, t.covers, t.sandbox, t.not_before, t.bump, t.wait_for, t.milestone, t.retries";
+         t.epic_id, t.covers, t.sandbox, t.not_before, t.bump, t.wait_for, t.milestone, t.retries, t.away";
 
     fn task_from_row(r: &Row<'_>) -> rusqlite::Result<Task> {
         let status: String = r.get(6)?;
@@ -754,6 +765,7 @@ impl Store {
                 .unwrap_or_default(),
             milestone: r.get(25)?,
             retries: r.get(26)?,
+            away: r.get::<_, i64>(27)? != 0,
             status: status.parse().map_err(to_sql_err)?,
             created_at: parse_time(&created).map_err(to_sql_err)?,
             updated_at: parse_time(&updated).map_err(to_sql_err)?,
@@ -784,6 +796,15 @@ impl Store {
     }
 
     /// Hold a task until `at` (None: run as soon as there is room).
+    /// Start the task only when you are away from the PC, or at any time.
+    pub fn set_away(&self, id: i64, away: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tasks SET away = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, away as i64, now()],
+        )?;
+        Ok(())
+    }
+
     pub fn set_not_before(&self, id: i64, at: Option<DateTime<Utc>>) -> Result<()> {
         self.conn.execute(
             "UPDATE tasks SET not_before = ?2, updated_at = ?3 WHERE id = ?1",
@@ -993,6 +1014,25 @@ fn project_from_row(r: &Row<'_>) -> rusqlite::Result<Project> {
 const PROJECT_COLUMNS: &str = "id, name, root, check_cmd, color, priority, defaults";
 
 /// One entry in a run's append-only event log.
+/// How runs went with one version of a prompt.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct PromptResult {
+    pub version: i64,
+    pub runs: i64,
+    pub done: i64,
+    pub failed: i64,
+    pub handed_back: i64,
+    pub checks_run: i64,
+    pub checks_passed: i64,
+    pub reviews_passed: i64,
+    pub reviews_failed: i64,
+    pub thumbs_up: i64,
+    pub thumbs_down: i64,
+    /// The models that ran with it, since a version used only by a weaker
+    /// model can look worse than it is.
+    pub models: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct RunEvent {
     pub run_id: i64,
@@ -1891,12 +1931,17 @@ impl Store {
     // ---- Devices -------------------------------------------------------
 
     pub fn add_device(&self, name: &str, token_hash: &str, role: &str) -> Result<i64> {
+        // A device you removed can be paired again under the same name.
+        self.conn.execute(
+            "DELETE FROM devices WHERE name = ?1 AND revoked_at IS NOT NULL",
+            params![name.trim()],
+        )?;
         self.conn
             .execute(
                 "INSERT INTO devices (name, token_hash, role, created_at) VALUES (?1, ?2, ?3, ?4)",
                 params![name.trim(), token_hash, role, now()],
             )
-            .with_context(|| format!("adding device '{name}' (names must be unique)"))?;
+            .with_context(|| format!("a device called '{name}' is already paired; remove it first or choose another name"))?;
         Ok(self.conn.last_insert_rowid())
     }
 
@@ -2009,6 +2054,82 @@ impl Store {
     /// Scorecards per backend, model and kind of work (the skill the run
     /// needed; for older runs the role, else the task's kind). `key` limits
     /// them to one.
+    /// How runs went with each version of a prompt, newest version first,
+    /// so a change to a prompt can be judged by its results.
+    pub fn prompt_results(&self, name: &str) -> Result<Vec<PromptResult>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT prompts, outcome, check_passed, review_accepted, rating, model
+             FROM runs WHERE prompts IS NOT NULL AND outcome IS NOT NULL AND outcome != 'waiting'",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?;
+        let prefix = format!("{name}@");
+        let mut by: std::collections::BTreeMap<
+            i64,
+            (PromptResult, std::collections::BTreeSet<String>),
+        > = Default::default();
+        for row in rows {
+            let (label, outcome, check, review, rating, model) = row?;
+            let Some(version) = label
+                .split_whitespace()
+                .find_map(|p| p.strip_prefix(&prefix)?.parse::<i64>().ok())
+            else {
+                continue;
+            };
+            let (r, models) = by.entry(version).or_insert_with(|| {
+                (
+                    PromptResult {
+                        version,
+                        ..Default::default()
+                    },
+                    Default::default(),
+                )
+            });
+            r.runs += 1;
+            match outcome.as_str() {
+                "done" => r.done += 1,
+                "failed" => r.failed += 1,
+                "handed-back" => r.handed_back += 1,
+                _ => {}
+            }
+            match check {
+                Some(1) => {
+                    r.checks_run += 1;
+                    r.checks_passed += 1
+                }
+                Some(_) => r.checks_run += 1,
+                None => {}
+            }
+            match review {
+                Some(1) => r.reviews_passed += 1,
+                Some(0) => r.reviews_failed += 1,
+                _ => {}
+            }
+            match rating {
+                Some(1) => r.thumbs_up += 1,
+                Some(-1) => r.thumbs_down += 1,
+                _ => {}
+            }
+            models.insert(model);
+        }
+        Ok(by
+            .into_values()
+            .rev()
+            .map(|(mut r, models)| {
+                r.models = models.into_iter().collect();
+                r
+            })
+            .collect())
+    }
+
     pub fn scorecards(&self, key: Option<&str>) -> Result<Vec<Score>> {
         let mut stmt = self.conn.prepare(
             "SELECT COALESCE(backend, ''), model, COALESCE(skill, role, kind) AS k,

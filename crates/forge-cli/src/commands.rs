@@ -13,7 +13,7 @@ use forge_core::secrets::{reference_name, Secrets};
 use forge_core::store::{ApprovalStatus, Store, TaskStatus, TaskTemplate};
 use serde_json::Value;
 
-use crate::{truncate, DeviceCommand, ScheduleCommand, SecretsCommand};
+use crate::{truncate, DeviceCommand, RulesCommand, ScheduleCommand, SecretsCommand};
 
 /// Settings and services for a run started from the terminal.
 pub fn env(cfg: &ForgeConfig) -> Result<Env> {
@@ -753,6 +753,117 @@ pub fn secrets(cfg: &ForgeConfig, cmd: SecretsCommand) -> Result<()> {
                 "Cleared cached values for {} secret(s). Bitwarden will be asked again next time.",
                 names.len()
             );
+        }
+    }
+    Ok(())
+}
+
+/// `forge notify`: send a notification through the background service, or
+/// run a command and send one when it ends, saying how it went and how long
+/// it took. The command's exit code is passed on.
+pub async fn notify(
+    cfg: &ForgeConfig,
+    message: Option<String>,
+    title: Option<String>,
+    done: bool,
+    failed: bool,
+    command: Vec<String>,
+) -> Result<()> {
+    let (body, kind, code) = if command.is_empty() {
+        let body = message.context("say what to send, like `forge notify \"Backup finished\"`")?;
+        let kind = if failed {
+            "failed"
+        } else if done {
+            "done"
+        } else {
+            "info"
+        };
+        (body, kind, 0)
+    } else {
+        let started = std::time::Instant::now();
+        let status = std::process::Command::new(&command[0])
+            .args(&command[1..])
+            .status()
+            .with_context(|| format!("could not start `{}`", command[0]))?;
+        let took = format_duration(started.elapsed());
+        let shown = truncate(&command.join(" "), 80);
+        let code = status.code().unwrap_or(1);
+        let line = if status.success() {
+            format!("`{shown}` finished in {took}.")
+        } else {
+            format!("`{shown}` failed (exit code {code}) after {took}.")
+        };
+        let body = match message {
+            Some(m) => format!("{m}\n{line}"),
+            None => line,
+        };
+        (body, if status.success() { "done" } else { "failed" }, code)
+    };
+    let sent = api(
+        cfg,
+        reqwest::Method::POST,
+        "/api/notify/send",
+        Some(serde_json::json!({"title": title, "body": body, "kind": kind})),
+    )
+    .await;
+    match sent {
+        Ok(_) if command.is_empty() => println!("Sent."),
+        Ok(_) => {}
+        // The command's result matters more than the notification.
+        Err(e) if !command.is_empty() => eprintln!("forge: could not send the notification: {e:#}"),
+        Err(e) => return Err(e),
+    }
+    if code != 0 {
+        std::process::exit(code);
+    }
+    Ok(())
+}
+
+fn format_duration(d: std::time::Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..=59 => format!("{s}s"),
+        60..=3599 => format!("{}m {}s", s / 60, s % 60),
+        _ => format!("{}h {}m", s / 3600, (s % 3600) / 60),
+    }
+}
+
+/// `forge rules`: list, add or remove the rules tasks follow.
+pub fn rules(store: &Store, cmd: RulesCommand) -> Result<()> {
+    use forge_core::rules::Rules;
+    let mut rules = Rules::load(store)?;
+    match cmd {
+        RulesCommand::List => {
+            if rules.all.is_empty() && rules.projects.is_empty() {
+                println!("No rules yet. Add one with `forge rules add \"Show money in NZD\"`.");
+            }
+            if !rules.all.is_empty() {
+                println!("Every project:");
+                for r in &rules.all {
+                    println!("  - {r}");
+                }
+            }
+            for (p, list) in &rules.projects {
+                println!("{p}:");
+                for r in list {
+                    println!("  - {r}");
+                }
+            }
+        }
+        RulesCommand::Add { text, project } => {
+            let text = rules.add(project.as_deref(), &text)?;
+            rules.save(store)?;
+            println!(
+                "Added for {}: {text}",
+                project.as_deref().unwrap_or("every project")
+            );
+        }
+        RulesCommand::Remove { text, project } => {
+            if !rules.remove(project.as_deref(), &text) {
+                bail!("no such rule; `forge rules list` shows them");
+            }
+            rules.save(store)?;
+            println!("Removed.");
         }
     }
     Ok(())

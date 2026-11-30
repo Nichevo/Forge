@@ -150,6 +150,9 @@ enum Command {
     },
     /// Run the background service (queue, schedules, approvals, API)
     Serve,
+    /// Rules every task follows, for one project or all of them
+    #[command(subcommand)]
+    Rules(RulesCommand),
     /// Pair, list and revoke devices that can reach this PC's Forge
     #[command(subcommand)]
     Devices(DeviceCommand),
@@ -230,6 +233,22 @@ enum Command {
         /// Only this kind or role
         #[arg(long)]
         kind: Option<String>,
+    },
+    /// Send yourself a notification (tray, window and phone), or run a
+    /// command and get one when it ends: `forge notify -- cargo build`
+    Notify {
+        /// What to say; with a command, it replaces the usual "finished" line
+        message: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+        /// Mark it as a success or a failure (with a command, its exit code decides)
+        #[arg(long, conflicts_with = "failed")]
+        done: bool,
+        #[arg(long)]
+        failed: bool,
+        /// The command to run, after `--`
+        #[arg(last = true)]
+        command: Vec<String>,
     },
     /// Rate a run's result; ratings count in the scorecards
     Rate {
@@ -501,6 +520,24 @@ enum ProjectCommand {
 }
 
 #[derive(Subcommand)]
+enum RulesCommand {
+    /// List the rules
+    List,
+    /// Add a rule, for one project or (without --project) all of them
+    Add {
+        text: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Remove a rule
+    Remove {
+        text: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum DeviceCommand {
     /// List paired devices
     List,
@@ -714,6 +751,13 @@ async fn real_main() -> Result<()> {
         Command::Roles => phase2::roles(&cfg),
         Command::Playbook(cmd) => phase2::playbook(&open_store()?, &cfg, cmd),
         Command::Scores { kind } => phase2::scores(&open_store()?, kind.as_deref()),
+        Command::Notify {
+            message,
+            title,
+            done,
+            failed,
+            command,
+        } => commands::notify(&cfg, message, title, done, failed, command).await,
         Command::Rate { run, verdict, note } => {
             phase2::rate(&open_store()?, run, &verdict, note.as_deref())
         }
@@ -970,6 +1014,7 @@ async fn real_main() -> Result<()> {
         Command::Approve { id, note } => commands::decide(&cfg, id, true, note).await,
         Command::Deny { id, note } => commands::decide(&cfg, id, false, note).await,
         Command::Serve => forge_daemon::serve(forge_daemon::Paths::from_env()?).await,
+        Command::Rules(cmd) => commands::rules(&open_store()?, cmd),
         Command::Devices(cmd) => commands::devices(&cfg, cmd).await,
         Command::Schedule(cmd) => commands::schedule(&open_store()?, &cfg, cmd),
         Command::Profiles => commands::profiles(&cfg),
@@ -1190,6 +1235,8 @@ max_other_vram_mb = 4096    # or hold more VRAM than this
 max_other_gpu_percent = 50  # or keep the GPU busier than this while Forge is not using it
 unload_when_stepping_aside = true  # free the VRAM of Forge's models while it waits
 lower_model_priority = true # run the model server at below-normal priority
+step_aside_on_battery = true  # on a laptop, wait for mains power
+away_minutes = 10           # "When I'm away" tasks start after this long without keyboard or mouse
 
 [cloud]                     # paid models: off until you name a backend
 # backend = "claude"        # where tasks go after repeated hand-backs, or with `forge escalate`

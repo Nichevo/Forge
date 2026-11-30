@@ -21,6 +21,12 @@ use crate::secrets::{has_key_shape, reference_name, Secrets};
 /// Longest tool output passed back to the model, in characters.
 pub const MAX_OUTPUT_CHARS: usize = 24_000;
 
+/// Where a use_browser call goes.
+enum BrowseTarget {
+    File(PathBuf),
+    Web(String),
+}
+
 /// What a tool call means for the run.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Plan {
@@ -271,6 +277,17 @@ impl Toolbox {
                     "height":{"type":"integer","description":"Window height in pixels, default 800."}},"required":["path"]}),
             ));
         }
+        if (p.web_fetch != Mode::Off || p.read_files != Mode::Off) && self.browser.is_some() {
+            out.push(spec(
+                "use_browser",
+                "Open a web page, or an HTML file in the workspace, in a real browser and use it: click buttons and links, type into fields, choose options, press keys. Returns the page's text afterwards, and a screenshot if asked. Use it to test a page you built or to fill in a form; for just reading a page, web_fetch is faster.",
+                json!({"type":"object","properties":{
+                    "url":{"type":"string","description":"An http(s) address, or a path to an HTML file in the workspace."},
+                    "steps":{"type":"array","description":"Done in order. Each is one of: {\"click\": \"Sign in\"} (button or link text, or a CSS selector), {\"type\": \"Email\", \"text\": \"...\"} (a field's label, placeholder or CSS selector), {\"select\": \"Country\", \"value\": \"New Zealand\"}, {\"press\": \"Enter\"}, {\"wait\": 1000}.",
+                        "items":{"type":"object"}},
+                    "screenshot":{"type":"boolean","description":"Also save a screenshot of the page at the end."}},"required":["url"]}),
+            ));
+        }
         if p.image != Mode::Off && self.images.is_some() {
             let names = self
                 .images
@@ -328,6 +345,41 @@ impl Toolbox {
                 "tried":{"type":"string"}},"required":["reason"]}),
         ));
         out
+    }
+
+    /// Where a use_browser call goes and its steps.
+    fn browser_call(&self, a: &Value) -> Result<(BrowseTarget, Vec<crate::browser::Step>)> {
+        let raw = a
+            .get("url")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("use_browser needs a 'url'"))?
+            .trim();
+        let target = if raw.starts_with("http://") || raw.starts_with("https://") {
+            BrowseTarget::Web(raw.to_string())
+        } else if raw.starts_with("file:") || raw.contains("://") {
+            bail!("use_browser opens http(s) addresses or HTML files in the workspace");
+        } else {
+            BrowseTarget::File(self.guard.path(raw))
+        };
+        let steps: Vec<crate::browser::Step> = match a.get("steps") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
+                anyhow!("each step is one of click, type (with text), select (with value), press or wait: {e}")
+            })?,
+        };
+        if steps.len() > crate::browser::MAX_STEPS {
+            bail!("at most {} steps in one call", crate::browser::MAX_STEPS);
+        }
+        Ok((target, steps))
+    }
+
+    /// Where use_browser saves its screenshot: next to a local page, else
+    /// in the workspace.
+    fn browser_shot_path(&self, target: &BrowseTarget) -> PathBuf {
+        match target {
+            BrowseTarget::File(p) => p.with_extension("browser.png"),
+            BrowseTarget::Web(_) => self.guard.path("browser.png"),
+        }
     }
 
     /// Work out what a call would do, without doing it.
@@ -392,6 +444,35 @@ impl Toolbox {
                     Action::ReadFile(page.clone()),
                     Action::WriteFile(page.with_extension("png")),
                 ])
+            }
+            "use_browser" => {
+                let (target, steps) = self.browser_call(a)?;
+                let acts = steps.iter().any(|st| st.acts());
+                let mut actions = Vec::new();
+                let shot = self.browser_shot_path(&target);
+                match target {
+                    BrowseTarget::File(page) => {
+                        actions.push(Action::ReadFile(page));
+                        if a.get("screenshot").and_then(Value::as_bool) == Some(true) {
+                            actions.push(Action::WriteFile(shot));
+                        }
+                    }
+                    BrowseTarget::Web(url) => {
+                        actions.push(Action::WebFetch(url.clone()));
+                        // Clicking and typing on a site can change things
+                        // there, like a form sent: an outward action.
+                        if acts {
+                            actions.push(Action::Act {
+                                method: "use".into(),
+                                url,
+                            });
+                        }
+                        if a.get("screenshot").and_then(Value::as_bool) == Some(true) {
+                            actions.push(Action::WriteFile(shot));
+                        }
+                    }
+                }
+                Plan::Act(actions)
             }
             "generate_image" => Plan::Act(vec![
                 Action::GenerateImage(s("prompt")?),
@@ -543,12 +624,7 @@ impl Toolbox {
                         .clamp(200, 3840) as u32
                 };
                 let (w, h) = (size("width", 1280), size("height", 800));
-                let url = format!(
-                    "file:///{}",
-                    page.to_string_lossy()
-                        .replace('\\', "/")
-                        .trim_start_matches('/')
-                );
+                let url = crate::browser::file_url(&page);
                 crate::browser::screenshot(browser, &self.browser_profile, &url, &png, w, h)
                     .await?;
                 Ok(ToolOutput {
@@ -563,6 +639,58 @@ impl Toolbox {
                     ),
                     from_web: false,
                     images: vec![png.to_string_lossy().into_owned()],
+                })
+            }
+            "use_browser" => {
+                let browser = self
+                    .browser
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("no Chrome, Edge or Chromium was found"))?
+                    .clone();
+                let (target, steps) = self.browser_call(a)?;
+                let (url, from_web) = match &target {
+                    BrowseTarget::File(p) => {
+                        if !p.is_file() {
+                            bail!("{} does not exist", rel(p, self.guard.workspace()));
+                        }
+                        (crate::browser::file_url(p), false)
+                    }
+                    BrowseTarget::Web(u) => (u.clone(), true),
+                };
+                let shot = a.get("screenshot").and_then(Value::as_bool) == Some(true);
+                let got =
+                    crate::browser::browse(&browser, &self.browser_profile, &url, &steps, shot)
+                        .await?;
+                let mut text = format!("Page: {}\nTitle: {}\n", got.url, got.title);
+                if !got.log.is_empty() {
+                    text.push_str("\nSteps:\n");
+                    for l in &got.log {
+                        text.push_str(&format!("- {l}\n"));
+                    }
+                }
+                let mut images = Vec::new();
+                if let Some(png) = got.screenshot {
+                    let file = self.browser_shot_path(&target);
+                    if let Some(dir) = file.parent() {
+                        std::fs::create_dir_all(dir)?;
+                    }
+                    std::fs::write(&file, png)?;
+                    text.push_str(&format!(
+                        "\nScreenshot saved as {}.\n",
+                        rel(&file, self.guard.workspace())
+                    ));
+                    images.push(file.to_string_lossy().into_owned());
+                }
+                text.push_str("\nText on the page:\n");
+                text.push_str(if got.text.trim().is_empty() {
+                    "(none)"
+                } else {
+                    &got.text
+                });
+                Ok(ToolOutput {
+                    text,
+                    from_web,
+                    images,
                 })
             }
             "generate_image" => {
@@ -1249,6 +1377,55 @@ mod tests {
             .execute(&call("calculate", json!({"expression": "2 + 2 * 10"})))
             .await;
         assert_eq!(out.text, "2 + 2 * 10 = 22");
+    }
+
+    #[tokio::test]
+    async fn the_browser_clicks_through_a_page_and_asks_before_acting_on_a_site() {
+        let (mut tb, dir) = toolbox("designer");
+        tb.browser =
+            crate::browser::find_browser(std::env::var("FORGE_TEST_BROWSER").ok().as_deref());
+        // On a site, clicking is an outward action; just looking is not.
+        let look = call("use_browser", json!({"url": "https://example.com/"}));
+        let Plan::Act(actions) = tb.plan(&look).unwrap() else {
+            panic!()
+        };
+        assert!(!actions.iter().any(|a| matches!(a, Action::Act { .. })));
+        let click = call(
+            "use_browser",
+            json!({"url": "https://example.com/", "steps": [{"click": "More"}]}),
+        );
+        let Plan::Act(actions) = tb.plan(&click).unwrap() else {
+            panic!()
+        };
+        assert!(actions.iter().any(|a| matches!(a, Action::Act { .. })));
+        assert!(tb
+            .plan(&call(
+                "use_browser",
+                json!({"url": "x.html", "steps": [{"hover": "a"}]})
+            ))
+            .is_err());
+        assert!(tb
+            .plan(&call("use_browser", json!({"url": "file:///etc/passwd"})))
+            .is_err());
+        if tb.browser.is_none() {
+            return;
+        }
+        std::fs::create_dir_all(dir.join("design")).unwrap();
+        std::fs::write(
+            dir.join("design/count.html"),
+            "<button onclick=\"this.innerText = 'Clicked ' + (++window.n || (window.n = 1))\">Click me</button>",
+        )
+        .unwrap();
+        let out = tb
+            .execute(&call(
+                "use_browser",
+                json!({"url": "design/count.html", "steps": [{"click": "Click me"}, {"click": "button"}], "screenshot": true}),
+            ))
+            .await;
+        assert!(out.text.contains("Clicked 2"), "{}", out.text);
+        assert!(dir.join("design/count.browser.png").is_file());
+        assert!(!out.from_web);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
