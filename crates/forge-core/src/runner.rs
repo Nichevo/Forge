@@ -532,6 +532,17 @@ pub async fn run_task<H: RunHooks>(
     toolbox.task_id = Some(task.id);
     toolbox.timezone = crate::everyday::local_zone(env.config.timezone.as_deref());
     toolbox.can_split = crate::steps::may_split(store, &task);
+    // A folder without git is changed in place: keep copies to undo with.
+    if let Some(w) = ws
+        .as_ref()
+        .filter(|w| w.repo.is_none() && !w.path.starts_with(&env.data_dir))
+    {
+        crate::snapshot::prune(&env.data_dir, 30);
+        match crate::snapshot::Snapshot::open(&env.data_dir, task.id, &w.path) {
+            Ok(s) => toolbox.snapshot = Some(Arc::new(s)),
+            Err(e) => eprintln!("could not keep a snapshot for task {}: {e:#}", task.id),
+        }
+    }
     // Python in a container, where the profile allows it and Docker is here.
     if profile.python != crate::permissions::Mode::Off {
         let (sb, extra) = crate::sandbox::effective(store, &env.config.sandbox)?;

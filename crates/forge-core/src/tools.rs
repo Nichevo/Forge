@@ -83,6 +83,8 @@ pub struct Toolbox {
     pub timezone: chrono_tz::Tz,
     /// Where this task's Python runs, if it may.
     pub sandbox: Option<crate::sandbox::Plan>,
+    /// Copies of what the task changes, in a folder without git.
+    pub snapshot: Option<Arc<crate::snapshot::Snapshot>>,
 }
 
 /// Most one web response may be.
@@ -155,6 +157,7 @@ impl Toolbox {
             net_bytes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             max_download_bytes: 200 * 1024 * 1024,
             timezone: crate::everyday::local_zone(None),
+            snapshot: None,
             sandbox: None,
         })
     }
@@ -236,9 +239,17 @@ impl Toolbox {
             ));
         }
         if p.shell != Mode::Off {
+            let secrets = if p.secrets.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " To use a key, write {{{{secret:NAME}}}} where it goes; Forge passes it in an environment variable, so you never see it and it is masked in the output. Keys you may use: {}.",
+                    p.secrets.join(", ")
+                )
+            };
             out.push(spec(
                 "run_command",
-                "Run a command in the workspace and return its output. Windows uses cmd.exe.",
+                &format!("Run a command in the workspace and return its output. Windows uses cmd.exe.{secrets}"),
                 json!({"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}),
             ));
         }
@@ -424,7 +435,15 @@ impl Toolbox {
                 Plan::Act(vec![Action::ReadFile(dir)])
             }
             "write_file" | "replace_in_file" => Plan::Act(vec![Action::WriteFile(path("path")?)]),
-            "run_command" => Plan::Act(vec![Action::Run(s("command")?)]),
+            "run_command" => {
+                let command = s("command")?;
+                let mut actions: Vec<Action> = command_secret_refs(&command)
+                    .into_iter()
+                    .map(Action::UseSecret)
+                    .collect();
+                actions.insert(0, Action::Run(command));
+                Plan::Act(actions)
+            }
             "git" => {
                 let args: Vec<String> = a
                     .get("args")
@@ -639,6 +658,7 @@ impl Toolbox {
                     .sandbox
                     .as_ref()
                     .ok_or_else(|| anyhow!("Python is off for this task"))?;
+                self.keep_folder()?;
                 let r = crate::sandbox::run_python(plan, &s("code")).await?;
                 let mut text = match (r.timed_out, r.exit_code) {
                     (true, _) => format!(
@@ -844,6 +864,7 @@ impl Toolbox {
                 let p = self.guard.path(&s("path"));
                 let content = s("content");
                 self.check_no_secret(&content)?;
+                self.keep_copy(&p)?;
                 if let Some(dir) = p.parent() {
                     std::fs::create_dir_all(dir)?;
                 }
@@ -865,6 +886,7 @@ impl Toolbox {
                     1 => {}
                     n => bail!("the text to replace appears {n} times; include more context so it is unique"),
                 }
+                self.keep_copy(&p)?;
                 std::fs::write(&p, text.replacen(&old, &new, 1))?;
                 Ok(local(format!(
                     "Updated {}.",
@@ -909,6 +931,22 @@ impl Toolbox {
         }
     }
 
+    /// In a folder without git, keep the file as it was so it can be undone.
+    fn keep_copy(&self, path: &Path) -> Result<()> {
+        match &self.snapshot {
+            Some(s) => s.before_write(path),
+            None => Ok(()),
+        }
+    }
+
+    /// Before a command or Python changes a folder without git: copy it.
+    fn keep_folder(&self) -> Result<()> {
+        match &self.snapshot {
+            Some(s) => s.before_command(),
+            None => Ok(()),
+        }
+    }
+
     /// Refuse to write or send text holding a key, so a model cannot leak one.
     fn check_no_secret(&self, text: &str) -> Result<()> {
         if let Some(name) = self.secrets.contains_secret(text) {
@@ -921,6 +959,11 @@ impl Toolbox {
     }
 
     async fn run_command(&self, command: &str) -> Result<String> {
+        // A key typed out in full is refused; {{secret:NAME}} is the way.
+        self.check_no_secret(command)?;
+        let (command, env) = place_secrets(command, &self.secrets, cfg!(windows))?;
+        self.keep_folder()?;
+        let command = command.as_str();
         let mut cmd = if cfg!(windows) {
             let mut c = tokio::process::Command::new("cmd");
             c.arg("/C").arg(command);
@@ -943,6 +986,9 @@ impl Toolbox {
             if k.starts_with("FORGE_SECRET_") || k == "BW_SESSION" || k == "BWS_ACCESS_TOKEN" {
                 cmd.env_remove(k);
             }
+        }
+        for (k, v) in &env {
+            cmd.env(k, v);
         }
         cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -970,7 +1016,8 @@ impl Toolbox {
                 )
             })?
             .context("running the command")?;
-        Ok(format_process_output(&out))
+        // A command may print the key it was given; it never reaches the model.
+        Ok(self.secrets.redact(&format_process_output(&out)))
     }
 
     async fn web_search(&self, query: &str) -> Result<String> {
@@ -1067,6 +1114,60 @@ impl Toolbox {
         let text = String::from_utf8_lossy(&body);
         Ok(format!("{status}\n\n{}", truncate_middle(&text, 8_000)))
     }
+}
+
+fn command_secret_pattern() -> Regex {
+    Regex::new(r"\{\{\s*secret:([A-Za-z0-9_.\-]{1,64})\s*\}\}").expect("valid pattern")
+}
+
+/// The secrets a command names as `{{secret:NAME}}`.
+pub fn command_secret_refs(command: &str) -> Vec<String> {
+    let mut out: Vec<String> = command_secret_pattern()
+        .captures_iter(command)
+        .map(|c| c[1].to_string())
+        .collect();
+    out.dedup();
+    out
+}
+
+/// Swap each `{{secret:NAME}}` for an environment variable holding its
+/// value (`%FORGE_KEY_NAME%` in cmd.exe, `${FORGE_KEY_NAME}` in sh), so the
+/// value is in neither the command line nor the log.
+fn place_secrets(
+    command: &str,
+    secrets: &Secrets,
+    windows: bool,
+) -> Result<(String, Vec<(String, String)>)> {
+    let mut env: Vec<(String, String)> = Vec::new();
+    let mut err = None;
+    let out = command_secret_pattern().replace_all(command, |c: &regex::Captures| {
+        let name = &c[1];
+        let var = format!(
+            "FORGE_KEY_{}",
+            name.chars()
+                .map(|ch| if ch.is_ascii_alphanumeric() {
+                    ch.to_ascii_uppercase()
+                } else {
+                    '_'
+                })
+                .collect::<String>()
+        );
+        if !env.iter().any(|(k, _)| k == &var) {
+            match secrets.get(name) {
+                Ok((v, _)) => env.push((var.clone(), v)),
+                Err(e) => err = Some(e),
+            }
+        }
+        if windows {
+            format!("%{var}%")
+        } else {
+            format!("${{{var}}}")
+        }
+    });
+    if let Some(e) = err {
+        return Err(e);
+    }
+    Ok((out.into_owned(), env))
 }
 
 fn secret_refs_in(headers: &Value) -> Vec<String> {
@@ -1588,6 +1689,40 @@ mod tests {
             ))
             .await;
         assert!(out.text.contains("refused"), "{}", out.text);
+    }
+
+    #[tokio::test]
+    async fn commands_get_keys_by_placeholder_and_never_show_them() {
+        let (mut tb, _dir) = toolbox("builder");
+        let c = call(
+            "run_command",
+            json!({"command": "echo key={{secret:brave}} done"}),
+        );
+        let Plan::Act(actions) = tb.plan(&c).unwrap() else {
+            panic!()
+        };
+        assert!(
+            actions.contains(&Action::UseSecret("brave".into())),
+            "{actions:?}"
+        );
+        let out = tb.execute(&c).await;
+        assert!(out.text.contains("key=[secret:brave] done"), "{}", out.text);
+        assert!(!out.text.contains("BRAVEKEY12345"));
+        // The value itself, typed out, is refused.
+        let out = tb
+            .execute(&call(
+                "run_command",
+                json!({"command": "echo BRAVEKEY12345"}),
+            ))
+            .await;
+        assert!(out.text.contains("refused"), "{}", out.text);
+        let (cmd, env) = place_secrets("a {{ secret:brave }} b", tb.secrets(), true).unwrap();
+        assert_eq!(cmd, "a %FORGE_KEY_BRAVE% b");
+        assert_eq!(
+            env,
+            vec![("FORGE_KEY_BRAVE".to_string(), "BRAVEKEY12345".to_string())]
+        );
+        assert!(place_secrets("{{secret:missing-one}}", tb.secrets(), false).is_err());
     }
 
     #[tokio::test]
