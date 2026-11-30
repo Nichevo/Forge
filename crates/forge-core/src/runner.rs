@@ -246,24 +246,75 @@ impl Sampler {
 /// Put the date and time now into the instructions, replacing any earlier
 /// note of it (a resumed run). `everyday_only` says the model has only the
 /// everyday tools, so it is told what they are for.
-pub fn note_the_time(messages: &mut [ChatMessage], zone: chrono_tz::Tz, everyday_only: bool) {
+pub fn note_the_time(
+    messages: &mut [ChatMessage],
+    zone: chrono_tz::Tz,
+    everyday_only: bool,
+    about: Option<&str>,
+) {
     let Some(system) = messages.iter_mut().find(|m| m.role == "system") else {
         return;
     };
     let kept: Vec<&str> = system
         .content
         .split("\n\n")
-        .filter(|p| !p.starts_with("It is now ") && !p.starts_with(EVERYDAY_NOTE))
+        .filter(|p| {
+            !p.starts_with("It is now ")
+                && !p.starts_with(EVERYDAY_NOTE)
+                && !p.starts_with(ABOUT_HEAD)
+        })
         .collect();
     let mut text = kept.join("\n\n");
     text.push_str("\n\n");
     text.push_str(&crate::everyday::now_line(zone));
+    if let Some(about) = about.filter(|a| !a.trim().is_empty()) {
+        text.push_str("\n\n");
+        text.push_str(about.trim());
+    }
     if everyday_only {
         text.push_str("\n\n");
         text.push_str(EVERYDAY_NOTE);
     }
     system.content = text;
 }
+
+const ABOUT_HEAD: &str = "What Forge knows about the person";
+
+/// What Forge already knows about the person, so a model does not ask:
+/// where they are, their currency, and answers they asked Forge to
+/// remember. Remembered answers stay off cloud models.
+pub fn about_person(env: &Env, store: &Store, zone: chrono_tz::Tz, cloud: bool) -> String {
+    let mut lines = Vec::new();
+    match crate::everyday::country_for_zone(zone.name()) {
+        Some(c) => lines.push(format!("- They are in {c} (time zone {}).", zone.name())),
+        None => lines.push(format!("- Their time zone is {}.", zone.name())),
+    }
+    if let Ok(c) = crate::costs::effective(store, &env.config.costs) {
+        lines.push(format!("- They use {} for money.", c.currency));
+    }
+    if !cloud {
+        if let Ok(m) = env.memory(store) {
+            let facts = m.all().unwrap_or_default();
+            for f in facts
+                .iter()
+                .filter(|f| {
+                    f.status == crate::memory::Status::Active
+                        && f.tags.iter().any(|t| t == ABOUT_YOU_TAG)
+                })
+                .take(20)
+            {
+                lines.push(format!("- {}", f.body.trim()));
+            }
+        }
+    }
+    format!(
+        "{ABOUT_HEAD} (use it; do not ask for it again):\n{}",
+        lines.join("\n")
+    )
+}
+
+/// Memory tag for answers and corrections you asked Forge to remember.
+pub const ABOUT_YOU_TAG: &str = "about-you";
 
 const EVERYDAY_NOTE: &str = "You have tools for the current time anywhere, exact arithmetic, \
 date sums and this PC's details, and may have sandboxed Python. Use them instead of guessing.";
@@ -541,10 +592,12 @@ pub async fn run_task<H: RunHooks>(
         ),
     };
     // The date and time now, in the person's time zone.
+    let about = about_person(env, store, toolbox.timezone, backend.config().cloud);
     note_the_time(
         &mut messages,
         toolbox.timezone,
         !uses_tools && !specs.is_empty(),
+        Some(&about),
     );
     // What memory knows that bears on this task, for a fresh start.
     if opts.resume_from.is_none() {
@@ -1156,8 +1209,9 @@ fn unanswered_calls(messages: &[ChatMessage]) -> Vec<ToolCall> {
 
 /// What the model is told when you run a task again without answering
 /// its question.
-const NO_ANSWER: &str = "The person chose to carry on without answering. Make a sensible assumption, \
-say clearly at the start of your answer what you assumed (so they can correct it), and carry on. Do not ask again.";
+const NO_ANSWER: &str = "The person chose to carry on without answering. Make sensible assumptions, \
+list them at the start of your answer under \"Assumptions:\" (one per line starting with \"- \") so they can \
+correct them, and carry on. Do not ask again.";
 
 /// True if the model asked this question on an earlier run.
 fn already_asked(notes: &[Note], question: &str) -> bool {

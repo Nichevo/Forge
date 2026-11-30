@@ -40,6 +40,12 @@ enum Command {
         #[command(subcommand)]
         action: Option<models_cmd::ModelsCmd>,
     },
+    /// Check that a model asks for clarification when it should, and only then
+    CheckAsking {
+        /// Model to check; defaults to default_model
+        #[arg(long)]
+        model: Option<String>,
+    },
     /// List the configured backends and whether each can be reached
     Backends {
         /// Print an example forge.toml instead
@@ -532,6 +538,36 @@ async fn real_main() -> Result<()> {
             let backend = Backend::connect(cfg.pick(wanted)?)?;
             models(&backend).await?;
             phase2::sync_models(&mut open_store()?, &backend).await
+        }
+        Command::CheckAsking { model } => {
+            let env = commands::env(&cfg)?;
+            let store = open_store()?;
+            let backend = Backend::connect_with(cfg.pick(wanted)?, Some(&env.secrets))?;
+            let Some(model) = model.or_else(|| cfg.default_model.clone()) else {
+                anyhow::bail!("name a model with --model, or set default_model in forge.toml");
+            };
+            println!(
+                "Checking {model} on {}: should it ask, or just answer?\n",
+                backend.name()
+            );
+            let results = forge_core::clarify::check(&env, &store, &backend, &model).await?;
+            for r in &results {
+                let mark = if r.passed { "pass" } else { "FAIL" };
+                let want = if r.should_ask {
+                    "should ask"
+                } else {
+                    "should answer"
+                };
+                let got = match (&r.error, r.asked) {
+                    (Some(e), _) => format!("error: {e}"),
+                    (None, true) => format!("asked: {}", r.said),
+                    (None, false) => format!("answered: {}", r.said.replace('\n', " ")),
+                };
+                println!("{mark}  {}  ({want})\n      {}", r.ask, truncate(&got, 150));
+            }
+            let passed = results.iter().filter(|r| r.passed).count();
+            println!("\n{passed} of {} as expected.", results.len());
+            Ok(())
         }
         Command::Backends { example } => {
             if example {

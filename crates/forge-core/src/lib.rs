@@ -5,6 +5,7 @@ pub mod anthropic;
 pub mod backend;
 pub mod browser;
 pub mod chat;
+pub mod clarify;
 pub mod cloud;
 pub mod config;
 pub mod costs;

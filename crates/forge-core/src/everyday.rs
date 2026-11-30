@@ -67,6 +67,45 @@ pub fn find_zone(name: &str) -> Result<Tz> {
 }
 
 /// One line for a model's instructions: the date and time now.
+/// The country a time zone is in, for the common ones. Used to tell a
+/// model where the person is, so it does not have to ask.
+pub fn country_for_zone(zone: &str) -> Option<&'static str> {
+    Some(match zone {
+        "Pacific/Auckland" | "Pacific/Chatham" | "NZ" => "New Zealand",
+        z if z.starts_with("Australia/") => "Australia",
+        "Europe/London" | "GB" => "the United Kingdom",
+        "Europe/Dublin" => "Ireland",
+        "Europe/Paris" => "France",
+        "Europe/Berlin" => "Germany",
+        "Europe/Madrid" => "Spain",
+        "Europe/Rome" => "Italy",
+        "Europe/Amsterdam" => "the Netherlands",
+        "Europe/Stockholm" => "Sweden",
+        "Europe/Oslo" => "Norway",
+        "Europe/Copenhagen" => "Denmark",
+        "Europe/Zurich" => "Switzerland",
+        "Asia/Tokyo" => "Japan",
+        "Asia/Singapore" => "Singapore",
+        "Asia/Kolkata" | "Asia/Calcutta" => "India",
+        "Asia/Hong_Kong" => "Hong Kong",
+        "Asia/Shanghai" => "China",
+        "Asia/Seoul" => "South Korea",
+        "Pacific/Fiji" => "Fiji",
+        "Africa/Johannesburg" => "South Africa",
+        "America/Toronto" | "America/Vancouver" | "America/Edmonton" | "America/Winnipeg"
+        | "America/Halifax" | "America/St_Johns" | "America/Regina" => "Canada",
+        "America/New_York"
+        | "America/Chicago"
+        | "America/Denver"
+        | "America/Los_Angeles"
+        | "America/Phoenix"
+        | "America/Anchorage"
+        | "Pacific/Honolulu"
+        | "America/Detroit" => "the United States",
+        _ => return None,
+    })
+}
+
 pub fn now_line(zone: Tz) -> String {
     let now = Utc::now().with_timezone(&zone);
     format!(

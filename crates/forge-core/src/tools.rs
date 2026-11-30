@@ -76,6 +76,15 @@ pub struct Toolbox {
 /// Most one web response may be.
 const MAX_RESPONSE_BYTES: u64 = 5_000_000;
 
+/// The tool a model uses to ask the person a question.
+pub fn ask_human_spec() -> ToolSpec {
+    spec(
+        "ask_human",
+        "Ask the person 1 to 3 short, numbered questions in one call, only when the right answer depends on something you cannot work out or reasonably assume, or a decision is theirs. The task waits for the answer.",
+        json!({"type":"object","properties":{"question":{"type":"string"}},"required":["question"]}),
+    )
+}
+
 fn spec(name: &str, description: &str, parameters: Value) -> ToolSpec {
     ToolSpec {
         name: name.into(),
@@ -291,11 +300,7 @@ impl Toolbox {
         }
         // The date and time, a calculator, date sums and this PC: every task.
         out.extend(crate::everyday::specs());
-        out.push(spec(
-            "ask_human",
-            "Ask the person a question when the task is unclear or a decision is theirs. The task waits for the answer.",
-            json!({"type":"object","properties":{"question":{"type":"string"}},"required":["question"]}),
-        ));
+        out.push(ask_human_spec());
         out.push(spec(
             "hand_back",
             "Hand the task back when it cannot be done as written: say why and what is needed.",
