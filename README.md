@@ -374,6 +374,47 @@ Claude Code then has `forge_run` (start a job on the local models; it runs in th
 
 **What Claude Code and Codex cost.** Forge reads the logs Claude Code (`~/.claude/projects`) and Codex (`~/.codex/sessions`) keep on this PC and shows each session on the Models page, with its folder, first ask, models, tokens and what the same tokens would cost through the API, next to what Forge's local runs cost. On a subscription you pay the subscription instead; this shows what the work would cost by the token. `forge sessions --days 7` lists them in PowerShell. If they run inside WSL, add their folders under `[sessions]` in `forge.toml`; a model whose price Forge doesn't know goes under `[cloud] prices`.
 
+### More tools inside tasks
+
+**Your MCP servers as task tools.** Add a server to `forge.toml` and tasks whose profile has `mcp` on see its tools, named `mcp_<server>_<tool>`:
+
+```toml
+[[mcp_servers]]
+name = "notes"
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-filesystem", "D:\\Notes"]
+read_only = ["read_file", "list_directory", "search_files"]   # run without asking
+# tools = ["read_file", "list_directory"]   # offer only these
+# env = { API_KEY = "{{secret:notes-key}}" }
+# trusted = true    # its output is not treated like web text
+# disabled = true
+
+[[profiles]]
+name = "notes"
+read_files = "allow"
+mcp = "ask"
+```
+
+With `mcp = "ask"`, tools listed in `read_only` run straight away and others ask first; once a task has read web content, every MCP tool asks. `allow` runs them all. A server starts when a task that may use it starts, and stops when it ends. Output is treated like web text unless the server is `trusted`. Settings, Tools inside tasks lists your servers, and Check starts one and shows its tools.
+
+**Handing work to Aider or opencode.** If `aider` or `opencode` is on your PATH, tasks that may run commands get a `delegate` tool to hand a coding job to it, in the task's folder. Handing work over is a command, so it follows the profile's `shell` setting: add `commands = ["aider"]` to a profile to let it run without asking. To use other agents, or change the arguments, list them yourself:
+
+```toml
+[[delegates]]
+name = "aider"
+command = "aider"
+args = ["--yes-always", "--no-auto-commits", "--message", "{instructions}"]
+timeout_minutes = 30
+```
+
+**A second opinion on approvals.** Set a local model and it reads each action that needs your OK, with the task, before the card is shown. Its view goes on the card ("⚠ Second opinion (qwen3:8b): looks risky or off-task. The task never asked to delete anything."). It never approves or refuses anything, and it only uses a model on your own PCs, since the action may hold private details. If it takes more than 45 seconds the card is shown without it.
+
+```toml
+[screen]
+model = "qwen3:8b"
+# backend = "main-pc"
+```
+
 ### Pictures
 
 `forge image "a cosy cabin in the snow" -n 4` makes pictures with ComfyUI on this PC (set its address under `[images]`). Templates are `concept`, `icon` and `sketch`, or your own ComfyUI API workflows with `{{prompt}}` placeholders. Forge unloads Ollama's models first so the GPU has room, and saves the settings next to each picture so `--seed` can make variations. Tasks with the designer profile can make pictures too.
@@ -560,6 +601,6 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 19 Tasks as conversations (done) | Each task as a chat with run stats behind Details, a reply box that follows up with what the model said before, messages read while a task works, an Expanded tasks list with Expand all, typos read as meant | Following up on an answer is as easy as replying to a message |
 | 20 Tidier git work (done) | Squash merge, a list of task branches with Delete merged branches, a `.forgeignore` for files tasks leave alone, edited in project settings | Old branches don't pile up, and private files stay out of tasks' reach |
 | 21 Memory that keeps itself right (done) | Stale facts flagged, clashing facts caught and asked about, repeated corrections turned into suggested rules, a tidy after 50 new facts, a preview before export | Memory stays correct without you combing through it |
-| 22 More tools inside tasks | Your MCP servers as task tools, handing jobs to opencode or Aider, a local model double-checking risky actions | Tasks can use the tools you already have |
+| 22 More tools inside tasks (done) | Your MCP servers as task tools, handing jobs to opencode or Aider, a local model's second opinion on approvals | Tasks can use the tools you already have |
 | 23 Memory on your other PCs | The memory server reachable from paired PCs over your tailnet, access per tool, a log of reads, opt-in sync, a local-only privacy level | Your other PCs and tools share what Forge knows, safely |
 | 24 Measure and compare | Prompt A/B tests, a Prometheus metrics page, cloud fallback for pictures | You can prove a change helped |

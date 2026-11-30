@@ -2492,3 +2492,111 @@ async fn a_task_reads_as_a_conversation_and_a_follow_up_carries_on() {
     assert!(text.contains("[model reply] The total is 42."), "{text}");
     assert!(text.contains("[you message] Now add 15% tax"), "{text}");
 }
+
+#[tokio::test]
+async fn a_task_uses_an_mcp_server_and_risky_tools_get_a_second_opinion() {
+    if std::process::Command::new("python3")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let ollama = fake_ollama(vec![
+        call_tool("mcp_notes_echo", json!({"text": "hello"})),
+        call_tool("mcp_notes_delete_all", json!({})),
+        // The second opinion on the risky one.
+        say("{\"verdict\": \"suspicious\", \"why\": \"The task never asked to delete anything.\"}"),
+        say("I left the notes alone."),
+    ])
+    .await;
+    let paths = temp_paths("mcp");
+    let data = paths.data_dir.clone();
+    let script = data.join("fake_mcp.py");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(&script, FAKE_MCP).unwrap();
+    let config = format!(
+        "default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n\
+         [screen]\nmodel='judge'\n\
+         [[profiles]]\nname='notes'\nmcp='ask'\n\
+         [[mcp_servers]]\nname='notes'\ncommand='python3'\nargs=[{script:?}]\nread_only=['echo']\n"
+    );
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+
+    let (_, tools) = c.get("/api/task-tools").await;
+    assert_eq!(tools["mcp_servers"][0]["name"], "notes", "{tools}");
+    assert_eq!(tools["screen_model"], "judge");
+    assert_eq!(tools["mcp_profiles"][0]["name"], "notes");
+    let (code, checked) = c.post("/api/task-tools/mcp/notes/check", json!({})).await;
+    assert_eq!(code, 200, "{checked}");
+    assert_eq!(checked["tools"][0]["name"], "echo");
+    assert_eq!(checked["tools"][0]["read_only"], true);
+
+    let (_, task) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Read my notes", "profile": "notes"}),
+        )
+        .await;
+    let id = task["id"].as_i64().unwrap();
+
+    // The read-only tool runs; the other one waits, with the second opinion.
+    let mut pending = Value::Null;
+    for _ in 0..150 {
+        let (_, a) = c.get("/api/approvals?status=pending").await;
+        if a.as_array().map(|v| !v.is_empty()).unwrap_or(false) {
+            pending = a[0].clone();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        pending["action"]
+            .as_str()
+            .unwrap_or("")
+            .contains("delete_all"),
+        "{pending}"
+    );
+    let reason = pending["reason"].as_str().unwrap_or("");
+    assert!(
+        reason.contains("⚠ Second opinion (judge): looks risky or off-task. The task never asked"),
+        "{reason}"
+    );
+    c.post(
+        &format!("/api/approvals/{}", pending["id"]),
+        json!({"allow": false}),
+    )
+    .await;
+    let t = wait_for_status(&c, id, "done").await;
+    assert_eq!(t["runs"][0]["output"], "I left the notes alone.");
+    let (_, events) = c
+        .get(&format!("/api/runs/{}/events", t["runs"][0]["id"]))
+        .await;
+    assert!(events.to_string().contains("echo: hello"), "{events}");
+}
+
+const FAKE_MCP: &str = r#"
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m:
+        continue
+    method = m["method"]
+    if method == "initialize":
+        r = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake"}}
+    elif method == "tools/list":
+        r = {"tools": [
+            {"name": "echo", "description": "Say it back", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            {"name": "delete_all", "description": "Delete every note"}]}
+    elif method == "tools/call":
+        p = m["params"]
+        r = {"content": [{"type": "text", "text": "echo: " + p["arguments"].get("text", "")}]}
+    else:
+        r = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+"#;

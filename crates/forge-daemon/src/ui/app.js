@@ -2899,6 +2899,9 @@ async function settings() {
     h("h2", {}, "Rules for every project"),
     h("p", { class: "muted small" }, "Every task is told to follow these. Projects can add their own in their settings."),
     await rulesCard(""),
+    h("h2", {}, "Tools inside tasks"),
+    h("p", { class: "muted small" }, "Extra tools a task can use, set in forge.toml. See the README's \"More tools inside tasks\" for how to add them."),
+    await taskToolsCard(),
     h("h2", {}, "Electricity and costs"),
     h("p", { class: "muted small" }, "Used to cost runs on this PC and compare them with cloud models, on the Models page."),
     await costSettings(),
@@ -2909,6 +2912,48 @@ async function settings() {
     h("div", { class: "card row spread" },
       h("span", { class: "muted" }, "Signed in with a device token."),
       h("button", { onclick: () => { writeStore(TOKEN_KEY, ""); token = ""; showConnect("Signed out."); } }, "Sign out")));
+}
+
+// MCP servers, coding agents and the second opinion, as forge.toml sets them.
+async function taskToolsCard() {
+  let t;
+  try { t = await api("GET", "/api/task-tools"); } catch (e) { if (e instanceof NeedToken) throw e; return empty(e.message); }
+  const servers = t.mcp_servers.map((s) => {
+    const out = h("div", { class: "small" });
+    return h("div", { class: "tool-row" },
+      h("div", { class: "row spread" },
+        h("div", {}, h("strong", {}, s.name), " ",
+          s.disabled && h("span", { class: "pill" }, "off"),
+          s.trusted && h("span", { class: "pill" }, "trusted"),
+          h("div", { class: "muted small mono" }, s.command)),
+        h("button", { onclick: async (ev) => {
+          ev.target.disabled = true;
+          out.replaceChildren(h("span", { class: "muted" }, "Starting it…"));
+          try {
+            const r = await api("POST", "/api/task-tools/mcp/" + encodeURIComponent(s.name) + "/check");
+            out.replaceChildren(r.tools.length
+              ? h("ul", {}, r.tools.map((x) => h("li", {}, h("code", {}, x.name), x.read_only ? " (read-only)" : "", x.about ? " · " + x.about.replace(/^\[[^\]]*\]\s*/, "").slice(0, 120) : "")))
+              : h("span", { class: "muted" }, "It started but offers no tools."));
+          } catch (e) { out.replaceChildren(h("span", { class: "bad" }, e.message)); }
+          ev.target.disabled = false;
+        } }, "Check")),
+      s.read_only.length > 0 && h("div", { class: "muted small" }, "Read-only, run without asking: " + s.read_only.join(", ")),
+      s.tools.length > 0 && h("div", { class: "muted small" }, "Only these tools: " + s.tools.join(", ")),
+      out);
+  });
+  const profiles = t.mcp_profiles.map((p) => p.name + " (" + p.mode + ")").join(", ");
+  return h("div", { class: "card" },
+    h("h3", {}, "MCP servers"),
+    servers.length ? servers : h("p", { class: "muted small" }, "None yet. Add [[mcp_servers]] to forge.toml."),
+    h("p", { class: "muted small" }, profiles ? "Permission profiles that may use them: " + profiles + "." : "No permission profile has mcp turned on yet, so tasks don't see them."),
+    h("h3", {}, "Coding agents"),
+    t.delegates.length
+      ? h("ul", { class: "small" }, t.delegates.map((d) => h("li", {}, h("strong", {}, d.name), " ", h("span", { class: "muted mono" }, d.command), d.found && h("span", { class: "muted" }, " · found on this PC"))))
+      : h("p", { class: "muted small" }, "None found. Install aider or opencode, or add [[delegates]] to forge.toml. Tasks that may run commands can hand work to them."),
+    h("h3", {}, "Second opinion on approvals"),
+    h("p", { class: "small" }, t.screen_model
+      ? ["A local model, ", h("strong", {}, t.screen_model), ", reads each action that needs your OK and says on the card whether it looks like what the task needs. You still decide."]
+      : h("span", { class: "muted" }, "Off. Set [screen] model in forge.toml to have a local model look over actions before you approve them.")));
 }
 
 async function promptEditors() {

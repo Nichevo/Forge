@@ -976,3 +976,91 @@ pub async fn sessions(
         "sessions": list.into_iter().take(200).collect::<Vec<_>>(),
     })))
 }
+
+/// Tools that tasks can reach beyond Forge's own: MCP servers, coding
+/// agents to hand work to, and the local model that gives a second opinion
+/// on approvals.
+pub async fn task_tools(State(shared): State<Arc<Shared>>) -> ApiResult {
+    let cfg = &shared.env.config;
+    let mut profiles = cfg.profiles.clone();
+    for p in forge_core::permissions::builtin_profiles() {
+        if !profiles.iter().any(|c| c.name == p.name) {
+            profiles.push(p);
+        }
+    }
+    let mcp_profiles: Vec<Value> = profiles
+        .iter()
+        .filter(|p| p.mcp != forge_core::permissions::Mode::Off)
+        .map(|p| json!({"name": p.name, "mode": p.mcp}))
+        .collect();
+    let servers: Vec<Value> = cfg
+        .mcp_servers
+        .iter()
+        .map(|s| {
+            json!({
+                "name": s.name,
+                "command": std::iter::once(s.command.clone()).chain(s.args.iter().cloned()).collect::<Vec<_>>().join(" "),
+                "tools": s.tools,
+                "read_only": s.read_only,
+                "trusted": s.trusted,
+                "disabled": s.disabled,
+            })
+        })
+        .collect();
+    let configured = !cfg.delegates.is_empty();
+    let delegates: Vec<Value> = forge_core::tools::DelegateConfig::available(&cfg.delegates)
+        .iter()
+        .map(|d| json!({"name": d.name, "command": d.command, "found": !configured}))
+        .collect();
+    let screen = cfg
+        .screen
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty());
+    Ok(Json(json!({
+        "mcp_servers": servers,
+        "mcp_profiles": mcp_profiles,
+        "delegates": delegates,
+        "screen_model": screen,
+        "screen_backend": cfg.screen.backend,
+    })))
+}
+
+/// Start one MCP server, list its tools, and stop it again.
+pub async fn check_mcp_server(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(name): Path<String>,
+) -> ApiResult {
+    require_local(&device)?;
+    let cfg = shared
+        .env
+        .config
+        .mcp_servers
+        .iter()
+        .find(|s| s.name == name)
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                format!("no MCP server called {name}"),
+            )
+        })?
+        .clone();
+    let server = forge_core::mcp_client::McpServer::start(&cfg, &shared.env.secrets)
+        .await
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    let tools = server.tools(&cfg).await;
+    server.stop().await;
+    let tools = tools.map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(json!({
+        "tools": tools
+            .iter()
+            .map(|t| json!({
+                "name": t.tool,
+                "about": t.spec.description,
+                "read_only": t.read_only,
+            }))
+            .collect::<Vec<_>>(),
+    })))
+}

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::backend::SearchConfig;
@@ -52,6 +52,85 @@ pub struct ToolOutput {
     pub images: Vec<String>,
 }
 
+/// A coding agent a task may hand work to (`[[delegates]]`). When none
+/// are set, aider and opencode are offered if they are installed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DelegateConfig {
+    /// What the model calls it, e.g. "aider".
+    pub name: String,
+    /// The program.
+    pub command: String,
+    /// Its arguments; `{instructions}` is replaced by what the task asks
+    /// for, as one argument (never through a shell).
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Longest it may run, in minutes (30 if unset).
+    #[serde(default)]
+    pub timeout_minutes: Option<u64>,
+}
+
+impl DelegateConfig {
+    /// The ones to offer: those configured, else aider and opencode when
+    /// they are on the PATH.
+    pub fn available(configured: &[DelegateConfig]) -> Vec<DelegateConfig> {
+        if !configured.is_empty() {
+            return configured.to_vec();
+        }
+        let mut out = Vec::new();
+        if let Some(p) = on_path("aider") {
+            out.push(DelegateConfig {
+                name: "aider".into(),
+                command: p.to_string_lossy().into_owned(),
+                args: [
+                    "--yes-always",
+                    "--no-auto-commits",
+                    "--no-check-update",
+                    "--no-show-model-warnings",
+                    "--no-pretty",
+                    "--message",
+                    "{instructions}",
+                ]
+                .map(String::from)
+                .to_vec(),
+                timeout_minutes: None,
+            });
+        }
+        if let Some(p) = on_path("opencode") {
+            out.push(DelegateConfig {
+                name: "opencode".into(),
+                command: p.to_string_lossy().into_owned(),
+                args: vec!["run".into(), "{instructions}".into()],
+                timeout_minutes: None,
+            });
+        }
+        out
+    }
+}
+
+/// Where a program is on the PATH, if it is.
+pub fn on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let exts: Vec<String> = if cfg!(windows) {
+        std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".EXE;.CMD;.BAT".into())
+            .split(';')
+            .map(|e| e.to_string())
+            .collect()
+    } else {
+        vec![String::new()]
+    };
+    for dir in std::env::split_paths(&path) {
+        for ext in &exts {
+            let p = dir.join(format!("{name}{ext}"));
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
 /// Everything tools need to run for one task.
 pub struct Toolbox {
     pub guard: Guard,
@@ -87,6 +166,10 @@ pub struct Toolbox {
     pub snapshot: Option<Arc<crate::snapshot::Snapshot>>,
     /// Reference docs this task can search (see `docs.rs`).
     pub docs: Option<crate::docs::Attached>,
+    /// Your MCP servers' tools, if this task may use them.
+    pub mcp: Option<Arc<crate::mcp_client::McpSet>>,
+    /// Coding agents this task may hand work to.
+    pub delegates: Vec<DelegateConfig>,
 }
 
 /// Tools a code-mode script may call: they read, and send nothing out
@@ -236,6 +319,8 @@ impl Toolbox {
             snapshot: None,
             sandbox: None,
             docs: None,
+            mcp: None,
+            delegates: Vec::new(),
         })
     }
 
@@ -463,6 +548,24 @@ impl Toolbox {
                     ),
                     json!({"type":"object","properties":{"code":{"type":"string"}},"required":["code"]}),
                 ));
+            }
+        }
+        if p.shell != Mode::Off && !self.delegates.is_empty() {
+            let names: Vec<&str> = self.delegates.iter().map(|d| d.name.as_str()).collect();
+            out.push(spec(
+                "delegate",
+                "Hand a coding job to another coding agent that works in this same folder, and get back what it \
+                 printed. Use it for a self-contained change you can describe in a few sentences; check its work \
+                 afterwards (read the files, run the tests).",
+                json!({"type":"object","properties":{
+                    "agent":{"type":"string","enum":names},
+                    "instructions":{"type":"string","description":"What to change and how to tell it is done."}},
+                    "required":["agent","instructions"]}),
+            ));
+        }
+        if p.mcp != Mode::Off {
+            if let Some(set) = &self.mcp {
+                out.extend(set.tools.iter().map(|t| t.spec.clone()));
             }
         }
         // The date and time, a calculator, date sums and this PC: every task.
@@ -716,6 +819,35 @@ impl Toolbox {
             name if crate::everyday::NAMES.contains(&name) => Plan::Act(Vec::new()),
             // Docs the person attached, read from Forge's own index.
             "search_docs" | "read_doc" => Plan::Act(Vec::new()),
+            "delegate" => {
+                let agent = s("agent")?;
+                let d = self
+                    .delegates
+                    .iter()
+                    .find(|d| d.name == agent)
+                    .ok_or_else(|| anyhow!("there is no coding agent called '{agent}'"))?;
+                let instructions = s("instructions")?;
+                // Checked like a command: `commands = ["aider"]` lets it run
+                // without asking.
+                Plan::Act(vec![Action::Run(format!(
+                    "{} \"{}\"",
+                    d.name,
+                    truncate_middle(&instructions.replace('"', "'"), 300)
+                ))])
+            }
+            name if name.starts_with("mcp_") => {
+                let t = self
+                    .mcp
+                    .as_ref()
+                    .and_then(|m| m.tool(name))
+                    .ok_or_else(|| anyhow!("there is no tool named '{name}'"))?;
+                Plan::Act(vec![Action::Mcp {
+                    server: t.server.clone(),
+                    tool: t.tool.clone(),
+                    read_only: t.read_only,
+                    args: a.to_string(),
+                }])
+            }
             other => bail!("there is no tool named '{other}'"),
         })
     }
@@ -1072,6 +1204,19 @@ impl Toolbox {
                 from_web: true,
                 images: Vec::new(),
             }),
+            "delegate" => Ok(local(self.delegate(&s("agent"), &s("instructions")).await?)),
+            name if name.starts_with("mcp_") => {
+                let set = self
+                    .mcp
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("MCP tools are not set up"))?;
+                let (text, trusted) = set.call(name, a.clone()).await?;
+                Ok(ToolOutput {
+                    text,
+                    from_web: !trusted,
+                    images: Vec::new(),
+                })
+            }
             other => bail!("'{other}' is not a tool that runs"),
         }
     }
@@ -1261,7 +1406,7 @@ impl Toolbox {
         let (command, env) = place_secrets(command, &self.secrets, cfg!(windows))?;
         self.keep_folder()?;
         let command = command.as_str();
-        let mut cmd = if cfg!(windows) {
+        let cmd = if cfg!(windows) {
             let mut c = tokio::process::Command::new("cmd");
             c.arg("/C").arg(command);
             c
@@ -1270,6 +1415,52 @@ impl Toolbox {
             c.arg("-c").arg(command);
             c
         };
+        self.run_process(cmd, &env, self.command_timeout).await
+    }
+
+    /// Hand a job to a coding agent. The instructions are one argument,
+    /// never passed through a shell.
+    async fn delegate(&self, agent: &str, instructions: &str) -> Result<String> {
+        let d = self
+            .delegates
+            .iter()
+            .find(|d| d.name == agent)
+            .ok_or_else(|| anyhow!("there is no coding agent called '{agent}'"))?;
+        if instructions.trim().is_empty() {
+            bail!("say what {agent} should do");
+        }
+        self.check_no_secret(instructions)?;
+        self.keep_folder()?;
+        let mut cmd = tokio::process::Command::new(&d.command);
+        let mut placed = false;
+        for a in &d.args {
+            if a.contains("{instructions}") {
+                cmd.arg(a.replace("{instructions}", instructions));
+                placed = true;
+            } else {
+                cmd.arg(a);
+            }
+        }
+        if !placed {
+            cmd.arg(instructions);
+        }
+        let minutes = d.timeout_minutes.unwrap_or(30).clamp(1, 240);
+        let out = self
+            .run_process(cmd, &[], Duration::from_secs(minutes * 60))
+            .await?;
+        Ok(format!(
+            "{agent} finished. What it printed:\n{out}\n\nCheck its changes before you rely on them."
+        ))
+    }
+
+    /// Run a program in the workspace at low priority, with Forge's own
+    /// secrets removed, and return what it printed.
+    async fn run_process(
+        &self,
+        mut cmd: tokio::process::Command,
+        env: &[(String, String)],
+        timeout: Duration,
+    ) -> Result<String> {
         cmd.current_dir(self.guard.workspace()).kill_on_drop(true);
         // Below-normal priority and no window, so your PC stays responsive.
         #[cfg(windows)]
@@ -1284,7 +1475,7 @@ impl Toolbox {
                 cmd.env_remove(k);
             }
         }
-        for (k, v) in &env {
+        for (k, v) in env {
             cmd.env(k, v);
         }
         cmd.stdin(std::process::Stdio::null())
@@ -1304,12 +1495,12 @@ impl Toolbox {
                 stderr: e,
             })
         };
-        let out = tokio::time::timeout(self.command_timeout, work)
+        let out = tokio::time::timeout(timeout, work)
             .await
             .map_err(|_| {
                 anyhow!(
                     "the command took longer than {}s and was stopped",
-                    self.command_timeout.as_secs()
+                    timeout.as_secs()
                 )
             })?
             .context("running the command")?;
@@ -2071,6 +2262,50 @@ mod tests {
             vec![("FORGE_KEY_BRAVE".to_string(), "BRAVEKEY12345".to_string())]
         );
         assert!(place_secrets("{{secret:missing-one}}", tb.secrets(), false).is_err());
+    }
+
+    #[tokio::test]
+    async fn work_is_handed_to_a_coding_agent() {
+        if std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let (mut tb, dir) = toolbox("builder");
+        tb.delegates = vec![DelegateConfig {
+            name: "fake".into(),
+            command: "python3".into(),
+            args: vec![
+                "-c".into(),
+                "import sys; open('done.txt','w').write(sys.argv[1]); print('ok')".into(),
+                "{instructions}".into(),
+            ],
+            timeout_minutes: None,
+        }];
+        assert!(tb.specs().iter().any(|s| s.name == "delegate"));
+        let c = call(
+            "delegate",
+            json!({"agent": "fake", "instructions": "add a test; don't \"quote\" me"}),
+        );
+        match tb.plan(&c).unwrap() {
+            Plan::Act(a) => assert!(matches!(&a[0], Action::Run(cmd) if cmd.starts_with("fake "))),
+            _ => panic!("expected an action"),
+        }
+        let out = tb.execute(&c).await;
+        assert!(out.text.contains("fake finished"), "{}", out.text);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("done.txt")).unwrap(),
+            "add a test; don't \"quote\" me"
+        );
+        let bad = tb
+            .execute(&call(
+                "delegate",
+                json!({"agent": "nobody", "instructions": "x"}),
+            ))
+            .await;
+        assert!(bad.text.contains("no coding agent"), "{}", bad.text);
     }
 
     #[tokio::test]

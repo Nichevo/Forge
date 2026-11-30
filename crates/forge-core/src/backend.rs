@@ -221,6 +221,15 @@ pub struct ForgeConfig {
     /// Your Claude Code and Codex sessions (see `sessions.rs`).
     #[serde(default)]
     pub sessions: crate::sessions::SessionsConfig,
+    /// Your MCP servers, offered to tasks whose profile allows `mcp`.
+    #[serde(default)]
+    pub mcp_servers: Vec<crate::mcp_client::McpServerConfig>,
+    /// Coding agents tasks may hand work to (aider, opencode).
+    #[serde(default)]
+    pub delegates: Vec<crate::tools::DelegateConfig>,
+    /// A local model's second opinion on actions that need your OK.
+    #[serde(default)]
+    pub screen: crate::permissions::ScreenConfig,
     /// Your time zone, such as "Pacific/Auckland". Unset: the one Windows
     /// is set to.
     #[serde(default)]
