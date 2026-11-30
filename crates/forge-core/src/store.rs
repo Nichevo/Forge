@@ -12,7 +12,7 @@ use crate::monitor::Sample;
 use crate::ollama::ChatStats;
 
 /// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -279,6 +279,11 @@ CREATE TABLE mockup_comments (
 /// milestones and the assumptions it runs on, and a log of what its
 /// supervisor did. A step can wait for several others (lanes) and belongs
 /// to a milestone.
+/// Schema 12: how much GPU memory each token of context takes, per model.
+const MIGRATION_12: &str = r#"
+ALTER TABLE models ADD COLUMN kv_per_token INTEGER;
+"#;
+
 /// Schema 11: the kind of skill each run needed (coding, writing…), so
 /// scores from different roles and kinds of task add up.
 const MIGRATION_11: &str = r#"
@@ -648,6 +653,9 @@ impl Store {
         }
         if version < 11 {
             self.conn.execute_batch(MIGRATION_11)?;
+        }
+        if version < 12 {
+            self.conn.execute_batch(MIGRATION_12)?;
         }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -2062,7 +2070,7 @@ impl Store {
         if let Some(f) = facts {
             self.conn.execute(
                 "UPDATE models SET family = ?3, parameter_size = ?4, quantization = ?5,
-                     context_length = ?6, capabilities = ?7
+                     context_length = ?6, capabilities = ?7, kv_per_token = ?8
                  WHERE backend = ?1 AND name = ?2",
                 params![
                     backend,
@@ -2072,6 +2080,7 @@ impl Store {
                     f.quantization,
                     f.context_length.map(|v| v as i64),
                     f.capabilities.join(","),
+                    f.kv_bytes_per_token.map(|v| v as i64),
                 ],
             )?;
         }
@@ -2091,7 +2100,7 @@ impl Store {
     pub fn list_models(&self, backend: Option<&str>) -> Result<Vec<ModelRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT backend, name, size_mb, family, parameter_size, quantization, context_length,
-                    capabilities, first_seen, last_seen
+                    capabilities, first_seen, last_seen, kv_per_token
              FROM models WHERE (?1 IS NULL OR backend = ?1) ORDER BY backend, name",
         )?;
         let rows = stmt.query_map(params![backend], |r| {
@@ -2113,6 +2122,7 @@ impl Store {
                     .collect(),
                 first_seen: parse_time(&first).map_err(to_sql_err)?,
                 last_seen: parse_time(&last).map_err(to_sql_err)?,
+                kv_per_token: r.get::<_, Option<i64>>(10)?.map(|v| v as u64),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -2422,6 +2432,10 @@ pub struct ModelRecord {
     pub capabilities: Vec<String>,
     pub first_seen: DateTime<Utc>,
     pub last_seen: DateTime<Utc>,
+    /// Bytes of GPU memory per token of context; `None` until looked up,
+    /// 0 when the backend does not say.
+    #[serde(default)]
+    pub kv_per_token: Option<u64>,
 }
 
 impl ModelRecord {

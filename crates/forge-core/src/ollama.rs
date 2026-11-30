@@ -92,6 +92,31 @@ pub struct ModelFacts {
     pub context_length: Option<u64>,
     /// For example `completion`, `tools`, `vision`, `thinking`.
     pub capabilities: Vec<String>,
+    /// Bytes of GPU memory each token of context takes (the KV cache at
+    /// 16 bits), when the model's details say; 0 when they do not.
+    pub kv_bytes_per_token: Option<u64>,
+}
+
+/// KV cache bytes per token of context, from Ollama's `model_info`:
+/// layers × KV heads × (key + value width) × 2 bytes.
+pub fn kv_bytes_per_token(info: &serde_json::Value) -> Option<u64> {
+    let info = info.as_object()?;
+    let get = |suffix: &str| -> Option<u64> {
+        info.iter()
+            .find(|(k, _)| k.ends_with(suffix))
+            .and_then(|(_, v)| {
+                v.as_u64()
+                    // Some models give a value per layer: take the largest.
+                    .or_else(|| v.as_array()?.iter().filter_map(|x| x.as_u64()).max())
+            })
+    };
+    let layers = get(".block_count")?;
+    let heads = get(".attention.head_count")?;
+    let kv_heads = get(".attention.head_count_kv").unwrap_or(heads).max(1);
+    let width = get(".embedding_length")?;
+    let key = get(".attention.key_length").unwrap_or(width / heads.max(1));
+    let value = get(".attention.value_length").unwrap_or(key);
+    Some(layers * kv_heads * (key + value) * 2)
 }
 
 impl ModelFacts {
@@ -108,6 +133,7 @@ impl ModelFacts {
             parameter_size: s(&details["parameter_size"]),
             quantization: s(&details["quantization_level"]),
             context_length,
+            kv_bytes_per_token: Some(kv_bytes_per_token(&v["model_info"]).unwrap_or(0)),
             capabilities: v["capabilities"]
                 .as_array()
                 .map(|a| {

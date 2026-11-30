@@ -29,6 +29,9 @@ pub struct ModelsConfig {
     pub new_for_days: i64,
     /// Suggest removing a model unused for this many days.
     pub unused_days: i64,
+    /// Context window, in tokens, a task gets on a local model (capped at
+    /// what the model supports). Fit checks count the memory it takes.
+    pub context: u32,
 }
 
 impl Default for ModelsConfig {
@@ -39,6 +42,7 @@ impl Default for ModelsConfig {
             trial_tasks: 3,
             new_for_days: 14,
             unused_days: 30,
+            context: 16_384,
         }
     }
 }
@@ -88,6 +92,43 @@ fn needed_mb(size_mb: u64) -> u64 {
     size_mb + size_mb / 7 + 600
 }
 
+/// KV cache bytes per token when a model's details do not say: about what
+/// a mid-sized model with grouped attention takes.
+pub const KV_GUESS: u64 = 128 * 1024;
+
+/// GPU memory, in MB, a model needs with `ctx` tokens of context: its
+/// file, the KV cache for that context, working memory and the runtime.
+pub fn needed_mb_ctx(size_mb: u64, kv_per_token: Option<u64>, ctx: u32) -> u64 {
+    let kv = kv_per_token.filter(|k| *k > 0).unwrap_or(KV_GUESS);
+    size_mb + kv * ctx as u64 / 1_048_576 + size_mb / 20 + 600
+}
+
+/// The context a task gets on a model: what you set, capped at what the
+/// model supports.
+pub fn context_for(wanted: u32, model_max: Option<u64>) -> u32 {
+    model_max.map_or(wanted, |m| wanted.min(m.min(u32::MAX as u64) as u32))
+}
+
+/// Does a model fit a GPU with `vram_mb`, counting `ctx` tokens of context?
+pub fn fit_ctx(
+    size_mb: Option<u64>,
+    kv_per_token: Option<u64>,
+    ctx: u32,
+    vram_mb: Option<u64>,
+) -> Fit {
+    let (Some(size), Some(vram)) = (size_mb, vram_mb) else {
+        return Fit::Unknown;
+    };
+    let need = needed_mb_ctx(size, kv_per_token, ctx);
+    if need * 10 <= vram * 9 {
+        Fit::Fits
+    } else if need <= vram {
+        Fit::Tight
+    } else {
+        Fit::Spills
+    }
+}
+
 /// Does a model of `size_mb` fit a GPU with `vram_mb`?
 pub fn fit(size_mb: Option<u64>, vram_mb: Option<u64>) -> Fit {
     let (Some(size), Some(vram)) = (size_mb, vram_mb) else {
@@ -120,6 +161,8 @@ pub struct ModelRow {
     pub context_length: Option<u64>,
     pub capabilities: Vec<String>,
     pub fit: Fit,
+    /// GPU memory it needs with the usual context, in MB.
+    pub needs_mb: Option<u64>,
     pub loaded: bool,
     pub runs: i64,
     pub last_used: Option<DateTime<Utc>>,
@@ -446,7 +489,19 @@ pub fn assemble(store: &Store, cfg: &ForgeConfig, lives: &[Live]) -> Result<Vec<
                         .or(rec.and_then(|r| r.quantization.clone())),
                     context_length: rec.and_then(|r| r.context_length),
                     capabilities: rec.map(|r| r.capabilities.clone()).unwrap_or_default(),
-                    fit: fit(size_mb, live.vram_mb),
+                    fit: fit_ctx(
+                        size_mb,
+                        rec.and_then(|r| r.kv_per_token),
+                        context_for(cfg.models.context, rec.and_then(|r| r.context_length)),
+                        live.vram_mb,
+                    ),
+                    needs_mb: size_mb.map(|s| {
+                        needed_mb_ctx(
+                            s,
+                            rec.and_then(|r| r.kv_per_token),
+                            context_for(cfg.models.context, rec.and_then(|r| r.context_length)),
+                        )
+                    }),
                     loaded: live.loaded.contains(&m.name),
                     runs: u.runs,
                     last_used: u.last,
@@ -640,6 +695,7 @@ mod tests {
             context_length: None,
             capabilities: vec!["completion".into(), "tools".into()],
             fit: Fit::Fits,
+            needs_mb: None,
             loaded: false,
             runs: 0,
             last_used: None,
@@ -656,6 +712,28 @@ mod tests {
     #[test]
     fn models_fit_the_gpu_or_spill() {
         // A 20 GB model on a 32 GB 5090 fits; on an 8 GB 2080 it spills.
+        // Context counts: a 21 GB model fits a 32 GB GPU at 16k, not at 128k.
+        let kv = Some(98_304);
+        assert_eq!(fit_ctx(Some(21_700), kv, 16_384, Some(32_768)), Fit::Fits);
+        assert_eq!(
+            fit_ctx(Some(21_700), kv, 131_072, Some(32_768)),
+            Fit::Spills
+        );
+        assert_eq!(context_for(16_384, Some(8_192)), 8_192);
+        assert_eq!(context_for(16_384, None), 16_384);
+        let info = serde_json::json!({
+            "qwen3moe.block_count": 48, "qwen3moe.attention.head_count": 32,
+            "qwen3moe.attention.head_count_kv": 4, "qwen3moe.embedding_length": 2048,
+            "qwen3moe.attention.key_length": 128, "qwen3moe.attention.value_length": 128
+        });
+        assert_eq!(
+            crate::ollama::kv_bytes_per_token(&info),
+            Some(48 * 4 * 256 * 2)
+        );
+        assert_eq!(
+            crate::ollama::kv_bytes_per_token(&serde_json::json!({})),
+            None
+        );
         assert_eq!(fit(Some(20_000), Some(32_768)), Fit::Fits);
         assert_eq!(fit(Some(20_000), Some(8_192)), Fit::Spills);
         assert_eq!(fit(Some(28_000), Some(32_768)), Fit::Tight);
