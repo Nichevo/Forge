@@ -62,6 +62,7 @@ fn backend(url: &str) -> Backend {
         note: None,
         agent_url: None,
         agent_token: None,
+        effort: None,
     })
     .unwrap()
 }

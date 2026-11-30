@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::auth::{hash_token, new_token};
-use crate::{gui_api, Shared};
+use crate::{gui_api, plan_api, Shared};
 
 pub struct ApiError(pub(crate) StatusCode, pub(crate) String);
 
@@ -64,6 +64,25 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/devices/:name", axum::routing::delete(revoke_device))
         .route("/api/shutdown", post(shutdown))
         .route("/api/projects", get(gui_api::projects))
+        .route("/api/resources", get(gui_api::resources))
+        .route(
+            "/api/epics",
+            get(plan_api::list_epics).post(plan_api::add_epic),
+        )
+        .route("/api/epics/:id", get(plan_api::get_epic))
+        .route("/api/prompts", get(plan_api::prompts))
+        .route("/api/prompts/:name", post(plan_api::save_prompt))
+        .route("/api/prompts/:name/restore", post(plan_api::restore_prompt))
+        .route("/api/tasks/:id/escalate", post(plan_api::escalate))
+        .route("/api/spend", get(plan_api::spend))
+        .route(
+            "/api/step-aside",
+            get(plan_api::step_aside).post(plan_api::set_step_aside),
+        )
+        .route("/api/report", get(plan_api::report))
+        .route("/api/problems", get(plan_api::problems))
+        .route("/api/problems/seen", post(plan_api::problems_seen))
+        .route("/api/diagnostics", get(plan_api::diagnostics))
         .route("/api/scores", get(gui_api::scores))
         .route("/api/models", get(gui_api::models))
         .route("/api/roles", get(gui_api::roles))
@@ -146,11 +165,16 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         .lock()
         .unwrap()
         .values()
-        .map(|(t, _)| t.clone())
+        .map(|(t, _)| t.snapshot())
         .collect();
-    let gpus = tokio::task::spawn_blocking(|| forge_core::Monitor::new().gpus())
-        .await
-        .unwrap_or_default();
+    // The sampler's latest reading; NVML is only opened once, by it.
+    let reading = shared.reading();
+    let gpus = match &reading {
+        Some(r) => r.gpus.clone(),
+        None => tokio::task::spawn_blocking(|| forge_core::Monitor::new().gpus())
+            .await
+            .unwrap_or_default(),
+    };
     Ok(Json(json!({
         "running": running,
         "queued": store.tasks_with_status(TaskStatus::Queued)?.len() + store.tasks_with_status(TaskStatus::HandedBack)?.len(),
@@ -158,6 +182,13 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "pending_approvals": store.list_approvals(Some(ApprovalStatus::Pending))?,
         "missed_schedules": *shared.missed.lock().unwrap(),
         "gpus": gpus,
+        "reading": reading,
+        "waiting_reasons": *shared.waiting_reasons.lock().unwrap(),
+        "limits": shared.env.config.limits,
+        "cloud_ready": shared.env.config.cloud.backend.is_some(),
+        "stepping_aside": *shared.stepping_aside.lock().unwrap(),
+        "problems_unseen": store.unseen_problems()?,
+        "cloud_backend": shared.env.config.cloud.backend,
         "agents": agents(&shared).await,
         "version": forge_core::update::CURRENT_VERSION,
         "update_available": *shared.update.lock().unwrap(),

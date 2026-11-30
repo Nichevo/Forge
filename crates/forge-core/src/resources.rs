@@ -1,0 +1,750 @@
+//! What Forge is using of this PC, and the limits that keep it from
+//! overloading it.
+//!
+//! The background service takes a reading every two seconds: CPU, RAM,
+//! network, free disk, each GPU, and the share used by Forge itself and by
+//! the model server (Ollama). Before a task starts, `may_start` checks the
+//! reading against `[limits]`; a task that would overload the PC waits, and
+//! the reason is shown.
+//!
+//! Forge also steps aside for you: while a full-screen game or app runs,
+//! while another program keeps the CPU or GPU busy, or while a program on
+//! your "step aside for" list is open, no task starts and running tasks
+//! pause between steps.
+
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sysinfo::{Disks, Networks, ProcessesToUpdate, System};
+
+use crate::monitor::{GpuSnapshot, Monitor};
+
+const MB: u64 = 1024 * 1024;
+
+/// `[limits]` in forge.toml. The defaults are cautious: one model task at a
+/// time, never spill a model into system RAM, and leave headroom for you.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct LimitsConfig {
+    /// Most tasks running at once, across every backend.
+    pub max_running: usize,
+    /// VRAM kept free for Windows, games and other apps.
+    pub vram_reserve_mb: u64,
+    /// Let a model that does not fit in VRAM run partly on the CPU and in
+    /// system RAM. Slow and heavy on RAM, so off by default.
+    pub allow_cpu_offload: bool,
+    /// Do not start a task when less RAM than this is free.
+    pub min_free_ram_mb: u64,
+    /// Do not start a task while total CPU use is above this.
+    pub max_cpu_percent: f32,
+    /// Do not start a task while a GPU is hotter than this.
+    pub max_gpu_temp_c: u32,
+    /// Do not start a task when the data folder's drive has less free space.
+    pub min_free_disk_mb: u64,
+    /// Stop a run that has been working longer than this. Time spent
+    /// waiting for you to answer an approval does not count.
+    pub max_task_minutes: u64,
+    /// Most a task may download with its web tools.
+    pub max_web_mb_per_task: u64,
+    /// Schedules never fire more often than this.
+    pub min_schedule_minutes: u64,
+    /// The service log is started afresh when it grows past this.
+    pub max_log_mb: u64,
+    /// Remove a finished task's worktree folder after this many days. Its
+    /// branch stays in your repository.
+    pub keep_worktrees_days: u64,
+    /// Step aside for other programs: full-screen games and apps, programs
+    /// keeping the CPU or GPU busy, and the ones in `step_aside_for`.
+    pub step_aside: bool,
+    /// Programs Forge always steps aside for while they run, by name, e.g.
+    /// `["obs64", "Resolve", "Premiere"]`. The window adds to this list.
+    pub step_aside_for: Vec<String>,
+    /// Other programs together using more CPU than this.
+    pub max_other_cpu_percent: f32,
+    /// The GPU busier than this while Forge is not using it.
+    pub max_other_gpu_percent: u32,
+    /// Other programs holding more VRAM than this (where the driver says).
+    pub max_other_vram_mb: u64,
+    /// While stepping aside, unload Forge's models so the VRAM is free.
+    pub unload_when_stepping_aside: bool,
+    /// Run the model server (Ollama) at below-normal priority, like Forge.
+    pub lower_model_priority: bool,
+}
+
+impl Default for LimitsConfig {
+    fn default() -> Self {
+        Self {
+            max_running: 1,
+            vram_reserve_mb: 1024,
+            allow_cpu_offload: false,
+            min_free_ram_mb: 4096,
+            max_cpu_percent: 90.0,
+            max_gpu_temp_c: 83,
+            min_free_disk_mb: 5120,
+            max_task_minutes: 60,
+            max_web_mb_per_task: 200,
+            min_schedule_minutes: 5,
+            max_log_mb: 10,
+            keep_worktrees_days: 7,
+            step_aside: true,
+            step_aside_for: Vec::new(),
+            max_other_cpu_percent: 60.0,
+            max_other_gpu_percent: 50,
+            max_other_vram_mb: 4096,
+            unload_when_stepping_aside: true,
+            lower_model_priority: true,
+        }
+    }
+}
+
+/// RAM and CPU used by a group of processes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProcessUse {
+    pub processes: usize,
+    pub ram_mb: u64,
+    /// Share of the whole CPU (all cores), 0 to 100.
+    pub cpu_percent: f32,
+}
+
+/// One reading of the whole PC.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Reading {
+    pub at: DateTime<Utc>,
+    pub cpu_percent: f32,
+    pub ram_used_mb: u64,
+    pub ram_total_mb: u64,
+    /// Network use of the whole PC, kilobytes per second.
+    pub net_down_kbps: f64,
+    pub net_up_kbps: f64,
+    /// Free space on the drive with Forge's data folder.
+    pub disk_free_mb: Option<u64>,
+    pub gpus: Vec<GpuSnapshot>,
+    /// Forge's own programs.
+    pub forge: ProcessUse,
+    /// The model server on this PC (Ollama or llama.cpp).
+    pub model_server: ProcessUse,
+    /// Everything else on the PC.
+    #[serde(default)]
+    pub others: Others,
+}
+
+/// Programs other than Forge, its model server and what its tasks started.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Others {
+    /// Their share of the whole CPU, 0 to 100.
+    pub cpu_percent: f32,
+    pub ram_mb: u64,
+    /// VRAM they hold, where the driver reports it per program.
+    pub vram_mb: Option<u64>,
+    /// The busiest few, for the window.
+    pub top: Vec<OtherApp>,
+    /// A full-screen game or app, a presentation, or nothing.
+    pub fullscreen: Option<String>,
+    /// Programs from the step-aside list that are running.
+    pub listed: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct OtherApp {
+    pub name: String,
+    pub processes: usize,
+    pub cpu_percent: f32,
+    pub ram_mb: u64,
+    pub vram_mb: Option<u64>,
+}
+
+impl Reading {
+    pub fn ram_free_mb(&self) -> u64 {
+        self.ram_total_mb.saturating_sub(self.ram_used_mb)
+    }
+
+    /// Why Forge should step aside for something else on the PC right now,
+    /// if it should. `forge_on_gpu`: a Forge task is generating, so a busy
+    /// GPU is Forge's own doing.
+    pub fn step_aside(&self, limits: &LimitsConfig, forge_on_gpu: bool) -> Option<String> {
+        if !limits.step_aside {
+            return None;
+        }
+        let o = &self.others;
+        if let Some(what) = &o.fullscreen {
+            return Some(format!("{what} is running"));
+        }
+        if let Some(name) = o.listed.first() {
+            return Some(format!(
+                "{name} is running, and it is on your step-aside list"
+            ));
+        }
+        if o.cpu_percent > limits.max_other_cpu_percent {
+            let top = o
+                .top
+                .first()
+                .map(|a| format!(", mostly {}", a.name))
+                .unwrap_or_default();
+            return Some(format!(
+                "other programs are using {:.0}% of the CPU{top} ([limits] max_other_cpu_percent is {:.0}%)",
+                o.cpu_percent, limits.max_other_cpu_percent
+            ));
+        }
+        if let Some(v) = o.vram_mb.filter(|v| *v > limits.max_other_vram_mb) {
+            return Some(format!(
+                "other programs hold {} of VRAM ([limits] max_other_vram_mb is {})",
+                fmt_mb(v),
+                fmt_mb(limits.max_other_vram_mb)
+            ));
+        }
+        if !forge_on_gpu {
+            if let Some(u) = self
+                .gpus
+                .iter()
+                .filter_map(|g| g.util_percent)
+                .find(|u| *u > limits.max_other_gpu_percent)
+            {
+                return Some(format!(
+                    "something else is keeping the GPU {u}% busy ([limits] max_other_gpu_percent is {}%)",
+                    limits.max_other_gpu_percent
+                ));
+            }
+        }
+        None
+    }
+}
+
+/// Takes readings. Keep one and call `read` regularly: CPU and network are
+/// measured since the previous call.
+pub struct Sampler {
+    monitor: Monitor,
+    sys: System,
+    networks: Networks,
+    data_dir: PathBuf,
+    last: Option<DateTime<Utc>>,
+    /// Model server processes already lowered to below-normal priority.
+    lowered: std::collections::HashSet<u32>,
+}
+
+impl Sampler {
+    pub fn new(data_dir: &Path) -> Self {
+        let mut sys = System::new();
+        sys.refresh_processes(ProcessesToUpdate::All, true);
+        Self {
+            monitor: Monitor::new(),
+            sys,
+            networks: Networks::new_with_refreshed_list(),
+            data_dir: data_dir.to_path_buf(),
+            last: None,
+            lowered: Default::default(),
+        }
+    }
+
+    /// Take a reading. `step_aside_for` names programs to look for;
+    /// `lower_model_priority` puts the model server at below-normal priority.
+    pub fn read(&mut self, step_aside_for: &[String], lower_model_priority: bool) -> Reading {
+        let now = Utc::now();
+        let system = self.monitor.system();
+        self.sys.refresh_processes(ProcessesToUpdate::All, true);
+        self.networks.refresh();
+        let secs = self
+            .last
+            .map(|l| (now - l).num_milliseconds() as f64 / 1000.0)
+            .filter(|s| *s > 0.1)
+            .unwrap_or(1.0);
+        self.last = Some(now);
+        let (down, up) = self.networks.iter().fold((0u64, 0u64), |(d, u), (_, n)| {
+            (d + n.received(), u + n.transmitted())
+        });
+        let cores = self.sys.cpus().len().max(1) as f32;
+        let cores = if cores <= 1.0 {
+            std::thread::available_parallelism()
+                .map(|n| n.get() as f32)
+                .unwrap_or(1.0)
+        } else {
+            cores
+        };
+        let gpu_use = self.monitor.vram_by_process();
+        let procs = self.sys.processes();
+        // A process belongs to Forge if it or a parent is Forge's: commands
+        // a task runs count as Forge's work, not as someone else's.
+        let ours = |pid: sysinfo::Pid| -> Option<bool> {
+            let mut at = Some(pid);
+            for _ in 0..12 {
+                let p = procs.get(&at?)?;
+                let name = p.name().to_string_lossy().to_ascii_lowercase();
+                if is_forge(&name) {
+                    return Some(true);
+                }
+                if is_model_server(&name) {
+                    return Some(false);
+                }
+                at = p.parent();
+            }
+            None
+        };
+        let mut forge = ProcessUse::default();
+        let mut model_server = ProcessUse::default();
+        let mut others = Others::default();
+        let mut by_name: std::collections::HashMap<String, OtherApp> = Default::default();
+        let wanted: Vec<String> = step_aside_for
+            .iter()
+            .map(|w| w.trim().trim_end_matches(".exe").to_ascii_lowercase())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let mut other_vram: Option<u64> = None;
+        for (pid, p) in procs {
+            let name = p.name().to_string_lossy().to_string();
+            let lower = name.to_ascii_lowercase();
+            let cpu = p.cpu_usage() / cores;
+            let ram = p.memory() / MB;
+            if is_model_server(&lower) {
+                model_server.processes += 1;
+                model_server.ram_mb += ram;
+                model_server.cpu_percent += cpu;
+                if lower_model_priority && self.lowered.insert(pid.as_u32()) {
+                    lower_priority(Some(pid.as_u32()));
+                }
+                continue;
+            }
+            match ours(*pid) {
+                Some(true) => {
+                    forge.processes += 1;
+                    forge.ram_mb += ram;
+                    forge.cpu_percent += cpu;
+                    continue;
+                }
+                Some(false) => continue,
+                None => {}
+            }
+            let vram = gpu_use.get(&pid.as_u32()).copied();
+            if let Some(v) = vram {
+                other_vram = Some(other_vram.unwrap_or(0) + v);
+            }
+            others.cpu_percent += cpu;
+            others.ram_mb += ram;
+            let short = lower.trim_end_matches(".exe");
+            if wanted
+                .iter()
+                .any(|w| short == w || short.contains(w.as_str()))
+                && !others.listed.contains(&name)
+            {
+                others.listed.push(name.clone());
+            }
+            let e = by_name.entry(lower.clone()).or_insert_with(|| OtherApp {
+                name: name.trim_end_matches(".exe").to_string(),
+                ..Default::default()
+            });
+            e.processes += 1;
+            e.cpu_percent += cpu;
+            e.ram_mb += ram;
+            if let Some(v) = vram {
+                e.vram_mb = Some(e.vram_mb.unwrap_or(0) + v);
+            }
+        }
+        others.vram_mb = other_vram;
+        let mut top: Vec<OtherApp> = by_name.into_values().collect();
+        top.sort_by(|a, b| {
+            let score = |x: &OtherApp| {
+                x.cpu_percent as f64 * 100.0
+                    + x.vram_mb.unwrap_or(0) as f64 / 10.0
+                    + x.ram_mb as f64 / 100.0
+            };
+            score(b).total_cmp(&score(a))
+        });
+        top.truncate(8);
+        others.top = top;
+        others.fullscreen = fullscreen();
+        Reading {
+            at: now,
+            cpu_percent: system.cpu_percent,
+            ram_used_mb: system.ram_used_mb,
+            ram_total_mb: system.ram_total_mb,
+            net_down_kbps: down as f64 / 1024.0 / secs,
+            net_up_kbps: up as f64 / 1024.0 / secs,
+            disk_free_mb: disk_free_mb(&self.data_dir),
+            gpus: self.monitor.gpus(),
+            forge,
+            model_server,
+            others,
+        }
+    }
+}
+
+/// What Windows says the person is doing: a full-screen game or app, or a
+/// presentation. `None` otherwise, and on other systems.
+#[cfg(windows)]
+pub fn fullscreen() -> Option<String> {
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHQueryUserNotificationState(state: *mut i32) -> i32;
+    }
+    let mut state = 0i32;
+    // SAFETY: a plain out-parameter call.
+    let hr = unsafe { SHQueryUserNotificationState(&mut state) };
+    if hr != 0 {
+        return None;
+    }
+    match state {
+        2 => Some("a full-screen app".into()),
+        3 => Some("a full-screen game".into()),
+        4 => Some("a presentation".into()),
+        7 => Some("a full-screen app".into()),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+pub fn fullscreen() -> Option<String> {
+    None
+}
+
+/// Put a process (this one when `None`) at below-normal priority, so the
+/// programs you are using come first. Windows only; elsewhere it does nothing.
+#[cfg(windows)]
+pub fn lower_priority(pid: Option<u32>) {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn SetPriorityClass(process: *mut c_void, class: u32) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+    const PROCESS_SET_INFORMATION: u32 = 0x0200;
+    // SAFETY: handles are checked before use and closed after.
+    unsafe {
+        match pid {
+            None => {
+                SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+            }
+            Some(pid) => {
+                let h = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
+                if !h.is_null() {
+                    SetPriorityClass(h, BELOW_NORMAL_PRIORITY_CLASS);
+                    CloseHandle(h);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn lower_priority(_pid: Option<u32>) {}
+
+fn is_forge(name: &str) -> bool {
+    let n = name.trim_end_matches(".exe");
+    matches!(n, "forge" | "forged" | "forge-desktop")
+}
+
+fn is_model_server(name: &str) -> bool {
+    let n = name.trim_end_matches(".exe");
+    n == "ollama" || n.starts_with("ollama_") || n.starts_with("ollama-") || n == "llama-server"
+}
+
+/// Free space on the drive holding `dir` (the longest matching mount).
+pub fn disk_free_mb(dir: &Path) -> Option<u64> {
+    let dir = plain_path(dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf()));
+    let disks = Disks::new_with_refreshed_list();
+    disks
+        .iter()
+        .filter(|d| dir.starts_with(d.mount_point()))
+        .max_by_key(|d| d.mount_point().as_os_str().len())
+        .map(|d| d.available_space() / MB)
+}
+
+/// Windows gives canonical paths a `\\?\` prefix (`\\?\D:\Forge`), which
+/// never starts with a drive's mount point (`D:\`). Drop it.
+fn plain_path(p: std::path::PathBuf) -> std::path::PathBuf {
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC\\") => std::path::PathBuf::from(rest),
+        _ => p,
+    }
+}
+
+/// What a task needs to start: its model's size and whether that model is
+/// already loaded, and how much VRAM the model server could free by
+/// unloading idle models.
+#[derive(Debug, Clone, Default)]
+pub struct Need {
+    pub model_mb: Option<u64>,
+    pub loaded: bool,
+    /// VRAM held by models the server has loaded but no task is using.
+    pub idle_models_mb: u64,
+    /// Is the model's GPU on this PC (so this PC's readings apply)?
+    pub local_gpu: bool,
+}
+
+/// The total VRAM a model needs: its size plus a fifth for its context.
+pub fn vram_needed(model_mb: u64) -> u64 {
+    model_mb + model_mb / 5
+}
+
+/// Check a reading against the limits for one more task. `Err` says why it
+/// has to wait, in words for the person.
+pub fn may_start(
+    r: &Reading,
+    limits: &LimitsConfig,
+    running_total: usize,
+    need: &Need,
+) -> Result<(), String> {
+    if let Some(why) = r.step_aside(limits, running_total > 0) {
+        return Err(format!("Forge is stepping aside: {why}"));
+    }
+    if running_total >= limits.max_running.max(1) {
+        return Err(format!(
+            "{} task(s) already running; the limit is {} at a time ([limits] max_running)",
+            running_total,
+            limits.max_running.max(1)
+        ));
+    }
+    let free_ram = r.ram_free_mb();
+    if free_ram < limits.min_free_ram_mb {
+        return Err(format!(
+            "only {} free of RAM; Forge keeps at least {} free ([limits] min_free_ram_mb)",
+            fmt_mb(free_ram),
+            fmt_mb(limits.min_free_ram_mb)
+        ));
+    }
+    if r.cpu_percent > limits.max_cpu_percent {
+        return Err(format!(
+            "the CPU is {:.0}% busy; Forge waits below {:.0}% ([limits] max_cpu_percent)",
+            r.cpu_percent, limits.max_cpu_percent
+        ));
+    }
+    if let Some(free) = r.disk_free_mb {
+        if free < limits.min_free_disk_mb {
+            return Err(format!(
+                "only {} free on the data drive; Forge keeps at least {} free ([limits] min_free_disk_mb)",
+                fmt_mb(free),
+                fmt_mb(limits.min_free_disk_mb)
+            ));
+        }
+    }
+    if !need.local_gpu {
+        return Ok(());
+    }
+    if let Some(hot) = r
+        .gpus
+        .iter()
+        .filter_map(|g| g.temperature_c)
+        .find(|t| *t > limits.max_gpu_temp_c)
+    {
+        return Err(format!(
+            "the GPU is {hot}°C; Forge waits for it to cool below {}°C ([limits] max_gpu_temp_c)",
+            limits.max_gpu_temp_c
+        ));
+    }
+    if need.loaded || limits.allow_cpu_offload {
+        return Ok(());
+    }
+    let Some(gpu) = r.gpus.iter().max_by_key(|g| g.vram_total_mb) else {
+        // No GPU readings (no NVIDIA driver): nothing to check against.
+        return Ok(());
+    };
+    let Some(model) = need.model_mb else {
+        return Ok(());
+    };
+    let needed = vram_needed(model);
+    let usable_total = gpu.vram_total_mb.saturating_sub(limits.vram_reserve_mb);
+    if needed > usable_total {
+        return Err(format!(
+            "the model needs about {} of VRAM but the GPU has {} to give ({} minus {} kept free); it would spill into system RAM. Pick a smaller model, or set [limits] allow_cpu_offload = true",
+            fmt_mb(needed),
+            fmt_mb(usable_total),
+            fmt_mb(gpu.vram_total_mb),
+            fmt_mb(limits.vram_reserve_mb)
+        ));
+    }
+    let free = gpu
+        .vram_total_mb
+        .saturating_sub(gpu.vram_used_mb)
+        .saturating_add(need.idle_models_mb)
+        .saturating_sub(limits.vram_reserve_mb);
+    if needed > free {
+        return Err(format!(
+            "the model needs about {} of VRAM and only {} is free; something else is using the GPU",
+            fmt_mb(needed),
+            fmt_mb(free)
+        ));
+    }
+    Ok(())
+}
+
+pub fn fmt_mb(mb: u64) -> String {
+    if mb >= 1024 {
+        format!("{:.1} GB", mb as f64 / 1024.0)
+    } else {
+        format!("{mb} MB")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reading() -> Reading {
+        Reading {
+            at: Utc::now(),
+            cpu_percent: 20.0,
+            ram_used_mb: 30_000,
+            ram_total_mb: 96_000,
+            net_down_kbps: 0.0,
+            net_up_kbps: 0.0,
+            disk_free_mb: Some(200_000),
+            gpus: vec![GpuSnapshot {
+                index: 0,
+                name: "GPU".into(),
+                vram_used_mb: 2_000,
+                vram_total_mb: 32_000,
+                util_percent: Some(5),
+                temperature_c: Some(50),
+                power_w: None,
+            }],
+            forge: ProcessUse::default(),
+            model_server: ProcessUse::default(),
+            others: Others::default(),
+        }
+    }
+
+    fn need(mb: u64) -> Need {
+        Need {
+            model_mb: Some(mb),
+            local_gpu: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_model_that_fits_may_start() {
+        assert!(may_start(&reading(), &LimitsConfig::default(), 0, &need(18_000)).is_ok());
+    }
+
+    #[test]
+    fn too_many_tasks_wait() {
+        let e = may_start(&reading(), &LimitsConfig::default(), 1, &need(1_000)).unwrap_err();
+        assert!(e.contains("max_running"), "{e}");
+    }
+
+    #[test]
+    fn a_model_bigger_than_the_gpu_never_spills_by_default() {
+        let e = may_start(&reading(), &LimitsConfig::default(), 0, &need(40_000)).unwrap_err();
+        assert!(e.contains("spill"), "{e}");
+        let allow = LimitsConfig {
+            allow_cpu_offload: true,
+            ..Default::default()
+        };
+        assert!(may_start(&reading(), &allow, 0, &need(40_000)).is_ok());
+    }
+
+    #[test]
+    fn a_busy_gpu_waits_unless_idle_models_can_be_unloaded() {
+        let mut r = reading();
+        r.gpus[0].vram_used_mb = 25_000;
+        let e = may_start(&r, &LimitsConfig::default(), 0, &need(18_000)).unwrap_err();
+        assert!(e.contains("only"), "{e}");
+        let mut n = need(18_000);
+        n.idle_models_mb = 20_000;
+        assert!(may_start(&r, &LimitsConfig::default(), 0, &n).is_ok());
+        n.idle_models_mb = 0;
+        n.loaded = true;
+        assert!(may_start(&r, &LimitsConfig::default(), 0, &n).is_ok());
+    }
+
+    #[test]
+    fn low_ram_busy_cpu_hot_gpu_and_full_disk_wait() {
+        let l = LimitsConfig::default();
+        let mut r = reading();
+        r.ram_used_mb = 94_000;
+        assert!(may_start(&r, &l, 0, &need(1)).unwrap_err().contains("RAM"));
+        let mut r = reading();
+        r.cpu_percent = 97.0;
+        assert!(may_start(&r, &l, 0, &need(1)).unwrap_err().contains("CPU"));
+        let mut r = reading();
+        r.gpus[0].temperature_c = Some(90);
+        assert!(may_start(&r, &l, 0, &need(1)).unwrap_err().contains("cool"));
+        let mut r = reading();
+        r.disk_free_mb = Some(100);
+        assert!(may_start(&r, &l, 0, &need(1))
+            .unwrap_err()
+            .contains("drive"));
+    }
+
+    #[test]
+    fn remote_gpus_are_not_judged_by_this_pcs_readings() {
+        let mut r = reading();
+        r.gpus[0].temperature_c = Some(95);
+        let n = Need {
+            model_mb: Some(90_000),
+            local_gpu: false,
+            ..Default::default()
+        };
+        assert!(may_start(&r, &LimitsConfig::default(), 0, &n).is_ok());
+    }
+
+    #[test]
+    fn forge_steps_aside_for_games_listed_apps_and_heavy_users() {
+        let l = LimitsConfig::default();
+        assert_eq!(reading().step_aside(&l, false), None);
+
+        let mut r = reading();
+        r.others.fullscreen = Some("A full-screen game or app".into());
+        let e = may_start(&r, &l, 0, &need(1)).unwrap_err();
+        assert!(
+            e.starts_with("Forge is stepping aside: A full-screen"),
+            "{e}"
+        );
+        let off = LimitsConfig {
+            step_aside: false,
+            ..Default::default()
+        };
+        assert!(may_start(&r, &off, 0, &need(1)).is_ok());
+
+        let mut r = reading();
+        r.others.listed = vec!["Resolve.exe".into()];
+        assert!(r.step_aside(&l, false).unwrap().contains("step-aside list"));
+
+        let mut r = reading();
+        r.others.cpu_percent = 75.0;
+        r.others.top = vec![OtherApp {
+            name: "HandBrake.exe".into(),
+            processes: 1,
+            cpu_percent: 70.0,
+            ram_mb: 900,
+            vram_mb: None,
+        }];
+        let why = r.step_aside(&l, false).unwrap();
+        assert!(why.contains("mostly HandBrake.exe"), "{why}");
+
+        let mut r = reading();
+        r.others.vram_mb = Some(8_000);
+        assert!(r.step_aside(&l, false).unwrap().contains("VRAM"));
+
+        // A busy GPU counts only when Forge is not the one using it.
+        let mut r = reading();
+        r.gpus[0].util_percent = Some(95);
+        assert!(r.step_aside(&l, false).unwrap().contains("GPU"));
+        assert_eq!(r.step_aside(&l, true), None);
+    }
+
+    #[test]
+    fn windows_long_paths_match_their_drive() {
+        assert_eq!(
+            plain_path(r"\\?\D:\Forge\data".into()),
+            std::path::PathBuf::from(r"D:\Forge\data")
+        );
+        let unc = std::path::PathBuf::from(r"\\?\UNC\server\share");
+        assert_eq!(plain_path(unc.clone()), unc);
+        assert_eq!(
+            plain_path("/home/x".into()),
+            std::path::PathBuf::from("/home/x")
+        );
+    }
+
+    #[test]
+    fn readings_work_without_a_gpu() {
+        let dir = std::env::temp_dir();
+        let mut s = Sampler::new(&dir);
+        let r = s.read(&[], false);
+        assert!(r.ram_total_mb > 0);
+        assert!(r.disk_free_mb.is_some());
+    }
+}

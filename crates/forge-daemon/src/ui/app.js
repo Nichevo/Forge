@@ -145,7 +145,8 @@ async function start() {
   refreshTimer = setInterval(async () => {
     try {
       await refreshStatus();
-      if (view.name === "home" || (view.name === "task" && isLive(view.arg))) render();
+      if (view.name === "home" || view.name === "system" || (view.name === "task" && isLive(view.arg))) render();
+      else if (view.name === "epic" && (status.running || []).length) render();
     } catch (e) {
       if (e instanceof NeedToken) handleError(e);
     }
@@ -178,6 +179,7 @@ function drawSidebar() {
         h("div", { class: "bar" }, h("div", { style: "width:" + pct + "%" })));
     }) : [h("div", { class: "gpu" }, h("div", { class: "label" }, "No GPU readings"))])
   );
+  drawMeters();
   const v = document.getElementById("version");
   v.replaceChildren("Forge " + status.version,
     status.update_available ? h("div", {}, h("a", { href: "#/settings" }, "Update to " + status.update_available.version)) : "");
@@ -185,6 +187,9 @@ function drawSidebar() {
   const home = document.querySelector('#nav a[data-view="home"]');
   home.replaceChildren("Home", waiting ? h("span", { class: "count" }, waiting) : "");
   document.title = waiting ? `(${waiting}) Forge` : "Forge";
+  const problems = document.querySelector('#nav a[data-view="problems"]');
+  const unseen = status.problems_unseen || 0;
+  problems.replaceChildren("Problems", unseen ? h("span", { class: "count" }, unseen) : "");
 }
 
 // ---------- routing ----------
@@ -192,9 +197,11 @@ function drawSidebar() {
 function route() {
   const parts = location.hash.replace(/^#\/?/, "").split("/");
   const name = parts[0] || "home";
-  view = { name: name === "tasks" && parts[1] ? "task" : name, arg: parts[1] || null };
+  const detail = { tasks: "task", epics: "epic" };
+  view = { name: parts[1] && detail[name] ? detail[name] : name, arg: parts[1] || null };
+  const section = { task: "tasks", epic: "epics", report: "home" }[view.name] || view.name;
   for (const a of document.querySelectorAll("#nav a")) {
-    a.classList.toggle("active", a.dataset.view === (view.name === "task" ? "tasks" : view.name));
+    a.classList.toggle("active", a.dataset.view === section);
   }
   render(true);
 }
@@ -203,7 +210,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { home, tasks, task, playbooks, models, memory, settings };
+  const views = { home, tasks, task, epics, epic, report, playbooks, models, memory, system, problems, settings };
   const fn = views[view.name] || home;
   try {
     const node = await fn(view.arg, fresh);
@@ -239,6 +246,15 @@ async function home() {
   const role = select(await roleOptions(), "", { "data-keep": "new-role" });
   return h("div", {},
     h("h1", {}, "Home"),
+    h("div", { class: "row spread small", style: "margin:-6px 0 12px" },
+      h("span", { class: "muted" }, "For a big goal, ", h("a", { href: "#/epics" }, "plan an epic"), "."),
+      h("a", { href: "#/report" }, "Morning report")),
+    s.stepping_aside && h("div", { class: "banner aside row spread" },
+      h("span", {}, "Forge is stepping aside: " + s.stepping_aside + ". Nothing new starts, and running tasks pause, until it is over."),
+      h("a", { href: "#/system" }, "This PC")),
+    s.problems_unseen > 0 && h("div", { class: "banner problems row spread" },
+      h("span", {}, s.problems_unseen === 1 ? "1 new problem was logged." : s.problems_unseen + " new problems were logged."),
+      h("a", { href: "#/problems" }, "Problems")),
     s.update_available && h("div", { class: "banner row spread" },
       h("span", {}, "Forge " + s.update_available.version + " is out."),
       h("a", { href: "#/settings" }, "Update")),
@@ -266,6 +282,7 @@ async function home() {
     h("h2", {}, "Running"),
     s.running.length ? s.running.map((r) => h("div", { class: "card clickable", onclick: () => (location.hash = "#/tasks/" + r.task_id) },
       h("div", { class: "row spread" }, h("h3", {}, "#" + r.task_id + " " + r.title), h("span", { class: "muted small" }, r.model + " on " + r.backend + " · " + ago(r.started_at))),
+      r.paused ? h("div", { class: "muted small" }, "Paused while Forge steps aside.") :
       r.live ? h("pre", { class: "live" }, r.live) : h("div", { class: "muted small" }, "Starting...")))
       : empty(s.queued ? s.queued + " queued, waiting for room on a GPU." : "Nothing is running."),
     (s.missed_schedules || []).length ? h("div", {},
@@ -319,6 +336,9 @@ async function task(id, fresh) {
   const actions = h("div", { class: "row" },
     !running && t.status !== "queued" && h("button", { class: "primary", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Queued") }, t.status === "done" ? "Run again" : "Run"),
     running && h("button", { class: "danger", onclick: act(() => api("POST", `/api/tasks/${id}/stop`), "Stopped") }, "Stop"),
+    status.cloud_ready && !running && t.backend !== "you" && t.backend !== status.cloud_backend && ["waiting", "failed", "handed-back", "ready", "queued"].includes(t.status) &&
+      h("button", { title: "Within the cloud spend caps", onclick: act(() => api("POST", `/api/tasks/${id}/escalate`), (r) => "Queued for " + r.model) }, "Send to " + status.cloud_backend),
+    t.epic_id && h("a", { href: "#/epics/" + t.epic_id, class: "small" }, "Epic #" + t.epic_id),
     t.backend === "you" && t.status !== "done" && h("button", { onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: message.value }), "Marked done") }, "Mark done"));
   return h("div", {},
     h("div", { class: "row spread" },
@@ -328,6 +348,11 @@ async function task(id, fresh) {
       [t.project, t.role && "role " + t.role, t.model && "model " + t.model, t.backend && "on " + t.backend, t.batch && "playbook " + t.batch]
         .filter(Boolean).join(" · ")),
     actions,
+    isLive(id) && status.running.find((r) => String(r.task_id) === String(id)).paused && h("div", { class: "banner aside", style: "margin-top:14px" },
+      "Paused: Forge is stepping aside because " + status.running.find((r) => String(r.task_id) === String(id)).paused + "."),
+    waitingReason(t) && h("div", { class: "banner", style: "margin-top:14px" },
+      h("strong", {}, "Waiting to start: "), waitingReason(t), " ",
+      h("a", { href: "#/system" }, "See this PC")),
     t.spec && t.spec !== t.title && h("div", { class: "card", style: "margin-top:14px" }, h("pre", {}, t.spec)),
     d.live && h("div", {}, h("h2", {}, "Live"), h("pre", { class: "live" }, d.live)),
     h("h2", {}, "Conversation"),
@@ -493,6 +518,326 @@ async function models() {
       : empty("None yet. Forge lists models the first time it chooses one."));
 }
 
+// ---------- Epics ----------
+
+async function epics() {
+  const list = await api("GET", "/api/epics");
+  const goal = h("textarea", { "data-keep": "epic-goal", placeholder: "A big goal, e.g. A recipe app with search and a shopping list" });
+  const notes = h("textarea", { "data-keep": "epic-notes", placeholder: "Notes (optional): constraints, what done looks like" });
+  const project = h("input", { "data-keep": "epic-project", placeholder: "inbox" });
+  return h("div", {},
+    h("h1", {}, "Epics"),
+    h("p", { class: "muted" }, "Forge plans a big goal as requirements and small tasks that together meet every one, then runs the tasks in order. A plan that leaves a requirement uncovered is sent back before anything runs."),
+    h("div", { class: "card" },
+      goal, h("div", { style: "margin-top:8px" }, notes),
+      h("div", { class: "row", style: "margin-top:8px" },
+        h("div", { class: "grow" }, project),
+        h("button", { class: "primary", onclick: act(async () => {
+          if (!goal.value.trim()) throw new Error("Say what the goal is first.");
+          const r = await api("POST", "/api/epics", { goal: goal.value, spec: notes.value, project: project.value.trim() || "inbox" });
+          goal.value = ""; notes.value = "";
+          location.hash = "#/epics/" + r.epic.id;
+          return r;
+        }, "Planning") }, "Plan it"))),
+    h("h2", {}, "All epics"),
+    list.length ? h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, "Goal"), h("th", {}, "Status"), h("th", { class: "num" }, "Tasks done"), h("th", { class: "num" }, "Requirements met"), h("th", {}, "Started")),
+      list.map((e) => h("tr", { class: "clickable", onclick: () => (location.hash = "#/epics/" + e.id) },
+        h("td", {}, "#" + e.id + " " + e.goal, h("div", { class: "muted small" }, e.project)),
+        h("td", {}, pill(e.status)),
+        h("td", { class: "num" }, e.done + " / " + e.total),
+        h("td", { class: "num" }, e.requirements_met + " / " + e.requirements),
+        h("td", { class: "muted" }, ago(e.created_at))))))
+      : empty("No epics yet."));
+}
+
+async function epic(id) {
+  const c = await api("GET", "/api/epics/" + id);
+  const byId = Object.fromEntries(c.tasks.map((t) => [t.id, t]));
+  const pct = c.total ? Math.round((100 * c.done) / c.total) : 0;
+  return h("div", {},
+    h("div", { class: "row spread" }, h("h1", {}, "Epic #" + c.epic.id + " " + c.epic.goal), pill(c.status)),
+    c.epic.spec && h("div", { class: "card" }, h("pre", {}, c.epic.spec)),
+    h("div", { class: "card" },
+      h("div", { class: "row spread small" }, h("span", {}, c.done + " of " + c.total + " tasks done"),
+        h("span", {}, c.requirements.filter((r) => r.met).length + " of " + c.requirements.length + " requirements met")),
+      h("div", { class: "bar light" }, h("div", { style: "width:" + pct + "%" }))),
+    h("h2", {}, "Requirements"),
+    c.requirements.length ? h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, ""), h("th", {}, "Requirement"), h("th", {}, "Covered by")),
+      c.requirements.map((r) => h("tr", {},
+        h("td", {}, r.met ? h("span", { class: "pill done" }, "met") : h("span", { class: "pill" }, "open")),
+        h("td", {}, h("strong", {}, r.id + " "), r.text),
+        h("td", {}, r.tasks.map((t) => h("a", { href: "#/tasks/" + t, style: "margin-right:8px" }, "#" + t + (byId[t] && byId[t].status === "done" ? " ✓" : "")))))))
+      ) : empty(c.status === "planning" ? "The plan is being written. Requirements appear once it covers every part of the goal." : "No requirements."),
+    h("h2", {}, "Tasks, in order"),
+    c.tasks.map((t) => h("div", { class: "card clickable", onclick: () => (location.hash = "#/tasks/" + t.id) },
+      h("div", { class: "row spread" }, h("h3", {}, "#" + t.id + " " + t.title), pill(t.status)),
+      h("div", { class: "muted small" }, [t.kind === "plan" ? "writes the plan" : t.role && "role " + t.role, t.backend === "you" && "for you", t.covers.length && "covers " + t.covers.join(", ")].filter(Boolean).join(" · ")))));
+}
+
+// ---------- Morning report ----------
+
+async function report() {
+  const r = await api("GET", "/api/report");
+  return h("div", {},
+    h("div", { class: "row spread" }, h("h1", {}, "Morning report"), h("span", { class: "muted small" }, "since " + new Date(r.since).toLocaleString())),
+    h("div", { class: "banner" }, r.markdown.split("\n").find((l) => /\d+ done/.test(l)) || ""),
+    h("div", { class: "card md" }, markdown(r.markdown, null)));
+}
+
+// ---------- Problems: the failure log ----------
+
+let problemsAll = false;
+async function problems() {
+  const r = await api("GET", "/api/problems" + (problemsAll ? "?all=true" : ""));
+  const list = r.problems;
+  const copy = h("button", { class: "primary", onclick: act(async () => {
+    const d = await api("GET", "/api/diagnostics");
+    try {
+      await navigator.clipboard.writeText(d.text);
+    } catch {
+      // No clipboard here: show the text to copy by hand.
+      const box = h("textarea", { class: "prompt", readonly: "readonly" });
+      box.value = d.text;
+      document.getElementById("diag").replaceChildren(h("div", { class: "card" },
+        h("p", { class: "muted small" }, "Select all of this and copy it."), box));
+      box.select();
+      return null;
+    }
+    return d;
+  }, (d) => d ? "Copied. Secrets, your user name, home folder and email addresses were taken out." : "Copy the text below") }, "Copy diagnostics");
+  return h("div", {},
+    h("div", { class: "row spread" },
+      h("h1", {}, "Problems"),
+      h("div", { class: "row" },
+        h("label", { class: "row small", style: "gap:6px;margin:0" },
+          h("input", { type: "checkbox", checked: problemsAll ? "checked" : null, onchange: (e) => { problemsAll = e.target.checked; render(); } }),
+          "Show seen ones"),
+        r.unseen > 0 && h("button", { onclick: act(() => api("POST", "/api/problems/seen", {}), "Marked as seen") }, "Mark all seen"),
+        copy)),
+    h("p", { class: "muted" }, "Every failure Forge hits, with what caused it and what was going on at the time. ",
+      "Copy diagnostics puts these, your settings and the service log on the clipboard, with secrets and personal paths taken out, ready to paste into an issue or a chat."),
+    h("div", { id: "diag" }),
+    list.length === 0 ? empty(problemsAll ? "No problems recorded." : "No new problems.") :
+      h("div", {}, list.map(problemCard)));
+}
+
+function problemCard(p) {
+  const ctx = p.context || {};
+  const pc = ctx.pc || {};
+  const facts = [
+    p.task_id && h("a", { href: "#/tasks/" + p.task_id }, "Task " + p.task_id + (ctx.title ? ": " + ctx.title : "")),
+    ctx.model && (ctx.model + (ctx.backend ? " on " + ctx.backend : "")),
+    ctx.minutes !== undefined && ctx.minutes !== null && ctx.minutes + " min in",
+    pc.cpu_percent !== undefined && pc.cpu_percent !== null && "CPU " + Math.round(pc.cpu_percent) + "%",
+    pc.ram_used_mb && "RAM " + gb(pc.ram_used_mb) + "/" + gb(pc.ram_total_mb) + " GB",
+    pc.gpus && pc.gpus[0] && "VRAM " + gb(pc.gpus[0].vram_used_mb) + "/" + gb(pc.gpus[0].vram_total_mb) + " GB",
+    pc.stepping_aside && "stepping aside",
+  ].filter(Boolean);
+  const hasMore = (p.detail && p.detail !== p.summary) || Object.keys(ctx).length > 0;
+  return h("div", { class: "card problem " + p.level + (p.seen ? " seen" : "") },
+    h("div", { class: "row spread" },
+      h("div", { class: "row" }, pill(p.level), h("span", { class: "muted small" }, p.source)),
+      h("span", { class: "muted small", title: new Date(p.last_at).toLocaleString() },
+        ago(p.last_at) + (p.count > 1 ? " · " + p.count + " times since " + new Date(p.first_at).toLocaleString() : ""))),
+    h("div", { class: "summary" }, p.summary),
+    facts.length > 0 && h("div", { class: "muted small facts" }, facts.flatMap((f, i) => i ? [" · ", f] : [f])),
+    hasMore && h("details", {},
+      h("summary", { class: "small" }, "Cause and context"),
+      p.detail && p.detail !== p.summary && h("pre", {}, p.detail),
+      Object.keys(ctx).length > 0 && h("pre", {}, JSON.stringify(ctx, null, 2))));
+}
+
+// ---------- This PC: what Forge is using ----------
+
+function waitingReason(t) {
+  if (!["queued", "handed-back"].includes(t.status)) return "";
+  return (status.waiting_reasons || {})[String(t.id)] || "";
+}
+
+function mb(v) {
+  if (v === null || v === undefined) return "–";
+  return v >= 1024 ? gb(v) + " GB" : Math.round(v) + " MB";
+}
+function rate(kbps) {
+  if (kbps === null || kbps === undefined) return "–";
+  return kbps >= 1024 ? (kbps / 1024).toFixed(1) + " MB/s" : Math.round(kbps) + " KB/s";
+}
+function biggestGpu(r) {
+  return (r.gpus || []).reduce((a, g) => (!a || g.vram_total_mb > a.vram_total_mb ? g : a), null);
+}
+
+// Small meters in the sidebar: CPU, RAM and network, always in view.
+function drawMeters() {
+  const el = document.getElementById("meters");
+  const r = status.reading;
+  if (!r) { el.replaceChildren(); return; }
+  const meter = (name, value, pct) => h("div", { class: "gpu" },
+    h("div", { class: "label" }, h("span", {}, name), h("span", {}, value)),
+    pct === null ? "" : h("div", { class: "bar" }, h("div", { style: "width:" + Math.min(100, Math.max(0, pct)) + "%" })));
+  el.replaceChildren(
+    meter("CPU", Math.round(r.cpu_percent) + "%", r.cpu_percent),
+    meter("RAM", gb(r.ram_used_mb) + "/" + gb(r.ram_total_mb) + " GB", r.ram_total_mb ? (100 * r.ram_used_mb) / r.ram_total_mb : 0),
+    meter("Network", "↓" + rate(r.net_down_kbps) + " ↑" + rate(r.net_up_kbps), null));
+}
+
+// A line chart on a canvas. `series` is [{label, color, values}]; nulls are gaps.
+function chart(series, max, format) {
+  const canvas = h("canvas", { class: "chart", height: "140" });
+  const legend = h("div", { class: "legend" }, series.map((s) => {
+    const last = [...s.values].reverse().find((v) => v !== null && v !== undefined);
+    return h("span", {}, h("i", { style: "background:" + s.color }), s.label + " " + (last === undefined ? "–" : format(last)));
+  }));
+  requestAnimationFrame(() => {
+    const ratio = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth || 400, hgt = 140;
+    canvas.width = w * ratio; canvas.height = hgt * ratio;
+    const c = canvas.getContext("2d");
+    c.scale(ratio, ratio);
+    const css = getComputedStyle(document.documentElement);
+    const top = Math.max(max || 0, ...series.flatMap((s) => s.values.filter((v) => v !== null && v !== undefined)), 1);
+    c.strokeStyle = css.getPropertyValue("--line"); c.lineWidth = 1;
+    c.fillStyle = css.getPropertyValue("--muted"); c.font = "11px system-ui";
+    for (const f of [0, 0.5, 1]) {
+      const y = 4 + (hgt - 8) * (1 - f);
+      c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke();
+      if (f > 0) c.fillText(format(top * f), 4, y + 12);
+    }
+    for (const s of series) {
+      const n = s.values.length;
+      c.strokeStyle = s.color; c.lineWidth = 2; c.beginPath();
+      let pen = false;
+      s.values.forEach((v, i) => {
+        if (v === null || v === undefined) { pen = false; return; }
+        const x = n < 2 ? w : (w * i) / (n - 1);
+        const y = 4 + (hgt - 8) * (1 - v / top);
+        if (pen) c.lineTo(x, y); else c.moveTo(x, y);
+        pen = true;
+      });
+      c.stroke();
+    }
+  });
+  return h("div", {}, canvas, legend);
+}
+
+const COLORS = { a: "#d9661f", b: "#2f6fb0", c: "#2f8a4c", d: "#8e5bb5" };
+
+async function system() {
+  const [d, spend, aside] = await Promise.all([api("GET", "/api/resources"), api("GET", "/api/spend"), api("GET", "/api/step-aside")]);
+  const r = d.now;
+  const lim = d.limits;
+  const hist = d.history || [];
+  if (!r) return h("div", {}, h("h1", {}, "This PC"), empty("The first reading comes a few seconds after Forge starts."));
+  const g = biggestGpu(r);
+  const col = (k) => hist.map((x) => x[k]);
+  const tile = (name, value, sub) => h("div", { class: "card tile" },
+    h("div", { class: "muted small" }, name), h("div", { class: "big" }, value), h("div", { class: "muted small" }, sub || ""));
+  return h("div", {},
+    h("h1", {}, "This PC"),
+    h("p", { class: "muted" }, "What this PC is doing now and over the last ten minutes, what Forge itself uses, and the limits Forge keeps to. A task waits rather than start when starting it would cross a limit."),
+    h("div", { class: "grid tiles" },
+      tile("CPU, whole PC", Math.round(r.cpu_percent) + "%", "Forge " + r.forge.cpu_percent.toFixed(1) + "% · models " + r.model_server.cpu_percent.toFixed(1) + "%"),
+      tile("RAM, whole PC", gb(r.ram_used_mb) + " / " + gb(r.ram_total_mb) + " GB", "Forge " + mb(r.forge.ram_mb) + " · models " + mb(r.model_server.ram_mb)),
+      g ? tile("VRAM, " + g.name.replace("NVIDIA GeForce ", ""), gb(g.vram_used_mb) + " / " + gb(g.vram_total_mb) + " GB",
+        [g.util_percent !== null && g.util_percent !== undefined && "busy " + g.util_percent + "%", g.temperature_c && g.temperature_c + " °C", g.power_w && Math.round(g.power_w) + " W"].filter(Boolean).join(" · "))
+        : tile("GPU", "No reading", "No NVIDIA GPU was found"),
+      tile("Network, whole PC", "↓ " + rate(r.net_down_kbps), "↑ " + rate(r.net_up_kbps)),
+      tile("Cloud spend this month", "$" + spend.summary.month_usd.toFixed(2) + " / $" + spend.summary.monthly_cap_usd.toFixed(0),
+        spend.backend ? "today $" + spend.summary.today_usd.toFixed(2) + " · at most $" + spend.summary.task_cap_usd.toFixed(2) + " a task" : "no cloud backend set"),
+      tile("Free disk", r.disk_free_mb === null || r.disk_free_mb === undefined ? "–" : gb(r.disk_free_mb) + " GB", "where Forge keeps its data")),
+    aside.now && h("div", { class: "banner aside", style: "margin-top:12px" }, "Forge is stepping aside: " + aside.now + "."),
+    h("h2", {}, "Last ten minutes"),
+    h("div", { class: "grid charts" },
+      h("div", { class: "card" }, h("h3", {}, "CPU"), chart([{ label: "PC", color: COLORS.a, values: col("cpu") }], 100, (v) => Math.round(v) + "%")),
+      h("div", { class: "card" }, h("h3", {}, "RAM"), chart([
+        { label: "PC", color: COLORS.a, values: col("ram_used_mb") },
+        { label: "Models", color: COLORS.b, values: col("model_ram_mb") },
+        { label: "Forge", color: COLORS.c, values: col("forge_ram_mb") }], r.ram_total_mb, mb)),
+      g && h("div", { class: "card" }, h("h3", {}, "VRAM"), chart([{ label: "Used", color: COLORS.a, values: col("vram_used_mb") }], g.vram_total_mb, mb)),
+      h("div", { class: "card" }, h("h3", {}, "Network"), chart([
+        { label: "Down", color: COLORS.b, values: col("net_down_kbps") },
+        { label: "Up", color: COLORS.d, values: col("net_up_kbps") }], 0, rate))),
+    h("h2", {}, "Running tasks"),
+    d.running.length ? h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, "Task"), h("th", {}, "Model"), h("th", { class: "num" }, "VRAM"), h("th", { class: "num" }, "RAM"), h("th", { class: "num" }, "Downloaded"), h("th", {}, "Started")),
+      d.running.map((t) => h("tr", { class: "clickable", onclick: () => (location.hash = "#/tasks/" + t.task_id) },
+        h("td", {}, "#" + t.task_id + " " + t.title), h("td", {}, t.model, h("div", { class: "muted small" }, t.backend)),
+        h("td", { class: "num" }, mb(t.vram_mb)), h("td", { class: "num" }, mb(t.ram_mb)),
+        h("td", { class: "num" }, t.web_mb.toFixed(1) + " / " + lim.max_web_mb_per_task + " MB"), h("td", {}, ago(t.started_at))))))
+      : empty("Nothing is running."),
+    h("h2", {}, "Waiting to start"),
+    d.waiting.length ? d.waiting.map((w) => h("div", { class: "card clickable attention", onclick: () => (location.hash = "#/tasks/" + w.task_id) },
+      h("strong", {}, "#" + w.task_id + " " + w.title), h("div", { class: "muted" }, w.why)))
+      : empty("No task is held back by a limit."),
+    h("h2", {}, "Other programs"),
+    h("p", { class: "muted small" }, aside.enabled
+      ? "Forge steps aside, starting nothing new and pausing running tasks, while a full-screen game or app runs, while other programs keep the CPU or GPU busy, or while a program on your list is open."
+      : "Stepping aside is turned off ([limits] step_aside = false)."),
+    stepAsideTable(aside),
+    h("h2", {}, "Models loaded now"),
+    d.loaded_models.length ? h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, "Model"), h("th", {}, "Where"), h("th", { class: "num" }, "VRAM"), h("th", { class: "num" }, "RAM (spilled)")),
+      d.loaded_models.map((m) => h("tr", {}, h("td", {}, m.model), h("td", {}, m.backend), h("td", { class: "num" }, mb(m.vram_mb)),
+        h("td", { class: "num" + (m.ram_mb > 0 ? " warn" : "") }, mb(m.ram_mb))))))
+      : empty("No model is loaded on this PC."),
+    h("h2", {}, "Limits"),
+    h("p", { class: "muted small" }, "Change these under [limits] in forge.toml, then restart Forge."),
+    h("div", { class: "table-wrap" }, h("table", {},
+      [["Tasks running at once", lim.max_running],
+       ["VRAM kept free", mb(lim.vram_reserve_mb)],
+       ["Let models spill into RAM", lim.allow_cpu_offload ? "yes" : "no"],
+       ["RAM kept free", mb(lim.min_free_ram_mb)],
+       ["Start no task above CPU", lim.max_cpu_percent + "%"],
+       ["Start no task above GPU heat", lim.max_gpu_temp_c + " °C"],
+       ["Disk kept free", mb(lim.min_free_disk_mb)],
+       ["Longest a task may work", lim.max_task_minutes + " minutes (waiting for you does not count)"],
+       ["Most a task may download", lim.max_web_mb_per_task + " MB"],
+       ["Schedules fire at most every", lim.min_schedule_minutes + " minutes"],
+       ["Service log started afresh at", lim.max_log_mb + " MB"],
+       ["Finished task worktrees removed after", lim.keep_worktrees_days ? lim.keep_worktrees_days + " days" : "never"],
+       ["Cloud spend each month at most", "$" + spend.summary.monthly_cap_usd.toFixed(2)],
+       ["Cloud spend per task at most", "$" + spend.summary.task_cap_usd.toFixed(2)],
+       ["Step aside when other programs use more CPU than", lim.max_other_cpu_percent + "%"],
+       ["Step aside when the GPU is busy (not with Forge) above", lim.max_other_gpu_percent + "%"],
+       ["Step aside when other programs hold more VRAM than", mb(lim.max_other_vram_mb)],
+       ["Unload models while stepping aside", lim.unload_when_stepping_aside ? "yes" : "no"],
+       ["Send to the cloud after", spend.backend && spend.escalate_after_handbacks ? spend.escalate_after_handbacks + " hand-backs" : "never by itself"]]
+        .map(([k, v]) => h("tr", {}, h("td", {}, k), h("td", { class: "num" }, v))))));
+}
+
+function stepAsideTable(aside) {
+  const list = aside.list || [];
+  const save = (next) => act(() => api("POST", "/api/step-aside", { list: next }), "Saved");
+  const listed = (name) => list.concat(aside.from_config || []).some((n) => n.toLowerCase() === name.toLowerCase());
+  const o = aside.others;
+  const add = h("input", { "data-keep": "aside-add", placeholder: "A program's name, e.g. obs64 or Resolve" });
+  return h("div", {},
+    o && h("div", { class: "muted small", style: "margin-bottom:6px" },
+      "All other programs: CPU " + o.cpu_percent.toFixed(0) + "% · RAM " + mb(o.ram_mb) + (o.vram_mb != null ? " · VRAM " + mb(o.vram_mb) : "") + (o.fullscreen ? " · " + o.fullscreen + " is open" : "")),
+    o && o.top.length ? h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, "Program"), h("th", { class: "num" }, "CPU"), h("th", { class: "num" }, "RAM"), h("th", { class: "num" }, "VRAM"), h("th", {}, "")),
+      o.top.map((a) => h("tr", {},
+        h("td", {}, a.name, a.processes > 1 ? h("span", { class: "muted small" }, " ×" + a.processes) : ""),
+        h("td", { class: "num" }, a.cpu_percent.toFixed(1) + "%"), h("td", { class: "num" }, mb(a.ram_mb)), h("td", { class: "num" }, mb(a.vram_mb)),
+        h("td", {}, listed(a.name) ? h("span", { class: "pill active" }, "steps aside") :
+          h("button", { class: "small", onclick: save(list.concat([a.name])) }, "Always step aside"))))))
+      : empty("No readings of other programs yet."),
+    h("div", { class: "card" },
+      h("h3", {}, "Always step aside for"),
+      (aside.from_config || []).length ? h("div", { class: "muted small" }, "From forge.toml: " + aside.from_config.join(", ")) : "",
+      list.length ? h("div", { class: "row", style: "margin:8px 0" }, list.map((n) =>
+        h("span", { class: "pill chip" }, n, " ", h("button", { class: "link", title: "Remove", onclick: save(list.filter((x) => x !== n)) }, "×"))))
+        : h("div", { class: "muted small", style: "margin:8px 0" }, "No programs yet. Add one here or from the table above."),
+      h("div", { class: "row" }, h("div", { class: "grow" }, add),
+        h("button", { onclick: act(async () => {
+          if (!add.value.trim()) throw new Error("Type a program's name first.");
+          const r = await api("POST", "/api/step-aside", { list: list.concat([add.value.trim()]) });
+          add.value = "";
+          return r;
+        }, "Added") }, "Add"))));
+}
+
 // ---------- Memory ----------
 
 let memoryQuery = "";
@@ -571,10 +916,37 @@ async function settings() {
       pairedToken && h("div", { style: "margin-top:10px" },
         h("div", { class: "small muted" }, `Token for ${pairedToken.name}, shown once. Paste it on that device:`),
         h("div", { class: "secret" }, pairedToken.token))),
+    h("h2", {}, "Prompts"),
+    h("p", { class: "muted small" }, "Forge's instructions to models. Every change is kept as a new version, and each run records the versions it used."),
+    await promptEditors(),
     h("h2", {}, "This window"),
     h("div", { class: "card row spread" },
       h("span", { class: "muted" }, "Signed in with a device token."),
       h("button", { onclick: () => { writeStore(TOKEN_KEY, ""); token = ""; showConnect("Signed out."); } }, "Sign out")));
+}
+
+async function promptEditors() {
+  let list;
+  try { list = await api("GET", "/api/prompts"); } catch (e) { if (e instanceof NeedToken) throw e; return empty(e.message); }
+  return h("div", {}, list.map((p) => {
+    const text = h("textarea", { "data-keep": "prompt-" + p.name, class: "prompt", value: p.text });
+    const note = h("input", { "data-keep": "prompt-note-" + p.name, placeholder: "Why it changed (optional)" });
+    const older = [{ version: 0, note: "Forge's own" }, ...p.versions].filter((v) => v.version !== p.version);
+    const pick = select(older.map((v) => [String(v.version), "Version " + v.version + (v.note ? " · " + v.note : "")]), "", {});
+    return h("details", { class: "card" },
+      h("summary", {}, h("strong", {}, p.name), " ", h("span", { class: "muted small" }, (p.version ? "version " + p.version : "Forge's own") + " · " + p.about)),
+      text,
+      h("div", { class: "row", style: "margin-top:8px" },
+        h("div", { class: "grow" }, note),
+        h("button", { class: "primary", onclick: act(async () => {
+          const r = await api("POST", "/api/prompts/" + p.name, { body: text.value, note: note.value });
+          note.value = "";
+          return r;
+        }, (r) => "Saved as version " + r.version) }, "Save")),
+      older.length > 0 && h("div", { class: "row", style: "margin-top:8px" },
+        h("div", { class: "grow" }, pick),
+        h("button", { onclick: act(() => api("POST", `/api/prompts/${p.name}/restore`, { version: Number(pick.value) }), (r) => "Restored as version " + r.version) }, "Bring back")));
+  }));
 }
 
 // ---------- go ----------

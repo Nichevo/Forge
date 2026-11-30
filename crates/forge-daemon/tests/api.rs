@@ -182,6 +182,25 @@ async fn devices_need_tokens_and_remote_ones_cannot_manage_devices() {
         403,
         "only the main PC can stop the service"
     );
+    assert_eq!(
+        phone
+            .post("/api/step-aside", json!({"list": ["game.exe"]}))
+            .await
+            .0,
+        403,
+        "only the main PC changes what Forge steps aside for"
+    );
+    let (code, saved) = local
+        .post(
+            "/api/step-aside",
+            json!({"list": [" Game.exe ", "game.exe", "", "Resolve.exe"]}),
+        )
+        .await;
+    assert_eq!(code, 200, "{saved}");
+    assert_eq!(saved["list"], json!(["Game.exe", "Resolve.exe"]));
+    let (_, aside) = phone.get("/api/step-aside").await;
+    assert_eq!(aside["list"], json!(["Game.exe", "Resolve.exe"]));
+    assert_eq!(aside["enabled"], true);
     let (_, status) = local.get("/api/status").await;
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
 
@@ -356,6 +375,16 @@ async fn tasks_for_you_wait_and_missed_schedules_are_caught_up() {
         matches!(status, TaskStatus::Queued | TaskStatus::Waiting),
         "{status:?}"
     );
+
+    // A schedule never fires more often than [limits] min_schedule_minutes.
+    let every = store
+        .add_schedule("every-minute", "* * * * *", &tpl)
+        .unwrap();
+    store
+        .set_schedule_fired(every, chrono::Utc::now() - chrono::Duration::minutes(2))
+        .unwrap();
+    let created = forge_daemon::fire_due_schedules(&shared).await.unwrap();
+    assert!(created.is_empty(), "fired too soon: {created:?}");
 }
 
 #[tokio::test]
@@ -407,4 +436,163 @@ async fn the_agent_reports_only_to_its_token() {
         "[[backends]]\nname='x'\nkind='ollama'\nurl='http://x'\nagent_token='forge_abc'\n"
     )
     .is_err());
+}
+
+#[tokio::test]
+async fn a_goal_is_planned_into_an_epic_and_every_requirement_is_met() {
+    let gap = json!({
+        "requirements": [{"id": "R1", "text": "A list"}, {"id": "R2", "text": "A total"}],
+        "tasks": [{"title": "Make the list", "spec": "Write it.", "covers": ["R1"]}]
+    });
+    let plan = json!({
+        "requirements": [{"id": "R1", "text": "A list"}, {"id": "R2", "text": "A total"}],
+        "tasks": [
+            {"title": "Make the list", "spec": "Write it.", "covers": ["R1"]},
+            {"title": "Add the total", "spec": "Sum it.", "role": "", "covers": ["R2"]}
+        ]
+    });
+    let ollama = fake_ollama(vec![
+        say(&gap.to_string()),
+        say(&plan.to_string()),
+        say("The list is written."),
+        say("The total is 12."),
+    ])
+    .await;
+    let paths = temp_paths("epic");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (code, started) = c
+        .post(
+            "/api/epics",
+            json!({"goal": "A shopping list with a total"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{started}");
+    let epic = started["epic"]["id"].as_i64().unwrap();
+    let plan_task = started["task"]["id"].as_i64().unwrap();
+
+    // The first plan leaves R2 uncovered, so it is handed back and redone.
+    let t = wait_for_status(&c, plan_task, "done").await;
+    assert!(
+        t["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["body"].as_str().unwrap().contains("no task covers R2")),
+        "{t}"
+    );
+    let mut e = Value::Null;
+    for _ in 0..100 {
+        e = c.get(&format!("/api/epics/{epic}")).await.1;
+        if e["status"] == "done" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(e["status"], "done", "{e}");
+    assert_eq!(e["total"], 2);
+    assert!(e["requirements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["met"] == true));
+
+    let (_, list) = c.get("/api/epics").await;
+    assert_eq!(list[0]["requirements_met"], 2);
+    let (code, report) = c.get("/api/report?hours=1").await;
+    assert_eq!(code, 200);
+    assert!(report["markdown"]
+        .as_str()
+        .unwrap()
+        .contains("2 of 2 requirements met"));
+    let (code, prompts) = c.get("/api/prompts").await;
+    assert_eq!(code, 200);
+    assert!(prompts
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "planner"));
+    let (code, v) = c
+        .post(
+            "/api/prompts/system",
+            json!({"body": "Be brief.", "note": "test"}),
+        )
+        .await;
+    assert_eq!((code, v["version"].as_i64()), (200, Some(1)));
+    let (code, e) = c
+        .post(&format!("/api/tasks/{plan_task}/escalate"), json!({}))
+        .await;
+    assert_eq!(code, 400, "no cloud backend is set: {e}");
+    assert_eq!(c.get("/api/spend").await.0, 200);
+}
+
+#[tokio::test]
+async fn failures_are_logged_with_their_context_and_diagnostics_stay_on_this_pc() {
+    let ollama = fake_ollama(vec!["this is not what a model server says".into(); 4]).await;
+    let paths = temp_paths("problems");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let http = reqwest::Client::new();
+    let c = Client {
+        base: base.clone(),
+        token: read_local_token(&data).unwrap(),
+        http: http.clone(),
+    };
+    let (_, task) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Break things"}),
+        )
+        .await;
+    let id = task["id"].as_i64().unwrap();
+    wait_for_status(&c, id, "failed").await;
+
+    let mut found = Value::Null;
+    for _ in 0..50 {
+        let (_, p) = c.get("/api/problems").await;
+        if let Some(hit) = p["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["task_id"] == id)
+        {
+            found = hit.clone();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(found["source"], "task", "{found}");
+    assert_eq!(found["level"], "error");
+    assert!(!found["summary"].as_str().unwrap().is_empty());
+    assert_eq!(found["context"]["model"], "m", "{found}");
+    assert_eq!(found["context"]["backend"], "main-pc", "{found}");
+    assert!(found["context"]["pc"].is_object(), "{found}");
+    let (_, status) = c.get("/api/status").await;
+    assert!(status["problems_unseen"].as_i64().unwrap() >= 1);
+
+    let (code, d) = c.get("/api/diagnostics").await;
+    assert_eq!(code, 200);
+    let text = d["text"].as_str().unwrap();
+    assert!(text.contains("# Forge diagnostics"), "{text}");
+    assert!(text.contains(&format!("task {id}")), "{text}");
+
+    let (_, paired) = c.post("/api/devices", json!({"name": "phone"})).await;
+    let phone = Client {
+        base,
+        token: paired["token"].as_str().unwrap().into(),
+        http,
+    };
+    assert_eq!(phone.get("/api/diagnostics").await.0, 403);
+    assert_eq!(phone.post("/api/problems/seen", json!({})).await.0, 200);
+    let (_, status) = c.get("/api/status").await;
+    assert_eq!(status["problems_unseen"], 0);
 }

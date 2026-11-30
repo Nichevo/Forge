@@ -14,11 +14,46 @@ use chrono::{DateTime, Local, Utc};
 pub fn parse_cron(expr: &str) -> Result<cron::Schedule> {
     let fields: Vec<&str> = expr.split_whitespace().collect();
     let full = match fields.len() {
-        5 => format!("0 {}", fields.join(" ")),
+        5 => format!(
+            "0 {} {} {} {} {}",
+            fields[0],
+            fields[1],
+            fields[2],
+            fields[3],
+            weekday_names(fields[4])
+        ),
         6 | 7 => fields.join(" "),
         _ => bail!("'{expr}' is not a cron time; use five fields, e.g. '0 2 * * *' for 2am daily"),
     };
     cron::Schedule::from_str(&full).with_context(|| format!("'{expr}' is not a valid cron time"))
+}
+
+/// Standard cron counts weekdays 0-6 from Sunday (7 is Sunday too); the
+/// `cron` crate counts 1-7. Names mean the same in both, so use them.
+fn weekday_names(field: &str) -> String {
+    const NAMES: [&str; 8] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"];
+    field
+        .split(',')
+        .map(|part| {
+            let (range, step) = match part.split_once('/') {
+                Some((r, s)) => (r, Some(s)),
+                None => (part, None),
+            };
+            let range = range
+                .split('-')
+                .map(|d| match d.parse::<usize>() {
+                    Ok(n) if n < NAMES.len() => NAMES[n].to_string(),
+                    _ => d.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join("-");
+            match step {
+                Some(s) => format!("{range}/{s}"),
+                None => range,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// What a schedule owes since it last fired.
@@ -98,5 +133,21 @@ mod tests {
         assert!(due.missed() >= 4);
         assert!(due_between(&s, Utc::now(), Utc::now()).is_none());
         assert!(next_after(&s, Utc::now()).unwrap() > Utc::now());
+    }
+
+    #[test]
+    fn weekdays_count_from_sunday_as_in_standard_cron() {
+        for expr in [
+            "0 3 * * 0",
+            "0 3 * * 7",
+            "0 9 * * 1-5",
+            "0 9 * * 0,6",
+            "*/15 * * * *",
+        ] {
+            assert!(parse_cron(expr).is_ok(), "{expr}");
+        }
+        assert_eq!(weekday_names("1-5"), "MON-FRI");
+        assert_eq!(weekday_names("0,6"), "SUN,SAT");
+        assert_eq!(weekday_names("*/2"), "*/2");
     }
 }

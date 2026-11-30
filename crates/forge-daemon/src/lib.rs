@@ -15,6 +15,7 @@ mod api;
 mod auth;
 pub mod desktop;
 mod gui_api;
+mod plan_api;
 mod ui;
 mod worker;
 
@@ -67,6 +68,64 @@ pub struct RunningTask {
     pub started_at: DateTime<Utc>,
     /// The last part of what the model has written, for the live view.
     pub live: String,
+    /// What the task has downloaded with its web tools so far.
+    #[serde(skip)]
+    pub net_bytes: Arc<std::sync::atomic::AtomicU64>,
+    /// Megabytes downloaded, filled in when shown.
+    pub web_mb: f64,
+    /// Time spent waiting for you to answer an approval, which does not
+    /// count towards the run time limit.
+    #[serde(skip)]
+    pub clock: Arc<RunClock>,
+    /// Why the task is paused to step aside for another program.
+    pub paused: Option<String>,
+}
+
+/// How long a run has been working, leaving out the time it waited for
+/// an approval.
+#[derive(Debug)]
+pub struct RunClock {
+    started: std::time::Instant,
+    paused: Mutex<(std::time::Duration, Option<std::time::Instant>)>,
+}
+
+impl Default for RunClock {
+    fn default() -> Self {
+        Self {
+            started: std::time::Instant::now(),
+            paused: Mutex::new((std::time::Duration::ZERO, None)),
+        }
+    }
+}
+
+impl RunClock {
+    pub fn pause(&self) {
+        let mut p = self.paused.lock().unwrap();
+        if p.1.is_none() {
+            p.1 = Some(std::time::Instant::now());
+        }
+    }
+    pub fn resume(&self) {
+        let mut p = self.paused.lock().unwrap();
+        if let Some(since) = p.1.take() {
+            p.0 += since.elapsed();
+        }
+    }
+    /// Working time so far.
+    pub fn active(&self) -> std::time::Duration {
+        let p = self.paused.lock().unwrap();
+        let waiting = p.0 + p.1.map(|s| s.elapsed()).unwrap_or_default();
+        self.started.elapsed().saturating_sub(waiting)
+    }
+}
+
+impl RunningTask {
+    /// A copy with `web_mb` filled in from the live counter.
+    pub fn snapshot(&self) -> Self {
+        let mut t = self.clone();
+        t.web_mb = self.net_bytes.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1_048_576.0;
+        t
+    }
 }
 
 /// A schedule that fired late because the PC was off or asleep.
@@ -84,6 +143,10 @@ pub struct Shared {
     pub paths: Paths,
     pub env: Env,
     pub(crate) approvals: Mutex<HashMap<i64, oneshot::Sender<Answer>>>,
+    /// Why Forge is stepping aside for another program right now, if it is.
+    pub(crate) stepping_aside: Arc<Mutex<Option<String>>>,
+    /// Programs you added in the window to always step aside for.
+    pub(crate) step_aside_list: Mutex<Vec<String>>,
     pub(crate) running: Mutex<HashMap<i64, (RunningTask, tokio::task::AbortHandle)>>,
     pub(crate) missed: Mutex<Vec<Missed>>,
     pub(crate) wake: Notify,
@@ -91,8 +154,15 @@ pub struct Shared {
     pub(crate) shutdown: Notify,
     /// A newer release, if the daily check found one.
     pub(crate) update: Mutex<Option<AvailableUpdate>>,
+    /// The latest readings of this PC, newest last (10 minutes' worth).
+    pub(crate) readings: Mutex<std::collections::VecDeque<forge_core::resources::Reading>>,
+    /// Why each queued task has not started yet.
+    pub(crate) waiting_reasons: Mutex<HashMap<i64, String>>,
     http: reqwest::Client,
 }
+
+/// Readings kept for the window's charts: one every 2 seconds for 10 minutes.
+pub(crate) const READINGS_KEPT: usize = 300;
 
 /// A newer version of Forge that has been published.
 #[derive(Debug, Clone, Serialize)]
@@ -113,12 +183,62 @@ impl Shared {
             },
             paths,
             approvals: Mutex::new(HashMap::new()),
+            stepping_aside: Arc::new(Mutex::new(None)),
+            step_aside_list: Mutex::new(Vec::new()),
             running: Mutex::new(HashMap::new()),
             missed: Mutex::new(Vec::new()),
             wake: Notify::new(),
             shutdown: Notify::new(),
             update: Mutex::new(None),
+            readings: Mutex::new(std::collections::VecDeque::new()),
+            waiting_reasons: Mutex::new(HashMap::new()),
             http: reqwest::Client::new(),
+        }
+    }
+
+    /// The latest reading of this PC, if the sampler has taken one.
+    pub(crate) fn reading(&self) -> Option<forge_core::resources::Reading> {
+        self.readings.lock().unwrap().back().cloned()
+    }
+
+    /// Write a problem to the service's log and the failure log.
+    pub(crate) fn problem(&self, p: forge_core::problems::NewProblem) {
+        let store = self.store().ok();
+        forge_core::problems::log(store.as_ref(), &self.env.secrets, p);
+    }
+
+    /// Log an error from one of the service's own loops.
+    pub(crate) fn error(&self, source: &str, e: &anyhow::Error) {
+        self.problem(forge_core::problems::NewProblem::from_error(source, e));
+    }
+
+    /// What the PC was doing, for a problem's context.
+    pub(crate) fn pc_now(&self) -> serde_json::Value {
+        let r = self.reading();
+        serde_json::json!({
+            "cpu_percent": r.as_ref().map(|r| r.cpu_percent),
+            "ram_used_mb": r.as_ref().map(|r| r.ram_used_mb),
+            "ram_total_mb": r.as_ref().map(|r| r.ram_total_mb),
+            "disk_free_mb": r.as_ref().and_then(|r| r.disk_free_mb),
+            "gpus": r.as_ref().map(|r| &r.gpus),
+            "forge": r.as_ref().map(|r| &r.forge),
+            "model_server": r.as_ref().map(|r| &r.model_server),
+            "others_cpu_percent": r.as_ref().map(|r| r.others.cpu_percent),
+            "fullscreen": r.as_ref().and_then(|r| r.others.fullscreen.clone()),
+            "stepping_aside": *self.stepping_aside.lock().unwrap(),
+            "running": self.running.lock().unwrap().len(),
+        })
+    }
+
+    pub(crate) fn set_waiting_reason(&self, task_id: i64, why: Option<String>) {
+        let mut w = self.waiting_reasons.lock().unwrap();
+        match why {
+            Some(why) => {
+                w.insert(task_id, why);
+            }
+            None => {
+                w.remove(&task_id);
+            }
         }
     }
 
@@ -182,7 +302,9 @@ pub fn app(shared: Arc<Shared>) -> axum::Router {
 
 /// Start the queue worker and the scheduler.
 pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
+    worker::start_sampler(shared.clone());
     vec![
+        tokio::spawn(worker::watch_stepping_aside(shared.clone())),
         tokio::spawn(worker::run_queue(shared.clone())),
         tokio::spawn(worker::run_schedules(shared.clone())),
         tokio::spawn(worker::check_updates(shared)),
@@ -193,6 +315,10 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
 /// token for the CLI.
 pub fn prepare(shared: &Shared) -> Result<()> {
     let store = shared.store()?;
+    forge_core::problems::import_crashes(&store, &shared.env.secrets, &shared.paths.data_dir)?;
+    if let Some(list) = store.get_setting("step_aside_for")? {
+        *shared.step_aside_list.lock().unwrap() = serde_json::from_value(list).unwrap_or_default();
+    }
     for run in store.list_runs(None)? {
         if run.status == forge_core::store::RunStatus::Running {
             store.expire_approvals(Some(run.id))?;
@@ -211,17 +337,43 @@ pub fn prepare(shared: &Shared) -> Result<()> {
     auth::write_local_token(&store, &shared.paths.data_dir)
 }
 
+/// Keep the service log from growing without end: past `max_mb`, the old
+/// log becomes `forged.log.old` (replacing an older one).
+fn start_log_afresh_if_big(data_dir: &std::path::Path, max_mb: u64) {
+    let log = data_dir.join("forged.log");
+    let big = std::fs::metadata(&log)
+        .map(|m| m.len() > max_mb.max(1) * 1024 * 1024)
+        .unwrap_or(false);
+    if big {
+        let old = data_dir.join("forged.log.old");
+        let _ = std::fs::remove_file(&old);
+        let _ = std::fs::rename(&log, &old);
+    }
+}
+
 /// Run the service until Ctrl+C.
 pub async fn serve(paths: Paths) -> Result<()> {
     let config = ForgeConfig::load(&paths.config)?;
     let addr = check_listen_address(&config.daemon.listen)?;
     std::fs::create_dir_all(&paths.data_dir)?;
+    start_log_afresh_if_big(&paths.data_dir, config.limits.max_log_mb);
+    forge_core::problems::install_panic_hook(&paths.data_dir);
+    let unclean = forge_core::problems::mark_started(&paths.data_dir);
     if let Ok(dir) = forge_core::update::install_dir() {
         forge_core::update::remove_leftovers(&dir);
     }
+    // Forge runs at below-normal priority so the programs you use come first.
+    forge_core::resources::lower_priority(None);
     let shared = Arc::new(Shared::new(paths, config));
 
     prepare(&shared)?;
+    if unclean {
+        shared.problem(forge_core::problems::NewProblem::new(
+            forge_core::problems::Level::Warning,
+            "service",
+            "The service did not shut down cleanly last time: it was ended from outside, crashed, or the PC lost power",
+        ));
+    }
 
     let listener = tokio::net::TcpListener::bind(addr)
         .await
@@ -257,6 +409,7 @@ pub async fn serve(paths: Paths) -> Result<()> {
     for id in running {
         worker::stop_task(&shared, id, "Forge was stopped")?;
     }
+    forge_core::problems::mark_stopped(&shared.paths.data_dir);
     println!("Forge stopped.");
     Ok(())
 }
@@ -274,5 +427,27 @@ mod tests {
         assert!(check_listen_address("192.168.1.10:7171").is_err());
         assert!(check_listen_address("100.200.1.1:7171").is_err());
         assert!(check_listen_address("localhost").is_err());
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::RunClock;
+    use std::time::Duration;
+
+    #[test]
+    fn approval_waits_do_not_count() {
+        let c = RunClock::default();
+        std::thread::sleep(Duration::from_millis(30));
+        c.pause();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(c.active() < Duration::from_millis(150), "{:?}", c.active());
+        c.resume();
+        std::thread::sleep(Duration::from_millis(30));
+        let a = c.active();
+        assert!(
+            a >= Duration::from_millis(55) && a < Duration::from_millis(200),
+            "{a:?}"
+        );
     }
 }

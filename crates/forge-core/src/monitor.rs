@@ -94,6 +94,32 @@ impl Monitor {
             .collect()
     }
 
+    /// VRAM each program holds, by process id, where the driver reports it.
+    /// On Windows the driver does not say, so this is usually empty there.
+    pub fn vram_by_process(&self) -> std::collections::HashMap<u32, u64> {
+        use nvml_wrapper::enums::device::UsedGpuMemory;
+        let mut out = std::collections::HashMap::new();
+        let Some(nvml) = &self.nvml else {
+            return out;
+        };
+        for i in 0..nvml.device_count().unwrap_or(0) {
+            let Ok(dev) = nvml.device_by_index(i) else {
+                continue;
+            };
+            let procs = dev
+                .running_compute_processes()
+                .unwrap_or_default()
+                .into_iter()
+                .chain(dev.running_graphics_processes().unwrap_or_default());
+            for p in procs {
+                if let UsedGpuMemory::Used(bytes) = p.used_gpu_memory {
+                    *out.entry(p.pid).or_insert(0) += bytes / MB;
+                }
+            }
+        }
+        out
+    }
+
     /// RAM and CPU. CPU usage is measured since the previous call, so the
     /// first reading after `new()` may be 0.
     pub fn system(&mut self) -> SystemSnapshot {

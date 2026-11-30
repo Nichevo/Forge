@@ -24,6 +24,9 @@ pub enum BackendKind {
     /// Any OpenAI-compatible server or API.
     #[serde(rename = "openai")]
     OpenAi,
+    /// Claude, through Anthropic's Messages API.
+    #[serde(rename = "anthropic")]
+    Anthropic,
     /// You. Tasks sent here wait in your "Waiting for you" list.
     #[serde(rename = "human")]
     Human,
@@ -34,6 +37,7 @@ impl BackendKind {
         match self {
             Self::Ollama => "ollama",
             Self::OpenAi => "openai",
+            Self::Anthropic => "anthropic",
             Self::Human => "human",
         }
     }
@@ -78,13 +82,17 @@ pub struct BackendConfig {
     /// The agent's token as a secret reference, e.g. `secret:office-agent`.
     #[serde(default)]
     pub agent_token: Option<String>,
+    /// For Claude: how hard it thinks (`low`, `medium`, `high`, `xhigh`,
+    /// `max`). Defaults to `high`.
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 impl BackendConfig {
     /// True when the backend runs on this PC, so this PC's GPU readings
     /// describe it.
     pub fn is_local(&self) -> bool {
-        if self.kind == BackendKind::Human {
+        if matches!(self.kind, BackendKind::Human | BackendKind::Anthropic) {
             return false;
         }
         let url = self.url.trim();
@@ -194,6 +202,12 @@ pub struct ForgeConfig {
     pub memory: crate::memory::MemoryConfig,
     #[serde(default)]
     pub images: crate::images::ImagesConfig,
+    #[serde(default)]
+    pub limits: crate::resources::LimitsConfig,
+    #[serde(default)]
+    pub cloud: crate::cloud::CloudConfig,
+    #[serde(default)]
+    pub report: crate::report::ReportConfig,
 }
 
 impl ForgeConfig {
@@ -234,6 +248,7 @@ impl ForgeConfig {
                 note: Some("Ollama on this PC".into()),
                 agent_url: None,
                 agent_token: None,
+                effort: None,
             });
         }
         // You are always a place a task can go.
@@ -251,6 +266,7 @@ impl ForgeConfig {
                 note: Some("Tasks for you to do or decide".into()),
                 agent_url: None,
                 agent_token: None,
+                effort: None,
             });
         }
         for b in &self.backends {
@@ -270,7 +286,15 @@ impl ForgeConfig {
                     );
                 }
             }
-            if b.kind != BackendKind::Human && b.url.trim().is_empty() {
+            if b.kind == BackendKind::Anthropic && !b.cloud {
+                bail!(
+                    "backend '{}' is Claude, a paid cloud service: add cloud = true",
+                    b.name
+                );
+            }
+            if !matches!(b.kind, BackendKind::Human | BackendKind::Anthropic)
+                && b.url.trim().is_empty()
+            {
                 bail!("backend '{}' needs a url", b.name);
             }
         }
@@ -293,6 +317,13 @@ impl ForgeConfig {
             }
             if !seen.insert(b.name.as_str()) {
                 bail!("two backends are named '{}'", b.name);
+            }
+        }
+        if let Some(c) = &self.cloud.backend {
+            match self.find(c) {
+                None => bail!("[cloud] backend '{c}' is not one of the backends listed"),
+                Some(b) if !b.cloud => bail!("[cloud] backend '{c}' needs cloud = true"),
+                _ => {}
             }
         }
         if let Some(d) = &self.default_backend {
@@ -333,6 +364,7 @@ pub struct ModelEntry {
 enum Client {
     Ollama(OllamaClient),
     OpenAi(OpenAiClient),
+    Anthropic(crate::anthropic::AnthropicClient),
     Human,
 }
 
@@ -350,25 +382,43 @@ impl Backend {
 
     /// Connect, resolving `api_key = "secret:..."` through `secrets`.
     pub fn connect_with(config: &BackendConfig, secrets: Option<&Secrets>) -> Result<Self> {
-        let client = match config.kind {
-            BackendKind::Ollama => Client::Ollama(OllamaClient::new(&config.url)?),
-            BackendKind::OpenAi => {
-                let mut key = config
-                    .api_key_env
-                    .as_deref()
-                    .and_then(|var| std::env::var(var).ok());
-                if key.is_none() {
-                    if let (Some(r), Some(s)) = (config.api_key.as_deref(), secrets) {
-                        key =
-                            Some(s.resolve_reference(r).with_context(|| {
+        let client =
+            match config.kind {
+                BackendKind::Ollama => Client::Ollama(OllamaClient::new(&config.url)?),
+                BackendKind::OpenAi => {
+                    let mut key = config
+                        .api_key_env
+                        .as_deref()
+                        .and_then(|var| std::env::var(var).ok());
+                    if key.is_none() {
+                        if let (Some(r), Some(s)) = (config.api_key.as_deref(), secrets) {
+                            key = Some(s.resolve_reference(r).with_context(|| {
                                 format!("API key for backend '{}'", config.name)
                             })?);
+                        }
                     }
+                    Client::OpenAi(OpenAiClient::new(&config.url, key)?)
                 }
-                Client::OpenAi(OpenAiClient::new(&config.url, key)?)
-            }
-            BackendKind::Human => Client::Human,
-        };
+                BackendKind::Anthropic => {
+                    let mut key = config
+                        .api_key_env
+                        .as_deref()
+                        .and_then(|var| std::env::var(var).ok());
+                    if key.is_none() {
+                        if let (Some(r), Some(s)) = (config.api_key.as_deref(), secrets) {
+                            key = Some(s.resolve_reference(r).with_context(|| {
+                                format!("API key for backend '{}'", config.name)
+                            })?);
+                        }
+                    }
+                    Client::Anthropic(crate::anthropic::AnthropicClient::new(
+                        &config.url,
+                        key,
+                        config.effort.as_deref(),
+                    )?)
+                }
+                BackendKind::Human => Client::Human,
+            };
         Ok(Self {
             config: config.clone(),
             client,
@@ -387,6 +437,7 @@ impl Backend {
         match &self.client {
             Client::Ollama(c) => c.base_url(),
             Client::OpenAi(c) => c.base_url(),
+            Client::Anthropic(_) => crate::anthropic::DEFAULT_URL,
             Client::Human => "",
         }
     }
@@ -422,6 +473,17 @@ impl Backend {
                     quantization: None,
                 })
                 .collect(),
+            Client::Anthropic(c) => c
+                .list_models()
+                .await?
+                .into_iter()
+                .map(|m| ModelEntry {
+                    name: m.id,
+                    size_bytes: None,
+                    parameter_size: None,
+                    quantization: None,
+                })
+                .collect(),
             Client::Human => Vec::new(),
         })
     }
@@ -431,7 +493,7 @@ impl Backend {
     pub async fn loaded_models(&self) -> Result<Option<Vec<RunningModel>>> {
         match &self.client {
             Client::Ollama(c) => Ok(Some(c.running_models().await?)),
-            Client::OpenAi(_) | Client::Human => Ok(None),
+            Client::OpenAi(_) | Client::Anthropic(_) | Client::Human => Ok(None),
         }
     }
 
@@ -439,7 +501,7 @@ impl Backend {
     pub async fn model_facts(&self, model: &str) -> Result<Option<crate::ollama::ModelFacts>> {
         match &self.client {
             Client::Ollama(c) => Ok(Some(c.show(model).await?)),
-            Client::OpenAi(_) | Client::Human => Ok(None),
+            Client::OpenAi(_) | Client::Anthropic(_) | Client::Human => Ok(None),
         }
     }
 
@@ -453,7 +515,7 @@ impl Backend {
                 }
                 Ok(loaded.len())
             }
-            Client::OpenAi(_) | Client::Human => Ok(0),
+            Client::OpenAi(_) | Client::Anthropic(_) | Client::Human => Ok(0),
         }
     }
 
@@ -468,6 +530,7 @@ impl Backend {
         match &self.client {
             Client::Ollama(c) => c.chat(model, messages, tools, options, on_token).await,
             Client::OpenAi(c) => c.chat(model, messages, tools, options, on_token).await,
+            Client::Anthropic(c) => c.chat(model, messages, tools, options, on_token).await,
             Client::Human => bail!("'{}' is a person, not a model", self.config.name),
         }
     }

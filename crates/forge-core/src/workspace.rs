@@ -290,6 +290,42 @@ pub async fn remove(ws: &Workspace) -> Result<()> {
     Ok(())
 }
 
+/// The task worktrees Forge has made: each task id with its folder.
+pub fn task_worktrees(data_dir: &Path) -> Vec<(i64, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(data_dir.join("worktrees")) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            let id = name.rsplit_once("-task-")?.1.parse().ok()?;
+            Some((id, e.path()))
+        })
+        .collect()
+}
+
+/// Remove a finished task's worktree folder. Its branch, with everything
+/// it committed, stays in the project's repository.
+pub async fn remove_worktree(path: &Path) -> Result<()> {
+    let common = git(
+        path,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .await?;
+    let repo = Path::new(&common)
+        .parent()
+        .context("finding the project's repository")?
+        .to_path_buf();
+    git(
+        &repo,
+        &["worktree", "remove", "--force", &path.to_string_lossy()],
+    )
+    .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,7 +392,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(again.path, ws.path);
-        remove(&ws).await.unwrap();
+        let found = task_worktrees(&data);
+        assert_eq!(found, vec![(3, ws.path.clone())]);
+        remove_worktree(&ws.path).await.unwrap();
+        assert!(!ws.path.exists());
+        assert!(task_worktrees(&data).is_empty());
+        // The branch, with its work, stays.
+        assert!(git(&repo, &["rev-parse", "--verify", "forge/task-3"])
+            .await
+            .is_ok());
         let _ = std::fs::remove_dir_all(&repo);
         let _ = std::fs::remove_dir_all(&data);
     }

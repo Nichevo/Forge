@@ -25,6 +25,10 @@ pub struct ChatMessage {
     /// support images read and send them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<String>,
+    /// An assistant message exactly as the backend sent it, for backends
+    /// that need it sent back unchanged (Claude's thinking blocks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<Value>,
 }
 
 impl ChatMessage {
@@ -36,6 +40,7 @@ impl ChatMessage {
             tool_call_id: None,
             tool_name: None,
             images: Vec::new(),
+            raw: None,
         }
     }
 
@@ -130,6 +135,8 @@ pub struct ChatResult {
     /// Tools the model wants to call before it carries on.
     pub tool_calls: Vec<ToolCall>,
     pub stats: ChatStats,
+    /// The reply as the backend sent it, when it must be sent back as is.
+    pub raw: Option<Value>,
 }
 
 /// Arguments sometimes arrive as a JSON string rather than an object. Turn

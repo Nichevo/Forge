@@ -12,7 +12,7 @@ use crate::monitor::Sample;
 use crate::ollama::ChatStats;
 
 /// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -169,6 +169,64 @@ CREATE INDEX idx_tasks_after ON tasks(after_task);
 CREATE INDEX idx_tasks_batch ON tasks(batch);
 "#;
 
+/// Version 5: Phase 3. Epics a planner split into tasks, with the
+/// requirements each task covers; versioned prompts; what cloud models cost.
+const MIGRATION_5: &str = r#"
+CREATE TABLE epics (
+    id            INTEGER PRIMARY KEY,
+    project_id    INTEGER NOT NULL REFERENCES projects(id),
+    goal          TEXT NOT NULL,
+    spec          TEXT NOT NULL DEFAULT '',
+    requirements  TEXT NOT NULL,
+    planner       TEXT,
+    created_at    TEXT NOT NULL
+);
+ALTER TABLE tasks ADD COLUMN epic_id INTEGER REFERENCES epics(id);
+ALTER TABLE tasks ADD COLUMN covers TEXT;
+CREATE INDEX idx_tasks_epic ON tasks(epic_id);
+CREATE TABLE prompts (
+    name        TEXT NOT NULL,
+    version     INTEGER NOT NULL,
+    body        TEXT NOT NULL,
+    note        TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    PRIMARY KEY (name, version)
+);
+ALTER TABLE runs ADD COLUMN prompts TEXT;
+CREATE TABLE spend (
+    id             INTEGER PRIMARY KEY,
+    at             TEXT NOT NULL,
+    task_id        INTEGER,
+    run_id         INTEGER,
+    backend        TEXT NOT NULL,
+    model          TEXT NOT NULL,
+    input_tokens   INTEGER NOT NULL,
+    output_tokens  INTEGER NOT NULL,
+    usd            REAL NOT NULL
+);
+CREATE INDEX idx_spend_at ON spend(at);
+CREATE INDEX idx_spend_task ON spend(task_id);
+CREATE TABLE settings (
+    key    TEXT PRIMARY KEY,
+    value  TEXT NOT NULL
+);
+CREATE TABLE problems (
+    id        INTEGER PRIMARY KEY,
+    first_at  TEXT NOT NULL,
+    last_at   TEXT NOT NULL,
+    count     INTEGER NOT NULL DEFAULT 1,
+    level     TEXT NOT NULL,
+    source    TEXT NOT NULL,
+    task_id   INTEGER,
+    run_id    INTEGER,
+    summary   TEXT NOT NULL,
+    detail    TEXT NOT NULL DEFAULT '',
+    context   TEXT NOT NULL DEFAULT '{}',
+    seen      INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX idx_problems_last ON problems(last_at);
+"#;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TaskStatus {
@@ -300,6 +358,10 @@ pub struct Task {
     pub after_task: Option<i64>,
     /// Playbook run or bake-off this task belongs to.
     pub batch: Option<String>,
+    /// Epic the planner made this task for.
+    pub epic_id: Option<i64>,
+    /// The epic's requirements this task covers, e.g. `["R1", "R3"]`.
+    pub covers: Vec<String>,
     pub status: TaskStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -320,6 +382,8 @@ pub struct NewTask {
     pub role: Option<String>,
     pub after_task: Option<i64>,
     pub batch: Option<String>,
+    pub epic_id: Option<i64>,
+    pub covers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -414,6 +478,9 @@ impl Store {
         if version < 4 {
             self.conn.execute_batch(MIGRATION_4)?;
         }
+        if version < 5 {
+            self.conn.execute_batch(MIGRATION_5)?;
+        }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(())
@@ -443,8 +510,8 @@ impl Store {
         let project_id = self.ensure_project(&new.project)?;
         let ts = now();
         self.conn.execute(
-            "INSERT INTO tasks (project_id, title, spec, kind, model, status, created_at, updated_at, backend, profile, reviewer, role, after_task, batch)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            "INSERT INTO tasks (project_id, title, spec, kind, model, status, created_at, updated_at, backend, profile, reviewer, role, after_task, batch, epic_id, covers)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 project_id,
                 new.title.trim(),
@@ -459,6 +526,8 @@ impl Store {
                 new.role,
                 new.after_task,
                 new.batch,
+                new.epic_id,
+                (!new.covers.is_empty()).then(|| new.covers.join(",")),
             ],
         )?;
         let id = self.conn.last_insert_rowid();
@@ -468,7 +537,8 @@ impl Store {
 
     const TASK_COLUMNS: &'static str =
         "t.id, p.name, t.title, t.spec, t.kind, t.model, t.status, t.created_at, t.updated_at, t.backend,
-         t.profile, t.reviewer, t.handbacks, t.workspace, t.branch, t.resume_run, t.role, t.after_task, t.batch";
+         t.profile, t.reviewer, t.handbacks, t.workspace, t.branch, t.resume_run, t.role, t.after_task, t.batch,
+         t.epic_id, t.covers";
 
     fn task_from_row(r: &Row<'_>) -> rusqlite::Result<Task> {
         let status: String = r.get(6)?;
@@ -491,6 +561,11 @@ impl Store {
             role: r.get(16)?,
             after_task: r.get(17)?,
             batch: r.get(18)?,
+            epic_id: r.get(19)?,
+            covers: r
+                .get::<_, Option<String>>(20)?
+                .map(|c| c.split(',').map(str::to_string).collect())
+                .unwrap_or_default(),
             status: status.parse().map_err(to_sql_err)?,
             created_at: parse_time(&created).map_err(to_sql_err)?,
             updated_at: parse_time(&updated).map_err(to_sql_err)?,
@@ -872,6 +947,231 @@ impl Store {
         self.conn.execute(
             "UPDATE tasks SET resume_run = ?2 WHERE id = ?1",
             params![id, run_id],
+        )?;
+        Ok(())
+    }
+
+    /// Every saved version of a prompt, oldest first.
+    pub fn prompt_versions(&self, name: &str) -> Result<Vec<crate::prompts::PromptVersion>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT name, version, body, note, created_at FROM prompts WHERE name = ?1 ORDER BY version",
+        )?;
+        let rows = stmt.query_map(params![name], |r| {
+            Ok(crate::prompts::PromptVersion {
+                name: r.get(0)?,
+                version: r.get(1)?,
+                body: r.get(2)?,
+                note: r.get(3)?,
+                created_at: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The newest saved version of a prompt.
+    pub fn latest_prompt(&self, name: &str) -> Result<Option<crate::prompts::PromptVersion>> {
+        Ok(self.prompt_versions(name)?.pop())
+    }
+
+    /// Save a new version of a prompt and return its number.
+    pub fn add_prompt_version(&self, name: &str, body: &str, note: &str) -> Result<i64> {
+        let version: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) + 1 FROM prompts WHERE name = ?1",
+            params![name],
+            |r| r.get(0),
+        )?;
+        self.conn.execute(
+            "INSERT INTO prompts (name, version, body, note, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![name, version, body, note, now()],
+        )?;
+        Ok(version)
+    }
+
+    /// Record which prompt versions a run used.
+    pub fn set_run_prompts(&self, run_id: i64, label: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE runs SET prompts = ?2 WHERE id = ?1",
+            params![run_id, label],
+        )?;
+        Ok(())
+    }
+
+    /// A setting changed from the window, as JSON.
+    pub fn get_setting(&self, key: &str) -> Result<Option<serde_json::Value>> {
+        let v: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(v.and_then(|v| serde_json::from_str(&v).ok()))
+    }
+
+    pub fn set_setting(&self, key: &str, value: &serde_json::Value) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Record what a cloud model turn cost.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_spend(
+        &self,
+        task_id: Option<i64>,
+        run_id: Option<i64>,
+        backend: &str,
+        model: &str,
+        input_tokens: u64,
+        output_tokens: u64,
+        usd: f64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO spend (at, task_id, run_id, backend, model, input_tokens, output_tokens, usd)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![now(), task_id, run_id, backend, model, input_tokens as i64, output_tokens as i64, usd],
+        )?;
+        Ok(())
+    }
+
+    /// Add a problem to the failure log, or count it again if the same one
+    /// (same place, task and summary) was logged in the last hour and has
+    /// not been seen yet.
+    pub fn add_problem(&self, p: &crate::problems::NewProblem) -> Result<i64> {
+        let hour_ago = (Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+        let same: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM problems
+                 WHERE source = ?1 AND task_id IS ?2 AND summary = ?3
+                   AND seen = 0 AND last_at >= ?4
+                 ORDER BY id DESC LIMIT 1",
+                params![p.source, p.task_id, p.summary, hour_ago],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let context = p.context.to_string();
+        if let Some(id) = same {
+            self.conn.execute(
+                "UPDATE problems SET count = count + 1, last_at = ?2, run_id = COALESCE(?3, run_id),
+                 detail = ?4, context = ?5 WHERE id = ?1",
+                params![id, now(), p.run_id, p.detail, context],
+            )?;
+            return Ok(id);
+        }
+        let at = now();
+        self.conn.execute(
+            "INSERT INTO problems (first_at, last_at, level, source, task_id, run_id, summary, detail, context)
+             VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![at, p.level.as_str(), p.source, p.task_id, p.run_id, p.summary, p.detail, context],
+        )?;
+        // Keep the log to the latest 2,000.
+        self.conn.execute(
+            "DELETE FROM problems WHERE id <= (SELECT MAX(id) FROM problems) - 2000",
+            [],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// The latest problems, newest first. `seen` includes those already seen.
+    pub fn list_problems(&self, limit: usize, seen: bool) -> Result<Vec<crate::problems::Problem>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, first_at, last_at, count, level, source, task_id, run_id, summary, detail, context, seen
+             FROM problems WHERE (?1 OR seen = 0) ORDER BY last_at DESC, id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![seen, limit as i64], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, Option<i64>>(6)?,
+                r.get::<_, Option<i64>>(7)?,
+                r.get::<_, String>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, String>(10)?,
+                r.get::<_, bool>(11)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (
+                id,
+                first,
+                last,
+                count,
+                level,
+                source,
+                task_id,
+                run_id,
+                summary,
+                detail,
+                context,
+                seen,
+            ) = row?;
+            out.push(crate::problems::Problem {
+                id,
+                first_at: parse_time(&first)?,
+                last_at: parse_time(&last)?,
+                count,
+                level: crate::problems::Level::parse(&level),
+                source,
+                task_id,
+                run_id,
+                summary,
+                detail,
+                context: serde_json::from_str(&context).unwrap_or_default(),
+                seen,
+            });
+        }
+        Ok(out)
+    }
+
+    /// How many problems you have not looked at yet.
+    pub fn unseen_problems(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM problems WHERE seen = 0", [], |r| {
+                r.get(0)
+            })?)
+    }
+
+    pub fn mark_problems_seen(&self) -> Result<()> {
+        self.conn
+            .execute("UPDATE problems SET seen = 1 WHERE seen = 0", [])?;
+        Ok(())
+    }
+
+    /// US dollars spent on cloud models since `since`.
+    pub fn spend_since(&self, since: DateTime<Utc>) -> Result<f64> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(SUM(usd), 0) FROM spend WHERE at >= ?1",
+            params![since.to_rfc3339()],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// US dollars a task has spent on cloud models.
+    pub fn spend_for_task(&self, task_id: i64) -> Result<f64> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(SUM(usd), 0) FROM spend WHERE task_id = ?1",
+            params![task_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Send a task to another backend and model, with a fresh count of
+    /// hand-backs (used when it is escalated to the cloud).
+    pub fn route_task(&self, id: i64, backend: &str, model: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tasks SET backend = ?2, model = ?3, handbacks = 0, updated_at = ?4 WHERE id = ?1",
+            params![id, backend, model, now()],
         )?;
         Ok(())
     }
@@ -1382,6 +1682,77 @@ impl Store {
     }
 
     /// Tasks in a playbook run or bake-off, in order.
+    /// Create an epic with no requirements yet (the planner adds them).
+    pub fn add_epic(&self, project: &str, goal: &str, spec: &str) -> Result<i64> {
+        let project_id = self.ensure_project(project)?;
+        self.conn.execute(
+            "INSERT INTO epics (project_id, goal, spec, requirements, created_at) VALUES (?1, ?2, ?3, '[]', ?4)",
+            params![project_id, goal, spec, now()],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn set_epic_requirements(
+        &self,
+        id: i64,
+        requirements: &[crate::planner::Requirement],
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE epics SET requirements = ?2 WHERE id = ?1",
+            params![id, serde_json::to_string(requirements)?],
+        )?;
+        Ok(())
+    }
+
+    const EPIC_SELECT: &'static str =
+        "SELECT e.id, p.name, e.goal, e.spec, e.requirements, e.created_at,
+         (SELECT MIN(t.id) FROM tasks t WHERE t.epic_id = e.id AND t.kind = 'plan')
+         FROM epics e JOIN projects p ON p.id = e.project_id";
+
+    fn epic_from_row(r: &Row<'_>) -> rusqlite::Result<crate::planner::Epic> {
+        let reqs: String = r.get(4)?;
+        Ok(crate::planner::Epic {
+            id: r.get(0)?,
+            project: r.get(1)?,
+            goal: r.get(2)?,
+            spec: r.get(3)?,
+            requirements: serde_json::from_str(&reqs).unwrap_or_default(),
+            created_at: r.get(5)?,
+            planner_task: r.get(6)?,
+        })
+    }
+
+    pub fn get_epic(&self, id: i64) -> Result<Option<crate::planner::Epic>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("{} WHERE e.id = ?1", Self::EPIC_SELECT),
+                params![id],
+                Self::epic_from_row,
+            )
+            .optional()?)
+    }
+
+    /// Epics, newest first.
+    pub fn list_epics(&self) -> Result<Vec<crate::planner::Epic>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!("{} ORDER BY e.id DESC", Self::EPIC_SELECT))?;
+        let rows = stmt.query_map([], Self::epic_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn tasks_for_epic(&self, epic_id: i64) -> Result<Vec<Task>> {
+        let sql = format!(
+            "SELECT {} FROM tasks t JOIN projects p ON p.id = t.project_id
+             WHERE t.epic_id = ?1 ORDER BY t.id",
+            Self::TASK_COLUMNS
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![epic_id], Self::task_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     pub fn tasks_in_batch(&self, batch: &str) -> Result<Vec<Task>> {
         let sql = format!(
             "SELECT {} FROM tasks t JOIN projects p ON p.id = t.project_id

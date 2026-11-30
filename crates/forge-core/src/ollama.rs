@@ -429,6 +429,7 @@ impl OllamaClient {
             content,
             tool_calls,
             stats,
+            raw: None,
         })
     }
 }

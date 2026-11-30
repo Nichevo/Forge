@@ -22,18 +22,13 @@ pub struct Verdict {
     pub unmet: Vec<String>,
 }
 
-const REVIEW_PROMPT: &str = "You review work done by another AI model for Forge. \
-Check the result strictly against the task and the person's notes. Do not redo the task. \
-Reply with only a JSON object: {\"verdict\": \"accept\" or \"hand_back\", \"reasons\": [short strings], \
-\"unmet\": [each requirement that is not met]}. Hand back if any stated requirement is missing, wrong, \
-or only claimed but not shown. Accept if every requirement is met, even if you would have done it differently.";
-
 /// Messages for the reviewer.
 pub fn review_messages(
     task: &Task,
     notes: &[Note],
     result: &str,
     changes: Option<&str>,
+    prompt: &str,
 ) -> Vec<ChatMessage> {
     let mut user = format!("## Task\n{}\n\n{}\n", task.title.trim(), task.spec.trim());
     let relevant: Vec<&Note> = notes
@@ -57,7 +52,7 @@ pub fn review_messages(
             crate::tools::truncate_middle(c.trim(), 16_000)
         ));
     }
-    vec![ChatMessage::system(REVIEW_PROMPT), ChatMessage::user(user)]
+    vec![ChatMessage::system(prompt), ChatMessage::user(user)]
 }
 
 #[derive(Deserialize)]
@@ -102,6 +97,7 @@ pub fn parse_verdict(text: &str) -> Result<Verdict> {
 }
 
 /// Ask `model` on `backend` to review a result.
+#[allow(clippy::too_many_arguments)]
 pub async fn review(
     backend: &Backend,
     model: &str,
@@ -110,11 +106,12 @@ pub async fn review(
     notes: &[Note],
     result: &str,
     changes: Option<&str>,
+    prompt: &str,
 ) -> Result<Verdict> {
     if model.trim() == author_model.trim() {
         bail!("the reviewer must be a different model from the one that did the work ({model})");
     }
-    let messages = review_messages(task, notes, result, changes);
+    let messages = review_messages(task, notes, result, changes, prompt);
     let opts = ChatOptions {
         num_ctx: Some(16_384),
         temperature: Some(0.0),
