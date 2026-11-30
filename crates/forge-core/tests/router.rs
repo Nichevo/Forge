@@ -188,7 +188,7 @@ async fn a_role_answer_without_its_sections_is_handed_back_and_scored() {
     let page = std::fs::read_to_string(report.walkthrough.as_ref().unwrap()).unwrap();
     assert!(page.contains("## Missing sections"), "{page}");
     assert!(page.contains("as the researcher"), "{page}");
-    let scores = store.scorecards(Some("researcher")).unwrap();
+    let scores = store.scorecards(Some("research")).unwrap();
     assert_eq!(scores.len(), 1);
     assert_eq!((scores[0].runs, scores[0].handed_back), (1, 1));
 }

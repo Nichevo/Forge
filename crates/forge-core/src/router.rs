@@ -23,7 +23,8 @@ use crate::store::{ModelRecord, Score, Store, Task};
 pub struct RouterConfig {
     /// Pick models from scorecards. Off means `default_model` is used.
     pub enabled: bool,
-    /// Share of runs that try a model with too few results (0 to turn off).
+    /// Share of runs that try a well-regarded model that has not had many
+    /// runs yet, while it is not clear which is best (0 to turn off).
     pub explore: f64,
     /// Prefer a loaded model when its score is this close to the best.
     pub prefer_loaded_within: f64,
@@ -33,7 +34,7 @@ impl Default for RouterConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            explore: 0.1,
+            explore: 0.2,
             prefer_loaded_within: 0.05,
         }
     }
@@ -41,6 +42,10 @@ impl Default for RouterConfig {
 
 /// Runs below this count leave a model "untested" for that kind of work.
 pub const MIN_RUNS: i64 = 3;
+/// A model with fewer runs than this on a skill can still be tried.
+pub const EXPLORE_UNTIL: i64 = 8;
+/// Only models whose estimate is this close to the best are tried.
+pub const EXPLORE_WITHIN: f64 = 0.15;
 
 /// One model the router considered.
 #[derive(Debug, Clone, Serialize)]
@@ -49,7 +54,13 @@ pub struct Candidate {
     pub size_mb: Option<u64>,
     pub loaded: bool,
     pub runs: i64,
+    pub done: i64,
+    /// Estimated chance it does this kind of work well.
     pub value: f64,
+    /// The starting estimate from its reputation.
+    pub prior: f64,
+    /// Where the starting estimate came from, e.g. "Qwen3, 30B".
+    pub basis: String,
     pub tokens_per_second: Option<f64>,
     /// Why it was left out, if it was.
     pub excluded: Option<String>,
@@ -60,18 +71,29 @@ pub struct Candidate {
 pub struct Choice {
     pub model: String,
     pub why: String,
+    /// The skill the task needs.
+    #[serde(default)]
+    pub skill: String,
+    /// True when this run tries a model to learn how it does.
+    #[serde(default)]
+    pub trying: bool,
     pub ranking: Vec<Candidate>,
 }
 
 /// What the router needs to know about the task.
 #[derive(Debug, Clone, Default)]
 pub struct Need {
-    /// The scorecard key: the role, or the task kind.
+    /// The skill the task needs (`reputation::SKILLS`).
     pub key: String,
     pub tools: bool,
-    /// Models to avoid (failed this task twice, or wrote the work a
+    /// Models to avoid for this task (failed it twice, or wrote the work a
     /// reviewer is checking).
     pub avoid: Vec<String>,
+    /// Models never to pick, with why (the avoid list).
+    pub never: Vec<crate::reputation::Avoided>,
+    /// Another task is running on this backend: no trying a new model,
+    /// which would swap the loaded one out.
+    pub busy: bool,
 }
 
 /// Rank installed models for a need. `roll` is a number in [0, 1) that
@@ -87,13 +109,25 @@ pub fn rank(
     need: &Need,
     roll: f64,
 ) -> Option<Choice> {
+    let skill = if need.key.is_empty() {
+        "general"
+    } else {
+        &need.key
+    };
     let mut cands: Vec<Candidate> = models
         .iter()
         .map(|m| {
             let s = scores
                 .iter()
                 .find(|s| s.backend == backend && s.model == m.name && s.key == need.key);
-            let excluded = if need.tools && !m.can_use_tools() {
+            let prior = crate::reputation::prior(m, skill);
+            let never = need
+                .never
+                .iter()
+                .find(|a| crate::reputation::names(&a.model, &m.name));
+            let excluded = if let Some(a) = never {
+                Some(format!("on the avoid list: {}", a.reason))
+            } else if need.tools && !m.can_use_tools() {
                 Some("cannot use tools".to_string())
             } else if let (Some(size), Some(vram)) = (m.size_mb, vram_mb) {
                 (size + size / 5 > vram).then(|| {
@@ -110,13 +144,16 @@ pub fn rank(
                 size_mb: m.size_mb,
                 loaded: loaded.iter().any(|l| l == &m.name),
                 runs: s.map(|s| s.runs).unwrap_or(0),
-                value: s.map(Score::value).unwrap_or(0.5),
+                done: s.map(|s| s.done).unwrap_or(0),
+                value: s.map_or(prior.value, |s| s.estimate(prior.value)),
+                prior: prior.value,
+                basis: prior.basis,
                 tokens_per_second: s.and_then(|s| s.tokens_per_second),
                 excluded,
             }
         })
         .collect();
-    // Skip models to avoid, unless nothing else is left.
+    // Skip models to avoid for this task, unless nothing else is left.
     let others = cands
         .iter()
         .any(|c| c.excluded.is_none() && !need.avoid.contains(&c.model));
@@ -127,14 +164,11 @@ pub fn rank(
             }
         }
     }
-    let any_tested = cands
-        .iter()
-        .any(|c| c.excluded.is_none() && c.runs >= MIN_RUNS);
     cands.sort_by(|a, b| {
         let key = |c: &Candidate| {
             (
                 c.excluded.is_none(),
-                if any_tested { c.value } else { 0.0 },
+                c.value,
                 c.loaded,
                 c.tokens_per_second.unwrap_or(0.0),
                 c.size_mb.unwrap_or(0),
@@ -146,29 +180,42 @@ pub fn rank(
     });
     let usable: Vec<&Candidate> = cands.iter().filter(|c| c.excluded.is_none()).collect();
     let best = (*usable.first()?).clone();
-
-    let label = if need.key.is_empty() {
-        "general"
-    } else {
-        &need.key
-    };
-    let (model, why) = if !any_tested {
-        let why = if best.loaded {
-            format!("no scores yet for {label}; using the loaded model")
+    let pct = |v: f64| (v * 100.0).round();
+    let basis = |c: &Candidate| {
+        if c.runs == 0 {
+            format!("a starting estimate for {}; no runs here yet", c.basis)
         } else {
-            format!("no scores yet for {label}; using the largest model that fits")
-        };
-        (best.model.clone(), why)
-    } else if let Some(challenger) = usable
+            format!("{} of {} runs here finished", c.done, c.runs)
+        }
+    };
+    // While it is not clear which is best, now and then try a well-regarded
+    // model that has had few runs, so Forge learns how it does.
+    let challenger = usable
         .iter()
-        .filter(|c| c.runs < MIN_RUNS)
-        .find(|_| roll < cfg.explore)
-    {
+        .skip(1)
+        .filter(|c| {
+            c.runs < EXPLORE_UNTIL
+                && c.prior >= crate::reputation::WELL_REGARDED
+                && c.value >= best.value - EXPLORE_WITHIN
+        })
+        .max_by(|a, b| {
+            (a.prior, -a.runs)
+                .partial_cmp(&(b.prior, -b.runs))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .filter(|_| !need.busy && roll < cfg.explore);
+    let mut trying = false;
+    let (model, why) = if let Some(c) = challenger {
+        trying = true;
         (
-            challenger.model.clone(),
+            c.model.clone(),
             format!(
-                "trying {} on {label} (only {} run(s) so far) instead of {}",
-                challenger.model, challenger.runs, best.model
+                "trying {} for {skill}: well regarded ({}), {} run(s) here so far; the best so far is {} at {:.0}%",
+                c.model,
+                c.basis,
+                c.runs,
+                best.model,
+                pct(best.value)
             ),
         )
     } else if let Some(loaded) = usable
@@ -177,12 +224,13 @@ pub fn rank(
     {
         let why = if loaded.model == best.model {
             format!(
-                "best for {label}: finishes {:.0}% (estimate), already loaded",
-                loaded.value * 100.0
+                "best for {skill}: {:.0}% ({}), already loaded",
+                pct(loaded.value),
+                basis(loaded)
             )
         } else {
             format!(
-                "{} is already loaded and scores within {:.0} points of {} for {label}",
+                "{} is already loaded and within {:.0} points of {} for {skill}",
                 loaded.model,
                 cfg.prefer_loaded_within * 100.0,
                 best.model
@@ -193,15 +241,17 @@ pub fn rank(
         (
             best.model.clone(),
             format!(
-                "best for {label}: finishes {:.0}% (estimate) over {} run(s)",
-                best.value * 100.0,
-                best.runs
+                "best for {skill}: {:.0}% ({})",
+                pct(best.value),
+                basis(&best)
             ),
         )
     };
     Some(Choice {
         model,
         why,
+        skill: skill.to_string(),
+        trying,
         ranking: cands,
     })
 }
@@ -217,6 +267,8 @@ pub async fn pick_model(
     let fixed = |model: &str, why: &str| Choice {
         model: model.to_string(),
         why: why.to_string(),
+        skill: String::new(),
+        trying: false,
         ranking: Vec::new(),
     };
     if let Some(m) = task.model.as_deref().filter(|m| !m.trim().is_empty()) {
@@ -275,8 +327,12 @@ async fn route(
         .map(|m| m.name)
         .collect();
     let profile = env.profile_for(task)?;
+    let skill =
+        crate::reputation::skill_for(task.role.as_deref(), &task.kind, &task.title, &task.spec);
+    let all_scores = store.scorecards(None)?;
+    let busy = store.running_on(backend.name())? > 0;
     let mut need = Need {
-        key: task.role.clone().unwrap_or_else(|| task.kind.clone()),
+        key: skill.to_string(),
         tools: profile.any_tools(),
         avoid: store
             .failed_models_for_task(task.id)?
@@ -284,6 +340,12 @@ async fn route(
             .filter(|(_, n)| *n >= 2)
             .map(|(m, _)| m)
             .collect(),
+        never: crate::reputation::avoided(
+            &crate::reputation::load_avoid(store)?,
+            &models,
+            &all_scores,
+        ),
+        busy,
     };
     // A reviewer never runs on the model that did the work it checks.
     if role.map(|r| r.name == "reviewer").unwrap_or(false) {
@@ -297,7 +359,7 @@ async fn route(
             }
         }
     }
-    let scores = store.scorecards(Some(&need.key))?;
+    let scores = crate::reputation::scores_for_skill(&all_scores, skill);
     let roll = random_unit();
     Ok(rank(
         &env.config.router,
@@ -309,6 +371,64 @@ async fn route(
         &need,
         roll,
     ))
+}
+
+/// The router's pick for one skill on one backend.
+#[derive(Debug, Clone, Serialize)]
+pub struct SkillPick {
+    pub skill: String,
+    pub model: Option<String>,
+    pub why: String,
+    /// The usable models, best first.
+    pub ranking: Vec<Candidate>,
+}
+
+/// What the router would pick for each skill on a backend, from the
+/// installed models (no exploring): the Models page's "best for" table.
+pub fn by_skill(
+    store: &Store,
+    cfg: &RouterConfig,
+    backend: &str,
+    installed: &[String],
+    loaded: &[String],
+    vram_mb: Option<u64>,
+) -> Result<Vec<SkillPick>> {
+    let models: Vec<ModelRecord> = store
+        .list_models(Some(backend))?
+        .into_iter()
+        .filter(|m| installed.contains(&m.name))
+        .collect();
+    let all = store.scorecards(None)?;
+    let never = crate::reputation::avoided(&crate::reputation::load_avoid(store)?, &models, &all);
+    let mut out = Vec::new();
+    for skill in crate::reputation::SKILLS {
+        let scores = crate::reputation::scores_for_skill(&all, skill);
+        let need = Need {
+            key: skill.into(),
+            never: never.clone(),
+            ..Default::default()
+        };
+        let pick = rank(cfg, backend, &models, &scores, loaded, vram_mb, &need, 1.0);
+        out.push(match pick {
+            Some(c) => SkillPick {
+                skill: skill.into(),
+                model: Some(c.model),
+                why: c.why,
+                ranking: c
+                    .ranking
+                    .into_iter()
+                    .filter(|r| r.excluded.is_none())
+                    .collect(),
+            },
+            None => SkillPick {
+                skill: skill.into(),
+                model: None,
+                why: "no installed model that fits and is not avoided".into(),
+                ranking: Vec::new(),
+            },
+        });
+    }
+    Ok(out)
 }
 
 /// VRAM the backend's GPU has: from `vram_gb` in forge.toml, or measured
@@ -391,7 +511,9 @@ mod tests {
             tokens_per_second: Some(50.0),
             minutes: Some(1.0),
             checks_passed: done,
-            checks_run: runs,
+            checks_run: done,
+            reviews_passed: 0,
+            reviews_failed: 0,
         }
     }
 
@@ -399,7 +521,7 @@ mod tests {
         Need {
             key: key.into(),
             tools: true,
-            avoid: vec![],
+            ..Default::default()
         }
     }
 
@@ -435,26 +557,98 @@ mod tests {
 
     #[test]
     fn a_challenger_gets_a_turn_now_and_then() {
-        let models = [model("a", 5_000, &[]), model("b", 6_000, &[])];
-        let scores = [score("a", "docs", 10, 8)];
+        // Only a well-regarded model is tried, and only while it is close.
+        let models = [
+            model("qwen3:30b", 18_000, &[]),
+            model("gpt-oss:20b", 13_000, &[]),
+            model("odd:7b", 4_000, &[]),
+        ];
+        let scores = [score("qwen3:30b", "general", 10, 8)];
         let cfg = RouterConfig::default();
-        let pick = |roll| {
+        let pick = |roll, busy| {
+            let mut n = need("general");
+            n.busy = busy;
+            rank(&cfg, "main", &models, &scores, &[], None, &n, roll).unwrap()
+        };
+        assert_eq!(pick(0.5, false).model, "qwen3:30b");
+        let explore = pick(0.05, false);
+        assert_eq!(explore.model, "gpt-oss:20b");
+        assert!(explore.trying);
+        assert!(
+            explore.why.contains("trying gpt-oss:20b"),
+            "{}",
+            explore.why
+        );
+        // Not while another task is using the PC's GPU.
+        assert_eq!(pick(0.05, true).model, "qwen3:30b");
+    }
+
+    #[test]
+    fn reputation_decides_before_there_are_results_not_what_is_loaded() {
+        let models = [
+            model("qwen3.6:35b", 22_000, &["tools"]),
+            model("qwen3-coder:30b", 18_000, &["tools"]),
+            model("gemma3:27b", 17_000, &["completion", "vision"]),
+        ];
+        let pick = |skill: &str, loaded: &[String]| {
+            let mut n = need(skill);
+            n.tools = false;
             rank(
-                &cfg,
+                &RouterConfig::default(),
                 "main",
                 &models,
-                &scores,
                 &[],
-                None,
-                &need("docs"),
-                roll,
+                loaded,
+                Some(32 * 1024),
+                &n,
+                0.99,
             )
             .unwrap()
         };
-        assert_eq!(pick(0.5).model, "a");
-        let explore = pick(0.05);
-        assert_eq!(explore.model, "b");
-        assert!(explore.why.contains("trying b"), "{}", explore.why);
+        // The loaded general model does not win coding: the coder is clearly better.
+        let c = pick("coding", &["qwen3.6:35b".to_string()]);
+        assert_eq!(c.model, "qwen3-coder:30b", "{}", c.why);
+        assert!(c.why.contains("starting estimate"), "{}", c.why);
+        assert_eq!(pick("writing", &[]).model, "gemma3:27b");
+        assert_eq!(pick("reasoning", &[]).model, "qwen3.6:35b");
+    }
+
+    #[test]
+    fn models_on_the_avoid_list_are_never_picked() {
+        let models = [
+            model("qwen3-coder:30b", 18_000, &[]),
+            model("llama3.1:8b", 5_000, &[]),
+        ];
+        let mut n = need("coding");
+        n.never = vec![crate::reputation::Avoided {
+            model: "qwen3-coder".into(),
+            reason: "you added it".into(),
+            by: "you".into(),
+        }];
+        let c = rank(
+            &RouterConfig::default(),
+            "main",
+            &models,
+            &[],
+            &[],
+            None,
+            &n,
+            0.0,
+        )
+        .unwrap();
+        assert_eq!(c.model, "llama3.1:8b");
+        let only = [model("qwen3-coder:30b", 18_000, &[])];
+        assert!(rank(
+            &RouterConfig::default(),
+            "main",
+            &only,
+            &[],
+            &[],
+            None,
+            &n,
+            0.0
+        )
+        .is_none());
     }
 
     #[test]

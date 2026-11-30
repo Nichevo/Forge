@@ -26,6 +26,7 @@ pub mod prompts;
 pub mod queue;
 pub mod repomap;
 pub mod report;
+pub mod reputation;
 pub mod resources;
 pub mod review;
 pub mod roles;

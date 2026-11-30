@@ -7,8 +7,8 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use forge_core::backend::Backend;
-use forge_core::models;
 use forge_core::store::Device;
+use forge_core::{models, reputation};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -35,11 +35,88 @@ fn bad(msg: impl Into<String>) -> ApiError {
 pub async fn installed(State(shared): State<Arc<Shared>>) -> ApiResult {
     let list = models::overview(&shared.paths.db, &shared.env.config).await?;
     let pulls: Vec<Pull> = shared.pulls.lock().unwrap().values().cloned().collect();
+    let store = shared.store()?;
+    // What the router would pick for each kind of work, per PC.
+    let mut choice = serde_json::Map::new();
+    let mut every = Vec::new();
+    for b in list.iter().filter(|b| b.reachable) {
+        let names: Vec<String> = b.models.iter().map(|m| m.name.clone()).collect();
+        let loaded: Vec<String> = b
+            .models
+            .iter()
+            .filter(|m| m.loaded)
+            .map(|m| m.name.clone())
+            .collect();
+        let picks = forge_core::router::by_skill(
+            &store,
+            &shared.env.config.router,
+            &b.backend,
+            &names,
+            &loaded,
+            b.vram_mb,
+        )?;
+        choice.insert(b.backend.clone(), json!(picks));
+        every.extend(
+            store
+                .list_models(Some(&b.backend))?
+                .into_iter()
+                .filter(|m| names.contains(&m.name)),
+        );
+    }
+    let settings = reputation::load_avoid(&store)?;
+    let avoided = reputation::avoided(&settings, &every, &store.scorecards(None)?);
     Ok(Json(json!({
         "backends": list,
         "pulls": pulls,
         "settings": shared.env.config.models,
+        "choice": choice,
+        "avoid": {"models": avoided, "allowed": settings.allow},
     })))
+}
+
+#[derive(Deserialize)]
+pub struct AvoidChange {
+    model: String,
+    /// True to avoid it, false to let the router use it again.
+    avoid: bool,
+    #[serde(default)]
+    reason: String,
+}
+
+/// Add a model to the avoid list, or take one off (a model Forge avoids on
+/// its own is then allowed).
+pub async fn set_avoid(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Json(b): Json<AvoidChange>,
+) -> ApiResult {
+    require_local(&device)?;
+    let model = b.model.trim().to_string();
+    if !valid_name(&model) {
+        return Err(bad(format!("'{model}' is not a model name")));
+    }
+    let store = shared.store()?;
+    let mut s = reputation::load_avoid(&store)?;
+    s.avoid.retain(|e| !e.model.eq_ignore_ascii_case(&model));
+    s.allow.retain(|a| !a.eq_ignore_ascii_case(&model));
+    if b.avoid {
+        s.avoid.push(reputation::AvoidEntry {
+            model: model.clone(),
+            reason: b.reason.trim().to_string(),
+        });
+    } else {
+        // Forge may avoid it on its own (known weak, poor results): allow it.
+        let all = store.list_models(None)?;
+        let scores = store.scorecards(None)?;
+        let still = reputation::avoided(&s, &all, &scores)
+            .into_iter()
+            .any(|a| reputation::names(&a.model, &model) || reputation::names(&model, &a.model));
+        if still {
+            s.allow.push(model.clone());
+        }
+    }
+    reputation::save_avoid(&store, &s)?;
+    Ok(Json(json!({"model": model, "avoid": b.avoid})))
 }
 
 #[derive(Deserialize)]

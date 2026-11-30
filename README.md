@@ -261,7 +261,16 @@ forge route <task>                   # which model would be picked, and why
 forge bakeoff --kind code-edit --models qwen3:30b,gpt-oss:20b
 ```
 
-When a task names no model, the router picks the best scorer that fits in the GPU's memory and can use tools, preferring one already loaded. Now and then it tries a model with few results so new models get a chance. A model that failed the same task twice is skipped, and a reviewer never uses the author's model. Turn this off with `enabled = false` under `[router]`.
+When a task names no model, the router works out **what kind of work it is** (coding, reasoning, writing, research, pictures, or anything else) from its role, or from its words when it has none. It then picks the model most likely to do that work well, from the models that fit in the GPU's memory and can use tools:
+
+- **Before a model has results here**, it starts from a rough estimate based on how well regarded its family is for that kind of work (Qwen3 Coder and Devstral for coding, gpt-oss and DeepSeek-R1 for reasoning, Gemma 3 for writing and pictures…), scaled by its size. A model Forge doesn't know starts in the middle.
+- **After a few runs, its own results decide.** A run counts as good when it finished; a failed check or review counts against it, and your 👍 and 👎 count too.
+- **While it is not clear which is best**, about one run in five tries a well-regarded runner-up that has had few runs here, so Forge learns which suits your work. It only does this when nothing else is running on that PC (so the loaded model is not swapped out under another task), and nothing starts during your games anyway.
+- When two models are close, it keeps the one already loaded. A model that failed the same task twice is skipped, and a reviewer never uses the author's model.
+
+The window shows **why each run got its model** on the task's page, and the Models page shows **the best model for each kind of work** on each PC, with the runners-up. Choose a model yourself on Home or on a task's page; **Best model for the task** hands the choice back to Forge. `[router] explore` sets how often it tries a runner-up (0 to never); `enabled = false` turns the router off.
+
+**Models to avoid.** Forge never picks, or tries, a model on the avoid list. It adds older models that newer ones of the same size outclass (Llama 2, Code Llama, the original Mistral 7B…), models too small to follow instructions, embedding models, and models with poor results on your tasks (fewer than about a third of 6 or more runs done well). Add your own, or allow one of Forge's again, on the Models page or with `forge models avoid <model> --reason "…"` and `forge models allow <model>`; a name without a tag (`llama3.1`) covers every size. A model you choose for a task yourself still runs.
 
 ### Walkthroughs
 
@@ -460,3 +469,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 9 Epics that finish on their own (done) | Approve the plan and answer its questions, milestones, steps side by side, retries, re-plans with what they change, a final check against every requirement, a log and notices | A big goal runs to a checked finish without you |
 | 10 Memory you can trust (done) | Private facts kept to your own PCs, every change kept with git and any version brought back, the gardener's merges shown side by side, nightly backups of the database, settings and memory | You can see, undo and recover anything Forge remembers |
 | 11 Helpers for small models (done) | A map of the code in every code task, @role at the start of an ask, plans imported and exported as a TASKS.md checklist | Small local models find their way around a project, and plans move between Forge and other tools |
+| 12 Picking the right model (done) | The kind of work each task needs, starting estimates per model family, learning from results, trying well-regarded runners-up when unsure, an avoid list, why each model was picked, a model picker | Each task goes to the model best suited to it, and Forge gets better at choosing |
