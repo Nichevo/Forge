@@ -595,6 +595,98 @@ async fn asking_for_a_schedule_in_words_adds_it_after_your_ok() {
 }
 
 #[tokio::test]
+async fn mockups_are_kept_commented_on_and_approved() {
+    let ollama = fake_ollama(vec![
+        call_tool(
+            "write_file",
+            json!({"path": "design/settings.html", "content": "<html><head></head><body><button>Save</button></body></html>"}),
+        ),
+        say("## Options\nA and B\n## Recommendation\nA\n## Mockup\ndesign/settings.html"),
+    ])
+    .await;
+    let paths = temp_paths("mockups");
+    let data = paths.data_dir.clone();
+    let config = format!(
+        "default_model='m'\n[limits]\nmin_free_disk_mb=0\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n"
+    );
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (code, r) = c
+        .post(
+            "/api/playbooks/ui-change/run",
+            json!({"goal": "A settings page", "project": "p"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let design = r["tasks"][0]["id"].as_i64().unwrap();
+    let gate = r["tasks"][1]["id"].as_i64().unwrap();
+    let build = r["tasks"][2]["id"].as_i64().unwrap();
+    wait_for_status(&c, design, "done").await;
+
+    let (_, list) = c.get(&format!("/api/mockups?task={design}")).await;
+    assert_eq!(list[0]["name"], "design/settings.html", "{list}");
+    assert_eq!(list[0]["version"], 1);
+    let id = list[0]["id"].as_i64().unwrap();
+    let (code, html) = c.get(&format!("/api/mockups/{id}/html")).await;
+    assert_eq!(code, 200);
+    assert!(html["html"]
+        .as_str()
+        .unwrap()
+        .contains("<button>Save</button>"));
+
+    // A pinned comment goes back to the task as a change to make.
+    let (code, _) = c
+        .post(
+            &format!("/api/mockups/{id}/comments"),
+            json!({"x": 0.1, "y": 0.05, "target": "button \"Save\"", "body": "Make it green"}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    let (_, one) = c.get(&format!("/api/mockups/{id}")).await;
+    assert_eq!(one["comments"][0]["body"], "Make it green");
+    assert_eq!(one["versions"].as_array().unwrap().len(), 1);
+    c.post("/api/hold", json!({"on_hold": true})).await;
+    let (code, r) = c
+        .post(
+            &format!("/api/mockups/{id}/changes"),
+            json!({"note": "Calmer colours"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let (_, t) = c.get(&format!("/api/tasks/{design}")).await;
+    let last = t["notes"].as_array().unwrap().last().unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        last.contains("At button \"Save\" (10% across, 5% down): Make it green"),
+        "{last}"
+    );
+    assert!(last.contains("Overall: Calmer colours"));
+    assert_eq!(t["task"]["status"], "queued");
+
+    // Approving finishes your approval step and tells the build step.
+    let (code, r) = c
+        .post(&format!("/api/mockups/{id}/approve"), json!({}))
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["steps_done"], json!([gate]));
+    assert_eq!(r["told"], json!([build]));
+    let (_, t) = c.get(&format!("/api/tasks/{gate}")).await;
+    assert_eq!(t["task"]["status"], "done");
+    let (_, t) = c.get(&format!("/api/tasks/{build}")).await;
+    assert!(t["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["kind"] == "attachment"));
+}
+
+#[tokio::test]
 async fn projects_have_defaults_priority_and_an_overview() {
     let paths = temp_paths("projects");
     let data = paths.data_dir.clone();

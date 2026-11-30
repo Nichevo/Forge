@@ -326,10 +326,10 @@ function drawSidebar() {
 function route() {
   const parts = location.hash.replace(/^#\/?/, "").split("/");
   const name = parts[0] || "home";
-  const detail = { tasks: "task", epics: "epic", projects: "projectSettings" };
+  const detail = { tasks: "task", epics: "epic", projects: "projectSettings", mockups: "studio" };
   view = { name: parts[1] && detail[name] ? detail[name] : name, arg: parts[1] || null };
   if (view.arg) view.arg = decodeURIComponent(view.arg);
-  const section = { task: "tasks", epic: "epics", report: "home", projectSettings: "home" }[view.name] || view.name;
+  const section = { task: "tasks", epic: "epics", report: "home", projectSettings: "home", studio: "mockups" }[view.name] || view.name;
   for (const a of document.querySelectorAll("#nav a")) {
     a.classList.toggle("active", a.dataset.view === section);
   }
@@ -340,7 +340,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { home, tasks, task, epics, epic, report, playbooks, models, memory, containers, system, problems, settings, schedules, projectSettings };
+  const views = { home, tasks, task, epics, epic, report, playbooks, models, memory, containers, system, problems, settings, schedules, projectSettings, mockups, studio };
   const fn = views[view.name] || home;
   try {
     const node = await fn(view.arg, fresh);
@@ -624,6 +624,122 @@ async function projectSettings(name) {
     h("p", { class: "muted small" }, "Priority: when a GPU frees up, the next task comes from the highest-priority project with work waiting. Projects at the same level take turns, and a task that has waited two hours moves up a level, so nothing waits forever. Use Do this next on a task to start it ahead of the queue."));
 }
 
+// ---------- mockup studio ----------
+
+// A thumbnail: the screenshot if there is one.
+function mockupThumb(m) {
+  const img = h("img", { alt: "", class: "thumb" });
+  if (m.shot) {
+    fetch(`/api/mockups/${m.id}/shot`, { headers: { Authorization: "Bearer " + token } })
+      .then((r) => (r.ok ? r.blob() : null))
+      .then((b) => { if (b) img.src = URL.createObjectURL(b); });
+  }
+  return h("div", { class: "thumbbox" }, m.shot ? img : h("span", { class: "muted small" }, "No picture"));
+}
+function mockupCard(m) {
+  return h("a", { class: "mcard", href: "#/mockups/" + m.id },
+    mockupThumb(m),
+    h("div", { class: "row spread" }, h("strong", {}, m.name.split("/").pop()), pill(m.status)),
+    h("div", { class: "muted small" }, (m.project && !currentProject ? m.project + " · " : "") + "#" + m.task_id + " " + (m.task_title || "") + " · v" + m.version));
+}
+async function taskMockups(id) {
+  const list = await api("GET", "/api/mockups?task=" + id);
+  if (!list.length) return "";
+  return h("div", {}, h("h2", {}, "Mockups"), h("div", { class: "mcards" }, list.map(mockupCard)));
+}
+async function mockups() {
+  const list = (await api("GET", "/api/mockups")).filter((m) => inProject(m.project));
+  return h("div", {},
+    h("h1", {}, currentProject ? "Mockups in " + currentProject : "Mockups"),
+    h("p", { class: "muted" }, "Every HTML mockup a task writes is kept here as a version you can look at, comment on and approve before anything is built. Ask for one with the mockup playbook, or the designer role."),
+    list.length ? h("div", { class: "mcards" }, list.map(mockupCard))
+      : empty("No mockups yet. Try Playbooks, then mockup."));
+}
+
+// The mockup in a sandboxed frame, through a short-lived link: it has no
+// network and no access to Forge. A small script in it reports its height
+// and, in comment mode, where you clicked.
+function mockupFrame(id, onPin) {
+  const frame = h("iframe", { sandbox: "allow-scripts", class: "mframe", title: "Mockup preview" });
+  const pins = h("div", { class: "pins" });
+  const box = h("div", { class: "mbox" }, frame, pins);
+  api("POST", `/api/mockups/${id}/ticket`).then((r) => { frame.src = r.url; }).catch(handleError);
+  const listener = (e) => {
+    if (!document.body.contains(frame)) { removeEventListener("message", listener); return; }
+    if (e.source !== frame.contentWindow || !e.data) return;
+    if (e.data.forge === "size") frame.style.height = Math.min(Math.max(e.data.h, 300), 5000) + "px";
+    if (e.data.forge === "pin" && onPin) onPin(e.data);
+  };
+  addEventListener("message", listener);
+  return { box, frame, pins, mode: (on) => frame.contentWindow && frame.contentWindow.postMessage({ forge: "mode", on }, "*") };
+}
+
+let studioState = { commenting: false, compare: "" };
+async function studio(id, fresh) {
+  if (fresh) studioState = { commenting: false, compare: "" };
+  const d = await api("GET", "/api/mockups/" + id);
+  const m = d.mockup;
+  const open = d.comments.filter((c) => !c.sent);
+  const draft = h("textarea", { "data-keep": "pin-" + id, placeholder: "Your comment on the place you clicked" });
+  const overall = h("textarea", { "data-keep": "changes-" + id, placeholder: "Overall changes (optional), e.g. Make it feel calmer, fewer colours" });
+  let pending = null;
+  const pinForm = h("div", { class: "card pinform", hidden: true },
+    h("div", { class: "small muted pinwhere" }),
+    draft,
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("button", { class: "primary", onclick: act(async () => {
+        if (!pending) throw new Error("Click on the mockup first.");
+        await api("POST", `/api/mockups/${id}/comments`, { ...pending, body: draft.value });
+        draft.value = ""; pending = null;
+        return true;
+      }, () => { render(); return "Comment added"; }) }, "Add comment"),
+      h("button", { onclick: () => { pending = null; pinForm.hidden = true; } }, "Cancel")));
+  const main = mockupFrame(id, (p) => {
+    pending = { x: p.x, y: p.y, target: p.target };
+    pinForm.hidden = false;
+    pinForm.querySelector(".pinwhere").textContent = "On " + p.target;
+    draft.focus();
+  });
+  const drawPins = () => main.pins.replaceChildren(...d.comments.map((c, i) =>
+    h("span", { class: "pin" + (c.sent ? " sent" : ""), style: `left:${c.x * 100}%;top:${c.y * 100}%`, title: c.body }, String(i + 1))));
+  drawPins();
+  main.frame.addEventListener("load", () => main.mode(studioState.commenting));
+  const other = studioState.compare && d.versions.find((v) => String(v.id) === studioState.compare);
+  const compareSel = select([["", "Compare with…"], ...d.versions.filter((v) => v.id !== m.id).map((v) => [String(v.id), "Version " + v.version])], studioState.compare);
+  compareSel.addEventListener("change", () => { studioState.compare = compareSel.value; render(); });
+  return h("div", {},
+    h("div", { class: "row spread" },
+      h("h1", {}, m.name.split("/").pop() + " · v" + m.version),
+      h("span", { class: "row" }, pill(m.status), h("a", { href: "#/tasks/" + m.task_id, class: "small" }, "Task #" + m.task_id))),
+    h("div", { class: "muted small", style: "margin:-8px 0 12px" }, (d.task ? d.task.project + " · " + d.task.title + " · " : "") + m.name + " · " + ago(m.created_at)),
+    h("div", { class: "row studio-bar", style: "flex-wrap:wrap;gap:8px;margin-bottom:10px" },
+      d.versions.map((v) => h("a", { class: "button small" + (v.id === m.id ? " on" : ""), href: "#/mockups/" + v.id }, "v" + v.version + (v.status === "approved" ? " ✓" : ""))),
+      compareSel,
+      h("button", { class: "small" + (studioState.commenting ? " primary" : ""), title: "Click a place on the mockup to pin a comment there", onclick: () => { studioState.commenting = !studioState.commenting; main.mode(studioState.commenting); render(); } },
+        studioState.commenting ? "Commenting: click the mockup" : "Add comments")),
+    h("div", { class: "studio" + (other ? " split" : "") },
+      other ? h("div", {}, h("div", { class: "small muted" }, "Version " + m.version + " (this one)"), main.box) : main.box,
+      other ? h("div", {}, h("div", { class: "small muted" }, "Version " + other.version), mockupFrame(other.id).box) : ""),
+    pinForm,
+    h("h2", {}, "Comments"),
+    d.comments.length ? h("ol", { class: "comments" }, d.comments.map((c) => h("li", {},
+      h("span", {}, c.target ? h("span", { class: "muted small" }, c.target + ": ") : "", c.body),
+      c.sent ? h("span", { class: "muted small" }, " (sent)") :
+        h("button", { class: "small", onclick: act(() => api("DELETE", "/api/mockups/comments/" + c.id), "Removed") }, "Remove"))))
+      : empty("No comments yet. Press Add comments, then click on the mockup."),
+    h("div", { class: "card" },
+      overall,
+      h("div", { class: "row spread", style: "margin-top:8px" },
+        h("button", { onclick: act(async () => {
+          const r = await api("POST", `/api/mockups/${id}/changes`, { note: overall.value });
+          overall.value = "";
+          return r;
+        }, () => "Sent back to the task; a new version will appear here") }, "Ask for changes" + (open.length ? " (" + open.length + ")" : "")),
+        m.status === "approved" ? h("span", { class: "pill done" }, "Approved") :
+          h("button", { class: "primary", onclick: act(() => api("POST", `/api/mockups/${id}/approve`, { note: overall.value }),
+            (r) => r.told.length ? "Approved: the build step can start" : "Approved") }, "Approve this version"))));
+}
+
 // One-click test asks, each saying what you should see. Turned off under
 // Settings once you are done testing.
 let tryOpen = null;
@@ -742,6 +858,7 @@ async function task(id, fresh) {
           return r;
         }, (r) => (r.requeued ? "Sent; the task carries on" : "Sent")) }, "Send"))),
     t.branch && !running && changesSection(t),
+    await taskMockups(t.id),
     h("h2", {}, "Runs"),
     runs.length ? runs.map((r) => runCard(r, r === latest, (d.costs || []).find((c) => c.run_id === r.id))) : empty("Not run yet.")
   );

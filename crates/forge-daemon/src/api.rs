@@ -84,6 +84,27 @@ pub fn router(shared: Arc<Shared>) -> Router {
             "/api/projects",
             get(crate::projects_api::overview).post(crate::projects_api::save),
         )
+        .route("/api/mockups", get(crate::mockups_api::list))
+        .route("/api/mockups/:id", get(crate::mockups_api::one))
+        .route("/api/mockups/:id/html", get(crate::mockups_api::html))
+        .route("/api/mockups/:id/shot", get(crate::mockups_api::shot))
+        .route("/api/mockups/:id/ticket", post(crate::mockups_api::ticket))
+        .route(
+            "/api/mockups/:id/comments",
+            post(crate::mockups_api::comment),
+        )
+        .route(
+            "/api/mockups/comments/:cid",
+            axum::routing::delete(crate::mockups_api::delete_comment),
+        )
+        .route(
+            "/api/mockups/:id/changes",
+            post(crate::mockups_api::changes),
+        )
+        .route(
+            "/api/mockups/:id/approve",
+            post(crate::mockups_api::approve),
+        )
         .route("/api/tasks/:id/move", post(crate::projects_api::move_task))
         .route("/api/tasks/:id/bump", post(crate::projects_api::bump))
         .route("/api/resources", get(gui_api::resources))
