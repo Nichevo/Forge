@@ -117,6 +117,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/bump", post(crate::projects_api::bump))
         .route("/api/resources", get(gui_api::resources))
         .route("/api/activity", get(gui_api::activity))
+        .route("/api/sessions", get(gui_api::sessions))
         .route(
             "/api/epics",
             get(plan_api::list_epics).post(plan_api::add_epic),

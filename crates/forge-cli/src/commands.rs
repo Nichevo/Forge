@@ -868,3 +868,64 @@ pub fn rules(store: &Store, cmd: RulesCommand) -> Result<()> {
     }
     Ok(())
 }
+
+/// `forge mcp`: Forge's tools for Claude Code and other MCP clients.
+/// Nothing but MCP messages may go to stdout.
+pub async fn mcp(cfg: &ForgeConfig) -> Result<()> {
+    let token = forge_daemon::read_local_token(&config::data_dir()?)
+        .context("the background service has not been started on this PC; run `forge serve`")?;
+    forge_daemon::mcp::serve_stdio(forge_daemon::mcp::Daemon::new(daemon_base(cfg), token)).await
+}
+
+/// `forge sessions`: Claude Code and Codex sessions and their cost.
+pub fn sessions(store: &Store, cfg: &ForgeConfig, days: i64) -> Result<()> {
+    let since = chrono::Utc::now() - chrono::Duration::days(days.clamp(1, 365));
+    let costs = forge_core::costs::effective(store, &cfg.costs)?;
+    let list = forge_core::sessions::scan(&cfg.sessions, &cfg.cloud, since);
+    let looked: Vec<String> = forge_core::sessions::claude_dirs(&cfg.sessions)
+        .into_iter()
+        .chain(forge_core::sessions::codex_dirs(&cfg.sessions))
+        .map(|d| d.display().to_string())
+        .collect();
+    if list.is_empty() {
+        if looked.is_empty() {
+            println!("No Claude Code or Codex logs found on this PC. If they run in WSL, add their folders under [sessions] claude_dirs / codex_dirs in forge.toml.");
+        } else {
+            println!(
+                "No sessions in the last {days} days (looked in {}).",
+                looked.join(", ")
+            );
+        }
+        return Ok(());
+    }
+    let money = |usd: f64| format!("{:.2} {}", usd * costs.per_usd + 0.0, costs.currency);
+    for s in &list {
+        let models: Vec<&str> = s.models.iter().map(|u| u.model.as_str()).collect();
+        println!(
+            "{}  {:<11} {:>12}  {:>9} tokens  {}  {}",
+            s.ended
+                .with_timezone(&chrono::Local)
+                .format("%a %d %b %H:%M"),
+            s.tool,
+            money(s.cost_usd) + if s.unpriced { "+" } else { "" },
+            s.tokens(),
+            truncate(&s.title, 50),
+            models.join(", ")
+        );
+    }
+    let total = |tool: &str| {
+        list.iter()
+            .filter(|s| s.tool == tool)
+            .map(|s| s.cost_usd)
+            .sum::<f64>()
+            + 0.0
+    };
+    println!(
+        "\n{} sessions in the last {days} days. At API prices: Claude Code {}, Codex {}.",
+        list.len(),
+        money(total("claude-code")),
+        money(total("codex"))
+    );
+    println!("On a subscription you don't pay per token; this is what the same work would cost through the API. \"+\" means a model's price is unknown: add it under [cloud] prices.");
+    Ok(())
+}

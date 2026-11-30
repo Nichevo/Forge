@@ -2079,3 +2079,118 @@ async fn a_step_splits_into_children_that_run_then_it_finishes_up() {
         .await;
     assert_ne!(code, 200);
 }
+
+#[tokio::test]
+async fn claude_code_hands_forge_a_job_over_mcp() {
+    let ollama = fake_ollama(vec![say("Forty-two.")]).await;
+    let paths = temp_paths("mcp");
+    let data = paths.data_dir.clone();
+    // Claude Code's logs, as it keeps them.
+    let claude = data.join("claude-home");
+    let logs = claude.join("projects").join("-code-app");
+    std::fs::create_dir_all(&logs).unwrap();
+    let now = chrono::Utc::now().to_rfc3339();
+    std::fs::write(
+        logs.join("sess-mcp-test.jsonl"),
+        [
+            json!({"type": "user", "sessionId": "sess-mcp-test", "cwd": "/code/app", "timestamp": now,
+                "message": {"role": "user", "content": "Tidy the readme"}}),
+            json!({"type": "assistant", "sessionId": "sess-mcp-test", "cwd": "/code/app", "timestamp": now, "requestId": "r1",
+                "message": {"id": "m1", "model": "claude-sonnet-5-5", "usage": {"input_tokens": 1000000, "output_tokens": 0}}}),
+        ]
+        .map(|v| v.to_string())
+        .join("\n"),
+    )
+    .unwrap();
+    let config = format!(
+        "default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n[sessions]\nclaude_dirs=['{}']\n",
+        claude.display().to_string().replace('\\', "/")
+    );
+    let (base, _shared) = start(paths, &config).await;
+    let token = read_local_token(&data).unwrap();
+    let c = Client {
+        base: base.clone(),
+        token: token.clone(),
+        http: reqwest::Client::new(),
+    };
+    // A project whose folder Claude Code is working in.
+    let app = data.join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    let (code, r) = c
+        .post(
+            "/api/projects",
+            json!({"name": "app", "root": app.display().to_string()}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+
+    let d = forge_daemon::mcp::Daemon::new(base, token);
+    let cwd = app.join("src").display().to_string();
+    let ask = |v: Value| {
+        let d = d.clone();
+        let cwd = cwd.clone();
+        async move { forge_daemon::mcp::handle(&d, &cwd, &v).await.unwrap() }
+    };
+    let init = ask(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})).await;
+    assert_eq!(init["result"]["serverInfo"]["name"], "forge");
+    // A notification gets no reply.
+    assert!(forge_daemon::mcp::handle(
+        &d,
+        &cwd,
+        &json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    )
+    .await
+    .is_none());
+    let list = ask(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).await;
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"forge_run") && names.contains(&"forge_answer"));
+
+    let run = ask(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+        "name": "forge_run", "arguments": {"task": "What is six times seven?\nJust the number.", "wait_seconds": 20}}}))
+    .await;
+    let text = run["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("(project app): done"), "{text}");
+    assert!(text.contains("Result:\nForty-two."), "{text}");
+    assert!(text.contains("\"What is six times seven?\""), "{text}");
+
+    let tasks = ask(
+        json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+        "name": "forge_tasks", "arguments": {"project": "app"}}}),
+    )
+    .await;
+    assert!(tasks["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("[done] What is six times seven?"));
+    let status = ask(json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "forge_status", "arguments": {}}})).await;
+    assert!(
+        status["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("main-pc: idle"),
+        "{status}"
+    );
+    let bad = ask(
+        json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {
+        "name": "forge_answer", "arguments": {"id": 999, "answer": "x"}}}),
+    )
+    .await;
+    assert_eq!(bad["result"]["isError"], true);
+
+    // The window lists Claude Code's session and what it would cost.
+    let (_, s) = c.get("/api/sessions?days=7").await;
+    let mine = s["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == "sess-mcp-test")
+        .unwrap_or_else(|| panic!("{s}"))
+        .clone();
+    assert_eq!(mine["title"], "Tidy the readme");
+    assert!((mine["cost_usd"].as_f64().unwrap() - 2.0).abs() < 1e-9);
+}
