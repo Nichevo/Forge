@@ -171,6 +171,8 @@ pub struct Shared {
     pub(crate) waiting_reasons: Mutex<HashMap<i64, String>>,
     /// When each project last had a task started, so projects take turns.
     pub(crate) last_start: Mutex<HashMap<String, chrono::DateTime<chrono::Utc>>>,
+    /// The last epic log line a notice was sent for (`None` until read).
+    pub(crate) epic_log_seen: Mutex<Option<i64>>,
     /// Short-lived links that show one mockup in a sandboxed frame.
     pub(crate) frame_tickets: Mutex<HashMap<String, (i64, std::time::Instant)>>,
     /// The latest notifications, for the tray icon and the window.
@@ -268,6 +270,7 @@ impl Shared {
             building: Mutex::new(std::collections::HashSet::new()),
             waiting_reasons: Mutex::new(HashMap::new()),
             last_start: Mutex::new(HashMap::new()),
+            epic_log_seen: Mutex::new(None),
             frame_tickets: Mutex::new(HashMap::new()),
             notices: Mutex::new(std::collections::VecDeque::new()),
             tray_seen: Mutex::new(None),

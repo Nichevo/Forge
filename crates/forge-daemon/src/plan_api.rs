@@ -26,10 +26,17 @@ pub struct NewEpic {
     on: Option<String>,
     /// Model for the planning step; the router picks if unset.
     model: Option<String>,
+    /// Wait for you to approve the plan before any step runs.
+    #[serde(default = "yes")]
+    review: bool,
 }
 
 fn inbox() -> String {
     "inbox".into()
+}
+
+fn yes() -> bool {
+    true
 }
 
 pub async fn add_epic(State(shared): State<Arc<Shared>>, Json(b): Json<NewEpic>) -> ApiResult {
@@ -39,7 +46,7 @@ pub async fn add_epic(State(shared): State<Arc<Shared>>, Json(b): Json<NewEpic>)
     }
     let store = shared.store()?;
     let (epic, task) = forge_core::planner::start(
-        &store, &cfg.roles, &b.project, &b.goal, &b.spec, b.on, b.model, true,
+        &store, &cfg.roles, &b.project, &b.goal, &b.spec, b.on, b.model, true, b.review,
     )?;
     shared.wake.notify_one();
     Ok(Json(json!({"epic": epic, "task": task})))
@@ -56,6 +63,8 @@ pub async fn list_epics(State(shared): State<Arc<Shared>>) -> ApiResult {
             "project": e.project,
             "created_at": e.created_at,
             "status": c.status,
+            "stage": e.stage,
+            "milestones": e.milestones.len(),
             "done": c.done,
             "total": c.total,
             "requirements": c.requirements.len(),
@@ -105,7 +114,14 @@ pub async fn get_epic(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
             })
         })
         .collect();
+    let store = shared.store()?;
+    let log = store.epic_log(id)?;
+    let diff = forge_core::epics::diff(&store, id)?;
+    drop(store);
     let mut out = json!(coverage);
+    out["log"] = json!(log);
+    out["diff"] = json!(diff);
+    out["max_rounds"] = json!(forge_core::epics::MAX_ROUNDS);
     out["setup"] = json!({
         "project": project.as_ref().map(|p| p.name.clone()),
         "folder": root,
@@ -113,6 +129,74 @@ pub async fn get_epic(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
         "tasks": setup,
     });
     Ok(Json(out))
+}
+
+#[derive(Deserialize, Default)]
+pub struct Approve {
+    #[serde(default)]
+    answers: Vec<String>,
+    requirements: Option<Vec<forge_core::planner::Requirement>>,
+}
+
+/// Approve the plan waiting on an epic, with your answers and wording.
+pub async fn approve_epic(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    body: Option<Json<Approve>>,
+) -> ApiResult {
+    let b = body.map(|b| b.0).unwrap_or_default();
+    let store = shared.store()?;
+    let tasks = forge_core::epics::approve(
+        &store,
+        &shared.env.config.roles,
+        id,
+        &b.answers,
+        b.requirements,
+    )
+    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    shared.wake.notify_one();
+    Ok(Json(
+        json!({"epic": id, "tasks": tasks.iter().map(|t| t.id).collect::<Vec<_>>()}),
+    ))
+}
+
+#[derive(Deserialize, Default)]
+pub struct EpicNote {
+    #[serde(default)]
+    note: String,
+}
+
+/// Turn down the waiting plan and have it written again; or, with no plan
+/// waiting, re-plan the rest of the work now.
+pub async fn replan_epic(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    body: Option<Json<EpicNote>>,
+) -> ApiResult {
+    let note = body.map(|b| b.0.note).unwrap_or_default();
+    let store = shared.store()?;
+    let epic = store
+        .get_epic(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no epic {id}")))?;
+    let bad = |e: anyhow::Error| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    let task = if epic.proposal.is_some()
+        && epic.proposal.as_ref().map(|p| p.kind.as_str()) == Some("plan")
+    {
+        forge_core::epics::ask_again(&store, id, &note).map_err(bad)?
+    } else {
+        forge_core::epics::replan_now(&store, &shared.env.config.roles, id, &note)
+            .map_err(bad)?
+            .id
+    };
+    shared.wake.notify_one();
+    Ok(Json(json!({"epic": id, "task": task})))
+}
+
+/// Stop an epic: nothing more of it starts.
+pub async fn stop_epic(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let n = forge_core::epics::stop(&shared.store()?, id)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(json!({"epic": id, "cancelled": n})))
 }
 
 /// What a permission profile lets a task do, in a few plain words each.

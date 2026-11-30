@@ -331,11 +331,21 @@ Once every running task has paused, Forge unloads its models so their VRAM is yo
 ### Epics: big goals in planned steps
 
 ```powershell
-forge plan "A recipe app with a shopping list" --project recipes
+forge plan "A recipe app with a shopping list" --project recipes --review
+forge epic approve 1
 forge epic show 1
 ```
 
-A planning task has a model write the goal's requirements and split it into up to 25 small tasks, each saying which requirements it covers and which role does it. The plan is checked: if a requirement is not covered or a task is vague, it goes back to the model with what is wrong. The tasks then run in order, and the Epics page shows each requirement ticked off as its tasks finish.
+A planning task has a model write the goal's requirements and split it into up to 25 small tasks, each saying which requirements it covers and which role does it. The plan is checked: if a requirement is not covered or a task is vague, it goes back to the model with what is wrong.
+
+**You approve the plan first** (untick **Let me approve the plan first**, or leave out `--review` on the command line, to skip this). The epic's page shows the planner's questions with the answer it assumed, the requirements (you can change their wording) and the steps by milestone. Change any answer that is wrong and press **Approve and start**: every step is told the answers. **Ask for a different plan** has it written again with your note. From the command line: `forge epic approve 1 --answer "…"` or `forge epic replan 1 "what to change"`.
+
+Then it **finishes on its own**:
+
+- **Lanes and milestones.** Steps that do not need each other run side by side; a step can wait for several others. A big goal is split into milestones, and each starts when the one before it is done. You get a notice at each milestone.
+- **Retries and re-plans.** A failed step is tried once more. If it fails again, the planner re-plans what is left, keeping what is done, up to 2 times. With review on, you approve the re-plan first and see what it keeps, drops and adds.
+- **A final check.** When every step is done, a model checks what the steps reported against each requirement. What is unmet is re-planned; when all are met the epic is done and you get a notice.
+- **When it is stuck** (out of re-plans), it says why and waits for you: **Re-plan** with a note, or **Stop the epic**. Each epic's page has a log of what happened.
 
 ### Prompts
 
@@ -405,3 +415,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 6 Second PC, Gemini, scheduling (done) | Both PCs work at once with automatic placement (off by default), Gemini next to Claude, a Schedules page, run later, quiet hours, schedules and memory from plain words | A week of scheduled work runs across both PCs without you |
 | 7 Projects (done) | Project switcher, All projects overview, a home per project, colours and defaults, project priority with turns and no starving, Do this next | Several projects share the PCs fairly |
 | 8 Mockup studio (done) | Every mockup kept as a version with a screenshot, compare versions, comments pinned on the page, Ask for changes, Approve to let a playbook build it | See and steer a design before anything is built |
+| 9 Epics that finish on their own (done) | Approve the plan and answer its questions, milestones, steps side by side, retries, re-plans with what they change, a final check against every requirement, a log and notices | A big goal runs to a checked finish without you |

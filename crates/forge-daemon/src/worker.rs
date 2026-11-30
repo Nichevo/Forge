@@ -191,6 +191,9 @@ pub(crate) fn fits(model_mb: Option<u64>, free_mb: Option<u64>) -> bool {
 /// Start every queued task that has room, then wait to be woken.
 pub(crate) async fn run_queue(shared: Arc<Shared>) {
     loop {
+        if let Err(e) = supervise_epics(&shared).await {
+            shared.error("epics", &e);
+        }
         if let Err(e) = start_ready(&shared).await {
             shared.error("queue", &e);
         }
@@ -199,6 +202,45 @@ pub(crate) async fn run_queue(shared: Arc<Shared>) {
             _ = tokio::time::sleep(Duration::from_secs(5)) => {}
         }
     }
+}
+
+/// Keep each epic going (retries, re-plans, the final check) and send a
+/// notice for each milestone, plan to approve, finish or snag.
+async fn supervise_epics(shared: &Arc<Shared>) -> Result<()> {
+    let notices = {
+        let store = shared.store()?;
+        for e in store.list_epics()? {
+            if matches!(e.stage.as_str(), "planning" | "running" | "checking") {
+                forge_core::epics::supervise(&store, &shared.env.config.roles, e.id)?;
+            }
+        }
+        let mut seen = shared.epic_log_seen.lock().unwrap();
+        let from = match *seen {
+            Some(id) => id,
+            // Nothing from before the service started.
+            None => store.epic_log_after(0)?.last().map(|l| l.0).unwrap_or(0),
+        };
+        let new = store.epic_log_after(from)?;
+        *seen = Some(new.last().map(|l| l.0).unwrap_or(from));
+        let mut out = Vec::new();
+        for (_, epic_id, kind, text) in new {
+            if matches!(kind.as_str(), "milestone" | "review" | "done" | "stuck") {
+                let goal = store.get_epic(epic_id)?.map(|e| e.goal).unwrap_or_default();
+                out.push((format!("Epic #{epic_id}: {goal}"), text, kind));
+            }
+        }
+        out
+    };
+    for (title, body, kind) in notices {
+        let tag = match kind.as_str() {
+            "done" => "white_check_mark",
+            "stuck" => "warning",
+            "review" => "question",
+            _ => "triangular_flag_on_post",
+        };
+        shared.notify(&title, &body, tag).await;
+    }
+    Ok(())
 }
 
 async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
@@ -218,22 +260,34 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
         if shared.running.lock().unwrap().contains_key(&task.id) {
             continue;
         }
-        // A playbook step waits for the step before it.
-        if let Some(before) = task.after_task {
-            match store.get_task(before)?.map(|t| t.status) {
+        // A playbook or epic step waits for the steps before it.
+        let mut blocked = None;
+        let mut pending = false;
+        for before in task.after_task.iter().chain(task.wait_for.iter()) {
+            match store.get_task(*before)?.map(|t| t.status) {
                 Some(TaskStatus::Done) => {}
                 Some(TaskStatus::Failed) | Some(TaskStatus::Cancelled) | None => {
-                    store.add_note(
-                        task.id,
-                        "forge",
-                        "message",
-                        &format!("Task {before}, the step before this one, did not finish, so this one waits for you."),
-                    )?;
-                    store.set_task_status(task.id, TaskStatus::Waiting)?;
-                    continue;
+                    blocked = Some(*before);
+                    break;
                 }
-                Some(_) => continue,
+                Some(_) => pending = true,
             }
+        }
+        if let Some(before) = blocked {
+            // An epic's supervisor retries or re-plans; a playbook asks you.
+            if task.epic_id.is_none() {
+                store.add_note(
+                    task.id,
+                    "forge",
+                    "message",
+                    &format!("Task {before}, the step before this one, did not finish, so this one waits for you."),
+                )?;
+                store.set_task_status(task.id, TaskStatus::Waiting)?;
+            }
+            continue;
+        }
+        if pending {
+            continue;
         }
         // "Run later": a task with a start time waits until then.
         if let Some(at) = task.not_before {
