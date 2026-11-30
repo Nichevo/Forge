@@ -197,6 +197,17 @@ impl Secrets {
         Ok(self.get(name)?.0)
     }
 
+    /// Save a secret in Windows Credential Manager on this PC.
+    pub fn save_on_this_pc(name: &str, value: &str) -> Result<()> {
+        if !valid_name(name) {
+            bail!("'{name}' is not a valid secret name (letters, digits, - _ . only)");
+        }
+        if value.is_empty() {
+            bail!("the value is empty");
+        }
+        credential_manager::set(name, value)
+    }
+
     /// Forget values held in memory and in the Credential Manager cache.
     pub fn clear_cache(&self, names: &[String]) {
         self.known.lock().unwrap().clear();
