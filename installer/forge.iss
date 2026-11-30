@@ -16,6 +16,11 @@ AppId={{6B0F3E0A-5C1E-4C55-9F3A-F0A6E2B1C7D4}
 AppName=Forge
 AppVersion={#MyVersion}
 AppVerName=Forge {#MyVersion}
+AppPublisher=Forge contributors
+VersionInfoVersion={#MyVersion}
+VersionInfoCompany=Forge contributors
+VersionInfoDescription=Forge setup
+VersionInfoProductName=Forge
 DefaultDirName={autopf}\Forge
 DefaultGroupName=Forge
 DisableProgramGroupPage=yes
@@ -27,8 +32,10 @@ OutputDir=..\dist
 OutputBaseFilename=Forge-Setup-{#MyVersion}
 SetupIconFile=forge.ico
 UninstallDisplayIcon={app}\forge.ico
-Compression=lzma2
-SolidCompression=yes
+; No compression: a packed, high-entropy overlay on an unsigned setup
+; program is what antivirus heuristics call "obfuscated". It is larger
+; but scans clean more often.
+Compression=none
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible

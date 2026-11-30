@@ -34,6 +34,15 @@ jobs:
         env:
           # Lets `forge update` find this repository's releases.
           FORGE_UPDATE_REPO: ${{ github.repository }}
+      - name: Check the programs carry their name and icon
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          foreach ($exe in "forge", "forged", "forge-desktop") {
+            $info = (Get-Item "target/release/$exe.exe").VersionInfo
+            if ($info.ProductName -ne "Forge") { Write-Error "$exe.exe has no version details"; exit 1 }
+            "$exe.exe: $($info.FileDescription) $($info.ProductVersion)"
+          }
       - name: Build the installer
         if: matrix.os == 'windows-latest'
         shell: pwsh

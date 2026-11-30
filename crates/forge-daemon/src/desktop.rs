@@ -96,11 +96,17 @@ pub async fn open_window(paths: &Paths, cfg: &ForgeConfig) -> Result<()> {
     let url = format!("{}/#token={token}", base_url(cfg));
     match app_browser(cfg) {
         Some(browser) => {
+            // Forge's own browser profile, opened as a guest: Edge signs a
+            // new normal profile into the Windows Microsoft account and starts
+            // syncing, which the window has no use for. The token comes in
+            // the address each time, so nothing needs to be kept.
             let profile = paths.data_dir.join("window");
             std::process::Command::new(browser)
                 .arg(format!("--app={url}"))
                 .arg(format!("--user-data-dir={}", profile.display()))
                 .args([
+                    "--guest",
+                    "--disable-sync",
                     "--window-size=1280,860",
                     "--no-first-run",
                     "--no-default-browser-check",
