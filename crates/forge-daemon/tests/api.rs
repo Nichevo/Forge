@@ -2600,3 +2600,148 @@ for line in sys.stdin:
         r = {}
     print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
 "#;
+
+#[tokio::test]
+async fn other_tools_and_pcs_reach_memory_with_their_own_keys() {
+    // The main PC.
+    let paths = temp_paths("mem-main");
+    let data = paths.data_dir.clone();
+    let (base, _s) = start(paths, "").await;
+    let main = Client {
+        base: base.clone(),
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    for (body, privacy) in [
+        ("Builds run on the RTX 5090 PC", "shared"),
+        ("The PC upgrade budget is tight this year", "private"),
+        ("The spare SSD is in the bottom drawer", "local"),
+    ] {
+        let (code, f) = main
+            .post("/api/memory", json!({"body": body, "privacy": privacy}))
+            .await;
+        assert_eq!(code, 200, "{f}");
+    }
+    let (code, tool) = main
+        .post(
+            "/api/memory/keys",
+            json!({"name": "laptop-claude", "access": "read"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{tool}");
+    let (_, pc) = main
+        .post(
+            "/api/memory/keys",
+            json!({"name": "laptop", "access": "pc"}),
+        )
+        .await;
+    let (code, _) = main
+        .post(
+            "/api/memory/keys",
+            json!({"name": "laptop", "access": "pc"}),
+        )
+        .await;
+    assert_eq!(code, 400, "a name is used once");
+
+    // A tool on the laptop uses the memory server with its key.
+    let tool_key = tool["key"].as_str().unwrap().to_string();
+    let rpc = |key: String, body: Value| {
+        let url = format!("{base}/mcp/memory");
+        async move {
+            let r = reqwest::Client::new()
+                .post(url)
+                .bearer_auth(key)
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            (
+                r.status().as_u16(),
+                r.json::<Value>().await.unwrap_or(Value::Null),
+            )
+        }
+    };
+    let (code, tools) = rpc(
+        tool_key.clone(),
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert_eq!(
+        tools["result"]["tools"].as_array().unwrap().len(),
+        2,
+        "read keys cannot write"
+    );
+    let (_, found) = rpc(
+        tool_key.clone(),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_search","arguments":{"query":"RTX budget spare SSD"}}}),
+    )
+    .await;
+    let text = found["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("RTX 5090") && !text.contains("budget") && !text.contains("SSD"),
+        "{text}"
+    );
+    // A device token does not open memory, and a memory key opens nothing else.
+    let (code, _) = rpc(
+        main.token.clone(),
+        json!({"jsonrpc":"2.0","id":3,"method":"ping"}),
+    )
+    .await;
+    assert_eq!(code, 401);
+    let other = Client {
+        base: base.clone(),
+        token: tool_key.clone(),
+        http: reqwest::Client::new(),
+    };
+    assert_eq!(other.get("/api/status").await.0, 401);
+    let (code, _) = other.get("/memory/sync").await;
+    assert_eq!(code, 403, "a tool's key cannot sync");
+    // What it read is logged.
+    let (_, reads) = main.get("/api/memory/reads").await;
+    assert_eq!(reads[0]["reader"], "laptop-claude", "{reads}");
+    assert_eq!(reads[0]["action"], "search");
+    assert_eq!(reads[0]["facts"].as_array().unwrap().len(), 1);
+
+    // The laptop runs Forge too, and syncs with the main PC.
+    std::env::set_var("FORGE_SECRET_MEMSYNC_TEST", pc["key"].as_str().unwrap());
+    let lpaths = temp_paths("mem-laptop");
+    let ldata = lpaths.data_dir.clone();
+    let (lbase, _l) = start(
+        lpaths,
+        &format!("[memory]\nsync_from = '{base}'\nsync_key = 'secret:memsync-test'\nsync_minutes = 600\n"),
+    )
+    .await;
+    let laptop = Client {
+        base: lbase,
+        token: read_local_token(&ldata).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (code, r) = laptop.post("/api/memory/sync", json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["received"], 2, "{r}");
+    let (_, facts) = laptop.get("/api/memory").await;
+    let s = facts.to_string();
+    assert!(s.contains("budget") && !s.contains("SSD"), "{s}");
+    laptop
+        .post(
+            "/api/memory",
+            json!({"body": "The laptop's Ollama runs qwen3:8b"}),
+        )
+        .await;
+    let (_, r) = laptop.post("/api/memory/sync", json!({})).await;
+    assert_eq!(
+        (r["received"].as_u64(), r["sent"].as_u64()),
+        (Some(0), Some(1)),
+        "{r}"
+    );
+    let (_, facts) = main.get("/api/memory").await;
+    assert!(facts.to_string().contains("laptop's Ollama"), "{facts}");
+    let (_, keys) = laptop.get("/api/memory/keys").await;
+    assert_eq!(keys["last_sync"]["ok"], true, "{keys}");
+
+    // A removed key stops working.
+    assert_eq!(main.delete("/api/memory/keys/laptop").await.0, 200);
+    let (code, r) = laptop.post("/api/memory/sync", json!({})).await;
+    assert_ne!(code, 200, "{r}");
+}

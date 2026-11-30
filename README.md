@@ -328,7 +328,15 @@ Tasks are given the facts that match them, and can save new ones. Facts from mod
 
 **Export preview.** **Preview the export** on the Memory page shows the whole file before you save or copy it, with how many facts it holds and how many private ones were left out.
 
-**Private facts.** Facts about you (and any you mark with **Make private**, or `forge memory private <id>`) are used only by models on your own PCs. Other tools reading the memory server, and `forge memory export`, never see them. Cloud models get no memory at all.
+**Who may use a fact.** Each fact has one of three levels, set from the list on the fact or from the command line:
+
+| Level | Used by | Command |
+| --- | --- | --- |
+| Shared | Any model on your PCs, other tools through the memory server, exports | `forge memory share <id>` |
+| Private (facts about you, by default) | Models on your own PCs, and your other PCs that sync | `forge memory private <id>` |
+| This PC only | Models on this PC only: never your second PC, other tools, sync or exports | `forge memory local <id>` |
+
+Cloud models get no memory at all.
 
 **History.** When git is installed, the memory folder is its own local git repository (it never gets a remote) and every change is committed: added, edited, approved, archived, merged. **History** on a fact shows each version, and **Bring back** restores one. From the command line: `forge memory history <id>` and `forge memory restore <id> <version>`.
 
@@ -341,6 +349,31 @@ Other tools, such as Claude Desktop or Claude Code, can read and add to the memo
 ```json
 { "mcpServers": { "forge-memory": { "command": "forge", "args": ["memory", "serve"] } } }
 ```
+
+**Memory on your other PCs.** Tools on another PC reach the memory server through the background service over your tailnet, each with its own key. On the Memory page, under **Other tools and PCs**, choose who the key is for and what it may do, then **Make a key** (or `forge memory keys add laptop-claude --access read`). The key is shown once, with how to add it:
+
+```powershell
+claude mcp add --transport http forge-memory https://<this PC>.<your tailnet>.ts.net/mcp/memory --header "Authorization: Bearer <the key>"
+```
+
+- `read`: search and read shared facts.
+- `read-write`: also add facts, which wait for your approval (unless `approve_tool_writes = false`).
+- `pc`: another of your PCs running Forge, to sync.
+
+A memory key opens memory and nothing else, and a device token does not open memory. **Remove** stops a key working at once (`forge memory keys remove <name>`).
+
+**Who read your memory.** Every search, read and write through the memory server is logged with the key's name (or, for `forge memory serve`, the tool's own name), the words searched for and the facts it got. It is on the Memory page, and `forge memory reads --by laptop-claude` lists it in PowerShell.
+
+**Sync between your PCs.** Off until you turn it on. On the PC that should follow the other one, save the key you made with `pc` access (`forge secrets set memory-sync`), then:
+
+```toml
+[memory]
+sync_from = "https://main-pc.your-tailnet.ts.net"
+sync_key = "secret:memory-sync"
+sync_minutes = 15
+```
+
+Every 15 minutes, or on **Sync now** (`forge memory sync`), each PC sends the shared and private facts the other lacks or has an older copy of, and the newer copy wins. Facts kept to one PC never leave it, and a fact that looks like a secret is refused. Deleting a fact's file is not synced; archive it instead.
 
 ### Docs library
 
@@ -602,5 +635,5 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 20 Tidier git work (done) | Squash merge, a list of task branches with Delete merged branches, a `.forgeignore` for files tasks leave alone, edited in project settings | Old branches don't pile up, and private files stay out of tasks' reach |
 | 21 Memory that keeps itself right (done) | Stale facts flagged, clashing facts caught and asked about, repeated corrections turned into suggested rules, a tidy after 50 new facts, a preview before export | Memory stays correct without you combing through it |
 | 22 More tools inside tasks (done) | Your MCP servers as task tools, handing jobs to opencode or Aider, a local model's second opinion on approvals | Tasks can use the tools you already have |
-| 23 Memory on your other PCs | The memory server reachable from paired PCs over your tailnet, access per tool, a log of reads, opt-in sync, a local-only privacy level | Your other PCs and tools share what Forge knows, safely |
+| 23 Memory on your other PCs (done) | The memory server reachable from paired PCs over your tailnet, access per tool, a log of reads, opt-in sync, a local-only privacy level | Your other PCs and tools share what Forge knows, safely |
 | 24 Measure and compare | Prompt A/B tests, a Prometheus metrics page, cloud fallback for pictures | You can prove a change helped |

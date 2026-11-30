@@ -423,7 +423,7 @@ pub async fn memory_export(
     let private = memory
         .all()?
         .iter()
-        .filter(|f| f.status == Status::Active && f.privacy == forge_core::memory::Privacy::Private)
+        .filter(|f| f.status == Status::Active && f.privacy != forge_core::memory::Privacy::Shared)
         .count();
     Ok(Json(
         json!({"text": text, "facts": facts, "private_left_out": private}),

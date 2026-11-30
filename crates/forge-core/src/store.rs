@@ -12,7 +12,7 @@ use crate::monitor::Sample;
 use crate::ollama::ChatStats;
 
 /// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -279,6 +279,29 @@ CREATE TABLE mockup_comments (
 /// milestones and the assumptions it runs on, and a log of what its
 /// supervisor did. A step can wait for several others (lanes) and belongs
 /// to a milestone.
+/// Schema 15: keys that let other tools and your other PCs reach memory,
+/// and a log of what each one read.
+const MIGRATION_15: &str = r#"
+CREATE TABLE memory_keys (
+    id           INTEGER PRIMARY KEY,
+    name         TEXT NOT NULL UNIQUE,
+    token_hash   TEXT NOT NULL UNIQUE,
+    access       TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    last_used_at TEXT,
+    revoked_at   TEXT
+);
+CREATE TABLE memory_reads (
+    id      INTEGER PRIMARY KEY,
+    at      TEXT NOT NULL,
+    reader  TEXT NOT NULL,
+    action  TEXT NOT NULL,
+    detail  TEXT NOT NULL,
+    facts   TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX memory_reads_at ON memory_reads(at);
+"#;
+
 /// Schema 14: steps that split into child steps.
 const MIGRATION_14: &str = r#"
 ALTER TABLE tasks ADD COLUMN parent_id INTEGER REFERENCES tasks(id);
@@ -678,6 +701,9 @@ impl Store {
         }
         if version < 14 {
             self.conn.execute_batch(MIGRATION_14)?;
+        }
+        if version < 15 {
+            self.conn.execute_batch(MIGRATION_15)?;
         }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -1189,6 +1215,29 @@ pub struct Device {
     pub created_at: DateTime<Utc>,
     pub last_seen_at: Option<DateTime<Utc>>,
     pub revoked: bool,
+}
+
+/// A key another tool or PC uses to reach memory.
+#[derive(Debug, Clone, Serialize)]
+pub struct MemoryKey {
+    pub id: i64,
+    pub name: String,
+    /// `read`, `read-write` or `pc`.
+    pub access: String,
+    pub created_at: DateTime<Utc>,
+    pub last_used_at: Option<DateTime<Utc>>,
+    pub revoked: bool,
+}
+
+/// One time a tool or PC read memory.
+#[derive(Debug, Clone, Serialize)]
+pub struct MemoryRead {
+    pub at: DateTime<Utc>,
+    pub reader: String,
+    /// `search`, `read`, `sync` or `write`.
+    pub action: String,
+    pub detail: String,
+    pub facts: Vec<String>,
 }
 
 fn opt_time(s: Option<String>) -> rusqlite::Result<Option<DateTime<Utc>>> {
@@ -2070,6 +2119,147 @@ impl Store {
             bail!("no active device named '{name}'");
         }
         Ok(())
+    }
+
+    // ---- Memory keys and the read log ----
+
+    /// Add a key for another tool or PC to reach memory. `access` is
+    /// `read`, `read-write` or `pc`.
+    pub fn add_memory_key(&self, name: &str, token_hash: &str, access: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() || name.len() > 60 {
+            bail!("give the key a short name, such as the tool or PC it is for");
+        }
+        if !matches!(access, "read" | "read-write" | "pc") {
+            bail!("access is read, read-write or pc");
+        }
+        let taken: Option<Option<String>> = self
+            .conn
+            .query_row(
+                "SELECT revoked_at FROM memory_keys WHERE name = ?1",
+                params![name],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match taken {
+            Some(None) => bail!("there is already a key named '{name}'; remove it first"),
+            Some(Some(_)) => {
+                self.conn.execute(
+                    "UPDATE memory_keys SET token_hash = ?2, access = ?3, created_at = ?4,
+                     last_used_at = NULL, revoked_at = NULL WHERE name = ?1",
+                    params![name, token_hash, access, now()],
+                )?;
+            }
+            None => {
+                self.conn.execute(
+                    "INSERT INTO memory_keys (name, token_hash, access, created_at) VALUES (?1, ?2, ?3, ?4)",
+                    params![name, token_hash, access, now()],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn memory_keys_where(&self, filter: &str, arg: Option<&str>) -> Result<Vec<MemoryKey>> {
+        let sql = format!(
+            "SELECT id, name, access, created_at, last_used_at, revoked_at FROM memory_keys {filter} ORDER BY name"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let map = |r: &Row| -> rusqlite::Result<MemoryKey> {
+            let created: String = r.get(3)?;
+            Ok(MemoryKey {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                access: r.get(2)?,
+                created_at: parse_time(&created).map_err(to_sql_err)?,
+                last_used_at: opt_time(r.get(4)?)?,
+                revoked: r.get::<_, Option<String>>(5)?.is_some(),
+            })
+        };
+        let rows = match arg {
+            Some(a) => stmt
+                .query_map(params![a], map)?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+            None => stmt
+                .query_map([], map)?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+        };
+        Ok(rows)
+    }
+
+    /// Keys that are in use, by name.
+    pub fn memory_keys(&self) -> Result<Vec<MemoryKey>> {
+        self.memory_keys_where("WHERE revoked_at IS NULL", None)
+    }
+
+    /// The key with this hash, if it is in use. Records when it was used.
+    pub fn memory_key_for(&self, token_hash: &str) -> Result<Option<MemoryKey>> {
+        let found = self
+            .memory_keys_where(
+                "WHERE token_hash = ?1 AND revoked_at IS NULL",
+                Some(token_hash),
+            )?
+            .into_iter()
+            .next();
+        if let Some(k) = &found {
+            self.conn.execute(
+                "UPDATE memory_keys SET last_used_at = ?2 WHERE id = ?1",
+                params![k.id, now()],
+            )?;
+        }
+        Ok(found)
+    }
+
+    pub fn revoke_memory_key(&self, name: &str) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE memory_keys SET revoked_at = ?2 WHERE name = ?1 AND revoked_at IS NULL",
+            params![name, now()],
+        )?;
+        if n == 0 {
+            bail!("no memory key named '{name}'");
+        }
+        Ok(())
+    }
+
+    /// Note that `reader` read memory: what it did, and which facts it got.
+    pub fn log_memory_read(
+        &self,
+        reader: &str,
+        action: &str,
+        detail: &str,
+        facts: &[String],
+    ) -> Result<()> {
+        let detail: String = detail.chars().take(300).collect();
+        self.conn.execute(
+            "INSERT INTO memory_reads (at, reader, action, detail, facts) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![now(), reader, action, detail, serde_json::to_string(facts)?],
+        )?;
+        // Keep the last 5000.
+        self.conn.execute(
+            "DELETE FROM memory_reads WHERE id <= (SELECT MAX(id) - 5000 FROM memory_reads)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// The latest reads, newest first; only `reader`'s when given.
+    pub fn memory_reads(&self, reader: Option<&str>, limit: usize) -> Result<Vec<MemoryRead>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT at, reader, action, detail, facts FROM memory_reads
+             WHERE ?1 IS NULL OR reader = ?1 ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![reader, limit as i64], |r| {
+            let at: String = r.get(0)?;
+            let facts: String = r.get(4)?;
+            Ok(MemoryRead {
+                at: parse_time(&at).map_err(to_sql_err)?,
+                reader: r.get(1)?,
+                action: r.get(2)?,
+                detail: r.get(3)?,
+                facts: serde_json::from_str(&facts).unwrap_or_default(),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     // ---- Phase 2: what runs achieved, ratings, the model registry ----

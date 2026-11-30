@@ -17,6 +17,7 @@ pub mod desktop;
 pub(crate) mod docs_api;
 mod gui_api;
 pub mod mcp;
+mod memory_api;
 mod mockups_api;
 mod models_api;
 mod pairing;
@@ -424,6 +425,7 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
         tokio::spawn(worker::watch_stepping_aside(shared.clone())),
         tokio::spawn(worker::run_queue(shared.clone())),
         tokio::spawn(worker::run_schedules(shared.clone())),
+        tokio::spawn(memory_api::keep_in_sync(shared.clone())),
         tokio::spawn(worker::check_updates(shared)),
     ]
 }

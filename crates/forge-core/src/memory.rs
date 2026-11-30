@@ -47,6 +47,15 @@ pub struct MemoryConfig {
     /// Also tidy once this many facts were added since the last tidy
     /// (0 turns it off).
     pub tidy_after_new: usize,
+    /// Keep this PC's memory in step with Forge on another of your PCs:
+    /// its address, such as `https://main-pc.tailnet.ts.net`. Off when
+    /// unset.
+    pub sync_from: Option<String>,
+    /// The memory key that PC gave this one (access `pc`), as a secret
+    /// reference such as `secret:memory-sync`.
+    pub sync_key: Option<String>,
+    /// How often to sync, in minutes.
+    pub sync_minutes: u64,
 }
 
 impl Default for MemoryConfig {
@@ -58,6 +67,9 @@ impl Default for MemoryConfig {
             tidy_model: None,
             recall: 6,
             tidy_after_new: 50,
+            sync_from: None,
+            sync_key: None,
+            sync_minutes: 15,
         }
     }
 }
@@ -90,9 +102,11 @@ pub enum Privacy {
     /// Any model may use it, and it is exported.
     #[default]
     Shared,
-    /// Only models on your own PCs; never cloud models, the memory server
-    /// or exports.
+    /// Only models on your own PCs, and your other PCs through sync; never
+    /// cloud models, other tools or exports.
     Private,
+    /// Only models on this PC: never synced, served or exported.
+    Local,
 }
 
 impl Privacy {
@@ -100,6 +114,16 @@ impl Privacy {
         match self {
             Self::Shared => "shared",
             Self::Private => "private",
+            Self::Local => "local",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "shared" => Some(Self::Shared),
+            "private" => Some(Self::Private),
+            "local" => Some(Self::Local),
+            _ => None,
         }
     }
 
@@ -280,13 +304,7 @@ impl Fact {
                         _ => Status::Active,
                     }
                 }
-                "privacy" => {
-                    privacy = Some(if v == "private" {
-                        Privacy::Private
-                    } else {
-                        Privacy::Shared
-                    })
-                }
+                "privacy" => privacy = Some(Privacy::parse(v).unwrap_or(Privacy::Private)),
                 "tags" => {
                     f.tags = v
                         .trim_matches(['[', ']'])
@@ -327,13 +345,55 @@ pub struct NewFact {
     pub privacy: Option<Privacy>,
 }
 
+/// Who is reading memory, which decides the facts they see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Reach {
+    /// A model on this PC: every fact.
+    #[default]
+    ThisPc,
+    /// A model on your second PC, or your other PC syncing: shared and
+    /// private facts.
+    OwnPcs,
+    /// Another tool or an export: shared facts only.
+    Everyone,
+}
+
+impl Reach {
+    pub fn sees(self, p: Privacy) -> bool {
+        match self {
+            Self::ThisPc => true,
+            Self::OwnPcs => p != Privacy::Local,
+            Self::Everyone => p == Privacy::Shared,
+        }
+    }
+}
+
 /// The memory folder.
 #[derive(Debug, Clone)]
 pub struct Memory {
     pub dir: PathBuf,
-    /// The reader is a cloud model or another tool: private facts are
-    /// left out of searches.
-    pub shared_only: bool,
+    /// Who is reading: facts they may not see are left out.
+    pub reach: Reach,
+}
+
+/// One fact as sent between your PCs: its file and when it last changed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyncFact {
+    pub id: String,
+    /// Seconds since 1970 when the file last changed.
+    pub modified: i64,
+    pub text: String,
+}
+
+/// What a sync changed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SyncResult {
+    /// Facts brought here.
+    pub received: Vec<String>,
+    /// Facts sent there.
+    pub sent: Vec<String>,
+    /// Facts not taken, with why.
+    pub skipped: Vec<String>,
 }
 
 /// One saved version of a fact, or one change to the memory.
@@ -381,15 +441,20 @@ impl Memory {
         }
         let m = Self {
             dir: resolved,
-            shared_only: false,
+            reach: Reach::ThisPc,
         };
         m.start_history();
         Ok(m)
     }
 
     /// The same memory, seen by a cloud model or another tool.
-    pub fn shared_only(mut self) -> Self {
-        self.shared_only = true;
+    pub fn shared_only(self) -> Self {
+        self.reached_by(Reach::Everyone)
+    }
+
+    /// The same memory, seen by `reach`.
+    pub fn reached_by(mut self, reach: Reach) -> Self {
+        self.reach = reach;
         self
     }
 
@@ -532,7 +597,7 @@ impl Memory {
             }
             if let Ok(text) = std::fs::read_to_string(&p) {
                 match Fact::parse(&text) {
-                    Ok(f) if self.shared_only && f.privacy == Privacy::Private => {}
+                    Ok(f) if !self.reach.sees(f.privacy) => {}
                     Ok(f) => out.push(f),
                     Err(e) => eprintln!("skipping {}: {e:#}", p.display()),
                 }
@@ -546,7 +611,7 @@ impl Memory {
         let p = self.path_of(id)?;
         let text = std::fs::read_to_string(&p).with_context(|| format!("no fact '{id}'"))?;
         let f = Fact::parse(&text)?;
-        if self.shared_only && f.privacy == Privacy::Private {
+        if !self.reach.sees(f.privacy) {
             bail!("no fact '{id}'");
         }
         Ok(f)
@@ -733,6 +798,115 @@ impl Memory {
     }
 }
 
+impl Memory {
+    /// Every fact that may go to your other PCs (never `local` ones), with
+    /// when each last changed.
+    pub fn sync_list(&self) -> Result<Vec<SyncFact>> {
+        let mut out = Vec::new();
+        for f in self.all()? {
+            if f.privacy == Privacy::Local || !self.reach.sees(f.privacy) {
+                continue;
+            }
+            let p = self.path_of(&f.id)?;
+            let Ok(text) = std::fs::read_to_string(&p) else {
+                continue;
+            };
+            out.push(SyncFact {
+                id: f.id,
+                modified: modified_secs(&p),
+                text,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Take facts from another of your PCs: new ones, and newer versions
+    /// of ones here. A fact that is `local` here stays as it is. Returns
+    /// the ids taken and what was skipped.
+    pub fn take_synced(
+        &self,
+        incoming: &[SyncFact],
+        from: &str,
+        secrets: &Secrets,
+    ) -> Result<(Vec<String>, Vec<String>)> {
+        let mut taken = Vec::new();
+        let mut skipped = Vec::new();
+        for s in incoming {
+            let f = match Fact::parse(&s.text) {
+                Ok(f) if f.id == s.id && valid_id(&f.id) => f,
+                _ => {
+                    skipped.push(format!("{}: not a fact file", s.id));
+                    continue;
+                }
+            };
+            if f.privacy == Privacy::Local {
+                skipped.push(format!("{}: kept on its own PC", f.id));
+                continue;
+            }
+            if secrets.contains_secret(&f.body).is_some() || crate::secrets::has_key_shape(&f.body)
+            {
+                skipped.push(format!("{}: looks like it holds a secret", f.id));
+                continue;
+            }
+            let p = self.path_of(&f.id)?;
+            if let Ok(here) = std::fs::read_to_string(&p) {
+                if here.replace("\r\n", "\n") == s.text.replace("\r\n", "\n") {
+                    continue;
+                }
+                if Fact::parse(&here).is_ok_and(|h| h.privacy == Privacy::Local) {
+                    skipped.push(format!("{}: this PC only here", f.id));
+                    continue;
+                }
+                if modified_secs(&p) >= s.modified {
+                    continue;
+                }
+            }
+            std::fs::write(&p, f.render()).with_context(|| format!("writing {}", p.display()))?;
+            set_modified(&p, s.modified);
+            taken.push(f.id);
+        }
+        if !taken.is_empty() {
+            let n = taken.len();
+            self.commit(&format!(
+                "Synced {n} fact{} from {from}",
+                if n == 1 { "" } else { "s" }
+            ));
+        }
+        Ok((taken, skipped))
+    }
+
+    /// The facts the other PC should get: those it lacks, and those that
+    /// changed here since its copy.
+    pub fn to_send(&self, theirs: &[SyncFact]) -> Result<Vec<SyncFact>> {
+        Ok(self
+            .sync_list()?
+            .into_iter()
+            .filter(|mine| match theirs.iter().find(|t| t.id == mine.id) {
+                None => true,
+                Some(t) => {
+                    t.text.replace("\r\n", "\n") != mine.text.replace("\r\n", "\n")
+                        && mine.modified > t.modified
+                }
+            })
+            .collect())
+    }
+}
+
+fn modified_secs(p: &Path) -> i64 {
+    std::fs::metadata(p)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+fn set_modified(p: &Path, secs: i64) {
+    let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs.max(0) as u64);
+    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(p) {
+        let _ = f.set_modified(t);
+    }
+}
+
 fn heading(kind: &str) -> &'static str {
     match kind {
         "user" => "About me",
@@ -897,10 +1071,16 @@ impl Memory {
                 continue;
             }
             let replaced = ids.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(",");
-            // A merge of anything private stays private.
-            let private = ids
+            // A merge keeps the most private of what it merges.
+            let privacy = ids
                 .iter()
-                .any(|i| self.get(i).is_ok_and(|f| f.privacy == Privacy::Private));
+                .filter_map(|i| self.get(i).ok().map(|f| f.privacy))
+                .max_by_key(|p| match p {
+                    Privacy::Shared => 0,
+                    Privacy::Private => 1,
+                    Privacy::Local => 2,
+                })
+                .filter(|p| *p != Privacy::Shared);
             match self.add(
                 &NewFact {
                     body: m.into.clone(),
@@ -911,7 +1091,7 @@ impl Memory {
                     source: format!("tidy:{replaced}"),
                     confidence: "medium".into(),
                     pending: true,
-                    privacy: private.then_some(Privacy::Private),
+                    privacy,
                     ..Default::default()
                 },
                 secrets,
@@ -1260,6 +1440,99 @@ mod tests {
             .unwrap();
         assert_eq!((n, skipped.len()), (3, 0));
         assert!(m.all().unwrap().iter().all(|f| f.status == Status::Pending));
+    }
+
+    #[test]
+    fn local_facts_stay_on_this_pc_and_sync_moves_the_rest() {
+        let s = Secrets::fixed(&[]);
+        let main = mem("sync-main");
+        let laptop = mem("sync-laptop");
+        let shared = main
+            .add(&fact("Builds run on the RTX 5090 PC"), &s)
+            .unwrap();
+        let private = main
+            .add(
+                &NewFact {
+                    privacy: Some(Privacy::Private),
+                    ..fact("The PC upgrade budget is tight this year")
+                },
+                &s,
+            )
+            .unwrap();
+        let local = main
+            .add(
+                &NewFact {
+                    privacy: Some(Privacy::Local),
+                    ..fact("The spare SSD is in the bottom drawer")
+                },
+                &s,
+            )
+            .unwrap();
+        assert!(main
+            .get(&local.id)
+            .unwrap()
+            .render()
+            .contains("privacy: local"));
+        // Who sees what.
+        let own = main.clone().reached_by(Reach::OwnPcs);
+        assert!(own.get(&private.id).is_ok() && own.get(&local.id).is_err());
+        assert!(main.clone().shared_only().get(&local.id).is_err());
+        assert!(!main.export().unwrap().contains("SSD"));
+
+        // The laptop takes what the main PC sends: never the local fact.
+        let theirs = main.clone().reached_by(Reach::OwnPcs).sync_list().unwrap();
+        assert_eq!(theirs.len(), 2);
+        let (taken, skipped) = laptop.take_synced(&theirs, "main-pc", &s).unwrap();
+        assert_eq!(taken.len(), 2, "{skipped:?}");
+        assert_eq!(
+            laptop.get(&shared.id).unwrap().body,
+            "Builds run on the RTX 5090 PC"
+        );
+        // Nothing to send back, and taking the same again changes nothing.
+        assert!(laptop.to_send(&theirs).unwrap().is_empty());
+        assert!(laptop
+            .take_synced(&theirs, "main-pc", &s)
+            .unwrap()
+            .0
+            .is_empty());
+
+        // A change on the laptop is newer, so it goes back.
+        let mut f = laptop.get(&shared.id).unwrap();
+        f.body = "Builds run on the RTX 5090 PC, tests on the 2080".into();
+        laptop.save(&f).unwrap();
+        set_modified(
+            &laptop.path_of(&f.id).unwrap(),
+            modified_secs(&main.path_of(&f.id).unwrap()) + 10,
+        );
+        let back = laptop.to_send(&theirs).unwrap();
+        assert_eq!(back.len(), 1);
+        let (taken, _) = main.take_synced(&back, "laptop", &s).unwrap();
+        assert_eq!(taken, vec![shared.id.clone()]);
+        assert!(main
+            .get(&shared.id)
+            .unwrap()
+            .body
+            .ends_with("tests on the 2080"));
+        // An older copy does not overwrite a newer one.
+        let mut stale = back[0].clone();
+        stale.modified -= 1000;
+        stale.text = stale.text.replace("tests on the 2080", "nothing else");
+        assert!(main
+            .take_synced(&[stale], "laptop", &s)
+            .unwrap()
+            .0
+            .is_empty());
+        // A local fact or a secret is never taken.
+        let mut sneaky = theirs[0].clone();
+        sneaky.text = sneaky.text.replace("privacy: shared", "privacy: local");
+        let mut keyed = theirs[0].clone();
+        keyed.text = keyed.text.replace(
+            "RTX 5090 PC",
+            "PC, key ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+        );
+        keyed.modified += 100_000;
+        let (taken, skipped) = laptop.take_synced(&[sneaky, keyed], "x", &s).unwrap();
+        assert!(taken.is_empty() && skipped.len() == 2, "{skipped:?}");
     }
 
     #[test]

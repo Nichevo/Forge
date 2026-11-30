@@ -17,6 +17,8 @@ pub mod forgeignore;
 pub mod images;
 pub mod mcp_client;
 pub mod memory;
+pub mod memory_server;
+pub mod memory_sync;
 pub mod mockups;
 pub mod models;
 pub mod monitor;

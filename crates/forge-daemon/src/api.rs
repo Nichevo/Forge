@@ -211,6 +211,16 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/memory/:id/confirm", post(gui_api::memory_confirm))
         .route("/api/memory/settle", post(gui_api::memory_settle))
         .route("/api/memory/export", get(gui_api::memory_export))
+        .route(
+            "/api/memory/keys",
+            get(crate::memory_api::keys).post(crate::memory_api::add_key),
+        )
+        .route(
+            "/api/memory/keys/:name",
+            axum::routing::delete(crate::memory_api::remove_key),
+        )
+        .route("/api/memory/reads", get(crate::memory_api::reads))
+        .route("/api/memory/sync", post(crate::memory_api::sync_now))
         .route("/api/task-tools", get(gui_api::task_tools))
         .route(
             "/api/task-tools/mcp/:name/check",
@@ -246,6 +256,12 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route(
             "/api/health",
             get(|| async { Json(json!({"ok": true, "version": env!("CARGO_PKG_VERSION")})) }),
+        )
+        // Memory keys, not device tokens, open these.
+        .route("/mcp/memory", post(crate::memory_api::mcp))
+        .route(
+            "/memory/sync",
+            get(crate::memory_api::sync_list).post(crate::memory_api::sync_take),
         )
         .merge(api)
         .merge(crate::ui::router())

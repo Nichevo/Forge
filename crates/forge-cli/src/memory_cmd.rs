@@ -6,9 +6,10 @@ use std::io::{BufRead, Write};
 use anyhow::{bail, Context, Result};
 use clap::Subcommand;
 use forge_core::backend::{Backend, ForgeConfig};
-use forge_core::memory::{Fact, Memory, NewFact, Status};
+use forge_core::memory::{Fact, Memory, NewFact, Privacy, Status};
+use forge_core::memory_server::Access;
 use forge_core::store::Store;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::truncate;
 
@@ -41,11 +42,17 @@ pub enum MemoryCommand {
         /// Keep it to models on your own PCs (facts about you are private anyway)
         #[arg(long)]
         private: bool,
+        /// Keep it to models on this PC: never synced, served or exported
+        #[arg(long, conflicts_with = "private")]
+        local: bool,
     },
     /// Approve a fact that is waiting (merged facts replace the ones they merge)
     Approve { ids: Vec<String> },
     /// Keep facts to models on your own PCs: never other tools or exports
     Private { ids: Vec<String> },
+    /// Keep facts to models on this PC only: never your other PCs, other
+    /// tools or exports
+    Local { ids: Vec<String> },
     /// Let other tools and exports use facts
     Share { ids: Vec<String> },
     /// Every saved version of a fact
@@ -93,10 +100,43 @@ pub enum MemoryCommand {
         #[arg(long, short)]
         model: Option<String>,
     },
-    /// Run the memory server for other tools (MCP over stdin/stdout)
+    /// Run the memory server for other tools on this PC (MCP over
+    /// stdin/stdout). Tools on other PCs use the background service's
+    /// /mcp/memory with a memory key instead.
     Serve,
+    /// Keys that let tools on your other PCs, or your other PCs, reach memory
+    Keys {
+        #[command(subcommand)]
+        cmd: Option<KeysCommand>,
+    },
+    /// What other tools and PCs read from memory, newest first
+    Reads {
+        /// Only this key or tool
+        #[arg(long)]
+        by: Option<String>,
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+    },
+    /// Sync now with the PC in [memory] sync_from
+    Sync,
     /// Print where the memory folder is
     Where,
+}
+
+#[derive(Subcommand)]
+pub enum KeysCommand {
+    /// Make a key (shown once)
+    Add {
+        /// Who it is for, such as "laptop-claude" or "2080-pc"
+        name: String,
+        /// read: search and read shared facts. read-write: also add facts,
+        /// which wait for your approval. pc: another of your PCs running
+        /// Forge, to sync shared and private facts.
+        #[arg(long, default_value = "read")]
+        access: String,
+    },
+    /// Stop a key working
+    Remove { name: String },
 }
 
 /// `forge backup`: make one now, or list them.
@@ -131,6 +171,47 @@ pub fn backup(store: &Store, cfg: &ForgeConfig, list: bool) -> Result<()> {
     Ok(())
 }
 
+fn keys(store: &Store, cmd: Option<KeysCommand>) -> Result<()> {
+    match cmd {
+        None => {
+            let keys = store.memory_keys()?;
+            if keys.is_empty() {
+                println!(
+                    "No memory keys. Make one with `forge memory keys add <name> --access read`."
+                );
+            }
+            for k in keys {
+                println!(
+                    "{:<24} {:<10} last used {}",
+                    truncate(&k.name, 24),
+                    k.access,
+                    k.last_used_at
+                        .map(|t| t
+                            .with_timezone(&chrono::Local)
+                            .format("%Y-%m-%d %H:%M")
+                            .to_string())
+                        .unwrap_or_else(|| "never".into())
+                );
+            }
+        }
+        Some(KeysCommand::Add { name, access }) => {
+            let token = forge_daemon::new_token()?;
+            store.add_memory_key(&name, &forge_daemon::hash_token(&token), &access)?;
+            println!("Key for {name} ({access}), shown once:\n\n  {token}\n");
+            if access == "pc" {
+                println!("On that PC, save it as a secret (for example `forge secrets set memory-sync`), then in its forge.toml:\n\n  [memory]\n  sync_from = \"https://<this PC>.<your tailnet>.ts.net\"\n  sync_key = \"secret:memory-sync\"");
+            } else {
+                println!("Give the tool this MCP server: https://<this PC>.<your tailnet>.ts.net/mcp/memory\nwith the header  Authorization: Bearer <the key>\nFor Claude Code:  claude mcp add --transport http forge-memory https://<this PC>.<your tailnet>.ts.net/mcp/memory --header \"Authorization: Bearer <the key>\"");
+            }
+        }
+        Some(KeysCommand::Remove { name }) => {
+            store.revoke_memory_key(&name)?;
+            println!("The key {name} no longer works.");
+        }
+    }
+    Ok(())
+}
+
 fn open(store: &Store, cfg: &ForgeConfig) -> Result<Memory> {
     crate::commands::env(cfg)?.memory(store)
 }
@@ -159,6 +240,7 @@ pub async fn run(
     let mem = open(store, cfg)?;
     let cmd_kind = match &cmd {
         MemoryCommand::Private { .. } => "private",
+        MemoryCommand::Local { .. } => "local",
         _ => "",
     };
     match cmd {
@@ -209,6 +291,7 @@ pub async fn run(
             confidence,
             tags,
             private,
+            local,
         } => {
             let f = mem.add(
                 &NewFact {
@@ -218,7 +301,11 @@ pub async fn run(
                     confidence,
                     tags,
                     pending: false,
-                    privacy: private.then_some(forge_core::memory::Privacy::Private),
+                    privacy: if local {
+                        Some(Privacy::Local)
+                    } else {
+                        private.then_some(Privacy::Private)
+                    },
                 },
                 &env.secrets,
             )?;
@@ -233,12 +320,10 @@ pub async fn run(
                 }
             }
         }
-        MemoryCommand::Private { ids } | MemoryCommand::Share { ids } => {
-            let p = if matches!(cmd_kind, "private") {
-                forge_core::memory::Privacy::Private
-            } else {
-                forge_core::memory::Privacy::Shared
-            };
+        MemoryCommand::Private { ids }
+        | MemoryCommand::Local { ids }
+        | MemoryCommand::Share { ids } => {
+            let p = Privacy::parse(cmd_kind).unwrap_or(Privacy::Shared);
             for id in ids {
                 mem.set_privacy(&id, p)?;
                 println!("{id} is now {}.", p.as_str());
@@ -373,16 +458,60 @@ pub async fn run(
             println!("Nothing changes until you approve: `forge memory list --pending`.");
         }
         // Other tools (and the cloud models behind them) never see private facts.
-        MemoryCommand::Serve => serve(&mem.clone().shared_only(), cfg, &env.secrets)?,
+        MemoryCommand::Serve => serve(&mem.clone().shared_only(), store, cfg, &env.secrets)?,
+        MemoryCommand::Keys { cmd } => keys(store, cmd)?,
+        MemoryCommand::Reads { by, limit } => {
+            let reads = store.memory_reads(by.as_deref(), limit)?;
+            if reads.is_empty() {
+                println!("No tool or PC has read memory yet.");
+            }
+            for r in reads {
+                let what = match r.action.as_str() {
+                    "search" => format!("searched \"{}\", got {} fact(s)", r.detail, r.facts.len()),
+                    "read" => format!("read {}", r.detail),
+                    "write" => format!("added {} (waits for approval if set)", r.detail),
+                    "sync" => format!("synced: {}", r.detail),
+                    _ => format!("{} {}", r.action, r.detail),
+                };
+                println!(
+                    "{}  {:<24} {}",
+                    r.at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M"),
+                    truncate(&r.reader, 24),
+                    what
+                );
+            }
+        }
+        MemoryCommand::Sync => {
+            let r = forge_core::memory_sync::sync(&mem, &cfg.memory, &env.secrets).await?;
+            println!(
+                "Synced: {} fact(s) received, {} sent.",
+                r.received.len(),
+                r.sent.len()
+            );
+            for s in r.skipped {
+                println!("  skipped {s}");
+            }
+        }
     }
     Ok(())
 }
 
-/// A minimal MCP server over stdin/stdout, so other tools (opencode, Open
-/// WebUI through mcpo, Claude Desktop) can use Forge's memory.
-fn serve(mem: &Memory, cfg: &ForgeConfig, secrets: &forge_core::secrets::Secrets) -> Result<()> {
+/// A minimal MCP server over stdin/stdout, so other tools on this PC
+/// (opencode, Open WebUI through mcpo, Claude Desktop) can use Forge's
+/// memory. What they read is logged under the name they give.
+fn serve(
+    mem: &Memory,
+    store: &Store,
+    cfg: &ForgeConfig,
+    secrets: &forge_core::secrets::Secrets,
+) -> Result<()> {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
+    let mut access = Access {
+        reader: "a tool on this PC".into(),
+        write: true,
+        approve_writes: cfg.memory.approve_tool_writes,
+    };
     for line in stdin.lock().lines() {
         let line = line?;
         if line.trim().is_empty() {
@@ -391,155 +520,24 @@ fn serve(mem: &Memory, cfg: &ForgeConfig, secrets: &forge_core::secrets::Secrets
         let Ok(req) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        if let Some(reply) = handle_mcp(mem, cfg, secrets, &req) {
+        if req["method"] == "initialize" {
+            if let Some(name) = req["params"]["clientInfo"]["name"].as_str() {
+                let name: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
+                access.reader = format!("{name} on this PC");
+            }
+        }
+        let reply =
+            forge_core::memory_server::handle(mem, &access, secrets, &req, &mut |(
+                action,
+                detail,
+                ids,
+            )| {
+                let _ = store.log_memory_read(&access.reader, &action, &detail, &ids);
+            });
+        if let Some(reply) = reply {
             writeln!(stdout, "{reply}")?;
             stdout.flush()?;
         }
     }
     Ok(())
-}
-
-/// Answer one MCP request; `None` for notifications.
-pub fn handle_mcp(
-    mem: &Memory,
-    cfg: &ForgeConfig,
-    secrets: &forge_core::secrets::Secrets,
-    req: &Value,
-) -> Option<Value> {
-    let id = req.get("id")?.clone();
-    let method = req["method"].as_str().unwrap_or("");
-    let result: Result<Value> = match method {
-        "initialize" => Ok(json!({
-            "protocolVersion": req["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
-            "capabilities": {"tools": {}},
-            "serverInfo": {"name": "forge-memory", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": "Facts about the person and their work, kept by Forge. Search before asking the person something they may have said before. Add only lasting facts, never secrets."
-        })),
-        "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools": [
-            {"name": "memory_search", "description": "Search remembered facts about the person, their preferences, setup and projects.",
-             "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]}},
-            {"name": "memory_read", "description": "Read one fact in full by its id.",
-             "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
-            {"name": "memory_write", "description": "Save one short, lasting fact (a preference, decision, or where something is). Never secrets.",
-             "inputSchema": {"type": "object", "properties": {
-                "fact": {"type": "string"},
-                "type": {"type": "string", "enum": ["user", "preference", "project", "reference", "fact"]},
-                "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
-                "source_url": {"type": "string", "description": "Set this if the fact came from a web page."}},
-              "required": ["fact"]}},
-        ]})),
-        "tools/call" => call_tool(mem, cfg, secrets, &req["params"]),
-        _ => {
-            return Some(
-                json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("unknown method {method}")}}),
-            )
-        }
-    };
-    Some(match result {
-        Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
-        Err(e) => json!({"jsonrpc": "2.0", "id": id, "result": {
-            "content": [{"type": "text", "text": format!("Error: {e:#}")}], "isError": true}}),
-    })
-}
-
-fn call_tool(
-    mem: &Memory,
-    cfg: &ForgeConfig,
-    secrets: &forge_core::secrets::Secrets,
-    params: &Value,
-) -> Result<Value> {
-    let args = &params["arguments"];
-    let s = |k: &str| args[k].as_str().unwrap_or("").to_string();
-    let text = match params["name"].as_str().unwrap_or("") {
-        "memory_search" => {
-            let limit = args["limit"].as_u64().unwrap_or(10).clamp(1, 50) as usize;
-            let found = mem.search(&s("query"), limit)?;
-            if found.is_empty() {
-                "Nothing remembered about that.".to_string()
-            } else {
-                found
-                    .iter()
-                    .map(|f| format!("- {} (id {})", f.line(), f.id))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            }
-        }
-        "memory_read" => {
-            let f = mem.get(&s("id"))?;
-            if f.status != Status::Active {
-                bail!("that fact is not in use (it is {})", f.status.as_str());
-            }
-            f.render()
-        }
-        "memory_write" => {
-            let url = s("source_url");
-            let client = "tool";
-            let f = mem.add(
-                &NewFact {
-                    body: s("fact"),
-                    kind: s("type"),
-                    confidence: s("confidence"),
-                    source: if url.is_empty() {
-                        client.into()
-                    } else {
-                        format!("web:{url}")
-                    },
-                    pending: cfg.memory.approve_tool_writes,
-                    ..Default::default()
-                },
-                secrets,
-            )?;
-            if f.status == Status::Pending {
-                format!(
-                    "Saved as {}; the person approves it before it is used.",
-                    f.id
-                )
-            } else {
-                format!("Remembered as {}.", f.id)
-            }
-        }
-        other => bail!("there is no tool named {other}"),
-    };
-    Ok(json!({"content": [{"type": "text", "text": text}]}))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_memory_server_answers_mcp_requests() {
-        let d = std::env::temp_dir().join(format!("forge-mcp-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        let cfg = ForgeConfig::parse("").unwrap();
-        let mem = Memory::open(&cfg.memory, &d, &[]).unwrap();
-        let secrets = forge_core::secrets::Secrets::fixed(&[]);
-        let ask = |v: Value| handle_mcp(&mem, &cfg, &secrets, &v);
-
-        let init = ask(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
-        assert_eq!(init["result"]["serverInfo"]["name"], "forge-memory");
-        assert!(ask(json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
-        let tools = ask(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 3);
-
-        let w = ask(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_write","arguments":{"fact":"Prefers British spelling","type":"preference"}}})).unwrap();
-        let text = w["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(text.contains("approves it"), "{text}");
-        // Pending facts are not found until approved.
-        let id = mem.all().unwrap()[0].id.clone();
-        let q = json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"memory_search","arguments":{"query":"spelling"}}});
-        assert!(ask(q.clone()).unwrap()["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("Nothing"));
-        mem.approve(&id).unwrap();
-        assert!(ask(q).unwrap()["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("British"));
-
-        let bad = ask(json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"memory_write","arguments":{"fact":"token ghp_abcdefghijklmnopqrstuvwxyz0123456789"}}})).unwrap();
-        assert_eq!(bad["result"]["isError"], true);
-    }
 }
