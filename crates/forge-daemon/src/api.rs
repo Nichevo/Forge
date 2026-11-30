@@ -80,7 +80,12 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/devices", get(list_devices).post(pair_device))
         .route("/api/devices/:name", axum::routing::delete(revoke_device))
         .route("/api/shutdown", post(shutdown))
-        .route("/api/projects", get(gui_api::projects))
+        .route(
+            "/api/projects",
+            get(crate::projects_api::overview).post(crate::projects_api::save),
+        )
+        .route("/api/tasks/:id/move", post(crate::projects_api::move_task))
+        .route("/api/tasks/:id/bump", post(crate::projects_api::bump))
         .route("/api/resources", get(gui_api::resources))
         .route(
             "/api/epics",
@@ -329,7 +334,11 @@ struct TaskQuery {
 async fn list_tasks(State(shared): State<Arc<Shared>>, Query(q): Query<TaskQuery>) -> ApiResult {
     let store = shared.store()?;
     let tasks = match q.status {
-        Some(s) => store.tasks_with_status(s.parse()?)?,
+        Some(s) => store
+            .tasks_with_status(s.parse()?)?
+            .into_iter()
+            .filter(|t| q.project.as_deref().map_or(true, |p| t.project == p))
+            .collect(),
         None => store.list_tasks(q.project.as_deref())?,
     };
     Ok(Json(json!(tasks)))
@@ -362,7 +371,32 @@ fn yes() -> bool {
     true
 }
 
-async fn add_task(State(shared): State<Arc<Shared>>, Json(b): Json<AddTask>) -> ApiResult {
+async fn add_task(State(shared): State<Arc<Shared>>, Json(mut b): Json<AddTask>) -> ApiResult {
+    // The project's defaults fill in what the task leaves out.
+    if let Some(p) = shared.store()?.get_project(b.project.trim())? {
+        let d = p.defaults;
+        if b.role.is_none() {
+            b.role = d.role;
+        }
+        if b.profile.is_none() {
+            b.profile = d.profile;
+        }
+        if b.backend.is_none() {
+            b.backend = d.backend;
+        }
+        if b.python.is_empty() {
+            if let Some(py) = d.python {
+                let (mode, prof) = match py.split_once(':') {
+                    Some((m, p)) => (m.to_string(), Some(p.to_string())),
+                    None => (py, None),
+                };
+                b.python = mode;
+                if b.python_profile.is_none() {
+                    b.python_profile = prof;
+                }
+            }
+        }
+    }
     if let Some(p) = &b.profile {
         forge_core::permissions::find_profile(&shared.env.config.profiles, p)?;
     }

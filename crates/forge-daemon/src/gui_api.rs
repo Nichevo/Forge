@@ -37,10 +37,6 @@ pub async fn models(State(shared): State<Arc<Shared>>) -> ApiResult {
     Ok(Json(json!(shared.store()?.list_models(None)?)))
 }
 
-pub async fn projects(State(shared): State<Arc<Shared>>) -> ApiResult {
-    Ok(Json(json!(shared.store()?.list_projects()?)))
-}
-
 pub async fn roles(State(shared): State<Arc<Shared>>) -> ApiResult {
     Ok(Json(json!(all_roles(&shared.env.config.roles))))
 }
