@@ -838,7 +838,11 @@ pub async fn run_task<H: RunHooks>(
             // loses the start of the task (local models only; cloud
             // windows are far bigger).
             if let Some(window) = num_ctx.filter(|_| !cloud) {
-                if last_used * 4 >= window as u64 * 3 {
+                // The last reply's count misses what was added since (a
+                // few fetched pages can fill a window on their own), so
+                // also count the conversation as it stands.
+                let estimate = estimate_tokens(&messages);
+                if last_used.max(estimate) * 4 >= window as u64 * 3 {
                     if let Some(cut) = compact_range(&messages) {
                         let summary = summarise_steps(
                             backend,
@@ -861,6 +865,18 @@ pub async fn run_task<H: RunHooks>(
                         hooks.event("compacted", &json!({"messages": n}));
                         last_used = 0;
                     }
+                }
+                // Still too big: shorten the longest tool results. Ollama
+                // would otherwise drop the start of the conversation,
+                // which holds the task itself.
+                let shortened = fit_to_window(&mut messages, prompt_budget(window));
+                if shortened > 0 {
+                    store.add_event(
+                        run_id,
+                        "note",
+                        &json!({"shortened": shortened, "window": window}),
+                    )?;
+                    hooks.event("shortened", &json!({"messages": shortened}));
                 }
             }
             for n in store.list_notes(task.id)? {
@@ -1665,6 +1681,67 @@ pub fn compact_range(messages: &[ChatMessage]) -> Option<std::ops::Range<usize>>
     (tail > head + 1).then_some(head..tail)
 }
 
+/// A rough count of the tokens a conversation takes. It errs high (about
+/// three characters a token) so a window is never overfilled by surprise.
+pub fn estimate_tokens(messages: &[ChatMessage]) -> u64 {
+    messages
+        .iter()
+        .map(|m| {
+            let calls: usize = m
+                .tool_calls
+                .iter()
+                .map(|c| c.name.len() + c.arguments.to_string().len())
+                .sum();
+            ((m.content.chars().count() + calls) / 3 + 8) as u64
+        })
+        .sum()
+}
+
+/// How many tokens of a window the conversation may use, leaving the rest
+/// for the model's thinking and answer.
+pub fn prompt_budget(window: u32) -> u64 {
+    window as u64 * 3 / 4
+}
+
+/// Tool results are never shortened below this many characters.
+const MIN_TOOL_RESULT: usize = 1_500;
+
+/// Shorten the longest tool results until the conversation fits `budget`
+/// tokens, each at most once. The system prompt and the task (the first
+/// two messages) are never touched, so the model always sees what it was asked. Returns how
+/// many messages were shortened.
+pub fn fit_to_window(messages: &mut [ChatMessage], budget: u64) -> usize {
+    let mut shortened = std::collections::BTreeSet::new();
+    loop {
+        let estimate = estimate_tokens(messages);
+        if estimate <= budget {
+            break;
+        }
+        let Some((i, len)) = messages
+            .iter()
+            .enumerate()
+            .skip(2)
+            .filter(|(i, m)| m.role == "tool" && !shortened.contains(i))
+            .map(|(i, m)| (i, m.content.chars().count()))
+            .filter(|(_, len)| *len > MIN_TOOL_RESULT)
+            // The longest; the oldest of equals, as the model has used it.
+            .max_by_key(|(i, len)| (*len, std::cmp::Reverse(*i)))
+        else {
+            break;
+        };
+        // Cut what is over, plus room for the note, but keep both ends.
+        let over = ((estimate - budget) * 3) as usize + 200;
+        let keep = len.saturating_sub(over).max(MIN_TOOL_RESULT);
+        let m = &mut messages[i];
+        m.content = format!(
+            "[Forge: shortened to fit the model's context window; ask again for a narrower part if you need the rest.]\n{}",
+            crate::tools::truncate_middle(&m.content, keep)
+        );
+        shortened.insert(i);
+    }
+    shortened.len()
+}
+
 /// A short summary of earlier steps, from the run's own model; if that
 /// fails, the steps shortened by hand.
 async fn summarise_steps(
@@ -1853,6 +1930,47 @@ mod tests {
         assert_eq!(r.start, 2);
         assert_ne!(m[r.end].role, "tool");
         assert!(compact_range(&m[..6]).is_none(), "too short to fold");
+    }
+
+    #[test]
+    fn long_tool_results_are_shortened_but_the_task_stays() {
+        // Like task 34: a few fetched web pages overflow a 16k window.
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "web_fetch".into(),
+            arguments: json!({"url": "https://example.com"}),
+        };
+        let mut m = vec![
+            ChatMessage::system("s".repeat(2_600)),
+            ChatMessage::user("Task: Search the web for current encryption maths"),
+        ];
+        for _ in 0..4 {
+            m.push(ChatMessage::assistant("", vec![call.clone()]));
+            m.push(ChatMessage::tool_result(&call, "page ".repeat(4_800)));
+        }
+        let budget = prompt_budget(16_384);
+        assert!(estimate_tokens(&m) > 16_384, "overflows before");
+        let n = fit_to_window(&mut m, budget);
+        assert!(n > 0);
+        assert!(estimate_tokens(&m) <= budget, "fits after");
+        assert_eq!(m[0].content, "s".repeat(2_600));
+        assert_eq!(m[1].role, "user");
+        assert!(m[1].content.contains("encryption maths"));
+        assert!(m[3].content.starts_with("[Forge: shortened"));
+        // Already fitting: nothing changes.
+        let before = m.clone();
+        assert_eq!(fit_to_window(&mut m, budget), 0);
+        assert_eq!(m, before);
+    }
+
+    #[test]
+    fn fitting_stops_when_nothing_is_left_to_shorten() {
+        let mut m = vec![
+            ChatMessage::system("s".repeat(30_000)),
+            ChatMessage::user("task"),
+        ];
+        assert_eq!(fit_to_window(&mut m, 100), 0);
+        assert_eq!(m[0].content.len(), 30_000);
     }
 
     #[test]

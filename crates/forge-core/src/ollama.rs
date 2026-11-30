@@ -530,12 +530,34 @@ pub(crate) async fn check_status(resp: reqwest::Response) -> Result<reqwest::Res
         .ok()
         .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
         .unwrap_or(text);
-    bail!("Ollama returned {status}: {detail}")
+    bail!("Ollama returned {status}: {}", explain(&detail))
+}
+
+/// Ollama's own words, plus what they mean when that is not obvious.
+pub fn explain(detail: &str) -> String {
+    if detail.to_lowercase().contains("no user query found") {
+        format!(
+            "{detail}. The conversation grew past the model's context window, so Ollama cut \
+             off its start, including the task itself. Run it again: Forge now shortens long \
+             tool results to fit. If it keeps happening, raise [models] context in forge.toml \
+             or pick a model with a bigger window."
+        )
+    } else {
+        detail.to_string()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dropped_task_is_explained() {
+        let e = explain("no user query found in messages");
+        assert!(e.starts_with("no user query found in messages."));
+        assert!(e.contains("context window"));
+        assert_eq!(explain("model not found"), "model not found");
+    }
 
     #[test]
     fn normalizes_hosts() {
