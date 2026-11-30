@@ -1483,6 +1483,13 @@ async fn run(
             );
             Ok(())
         }
+        Outcome::Split(why) => {
+            eprintln!(
+                "Task {} was {why}. `forge serve` runs them, then this one again.",
+                task.id
+            );
+            Ok(())
+        }
         Outcome::HandedBack(why) => {
             eprintln!("Handed back: {why}");
             eprintln!("Run it again with `forge run {}`, or add a correction with `forge say {} --correction \"...\"`.", task.id, task.id);
