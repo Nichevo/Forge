@@ -69,9 +69,33 @@ const KNOWN: &[(&str, f64, f64)] = &[
     ("claude-sonnet-4-6", 3.0, 15.0),
     ("claude-haiku-5-5", 0.10, 0.50),
     ("claude-haiku-4-5", 1.0, 5.0),
+    // Gemini's paid-tier list prices (text, prompts up to 200k tokens),
+    // checked 30 November 2026.
+    ("gemini-4-argon", 4.0, 20.0),
+    ("gemini-3.5-flash", 1.50, 9.0),
+    ("gemini-3.1-pro-preview", 2.0, 12.0),
+    ("gemini-3.1-flash-lite", 0.25, 1.50),
+    ("gemini-3-flash-preview", 0.50, 3.0),
 ];
 
 pub const DEFAULT_CLAUDE_MODEL: &str = "claude-opus-5-5";
+pub const DEFAULT_GEMINI_MODEL: &str = "gemini-3.5-flash";
+
+/// True for a backend on Google's Gemini API.
+pub fn is_gemini(b: &crate::backend::BackendConfig) -> bool {
+    b.url.contains("generativelanguage.googleapis.com")
+}
+
+/// The model to use on a cloud backend when none is named.
+pub fn default_model_for(b: &crate::backend::BackendConfig) -> Option<&'static str> {
+    if b.kind == crate::backend::BackendKind::Anthropic {
+        Some(DEFAULT_CLAUDE_MODEL)
+    } else if is_gemini(b) {
+        Some(DEFAULT_GEMINI_MODEL)
+    } else {
+        None
+    }
+}
 
 impl CloudConfig {
     /// The price of `model`: yours from `[cloud] prices` first, then Forge's list.
@@ -150,10 +174,23 @@ pub fn escalation(
     store: &Store,
     task: &Task,
 ) -> Result<(String, String), String> {
+    escalation_to(cfg, store, task, None)
+}
+
+/// Like [`escalation`], to a cloud backend you pick (`to`), e.g. Gemini
+/// instead of Claude. The `[cloud] model` applies only to `[cloud] backend`;
+/// another backend uses its own default model.
+pub fn escalation_to(
+    cfg: &crate::backend::ForgeConfig,
+    store: &Store,
+    task: &Task,
+    to: Option<&str>,
+) -> Result<(String, String), String> {
     let cloud = &cfg.cloud;
-    let Some(name) = cloud.backend.as_deref() else {
+    let Some(name) = to.or(cloud.backend.as_deref()) else {
         return Err("no cloud backend is set under [cloud] backend".into());
     };
+    let is_main = cloud.backend.as_deref() == Some(name);
     let Some(b) = cfg.find(name) else {
         return Err(format!(
             "[cloud] backend '{name}' is not one of the backends"
@@ -165,10 +202,13 @@ pub fn escalation(
     if task.backend.as_deref() == Some(name) {
         return Err("the task is already on the cloud backend".into());
     }
-    let model = match (&cloud.model, b.kind) {
+    let model = match (
+        cloud.model.as_ref().filter(|_| is_main),
+        default_model_for(b),
+    ) {
         (Some(m), _) => m.clone(),
-        (None, crate::backend::BackendKind::Anthropic) => DEFAULT_CLAUDE_MODEL.to_string(),
-        (None, _) => return Err("set the cloud model under [cloud] model".into()),
+        (None, Some(m)) => m.to_string(),
+        (None, None) => return Err("set the cloud model under [cloud] model".into()),
     };
     may_spend(store, cloud, task.id, &model)?;
     Ok((name.to_string(), model))
@@ -272,12 +312,21 @@ mod tests {
         let cfg = crate::backend::ForgeConfig::parse(
             "[[backends]]\nname='local'\nkind='ollama'\nurl='http://127.0.0.1:11434'\n\
              [[backends]]\nname='claude'\nkind='anthropic'\ncloud=true\napi_key='secret:anthropic'\n\
-             [cloud]\nbackend='claude'\n",
+             [[backends]]\nname='gemini'\nkind='openai'\ncloud=true\napi_key='secret:gemini'\n\
+             url='https://generativelanguage.googleapis.com/v1beta/openai'\n\
+             [cloud]\nbackend='claude'\nmodel='claude-sonnet-5-5'\n",
         )
         .unwrap();
         assert_eq!(
             escalation(&cfg, &store, &t).unwrap(),
-            ("claude".to_string(), "claude-opus-5-5".to_string())
+            ("claude".to_string(), "claude-sonnet-5-5".to_string())
         );
+        // Gemini instead: its own default model, which Forge has a price for.
+        assert_eq!(
+            escalation_to(&cfg, &store, &t, Some("gemini")).unwrap(),
+            ("gemini".to_string(), DEFAULT_GEMINI_MODEL.to_string())
+        );
+        assert!(cfg.cloud.price(DEFAULT_GEMINI_MODEL).is_some());
+        assert!(escalation_to(&cfg, &store, &t, Some("local")).is_err());
     }
 }

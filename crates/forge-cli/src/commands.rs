@@ -573,13 +573,15 @@ pub fn schedule(store: &Store, cfg: &ForgeConfig, cmd: ScheduleCommand) -> Resul
                 backend: on,
                 profile,
             };
+            let cron = forge_core::schedule::from_words(&cron)?;
             store.add_schedule(&name, &cron, &tpl)?;
             let next = forge_core::schedule::next_after(
                 &forge_core::schedule::parse_cron(&cron)?,
                 chrono::Utc::now(),
             );
             println!(
-                "Added schedule '{name}'. Next run: {}. The background service (`forge serve`) creates the tasks.",
+                "Added schedule '{name}', {}. Next run: {}. The background service (`forge serve`) creates the tasks.",
+                forge_core::schedule::describe(&cron),
                 next.map(|n| n.with_timezone(&chrono::Local).format("%a %d %b %H:%M").to_string()).unwrap_or_else(|| "never".into())
             );
         }

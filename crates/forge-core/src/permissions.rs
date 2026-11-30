@@ -166,7 +166,8 @@ impl Profile {
         }
     }
 
-    /// True if any tool at all may be used.
+    /// True if any workspace tool may be used, so the task needs a workspace.
+    /// Memory does not count: it needs no workspace, and chat has it.
     pub fn any_tools(&self) -> bool {
         [
             self.read_files,
@@ -177,7 +178,6 @@ impl Profile {
             self.web_fetch,
             self.act,
             self.image,
-            self.memory,
         ]
         .iter()
         .any(|m| *m != Mode::Off)
@@ -224,10 +224,12 @@ const SAFE_DEV_COMMANDS: &[&str] = &[
 
 /// The profiles every Forge install has.
 pub fn builtin_profiles() -> Vec<Profile> {
-    let chat = Profile::closed(
+    let mut chat = Profile::closed(
         "chat",
-        "No file, web or shell tools: the model answers from the task text, with the everyday tools and sandboxed Python.",
+        "No file, web or shell tools: the model answers from the task text, with the everyday tools, sandboxed Python and memory.",
     );
+    // "Remember that …" from Home just works.
+    chat.memory = Mode::Allow;
 
     let mut read_only = Profile::closed(
         "read-only",
@@ -341,6 +343,11 @@ pub enum Action {
     GenerateImage(String),
     /// Run Python in the task's container; the first line of the code.
     Python(String),
+    /// Add a repeating schedule: when, in words, and what it asks.
+    Schedule {
+        when: String,
+        ask: String,
+    },
 }
 
 impl Action {
@@ -363,6 +370,10 @@ impl Action {
             Self::Recall(q) => format!("look up \"{q}\" in memory"),
             Self::Remember(f) => format!("remember \"{}\"", crate::tools::truncate_middle(f, 80)),
             Self::Python(c) => format!("run Python: {}", crate::tools::truncate_middle(c, 80)),
+            Self::Schedule { when, ask } => format!(
+                "add a schedule, {when}: \"{}\"",
+                crate::tools::truncate_middle(ask, 120)
+            ),
         }
     }
 }
@@ -524,6 +535,10 @@ impl Guard {
             // facts are saved as pending for you to approve instead.
             Action::GenerateImage(_) => gate(p.image, "image generation"),
             Action::Python(_) => gate(p.python, "Python"),
+            // A schedule keeps making tasks, so you always confirm it.
+            Action::Schedule { .. } => {
+                Decision::Ask("a new schedule needs your OK before it is added".into())
+            }
             Action::Recall(_) | Action::Remember(_) => match p.memory {
                 Mode::Off => Decision::Deny("memory is off for this task".into()),
                 _ => Decision::Allow,

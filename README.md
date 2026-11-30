@@ -159,9 +159,19 @@ A model asks you only when the right answer depends on something it cannot work 
 
 ### Try Forge
 
-Home shows one-click test asks (the clock, exact sums, Python, a vague ask, stated assumptions, web research, an approval, a change to review in a practice git repository, and a test notification), each saying what to expect. Turn them off under **Settings → Try Forge** once you are done.
+Home shows one-click test asks (the clock, exact sums, Python, a vague ask, stated assumptions, remembering something, making a schedule, web research, an approval, a change to review in a practice git repository, and a test notification), each saying what to expect. Turn them off under **Settings → Try Forge** once you are done.
 
 Settings → Notifications has **Send test notification**. If Windows holds notifications back (Do not disturb, a full-screen game, quiet time) or refuses one, Settings says so and it is logged on the Problems page.
+
+### Schedules, run later and quiet hours
+
+You can also just ask: "every weekday at 7am, summarise …" sets up a schedule (an Allow / Refuse card asks you first), and "remember that …" saves a fact to memory. The chips above the Home ask box (**Remember**, **Schedule**, **Python**, **Search web**) start an ask like that for you.
+
+The **Schedules** page adds a repeating task in plain words: "every weekday at 7am", "daily at 18:30", "every monday and thursday at 9", "every 30 minutes", "on the 1st of every month at 9am". It shows what it understood and the next run before you add it, and each schedule can be paused, resumed or deleted. Times are this PC's local time.
+
+On Home, **When** starts a task later: in an hour, tonight (9pm) or tomorrow at 7am. The task waits and says until when; **Start now** on the task skips the wait.
+
+**Quiet hours** (on the Schedules page), such as 18-23 or 22-6 over midnight, stop anything new from starting in those hours. A running task finishes, and anything due waits until the hours end.
 
 ### The background service
 
@@ -170,7 +180,7 @@ forge serve                                    # or run forged.exe
 forge task add "Tidy the changelog" -p myapp --profile coder -m qwen3-coder:30b --queue
 forge approvals                                # actions waiting for you
 forge approve 4                                # or: forge deny 4 --note "use the staging API"
-forge schedule add nightly --cron "0 2 * * *" --title "Summarise yesterday's commits" -p myapp --profile read-only
+forge schedule add nightly --cron "every day at 2am" --title "Summarise yesterday's commits" -p myapp --profile read-only
 forge stop 7
 ```
 
@@ -266,6 +276,16 @@ Other tools, such as Claude Desktop or Claude Code, can read and add to the memo
 
 On the second PC, run `forge agent token`, then `forge agent serve`. On the main PC, add `agent_url` and `agent_token` (as a secret reference) to that PC's backend in `forge.toml`. The main PC then sees its GPU in `forge status` and only sends work there when the model fits.
 
+To have both PCs work at once, turn on automatic placement (off by default):
+
+```toml
+[placement]
+auto = true
+workers = ["main-pc", "office-pc"]   # in order of preference; leave out for every Ollama backend
+```
+
+A task that names no backend then goes to the first PC in `workers` that is reachable, has a model for it, and has room. Each PC counts its own tasks: `max_running` covers this PC, and another PC is limited by its backend's `max_parallel` and free VRAM. A PC that is off is skipped. The run records where it was placed and why. Tools (files, commands, Python) still run on this PC; only the model runs on the other.
+
 ### Limits: Forge never overloads your PC
 
 Forge checks the PC every two seconds and starts a task only when it fits within `[limits]` in `forge.toml`. Otherwise the task waits, and the window says why.
@@ -302,14 +322,16 @@ A planning task has a model write the goal's requirements and split it into up t
 
 The instructions Forge gives every model (system, tools, review and planner) can be changed in Settings or with `forge prompt set <name> <file>`. Every version is kept, each run records the versions it used, and **Bring back** (or `forge prompt restore`) returns to any of them, including Forge's own.
 
-### Claude in the cloud, with a spend cap
+### Claude and Gemini in the cloud, with a spend cap
 
 Cloud models are off until you set them up. To use Claude:
 
 1. Add your Anthropic API key as the secret `anthropic` (for example an item named `anthropic` in the `Forge` folder in Bitwarden).
 2. Add the `claude` backend from `forge backends --example`, and set `backend = "claude"` under `[cloud]`.
 
-A task handed back twice on this PC then goes to Claude (`claude-opus-5-5` unless you set `model`), or you send one yourself with **Send to claude** on its page or `forge escalate <task>`. Every cloud turn is priced and recorded. No cloud run starts, and a running one stops, once this month's spend reaches `monthly_usd` ($20) or the task's reaches `task_usd` ($2). A model with no known price is never used; give prices for others, such as Gemini, under `[[cloud.prices]]`. `forge spend` and the This PC page show what has been spent. Memory is never sent to cloud models.
+A task handed back twice on this PC then goes to Claude (`claude-opus-5-5` unless you set `model`), or you send one yourself with **Send to claude** on its page or `forge escalate <task>`. Every cloud turn is priced and recorded. No cloud run starts, and a running one stops, once this month's spend reaches `monthly_usd` ($20) or the task's reaches `task_usd` ($2). A model with no known price is never used; give prices for others under `[[cloud.prices]]`. `forge spend` and the This PC page show what has been spent. Memory is never sent to cloud models.
+
+Gemini works the same way and is also off until you add it: put your Google AI Studio key in the secret `gemini` and add the `gemini` backend from `forge backends --example`. Every cloud backend gets its own **Send to** button on a task (or `forge escalate <task> --to gemini`). Gemini uses `gemini-3.5-flash` unless the task names a model, and Forge knows the list prices of the current Gemini models, so the same spend caps apply. Cost comparisons now include Gemini 3.5 Flash.
 
 ### Morning report
 
@@ -361,3 +383,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 3 Splitting, prompts, escalation (done) | Safe limits, the This PC page, stepping aside for games and busy programs, planner, epics with requirement coverage, versioned prompts, capped cloud escalation to Claude, morning report, failure log and diagnostics | An epic is split and completed overnight |
 | 4 Desktop app (done) | The Forge window, phone page, Windows installer, everyday tools, local cost benchmarks, Python in locked-down containers, diff review, charts, tray icon and notifications | Daily use without opening a terminal |
 | 5 Model management (done) | Every PC's models with GPU fit, download and remove from the window, overnight trials of new models, removal suggestions | New models are tried and judged without you |
+| 6 Second PC, Gemini, scheduling | Both PCs work at once with automatic placement (off by default), Gemini next to Claude, a Schedules page, run later, quiet hours, schedules and memory from plain words | A week of scheduled work runs across both PCs without you |

@@ -223,3 +223,7 @@ tr.suggest td { background: #b7791f0d; }
 .assumptions .assumption { padding: 8px 0; border-top: 1px solid var(--line); }
 .assumptions .assumption:first-of-type { border-top: 0; }
 .try .try-detail { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+
+/* Schedules */
+.card.off { opacity: 0.6; }
+.muted.error { color: var(--bad); }

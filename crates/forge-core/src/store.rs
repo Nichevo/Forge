@@ -12,7 +12,7 @@ use crate::monitor::Sample;
 use crate::ollama::ChatStats;
 
 /// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -233,6 +233,11 @@ const MIGRATION_6: &str = r#"
 ALTER TABLE tasks ADD COLUMN sandbox TEXT;
 "#;
 
+/// Version 7: run a task later.
+const MIGRATION_7: &str = r#"
+ALTER TABLE tasks ADD COLUMN not_before TEXT;
+"#;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TaskStatus {
@@ -370,6 +375,8 @@ pub struct Task {
     pub covers: Vec<String>,
     /// How it runs Python (see `sandbox::parse_choice`).
     pub sandbox: Option<String>,
+    /// Do not start before this time ("run later").
+    pub not_before: Option<DateTime<Utc>>,
     pub status: TaskStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -496,6 +503,9 @@ impl Store {
         if version < 6 {
             self.conn.execute_batch(MIGRATION_6)?;
         }
+        if version < 7 {
+            self.conn.execute_batch(MIGRATION_7)?;
+        }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(())
@@ -554,7 +564,7 @@ impl Store {
     const TASK_COLUMNS: &'static str =
         "t.id, p.name, t.title, t.spec, t.kind, t.model, t.status, t.created_at, t.updated_at, t.backend,
          t.profile, t.reviewer, t.handbacks, t.workspace, t.branch, t.resume_run, t.role, t.after_task, t.batch,
-         t.epic_id, t.covers, t.sandbox";
+         t.epic_id, t.covers, t.sandbox, t.not_before";
 
     fn task_from_row(r: &Row<'_>) -> rusqlite::Result<Task> {
         let status: String = r.get(6)?;
@@ -583,6 +593,7 @@ impl Store {
                 .map(|c| c.split(',').map(str::to_string).collect())
                 .unwrap_or_default(),
             sandbox: r.get(21)?,
+            not_before: opt_time(r.get(22)?)?,
             status: status.parse().map_err(to_sql_err)?,
             created_at: parse_time(&created).map_err(to_sql_err)?,
             updated_at: parse_time(&updated).map_err(to_sql_err)?,
@@ -610,6 +621,15 @@ impl Store {
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![project], Self::task_from_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Hold a task until `at` (None: run as soon as there is room).
+    pub fn set_not_before(&self, id: i64, at: Option<DateTime<Utc>>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tasks SET not_before = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, at.map(|t| t.to_rfc3339()), now()],
+        )?;
+        Ok(())
     }
 
     pub fn set_task_status(&self, id: i64, status: TaskStatus) -> Result<()> {

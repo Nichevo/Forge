@@ -48,6 +48,7 @@ impl Default for CostsConfig {
                 "claude-opus-5-5".into(),
                 "claude-sonnet-5-5".into(),
                 "claude-haiku-5-5".into(),
+                "gemini-3.5-flash".into(),
             ],
             guessed: false,
         }

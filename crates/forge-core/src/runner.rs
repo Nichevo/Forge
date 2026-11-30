@@ -844,6 +844,10 @@ pub async fn run_task<H: RunHooks>(
                         }
                     };
                     match allowed {
+                        Ok(()) if call.name == "create_schedule" => {
+                            add_schedule_from_call(store, &task, &call)
+                                .unwrap_or_else(|e| format!("Error: {e:#}"))
+                        }
                         Ok(()) => {
                             let out = toolbox.execute(&call).await;
                             images = out.images;
@@ -1076,6 +1080,55 @@ pub async fn run_task<H: RunHooks>(
         git: git_summary,
         walkthrough,
     })
+}
+
+/// Add the schedule a model asked for, once the person has said yes. It
+/// runs in the task's project with the task's profile.
+fn add_schedule_from_call(store: &Store, task: &Task, call: &ToolCall) -> Result<String> {
+    let arg = |k: &str| {
+        call.arguments
+            .get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let cron = crate::schedule::from_words(&arg("when"))?;
+    let ask = arg("ask");
+    if ask.is_empty() {
+        anyhow::bail!("create_schedule needs an 'ask'");
+    }
+    let name = crate::schedule::name_for(&ask);
+    let title: String = ask
+        .lines()
+        .next()
+        .unwrap_or(&ask)
+        .chars()
+        .take(80)
+        .collect();
+    store.add_schedule(
+        &name,
+        &cron,
+        &crate::store::TaskTemplate {
+            project: task.project.clone(),
+            title,
+            spec: ask.clone(),
+            profile: task.profile.clone(),
+            ..Default::default()
+        },
+    )?;
+    let next =
+        crate::schedule::next_after(&crate::schedule::parse_cron(&cron)?, chrono::Utc::now())
+            .map(|n| {
+                n.with_timezone(&chrono::Local)
+                    .format("%a %d %b %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_else(|| "never".into());
+    Ok(format!(
+        "Added schedule '{name}': {}. Next run {next}. The person can pause or delete it on the Schedules page.",
+        crate::schedule::describe(&cron)
+    ))
 }
 
 /// The outcome for the walkthrough: a waiting run says why and what to do.

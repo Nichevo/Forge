@@ -205,6 +205,8 @@ pub struct ForgeConfig {
     #[serde(default)]
     pub limits: crate::resources::LimitsConfig,
     #[serde(default)]
+    pub placement: PlacementConfig,
+    #[serde(default)]
     pub cloud: crate::cloud::CloudConfig,
     #[serde(default)]
     pub report: crate::report::ReportConfig,
@@ -220,7 +222,36 @@ pub struct ForgeConfig {
     pub timezone: Option<String>,
 }
 
+/// `[placement]`: let Forge choose which PC runs a task.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PlacementConfig {
+    /// Off by default: tasks run on the default backend unless they name
+    /// one. On, a task that names no backend goes to whichever of
+    /// `workers` has room and a model for it, so both GPUs work at once.
+    pub auto: bool,
+    /// Ollama backends that take work, in order of preference. Empty means
+    /// every Ollama backend that is not cloud.
+    pub workers: Vec<String>,
+}
+
 impl ForgeConfig {
+    /// The backends automatic placement may use, in order of preference.
+    pub fn workers(&self) -> Vec<&BackendConfig> {
+        if self.placement.workers.is_empty() {
+            self.backends
+                .iter()
+                .filter(|b| b.kind == BackendKind::Ollama && !b.cloud)
+                .collect()
+        } else {
+            self.placement
+                .workers
+                .iter()
+                .filter_map(|n| self.find(n))
+                .collect()
+        }
+    }
+
     /// Parse `forge.toml` text and fill in defaults.
     pub fn parse(text: &str) -> Result<Self> {
         let mut cfg: ForgeConfig = toml::from_str(text).context("reading forge.toml")?;
@@ -338,6 +369,15 @@ impl ForgeConfig {
             match self.find(c) {
                 None => bail!("[cloud] backend '{c}' is not one of the backends listed"),
                 Some(b) if !b.cloud => bail!("[cloud] backend '{c}' needs cloud = true"),
+                _ => {}
+            }
+        }
+        for w in &self.placement.workers {
+            match self.find(w) {
+                None => bail!("[placement] worker '{w}' is not one of the backends listed"),
+                Some(b) if b.cloud || b.kind == BackendKind::Human => {
+                    bail!("[placement] worker '{w}' must be a PC with a GPU, not cloud or you")
+                }
                 _ => {}
             }
         }

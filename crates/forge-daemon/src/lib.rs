@@ -19,6 +19,7 @@ mod models_api;
 mod plan_api;
 mod review_api;
 mod sandbox_api;
+mod schedule_api;
 #[cfg(windows)]
 pub mod tray;
 mod try_api;
