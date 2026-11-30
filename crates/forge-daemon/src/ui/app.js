@@ -368,6 +368,14 @@ async function roleOptions() {
   return [["", "Any (chat)"], ...rolesCache.map((r) => [r.name, r.name + " · " + r.description])];
 }
 
+let modelsCache = null;
+// Installed models to choose from, with "automatic" first.
+async function modelOptions(autoLabel) {
+  if (!modelsCache) modelsCache = await api("GET", "/api/models");
+  const names = [...new Set(modelsCache.map((m) => m.name))].sort();
+  return [["", autoLabel || "Best model for the task"], ...names.map((n) => [n, n])];
+}
+
 async function home() {
   const s = status;
   const tp = s.task_projects || {};
@@ -380,6 +388,7 @@ async function home() {
   const prompt = h("textarea", { "data-keep": "new-prompt", placeholder: "What do you want done? e.g. Compare SQLite and DuckDB for a small app. Start with @coder, @researcher or another role to pick who does it." });
   const role = select(here ? [["", "Project default" + (here.defaults.role ? " (" + here.defaults.role + ")" : "")], ...(await roleOptions()).slice(1)] : await roleOptions(), "", { "data-keep": "new-role" });
   const python = select(await pythonOptions(), "", { "data-keep": "new-python", title: "Where this task's Python runs" });
+  const model = select(await modelOptions(), "", { "data-keep": "new-model", title: "Which model does it. Forge picks the best one for this kind of work unless you choose." });
   const when = select(WHEN_OPTIONS, "", { "data-keep": "new-when", title: "When it starts. For a repeating task, use Schedules." });
   let tries = null;
   try { tries = await api("GET", "/api/try"); } catch (e) { if (e instanceof NeedToken) throw e; }
@@ -410,6 +419,7 @@ async function home() {
       prompt,
       h("div", { class: "row", style: "margin-top:8px" },
         h("div", { class: "grow" }, role),
+        h("div", {}, model),
         h("div", {}, python),
         h("div", {}, when),
         h("button", { class: "primary", onclick: act(async () => {
@@ -418,7 +428,7 @@ async function home() {
           const firstLine = text.split("\n")[0].slice(0, 80);
           const t = await api("POST", "/api/tasks", {
             project: currentProject || "inbox", title: firstLine, spec: text, role: role.value || null, queue: true,
-            at: when.value || null, ...pythonChoice(python.value),
+            model: model.value || null, at: when.value || null, ...pythonChoice(python.value),
           });
           prompt.value = "";
           location.hash = "#/tasks/" + t.id;
@@ -824,13 +834,14 @@ async function task(id, fresh) {
     !running && moveSelect(t),
     t.epic_id && h("a", { href: "#/epics/" + t.epic_id, class: "small" }, "Epic #" + t.epic_id),
     !running && pythonPicker(id, t.sandbox, await pythonOptions()),
+    !running && t.backend !== "you" && modelPicker(id, t.model, await modelOptions("Best model (automatic)")),
     t.backend === "you" && t.status !== "done" && h("button", { onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: message.value }), "Marked done") }, "Mark done"));
   return h("div", {},
     h("div", { class: "row spread" },
       h("h1", {}, "#" + t.id + " " + t.title),
       pill(t.status)),
     h("div", { class: "muted small", style: "margin:-8px 0 14px" },
-      [t.project, t.role && "role " + t.role, t.model && "model " + t.model, t.backend && "on " + t.backend, t.batch && "playbook " + t.batch, "Python: " + describeSandbox(t.sandbox, !!t.epic_id)]
+      [t.project, d.skill && d.skill !== "general" && d.skill + " work", t.role && "role " + t.role, t.model && "model " + t.model, t.backend && "on " + t.backend, t.batch && "playbook " + t.batch, "Python: " + describeSandbox(t.sandbox, !!t.epic_id)]
         .filter(Boolean).join(" · ")),
     actions,
     isLive(id) && status.running.find((r) => String(r.task_id) === String(id)).paused && h("div", { class: "banner aside", style: "margin-top:14px" },
@@ -860,7 +871,7 @@ async function task(id, fresh) {
     t.branch && !running && changesSection(t),
     await taskMockups(t.id),
     h("h2", {}, "Runs"),
-    runs.length ? runs.map((r) => runCard(r, r === latest, (d.costs || []).find((c) => c.run_id === r.id))) : empty("Not run yet.")
+    runs.length ? runs.map((r) => runCard(r, r === latest, (d.costs || []).find((c) => c.run_id === r.id), (d.why_model || {})[r.id])) : empty("Not run yet.")
   );
 }
 
@@ -952,7 +963,7 @@ function runPill(r) {
   return h("span", { class: "pill " + r.outcome }, label);
 }
 
-function runCard(r, isLatest, cost) {
+function runCard(r, isLatest, cost, why) {
   const open = openRun === r.id || (openRun === null && isLatest);
   const body = h("div", {});
   const cur = status.currency || "";
@@ -965,6 +976,7 @@ function runCard(r, isLatest, cost) {
         h("button", { title: "Good result", onclick: act(() => api("POST", `/api/runs/${r.id}/rate`, { up: true }), "Thanks, noted") }, "👍"),
         h("button", { title: "Bad result", onclick: act(() => api("POST", `/api/runs/${r.id}/rate`, { up: false }), "Noted") }, "👎"),
         h("button", { onclick: () => { openRun = open ? -1 : r.id; render(); } }, open ? "Hide" : "Show"))),
+    why && h("div", { class: "muted small", style: "margin-top:4px" }, h("strong", {}, "Why this model: "), why),
     cost && costLine(cost, cur),
     body);
   if (open) loadWalkthrough(r, body);
@@ -1066,6 +1078,15 @@ function pythonChoice(v) {
   return { python: mode, python_profile: profile || null };
 }
 // A task's Python choice, changed from its page.
+// The model for a task's next run: one you choose, or Forge's pick.
+function modelPicker(id, current, options) {
+  if (current && !options.some((o) => o[0] === current)) options = [...options, [current, current]];
+  const sel = select(options, current || "", { title: "Which model the next run uses. Automatic picks the best one for this kind of work." });
+  sel.addEventListener("change", act(() => api("POST", `/api/tasks/${id}/model`, { model: sel.value || null }),
+    () => (sel.value ? "The next run uses " + sel.value : "Forge picks the model for the next run")));
+  return sel;
+}
+
 function pythonPicker(id, current, options) {
   let value = current || "";
   if (value === "shared" || value === "shared:" + (sandboxCache && sandboxCache.default_profile)) value = "";
@@ -1392,6 +1413,56 @@ async function models() {
       : empty("No finished runs yet. Scores appear as tasks finish."));
 }
 
+const SKILL_TEXT = { coding: "Coding", reasoning: "Planning and reasoning", writing: "Writing", research: "Research", vision: "Pictures", general: "Everything else" };
+
+// What Forge picks for each kind of work, and the runners-up.
+function bestFor(r) {
+  const pcs = Object.entries(r.choice || {});
+  if (!pcs.length) return null;
+  return h("div", {},
+    h("h2", {}, "Best model for each kind of work"),
+    h("p", { class: "muted small" }, "When a task names no model, Forge works out what kind of work it is and picks the model most likely to do it well. Before a model has run here, that is a rough starting estimate from how well regarded its family is, scaled by its size. After a few runs its own results decide: finished, passed its check and review, and your 👍 and 👎. While it is not clear which is best, Forge now and then tries a well-regarded runner-up, but only when nothing else is running on that PC and never during your games. Pick a model yourself on Home or a task's page."),
+    pcs.map(([pc, picks]) => h("div", { class: "card" },
+      pcs.length > 1 && h("h3", { style: "margin-top:0" }, pc),
+      h("div", { class: "table-wrap" }, h("table", {},
+        h("tr", {}, h("th", {}, "Kind of work"), h("th", {}, "Forge picks"), h("th", {}, "Why"), h("th", {}, "Next best")),
+        picks.map((p) => h("tr", {},
+          h("td", {}, SKILL_TEXT[p.skill] || p.skill),
+          h("td", {}, p.model ? h("strong", {}, p.model) : h("span", { class: "muted" }, "none")),
+          h("td", { class: "small" }, p.why),
+          h("td", { class: "small muted" }, p.ranking.filter((c) => c.model !== p.model).slice(0, 2)
+            .map((c) => c.model + " " + Math.round(100 * c.value) + "%").join(", ")))))))));
+}
+
+const AVOID_BY = { you: "you added it", reputation: "Forge: known weak", results: "Forge: poor results here" };
+
+// Models the router never picks: yours, and ones Forge avoids on its own.
+function avoidCard(r) {
+  const av = r.avoid || { models: [], allowed: [] };
+  const name = h("input", { placeholder: "model, e.g. llama3.1:8b", title: "A name without a tag, like llama3.1, covers every size", "data-keep": "avoid-name", style: "width:300px" });
+  const why = h("input", { placeholder: "why (optional)", "data-keep": "avoid-why" });
+  return h("div", {},
+    h("h2", {}, "Models to avoid"),
+    h("p", { class: "muted small" }, "Forge never picks these, and never tries them. It adds older and weaker models, ones too small to follow instructions, and ones with poor results on your tasks; you can allow any of those again. A model you choose yourself for a task still runs."),
+    h("div", { class: "card" },
+      av.models.length ? h("div", { class: "table-wrap" }, h("table", {},
+        h("tr", {}, h("th", {}, "Model"), h("th", {}, "Why"), h("th", {}, "Added by"), h("th", {}, "")),
+        av.models.map((a) => h("tr", {},
+          h("td", {}, h("strong", {}, a.model)), h("td", { class: "small" }, a.reason),
+          h("td", { class: "small muted" }, AVOID_BY[a.by] || a.by),
+          h("td", {}, h("button", { class: "small", onclick: act(() => api("POST", "/api/models/avoid", { model: a.model, avoid: false }), "Forge may pick " + a.model + " again") }, a.by === "you" ? "Remove" : "Allow"))))))
+        : h("div", { class: "muted small" }, "Nothing is avoided."),
+      av.allowed.length > 0 && h("div", { class: "muted small", style: "margin-top:8px" }, "Allowed by you: ", av.allowed.map((m) =>
+        h("span", { style: "margin-right:10px" }, m, " ", h("a", { href: "#", onclick: (e) => { e.preventDefault(); act(() => api("POST", "/api/models/avoid", { model: m, avoid: true, reason: "" }), "Avoided again")(); } }, "avoid again")))),
+      h("div", { class: "row", style: "margin-top:10px;flex-wrap:wrap" }, name, h("div", { class: "grow" }, why),
+        h("button", { onclick: act(async () => {
+          if (!name.value.trim()) throw new Error("Write the model's name first.");
+          const r = await api("POST", "/api/models/avoid", { model: name.value.trim(), avoid: true, reason: why.value });
+          name.value = ""; why.value = "";
+          return r;
+        }, (r) => "Forge won't pick " + r.model) }, "Avoid"))));
+}
+
 const FIT_TEXT = { fits: "fits", tight: "just fits", spills: "too big", unknown: "size unknown" };
 const FIT_TIP = {
   fits: "Fits in this GPU's memory with room to work.",
@@ -1409,7 +1480,8 @@ function installedSection() {
       h("p", { class: "muted small" }, "What each PC has, whether it fits that PC's GPU, and how it has done. ",
         r.settings.trials ? `New models are tried on a few of your past tasks between ${r.settings.trial_hours.replace("-", ":00 and ")}:00, when the PC is free. ` : "Overnight trials are off. ",
         "Nothing is removed unless you press Remove."),
-      ...r.backends.map((b) => backendModels(b, r.pulls.filter((p) => p.backend === b.backend))));
+      ...r.backends.map((b) => backendModels(b, r.pulls.filter((p) => p.backend === b.backend))),
+      bestFor(r), avoidCard(r));
     if (r.pulls.some((p) => !p.done)) setTimeout(() => { if (view.name === "models") render(); }, 2000);
   }).catch((e) => { if (e instanceof NeedToken) throw e; box.replaceChildren(h("h2", {}, "Installed models"), h("div", { class: "card bad small" }, e.message)); });
   return box;
