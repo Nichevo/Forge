@@ -94,6 +94,9 @@ pub struct Need {
     /// Another task is running on this backend: no trying a new model,
     /// which would swap the loaded one out.
     pub busy: bool,
+    /// Context the task gets, in tokens (0: the usual 16k), counted when
+    /// judging whether a model fits.
+    pub context: u32,
 }
 
 /// Rank installed models for a need. `roll` is a number in [0, 1) that
@@ -130,10 +133,18 @@ pub fn rank(
             } else if need.tools && !m.can_use_tools() {
                 Some("cannot use tools".to_string())
             } else if let (Some(size), Some(vram)) = (m.size_mb, vram_mb) {
-                (size + size / 5 > vram).then(|| {
+                let wanted = if need.context == 0 {
+                    16_384
+                } else {
+                    need.context
+                };
+                let ctx = crate::models::context_for(wanted, m.context_length);
+                let needs = crate::models::needed_mb_ctx(size, m.kv_per_token, ctx);
+                (needs > vram).then(|| {
                     format!(
-                        "needs about {} GB of VRAM",
-                        (size + size / 5).div_ceil(1024)
+                        "needs about {} GB of VRAM with {}k of context",
+                        needs.div_ceil(1024),
+                        ctx / 1024
                     )
                 })
             } else {
@@ -346,6 +357,7 @@ async fn route(
             &all_scores,
         ),
         busy,
+        context: env.config.models.context,
     };
     // A reviewer never runs on the model that did the work it checks.
     if role.map(|r| r.name == "reviewer").unwrap_or(false) {
@@ -392,6 +404,7 @@ pub fn by_skill(
     installed: &[String],
     loaded: &[String],
     vram_mb: Option<u64>,
+    context: u32,
 ) -> Result<Vec<SkillPick>> {
     let models: Vec<ModelRecord> = store
         .list_models(Some(backend))?
@@ -406,6 +419,7 @@ pub fn by_skill(
         let need = Need {
             key: skill.into(),
             never: never.clone(),
+            context,
             ..Default::default()
         };
         let pick = rank(cfg, backend, &models, &scores, loaded, vram_mb, &need, 1.0);
@@ -457,9 +471,13 @@ pub async fn sync_registry(
     let known = store.list_models(Some(backend.name())).unwrap_or_default();
     for m in installed {
         let size_mb = m.size_bytes.map(|b| b / 1_048_576);
-        let fresh = !known
-            .iter()
-            .any(|k| k.name == m.name && !k.capabilities.is_empty());
+        // Look a model up when it is new, or when Forge has not yet asked
+        // how much memory its context takes (Ollama only says on request).
+        let fresh = !known.iter().any(|k| {
+            k.name == m.name
+                && !k.capabilities.is_empty()
+                && (k.kv_per_token.is_some() || !backend.manages_models())
+        });
         let facts = if fresh {
             backend.model_facts(&m.name).await.ok().flatten()
         } else {
@@ -494,6 +512,7 @@ mod tests {
             capabilities: caps.iter().map(|c| c.to_string()).collect(),
             first_seen: Utc::now(),
             last_seen: Utc::now(),
+            kv_per_token: None,
         }
     }
 

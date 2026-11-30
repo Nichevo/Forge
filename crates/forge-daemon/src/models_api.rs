@@ -54,6 +54,7 @@ pub async fn installed(State(shared): State<Arc<Shared>>) -> ApiResult {
             &names,
             &loaded,
             b.vram_mb,
+            shared.env.config.models.context,
         )?;
         choice.insert(b.backend.clone(), json!(picks));
         every.extend(

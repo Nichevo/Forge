@@ -422,6 +422,8 @@ enum LoopEnd {
     Finished(String),
     Waiting(String),
     HandBack(String),
+    /// The model said the task is beyond it.
+    TooHard(String),
     Failed(String),
 }
 
@@ -455,7 +457,19 @@ pub async fn run_task<H: RunHooks>(
     profile.folders.extend(attachment_paths(&notes));
     let uses_tools = profile.any_tools();
 
-    let run_id = store.start_run(task.id, backend.name(), &opts.model, opts.num_ctx)?;
+    // Local models get the usual context window unless the run sets one,
+    // capped at what the model supports.
+    let num_ctx = opts.num_ctx.or_else(|| {
+        (backend.config().kind == crate::backend::BackendKind::Ollama).then(|| {
+            let max = store
+                .list_models(Some(backend.name()))
+                .ok()
+                .and_then(|ms| ms.into_iter().find(|m| m.name == opts.model))
+                .and_then(|m| m.context_length);
+            crate::models::context_for(env.config.models.context, max)
+        })
+    });
+    let run_id = store.start_run(task.id, backend.name(), &opts.model, num_ctx)?;
     // Mockups are the HTML files written after this.
     let run_started = std::time::SystemTime::now() - std::time::Duration::from_secs(1);
     let prompts = crate::prompts::Prompts::load(store)?;
@@ -666,7 +680,7 @@ pub async fn run_task<H: RunHooks>(
     };
 
     let chat_opts = ChatOptions {
-        num_ctx: opts.num_ctx,
+        num_ctx,
         temperature: opts.temperature,
     };
     // This PC's GPU readings only describe backends running on this PC.
@@ -678,6 +692,9 @@ pub async fn run_task<H: RunHooks>(
     let mut stats = ChatStats::default();
     let mut got_stats = false;
     let mut steps = 0usize;
+    let mut nudges = 0usize;
+    // Tokens in use after the last turn, to shorten older steps in time.
+    let mut last_used = 0u64;
 
     // Tool calls left without results by an earlier run (a question or an
     // approval that was waiting) are handled first.
@@ -714,6 +731,35 @@ pub async fn run_task<H: RunHooks>(
                     break LoopEnd::Waiting(why);
                 }
             }
+            // Nearly full: fold older steps into a summary before the model
+            // loses the start of the task (local models only; cloud
+            // windows are far bigger).
+            if let Some(window) = num_ctx.filter(|_| !cloud) {
+                if last_used * 4 >= window as u64 * 3 {
+                    if let Some(cut) = compact_range(&messages) {
+                        let summary = summarise_steps(
+                            backend,
+                            &opts.model,
+                            &messages[cut.clone()],
+                            &chat_opts,
+                        )
+                        .await;
+                        let n = cut.len();
+                        let note = ChatMessage::user(format!(
+                            "[Forge: to save room, {n} earlier messages were folded into this summary.]\n{summary}"
+                        ));
+                        store.add_event(run_id, "message", &serde_json::to_value(&note)?)?;
+                        messages.splice(cut, [note]);
+                        store.add_event(
+                            run_id,
+                            "compacted",
+                            &json!({"messages": n, "used": last_used, "window": window}),
+                        )?;
+                        hooks.event("compacted", &json!({"messages": n}));
+                        last_used = 0;
+                    }
+                }
+            }
             steps += 1;
             let mut result = backend
                 .chat(&opts.model, &messages, &specs, &chat_opts, |t| {
@@ -742,6 +788,14 @@ pub async fn run_task<H: RunHooks>(
             };
             stats.add(&reply.stats);
             got_stats = true;
+            // How full the context window is, for the live view.
+            if let Some(window) = num_ctx {
+                let used = reply.stats.prompt_tokens + reply.stats.completion_tokens;
+                if used > 0 {
+                    last_used = used;
+                    hooks.event("context", &json!({"used": used, "window": window}));
+                }
+            }
             if cloud {
                 let usd = env
                     .config
@@ -763,6 +817,24 @@ pub async fn run_task<H: RunHooks>(
             store.add_event(run_id, "message", &serde_json::to_value(&msg)?)?;
             messages.push(msg);
             if reply.tool_calls.is_empty() {
+                // Small models often stop with nothing, only thinking, or
+                // "Let me check…" and no tool call. Ask them to carry on.
+                if let Some(why) = unfinished(&reply.content, !specs.is_empty()) {
+                    if nudges < MAX_NUDGES {
+                        nudges += 1;
+                        store.add_event(run_id, "nudge", &json!({"why": why}))?;
+                        hooks.event("nudge", &json!({"why": why}));
+                        let ask = ChatMessage::user(nudge_text(why, !specs.is_empty()));
+                        store.add_event(run_id, "message", &serde_json::to_value(&ask)?)?;
+                        messages.push(ask);
+                        continue;
+                    }
+                    if visible(&reply.content).is_empty() {
+                        break LoopEnd::HandBack(format!(
+                            "the model stopped without an answer, even after being asked {MAX_NUDGES} times to carry on"
+                        ));
+                    }
+                }
                 break LoopEnd::Finished(reply.content);
             }
             reply.tool_calls
@@ -796,13 +868,19 @@ pub async fn run_task<H: RunHooks>(
                         break 'run LoopEnd::Waiting(format!("asked: {q}"));
                     }
                 }
-                Ok(Plan::HandBack(reason)) => {
+                Ok(Plan::HandBack(reason, kind)) => {
                     store.add_event(
                         run_id,
                         "hand-back",
-                        &json!({"reason": reason, "by": "model"}),
+                        &json!({"reason": reason, "kind": kind, "by": "model"}),
                     )?;
-                    break 'run LoopEnd::HandBack(reason);
+                    break 'run match kind.as_str() {
+                        "too_hard" => LoopEnd::TooHard(reason),
+                        "not_possible" => {
+                            LoopEnd::HandBack(format!("it cannot be done as asked: {reason}"))
+                        }
+                        _ => LoopEnd::HandBack(reason),
+                    };
                 }
                 Ok(Plan::Act(actions)) => {
                     let desc = actions
@@ -950,6 +1028,27 @@ pub async fn run_task<H: RunHooks>(
             None,
             Outcome::Waiting(format!("the model handed it back: {reason}")),
         ),
+        // Beyond this model: a stronger one takes it if the cloud is set up
+        // and the caps allow; otherwise it waits for you, saying so.
+        LoopEnd::TooHard(reason) => {
+            let outcome = match crate::cloud::escalation(&env.config, store, &task) {
+                Ok((to, model)) => {
+                    store.route_task(task.id, &to, &model)?;
+                    store.add_note(
+                        task.id,
+                        "forge",
+                        "message",
+                        &format!("{} said this is beyond it ({reason}), so it goes to {model} on {to}, within the cloud spend caps.", opts.model),
+                    )?;
+                    Outcome::HandedBack(format!("too hard for {}: {reason}", opts.model))
+                }
+                Err(_) => Outcome::Waiting(format!(
+                    "{} says this is beyond it: {reason}. Send it to a stronger model or Claude, or make it smaller",
+                    opts.model
+                )),
+            };
+            (RunStatus::Succeeded, String::new(), None, outcome)
+        }
         LoopEnd::Finished(content) => {
             let mut outcome = Outcome::Done;
             // A plan becomes the epic's tasks once it covers every requirement.
@@ -1371,9 +1470,176 @@ fn skill_of(task: &Task) -> String {
     crate::reputation::skill_for(task.role.as_deref(), &task.kind, &task.title, &task.spec).into()
 }
 
+/// Messages kept as they are at the end of a run's conversation when
+/// older ones are folded into a summary.
+const KEEP_RECENT: usize = 6;
+
+/// The older messages to fold into a summary: everything after the system
+/// prompt and the task, up to the last few, starting the kept part at a
+/// model turn so tool results stay with their calls.
+pub fn compact_range(messages: &[ChatMessage]) -> Option<std::ops::Range<usize>> {
+    let head = 2.min(messages.len());
+    let mut tail = messages.len().saturating_sub(KEEP_RECENT);
+    while tail < messages.len() && messages[tail].role == "tool" {
+        tail += 1;
+    }
+    (tail > head + 1).then_some(head..tail)
+}
+
+/// A short summary of earlier steps, from the run's own model; if that
+/// fails, the steps shortened by hand.
+async fn summarise_steps(
+    backend: &Backend,
+    model: &str,
+    steps: &[ChatMessage],
+    opts: &ChatOptions,
+) -> String {
+    let mut text = String::new();
+    for m in steps {
+        let body: String = m.content.chars().take(4000).collect();
+        let calls: Vec<String> = m
+            .tool_calls
+            .iter()
+            .map(|c| format!("{}({})", c.name, c.arguments))
+            .collect();
+        text.push_str(&format!(
+            "[{}] {}{}\n",
+            m.role,
+            body,
+            if calls.is_empty() {
+                String::new()
+            } else {
+                format!(" calls: {}", calls.join(", "))
+            }
+        ));
+    }
+    let ask = vec![
+        ChatMessage::system(
+            "Summarise the earlier steps of a task for the model doing it: what was tried, what was found (names, numbers, paths), what was changed, and what is still to do. Keep every fact the rest of the task may need. Plain text, under 300 words.",
+        ),
+        ChatMessage::user(text.clone()),
+    ];
+    match backend.chat(model, &ask, &[], opts, |_| {}).await {
+        Ok(r) if !visible(&r.content).is_empty() => visible(&r.content),
+        _ => steps
+            .iter()
+            .map(|m| {
+                let short: String = m.content.chars().take(300).collect();
+                format!("[{}] {short}", m.role)
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+/// How many times a run asks a model to carry on after it stopped short.
+pub const MAX_NUDGES: usize = 2;
+
+/// A reply's text without any `<think>…</think>` part.
+pub fn visible(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    loop {
+        match rest.find("<think>") {
+            Some(i) => {
+                out.push_str(&rest[..i]);
+                match rest[i..].find("</think>") {
+                    Some(j) => rest = &rest[i + j + "</think>".len()..],
+                    // Thinking that never closed: nothing after it was said.
+                    None => break,
+                }
+            }
+            None => {
+                out.push_str(rest);
+                break;
+            }
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Why a reply with no tool calls is not a real answer, if it is not:
+/// empty, only thinking, or announcing a step it then did not take.
+pub fn unfinished(text: &str, has_tools: bool) -> Option<&'static str> {
+    let v = visible(text);
+    if v.is_empty() {
+        return Some(if text.contains("<think>") {
+            "only thought, and gave no answer"
+        } else {
+            "gave no answer"
+        });
+    }
+    if !has_tools || v.len() > 600 {
+        return None;
+    }
+    let last = v
+        .rsplit(['\n', '.', '!', '?'])
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let announces = [
+        "let me ", "i'll ", "i will ", "now i ", "next, i ", "next i ", "i am going to ",
+        "i'm going to ", "first, i ", "first i ",
+    ]
+    .iter()
+    .any(|p| last.starts_with(p))
+        // "I'll be brief: the answer is 42" goes on to answer.
+        && !last.contains(':');
+    (v.trim_end().ends_with(':') || announces)
+        .then_some("said what it would do next, but did not do it")
+}
+
+fn nudge_text(why: &str, has_tools: bool) -> String {
+    if has_tools {
+        format!(
+            "You stopped there: you {why}. Carry on. Call the tool you need now, or give your final answer. If you cannot do the task, call hand_back and say why."
+        )
+    } else {
+        format!("You stopped there: you {why}. Carry on and give your final answer now.")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_steps_are_folded_but_tool_results_stay_with_their_calls() {
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "read_file".into(),
+            arguments: json!({}),
+        };
+        let mut m = vec![ChatMessage::system("s"), ChatMessage::user("task")];
+        for _ in 0..5 {
+            m.push(ChatMessage::assistant("", vec![call.clone()]));
+            m.push(ChatMessage::tool_result(&call, "x"));
+        }
+        let r = compact_range(&m).unwrap();
+        assert_eq!(r.start, 2);
+        assert_ne!(m[r.end].role, "tool");
+        assert!(compact_range(&m[..6]).is_none(), "too short to fold");
+    }
+
+    #[test]
+    fn replies_that_stop_short_are_spotted() {
+        assert_eq!(visible("<think>hmm</think>\n Done."), "Done.");
+        assert_eq!(visible("<think>still going"), "");
+        assert!(unfinished("", true).is_some());
+        assert_eq!(
+            unfinished("<think>plan</think>", false),
+            Some("only thought, and gave no answer")
+        );
+        assert!(unfinished("I found the file. Let me read it now.", true).is_some());
+        assert!(unfinished("Here is what I will change:", true).is_some());
+        assert!(
+            unfinished("Let me read it.", false).is_none(),
+            "no tools: nothing to call"
+        );
+        assert!(unfinished("The total is 12.", true).is_none());
+        assert!(unfinished("I'll be brief: the answer is 42.", true).is_none());
+    }
     use crate::store::NewTask;
 
     #[test]

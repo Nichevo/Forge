@@ -588,6 +588,7 @@ mod tests {
             capabilities: caps.iter().map(|c| c.to_string()).collect(),
             first_seen: Utc::now(),
             last_seen: Utc::now(),
+            kv_per_token: None,
         }
     }
 

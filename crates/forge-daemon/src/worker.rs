@@ -43,6 +43,11 @@ impl RunHooks for DaemonHooks {
     }
 
     fn event(&mut self, kind: &str, data: &Value) {
+        if kind == "context" {
+            if let Some((t, _)) = self.shared.running.lock().unwrap().get_mut(&self.task_id) {
+                t.context = data["used"].as_u64().zip(data["window"].as_u64());
+            }
+        }
         if kind == "tool-call" {
             if let Some((t, _)) = self.shared.running.lock().unwrap().get_mut(&self.task_id) {
                 t.live.push_str(&format!(
@@ -496,6 +501,7 @@ fn start(
         model,
         started_at: Utc::now(),
         live: String::new(),
+        context: None,
         net_bytes,
         web_mb: 0.0,
         clock: Arc::new(crate::RunClock::default()),
