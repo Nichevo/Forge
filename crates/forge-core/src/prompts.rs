@@ -212,4 +212,56 @@ mod tests {
         assert!(save(&store, "system", "  ", "").is_err());
         assert_eq!(store.prompt_versions("system").unwrap().len(), 4);
     }
+
+    #[test]
+    fn results_are_counted_per_prompt_version() {
+        use crate::store::{NewTask, RunResult};
+        let store = Store::open_in_memory().unwrap();
+        let t = store
+            .add_task(&NewTask {
+                project: "p".into(),
+                title: "t".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let run = |label: &str, outcome: &str, check: Option<bool>| {
+            let r = store.start_run(t.id, "local", "qwen3", None).unwrap();
+            store.set_run_prompts(r, label).unwrap();
+            store
+                .set_run_result(
+                    r,
+                    &RunResult {
+                        outcome: outcome.into(),
+                        kind: "general".into(),
+                        role: None,
+                        check_passed: check,
+                        review_accepted: None,
+                        skill: None,
+                    },
+                )
+                .unwrap();
+            r
+        };
+        run("system@0 tools@0", "done", Some(true));
+        run("system@0 tools@0", "failed", Some(false));
+        let r = run("system@1 tools@0", "done", None);
+        store.rate_run(r, true, None).unwrap();
+        let system = store.prompt_results("system").unwrap();
+        assert_eq!(system.len(), 2);
+        assert_eq!(
+            (system[0].version, system[0].runs, system[0].thumbs_up),
+            (1, 1, 1)
+        );
+        assert_eq!(
+            (
+                system[1].runs,
+                system[1].done,
+                system[1].checks_run,
+                system[1].checks_passed
+            ),
+            (2, 1, 2, 1)
+        );
+        assert_eq!(store.prompt_results("tools").unwrap()[0].runs, 3);
+        assert!(store.prompt_results("review").unwrap().is_empty());
+    }
 }

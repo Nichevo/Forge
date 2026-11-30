@@ -26,6 +26,8 @@ cron.workspace = true
 sha2.workspace = true
 getrandom.workspace = true
 zip.workspace = true
+base64 = "0.22"
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect"] }
 
 [target.'cfg(windows)'.dependencies]
 keyring.workspace = true

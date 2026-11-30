@@ -57,7 +57,11 @@ pub async fn changes(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> 
     };
     let wt = worktree(&task);
     match workspace::changes(&repo, &branch, wt.as_deref()).await {
-        Ok(c) => Ok(Json(json!({"available": true, "changes": c}))),
+        Ok(c) => Ok(Json(json!({
+            "available": true,
+            "changes": c,
+            "github": workspace::origin_on_github(&repo).await,
+        }))),
         Err(e) => Ok(Json(json!({
             "available": false,
             "folder": task.workspace,
@@ -119,4 +123,60 @@ pub async fn discard(
         &format!("Changes thrown away: branch {branch} deleted."),
     )?;
     Ok(Json(json!({"discarded": true})))
+}
+
+/// Push the task's branch to GitHub and open a pull request for it. The
+/// GitHub CLI is used if it is signed in, else the `github` secret, else
+/// GitHub's page to finish it is given back.
+pub async fn pull_request(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    require_local(&device)?;
+    not_while_running(&shared, id)?;
+    let (task, found) = locate(&shared, id)?;
+    let (repo, branch) = found.ok_or_else(|| {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            "this task has no branch to open a pull request for".into(),
+        )
+    })?;
+    let store = shared.store()?;
+    let summary = store
+        .list_runs(Some(id))?
+        .into_iter()
+        .find(|r| !r.output.trim().is_empty())
+        .map(|r| forge_core::tools::truncate_middle(r.output.trim(), 3000))
+        .unwrap_or_default();
+    let mut body = format!("Made by Forge, task {}.\n", task.id);
+    if !task.spec.trim().is_empty() && task.spec.trim() != task.title.trim() {
+        body.push_str(&format!("\n## Task\n\n{}\n", task.spec.trim()));
+    }
+    if !summary.is_empty() {
+        body.push_str(&format!("\n## What it did\n\n{summary}\n"));
+    }
+    let body = shared.env.secrets.redact(&body);
+    let token = shared.env.secrets.get("github").ok().map(|(v, _)| v);
+    let pr = workspace::open_pull_request(
+        &repo,
+        &branch,
+        worktree(&task).as_deref(),
+        &task.title,
+        &body,
+        token.as_deref(),
+    )
+    .await
+    .map_err(|e| ApiError(StatusCode::CONFLICT, format!("{e:#}")))?;
+    store.add_note(
+        id,
+        &device.name,
+        "message",
+        &if pr.how == "link" {
+            format!("Pushed {branch}; open the pull request at {}", pr.url)
+        } else {
+            format!("Opened a pull request into {}: {}", pr.base, pr.url)
+        },
+    )?;
+    Ok(Json(json!(pr)))
 }

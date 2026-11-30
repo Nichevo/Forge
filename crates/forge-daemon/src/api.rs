@@ -79,6 +79,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/tasks/:id/later", post(crate::schedule_api::run_later))
         .route("/api/devices", get(list_devices).post(pair_device))
+        .route("/api/devices/address", get(device_address))
+        .route("/api/notify/send", post(send_notice))
         .route("/api/devices/:name", axum::routing::delete(revoke_device))
         .route("/api/shutdown", post(shutdown))
         .route(
@@ -105,6 +107,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route(
             "/api/mockups/:id/approve",
             post(crate::mockups_api::approve),
+        )
+        .route(
+            "/api/rules",
+            get(crate::projects_api::rules).post(crate::projects_api::save_rule),
         )
         .route("/api/tasks/:id/move", post(crate::projects_api::move_task))
         .route("/api/tasks/:id/bump", post(crate::projects_api::bump))
@@ -149,6 +155,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/changes", get(review_api::changes))
         .route("/api/tasks/:id/changes/merge", post(review_api::accept))
         .route("/api/tasks/:id/changes/discard", post(review_api::discard))
+        .route("/api/tasks/:id/changes/pr", post(review_api::pull_request))
         .route("/api/notices", get(gui_api::notices))
         .route("/api/models/installed", get(models_api::installed))
         .route("/api/models/pull", post(models_api::pull))
@@ -474,7 +481,18 @@ async fn add_task(State(shared): State<Arc<Shared>>, Json(mut b): Json<AddTask>)
         forge_core::roles::find_role(&shared.env.config.roles, r)?;
     }
     let sandbox = sandbox_api::choice(&shared, &b.python, b.python_profile.as_deref())?;
-    let not_before = crate::schedule_api::parse_at(b.at.as_deref())?;
+    // "away": start when you have left the PC for a while.
+    let away = b.at.as_deref().is_some_and(|a| {
+        matches!(
+            a.trim().to_lowercase().as_str(),
+            "away" | "when i'm away" | "when away"
+        )
+    });
+    let not_before = if away {
+        None
+    } else {
+        crate::schedule_api::parse_at(b.at.as_deref())?
+    };
     let store = shared.store()?;
     let mut task = store.add_task(&NewTask {
         project: b.project,
@@ -493,6 +511,10 @@ async fn add_task(State(shared): State<Arc<Shared>>, Json(mut b): Json<AddTask>)
     if not_before.is_some() {
         store.set_not_before(task.id, not_before)?;
         task.not_before = not_before;
+    }
+    if away {
+        store.set_away(task.id, true)?;
+        task.away = true;
     }
     shared.wake.notify_one();
     Ok(Json(json!(task)))
@@ -774,6 +796,54 @@ async fn list_devices(
 #[derive(Deserialize)]
 struct Pair {
     name: String,
+    /// Where the device will open Forge, such as this PC's Tailscale name.
+    /// With it, the answer carries a link and a QR code to scan.
+    #[serde(default)]
+    address: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NoticeIn {
+    #[serde(default)]
+    title: Option<String>,
+    body: String,
+    /// done, failed or info (the default).
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+/// Send yourself a notification, as `forge notify` does: in the tray, the
+/// window and through ntfy, like Forge's own.
+async fn send_notice(State(shared): State<Arc<Shared>>, Json(b): Json<NoticeIn>) -> ApiResult {
+    let body: String = b.body.trim().chars().take(2000).collect();
+    if body.is_empty() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "say what the notification is about".into(),
+        ));
+    }
+    let title: String = b
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or("Forge")
+        .chars()
+        .take(120)
+        .collect();
+    let tags = match b.kind.as_deref() {
+        Some("done") => "white_check_mark",
+        Some("failed") => "x",
+        _ => "bell",
+    };
+    shared.notify(&title, &body, tags).await;
+    Ok(Json(json!({"sent": true})))
+}
+
+/// The address a phone or iPad can reach this PC at through Tailscale.
+async fn device_address(Extension(device): Extension<Device>) -> ApiResult {
+    require_local(&device)?;
+    Ok(Json(crate::pairing::tailscale().await))
 }
 
 /// Pair a new device. The token is shown once.
@@ -794,7 +864,22 @@ async fn pair_device(
     shared
         .store()?
         .add_device(name, &hash_token(&token), "remote")?;
-    Ok(Json(json!({"name": name, "token": token})))
+    let address = b
+        .address
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty());
+    let (link, qr) = match address {
+        Some(a) => {
+            let link = crate::pairing::link(a, &token);
+            let qr = crate::pairing::qr_svg(&link)?;
+            (Some(link), Some(qr))
+        }
+        None => (None, None),
+    };
+    Ok(Json(
+        json!({"name": name, "token": token, "link": link, "qr": qr}),
+    ))
 }
 
 async fn revoke_device(

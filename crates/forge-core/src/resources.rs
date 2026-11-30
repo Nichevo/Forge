@@ -70,6 +70,12 @@ pub struct LimitsConfig {
     pub unload_when_stepping_aside: bool,
     /// Run the model server (Ollama) at below-normal priority, like Forge.
     pub lower_model_priority: bool,
+    /// Step aside while a laptop runs on battery, so work waits for mains
+    /// power. A desktop PC has no battery, so this never applies to it.
+    pub step_aside_on_battery: bool,
+    /// Tasks set to start "when I'm away" wait until the keyboard and mouse
+    /// have been still this long.
+    pub away_minutes: u64,
 }
 
 impl Default for LimitsConfig {
@@ -94,6 +100,8 @@ impl Default for LimitsConfig {
             max_other_vram_mb: 4096,
             unload_when_stepping_aside: true,
             lower_model_priority: true,
+            step_aside_on_battery: true,
+            away_minutes: 10,
         }
     }
 }
@@ -143,6 +151,9 @@ pub struct Others {
     pub fullscreen: Option<String>,
     /// Programs from the step-aside list that are running.
     pub listed: Vec<String>,
+    /// A laptop running on its battery.
+    #[serde(default)]
+    pub on_battery: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -169,6 +180,9 @@ impl Reading {
         let o = &self.others;
         if let Some(what) = &o.fullscreen {
             return Some(format!("{what} is running"));
+        }
+        if o.on_battery && limits.step_aside_on_battery {
+            return Some("this PC is running on battery; work waits for mains power".into());
         }
         if let Some(name) = o.listed.first() {
             return Some(format!(
@@ -351,6 +365,7 @@ impl Sampler {
         top.truncate(8);
         others.top = top;
         others.fullscreen = fullscreen();
+        others.on_battery = on_battery();
         Reading {
             at: now,
             cpu_percent: system.cpu_percent,
@@ -393,6 +408,120 @@ pub fn fullscreen() -> Option<String> {
 #[cfg(not(windows))]
 pub fn fullscreen() -> Option<String> {
     None
+}
+
+/// How long since the keyboard or mouse was last used, in seconds.
+#[cfg(windows)]
+pub fn idle_seconds() -> Option<u64> {
+    #[repr(C)]
+    struct LastInputInfo {
+        size: u32,
+        time: u32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetLastInputInfo(info: *mut LastInputInfo) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetTickCount() -> u32;
+    }
+    let mut info = LastInputInfo {
+        size: std::mem::size_of::<LastInputInfo>() as u32,
+        time: 0,
+    };
+    // SAFETY: a plain out-parameter call with the size filled in.
+    if unsafe { GetLastInputInfo(&mut info) } == 0 {
+        return None;
+    }
+    // SAFETY: no arguments. Both counts wrap after 49 days, together.
+    let now = unsafe { GetTickCount() };
+    Some(u64::from(now.wrapping_sub(info.time)) / 1000)
+}
+
+/// Not known on other systems.
+#[cfg(not(windows))]
+pub fn idle_seconds() -> Option<u64> {
+    None
+}
+
+/// True while a laptop runs on its battery. False for a desktop PC, and
+/// when it can't be told.
+#[cfg(windows)]
+pub fn on_battery() -> bool {
+    #[repr(C)]
+    struct PowerStatus {
+        ac_line: u8,
+        battery_flag: u8,
+        battery_percent: u8,
+        status: u8,
+        life_time: u32,
+        full_life_time: u32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetSystemPowerStatus(status: *mut PowerStatus) -> i32;
+    }
+    let mut p = PowerStatus {
+        ac_line: 255,
+        battery_flag: 0,
+        battery_percent: 0,
+        status: 0,
+        life_time: 0,
+        full_life_time: 0,
+    };
+    // SAFETY: a plain out-parameter call.
+    if unsafe { GetSystemPowerStatus(&mut p) } == 0 {
+        return false;
+    }
+    // 0 is offline (on battery); 128 in the flag means no battery.
+    p.ac_line == 0 && p.battery_flag != 128
+}
+
+#[cfg(not(windows))]
+pub fn on_battery() -> bool {
+    // Linux: a mains supply that says it is offline.
+    let Ok(dir) = std::fs::read_dir("/sys/class/power_supply") else {
+        return false;
+    };
+    let mut mains_seen = false;
+    for e in dir.flatten() {
+        let p = e.path();
+        let kind = std::fs::read_to_string(p.join("type")).unwrap_or_default();
+        if kind.trim() == "Mains" {
+            mains_seen = true;
+            if std::fs::read_to_string(p.join("online"))
+                .unwrap_or_default()
+                .trim()
+                == "1"
+            {
+                return false;
+            }
+        }
+    }
+    mains_seen
+}
+
+/// Why a task set to start "when I'm away" should wait, if it should.
+pub fn away_wait(limits: &LimitsConfig, idle: Option<u64>) -> Option<String> {
+    let need = limits.away_minutes * 60;
+    match idle {
+        Some(s) if s >= need => None,
+        Some(s) => Some(format!(
+            "starts when you have been away from the PC for {} minutes (now {} min)",
+            limits.away_minutes,
+            s / 60
+        )),
+        // Without a way to tell, wait for quiet hours or a free evening:
+        // treat late night as away.
+        None => {
+            use chrono::Timelike;
+            let h = chrono::Local::now().hour();
+            (6..23).contains(&h).then(|| {
+                "starts when you are away; this PC can't tell, so it waits until 11pm".to_string()
+            })
+        }
+    }
 }
 
 /// Put a process (this one when `None`) at below-normal priority, so the
@@ -579,6 +708,24 @@ pub fn fmt_mb(mb: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn away_tasks_wait_until_the_pc_has_been_still() {
+        let limits = LimitsConfig::default();
+        assert!(away_wait(&limits, Some(11 * 60)).is_none());
+        assert!(away_wait(&limits, Some(3 * 60))
+            .unwrap()
+            .contains("(now 3 min)"));
+        let mut r = reading();
+        r.others.on_battery = true;
+        assert!(r.step_aside(&limits, false).unwrap().contains("battery"));
+        let off = LimitsConfig {
+            step_aside_on_battery: false,
+            ..LimitsConfig::default()
+        };
+        assert!(r.step_aside(&off, false).is_none());
+    }
+
     use super::*;
 
     fn reading() -> Reading {

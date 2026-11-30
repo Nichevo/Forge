@@ -564,8 +564,153 @@ pub async fn discard(repo: &Path, branch: &str, worktree: Option<&Path>) -> Resu
     Ok(())
 }
 
+/// A pull request opened for a task's branch, or the page to open one.
+#[derive(Debug, Clone, Serialize)]
+pub struct PullRequest {
+    /// The pull request, or GitHub's page to open one by hand.
+    pub url: String,
+    /// "gh" (the GitHub CLI made it), "api" (made with your token), or
+    /// "link" (the branch is pushed; finish on GitHub).
+    pub how: String,
+    pub base: String,
+    /// Why it fell back to the link, when a token was refused.
+    pub note: Option<String>,
+}
+
+/// The GitHub `owner/repo` an `origin` address points at.
+pub fn github_repo(remote: &str) -> Option<String> {
+    let r = remote.trim().trim_end_matches('/').trim_end_matches(".git");
+    let path = r
+        .strip_prefix("https://github.com/")
+        .or_else(|| r.strip_prefix("http://github.com/"))
+        .or_else(|| r.strip_prefix("git@github.com:"))
+        .or_else(|| r.strip_prefix("ssh://git@github.com/"))?;
+    let mut parts = path.split('/');
+    let (owner, repo) = (parts.next()?, parts.next()?);
+    (parts.next().is_none() && !owner.is_empty() && !repo.is_empty())
+        .then(|| format!("{owner}/{repo}"))
+}
+
+/// The GitHub `owner/repo` this repository's `origin` is, if it is on GitHub.
+pub async fn origin_on_github(repo: &Path) -> Option<String> {
+    github_repo(&git(repo, &["remote", "get-url", "origin"]).await.ok()?)
+}
+
+/// Push a task's branch to GitHub and open a pull request for it into the
+/// branch your copy is on. Uses the GitHub CLI if it is signed in, else a
+/// token (a fine-grained token with pull request access), else gives back
+/// GitHub's page to open it yourself. Pushing uses your own git sign-in.
+pub async fn open_pull_request(
+    repo: &Path,
+    branch: &str,
+    worktree: Option<&Path>,
+    title: &str,
+    body: &str,
+    token: Option<&str>,
+) -> Result<PullRequest> {
+    if let Some(w) = worktree.filter(|w| w.is_dir()) {
+        if !git(w, &["status", "--porcelain"]).await?.is_empty() {
+            git(w, &["add", "-A"]).await?;
+            git(w, &["commit", "-q", "-m", title]).await?;
+        }
+    }
+    let remote = git(repo, &["remote", "get-url", "origin"])
+        .await
+        .context("this project has no 'origin' remote to push to")?;
+    let Some(gh_repo) = github_repo(&remote) else {
+        bail!("origin is {remote}, which is not on GitHub; push {branch} yourself");
+    };
+    let base = git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
+    if base == branch {
+        bail!("your copy is on {branch} itself; switch to the branch it should go into");
+    }
+    git(repo, &["push", "-u", "origin", branch])
+        .await
+        .context("pushing the branch (is git signed in to GitHub on this PC?)")?;
+    let link = format!("https://github.com/{gh_repo}/compare/{base}...{branch}?expand=1");
+
+    // The GitHub CLI, if it is installed and signed in.
+    let mut cmd = tokio::process::Command::new("gh");
+    cmd.args([
+        "pr", "create", "--repo", &gh_repo, "--head", branch, "--base", &base, "--title", title,
+        "--body", body,
+    ])
+    .current_dir(repo)
+    .env("GH_PROMPT_DISABLED", "1")
+    .kill_on_drop(true);
+    if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(60), cmd.output()).await {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let err = String::from_utf8_lossy(&out.stderr);
+        let found = text
+            .lines()
+            .chain(err.lines())
+            .find_map(|l| {
+                l.split_whitespace()
+                    .find(|w| w.starts_with("https://github.com/") && w.contains("/pull/"))
+            })
+            .map(str::to_string);
+        if let Some(url) = found {
+            return Ok(PullRequest {
+                url,
+                how: "gh".into(),
+                base,
+                note: None,
+            });
+        }
+    }
+
+    // A token, through GitHub's API.
+    let mut note = None;
+    if let Some(token) = token.filter(|t| !t.trim().is_empty()) {
+        let resp = reqwest::Client::new()
+            .post(format!("https://api.github.com/repos/{gh_repo}/pulls"))
+            .bearer_auth(token.trim())
+            .header("User-Agent", "forge")
+            .header("Accept", "application/vnd.github+json")
+            .json(&serde_json::json!({"title": title, "head": branch, "base": base, "body": body}))
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .context("reaching GitHub")?;
+        let status = resp.status();
+        let v: serde_json::Value = resp.json().await.unwrap_or_default();
+        if let Some(url) = v["html_url"].as_str() {
+            return Ok(PullRequest {
+                url: url.into(),
+                how: "api".into(),
+                base,
+                note: None,
+            });
+        }
+        note = Some(format!(
+            "GitHub refused the token ({status}: {})",
+            v["message"].as_str().unwrap_or("no reason given")
+        ));
+    }
+    Ok(PullRequest {
+        url: link,
+        how: "link".into(),
+        base,
+        note,
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn github_remotes_are_recognised() {
+        assert_eq!(
+            super::github_repo("https://github.com/Owner/Forge.git").as_deref(),
+            Some("Owner/Forge")
+        );
+        assert_eq!(
+            super::github_repo("git@github.com:o/r.git").as_deref(),
+            Some("o/r")
+        );
+        assert_eq!(super::github_repo("https://gitlab.com/o/r"), None);
+        assert_eq!(super::github_repo("https://github.com/o"), None);
+    }
+
     use super::*;
 
     async fn temp_repo(name: &str) -> PathBuf {

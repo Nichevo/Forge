@@ -307,6 +307,17 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
                 continue;
             }
         }
+        // "When I'm away": waits until the keyboard and mouse are still.
+        if task.away {
+            let why = forge_core::resources::away_wait(
+                &shared.env.config.limits,
+                forge_core::resources::idle_seconds(),
+            );
+            if why.is_some() {
+                shared.set_waiting_reason(task.id, why);
+                continue;
+            }
+        }
         // Quiet hours: nothing new starts in them.
         if let Some(window) = quiet_hours(&store) {
             use chrono::Timelike;
