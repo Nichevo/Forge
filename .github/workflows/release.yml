@@ -53,14 +53,27 @@ jobs:
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path target/release/forge.exe, target/release/forged.exe -DestinationPath forge-${{ matrix.target }}.zip
+        run: Compress-Archive -Path target/release/forge.exe, target/release/forged.exe, target/release/forge-desktop.exe -DestinationPath forge-${{ matrix.target }}.zip
       - name: Package (Linux)
         if: runner.os == 'Linux'
-        run: cd target/release && zip ../../forge-${{ matrix.target }}.zip forge forged
+        run: cd target/release && zip ../../forge-${{ matrix.target }}.zip forge forged forge-desktop
+      - name: Installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $version = "$env:GITHUB_REF_NAME".TrimStart("v")
+          & $iscc "/DMyVersion=$version" installer\forge.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Copy-Item dist\Forge-Setup-*.exe .
       - uses: actions/upload-artifact@v4
         with:
           name: forge-${{ matrix.target }}
-          path: forge-${{ matrix.target }}.zip
+          path: |
+            forge-${{ matrix.target }}.zip
+            Forge-Setup-*.exe
+          if-no-files-found: ignore
 
   publish:
     needs: build
@@ -70,13 +83,13 @@ jobs:
         with:
           merge-multiple: true
       - name: Checksums
-        run: sha256sum forge-*.zip > SHA256SUMS && cat SHA256SUMS
+        run: sha256sum forge-*.zip Forge-Setup-*.exe > SHA256SUMS && cat SHA256SUMS
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" forge-*.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$GITHUB_REF_NAME" forge-*.zip Forge-Setup-*.exe SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" forge-*.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "Forge $GITHUB_REF_NAME" --generate-notes
+            gh release create "$GITHUB_REF_NAME" forge-*.zip Forge-Setup-*.exe SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "Forge $GITHUB_REF_NAME" --generate-notes
           fi

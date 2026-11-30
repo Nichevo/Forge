@@ -13,7 +13,7 @@
   - Choosing and organising work: model registry and router (`router.rs`), roles and playbooks (`roles.rs`).
   - Memory, images and other PCs: private Markdown memory (`memory.rs`), ComfyUI images (`images.rs`), GPU agent report (`agent.rs`), self-update (`update.rs`).
   - Everything else: SQLite store (`store.rs`), secrets and redaction (`secrets.rs`), cron schedules (`schedule.rs`), GPU/RAM monitor (`monitor.rs`), settings (`config.rs`).
-- `crates/forge-daemon`: the background service (`forged`): queue worker and scheduler (`worker.rs`), HTTP API (`api.rs`), device tokens (`auth.rs`), GPU agent for a second PC (`agent.rs`).
+- `crates/forge-daemon`: the background service (`forged`): queue worker and scheduler (`worker.rs`), HTTP API (`api.rs`), device tokens (`auth.rs`), GPU agent for a second PC (`agent.rs`), the Forge window's page (`ui.rs` and `ui/`, plain HTML, CSS and JavaScript with no build step) and its API (`gui_api.rs`), and opening the window (`desktop.rs`, binary `forge-desktop`).
 - `crates/forge-cli`: the `forge` binary. Commands that talk to the service live in `commands.rs`; also `memory_cmd.rs` (memory and its MCP server), `phase2.rs` (roles, scores, images, walkthroughs), `top.rs` (dashboard), `update.rs`.
 
 ## Checks
@@ -34,6 +34,8 @@ Tests must not need a real Ollama or GPU. Use the fake server pattern in `crates
 - Every tool call goes through `permissions::Guard` before it runs. Never add a tool that bypasses it, and never log or return a secret's value; use `Secrets::redact`.
 - Windows first: paths via `std::path`, no shell-specific assumptions, NVML is optional at runtime.
 - Releases: bump `version` in the root `Cargo.toml`, merge, then publish a release with tag `v<version>` on GitHub (or push that tag); `.github/workflows/release.yml` builds the zips and `SHA256SUMS` that `forge update` installs. Never write the repository's owner into the code; builds get it from `FORGE_UPDATE_REPO`.
+- The window's JavaScript builds every element with DOM calls and `textContent`, never `innerHTML`: task output comes from models and web pages.
+- `installer/forge.iss` is the Inno Setup script CI builds into `Forge-Setup-<version>.exe`.
 - Memory is private: it must never be written inside a project folder or committed to this repository, and keys or secrets are never stored in it.
 - Database changes go in a new migration in `store.rs`; bump `SCHEMA_VERSION`.
 - User-facing messages say what went wrong and what to do next.

@@ -34,7 +34,16 @@ jobs:
         env:
           # Lets `forge update` find this repository's releases.
           FORGE_UPDATE_REPO: ${{ github.repository }}
-      - name: Upload forge.exe and forged.exe
+      - name: Build the installer
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          & $iscc "/DMyVersion=$version" installer\forge.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Upload the programs
         if: matrix.os == 'windows-latest'
         uses: actions/upload-artifact@v4
         with:
@@ -42,3 +51,10 @@ jobs:
           path: |
             target/release/forge.exe
             target/release/forged.exe
+            target/release/forge-desktop.exe
+      - name: Upload the installer
+        if: matrix.os == 'windows-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Forge-Setup
+          path: dist/Forge-Setup-*.exe

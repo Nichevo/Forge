@@ -15,9 +15,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::auth::{hash_token, new_token};
-use crate::Shared;
+use crate::{gui_api, Shared};
 
-pub struct ApiError(StatusCode, String);
+pub struct ApiError(pub(crate) StatusCode, pub(crate) String);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -37,13 +37,13 @@ impl From<anyhow::Error> for ApiError {
     }
 }
 
-type ApiResult = Result<Json<Value>, ApiError>;
+pub(crate) type ApiResult = Result<Json<Value>, ApiError>;
 
 fn forbidden(msg: &str) -> ApiError {
     ApiError(StatusCode::FORBIDDEN, msg.into())
 }
 
-fn conflict(msg: &str) -> ApiError {
+pub(crate) fn conflict(msg: &str) -> ApiError {
     ApiError(StatusCode::CONFLICT, msg.into())
 }
 
@@ -63,6 +63,22 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/devices", get(list_devices).post(pair_device))
         .route("/api/devices/:name", axum::routing::delete(revoke_device))
         .route("/api/shutdown", post(shutdown))
+        .route("/api/projects", get(gui_api::projects))
+        .route("/api/scores", get(gui_api::scores))
+        .route("/api/models", get(gui_api::models))
+        .route("/api/roles", get(gui_api::roles))
+        .route("/api/playbooks", get(gui_api::playbooks))
+        .route("/api/playbooks/:name/run", post(gui_api::run_playbook))
+        .route("/api/runs/:id/walkthrough", get(gui_api::walkthrough))
+        .route("/api/runs/:id/files/:name", get(gui_api::run_file))
+        .route("/api/runs/:id/rate", post(gui_api::rate))
+        .route(
+            "/api/memory",
+            get(gui_api::memory_list).post(gui_api::memory_add),
+        )
+        .route("/api/memory/:id/approve", post(gui_api::memory_approve))
+        .route("/api/memory/:id/archive", post(gui_api::memory_archive))
+        .route("/api/update/install", post(gui_api::install_update))
         .layer(middleware::from_fn_with_state(shared.clone(), authenticate));
     Router::new()
         .route(
@@ -70,6 +86,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
             get(|| async { Json(json!({"ok": true, "version": env!("CARGO_PKG_VERSION")})) }),
         )
         .merge(api)
+        .merge(crate::ui::router())
         .with_state(shared)
 }
 
@@ -114,7 +131,7 @@ async fn authenticate(
     Ok(next.run(req).await)
 }
 
-fn require_local(d: &Device) -> Result<(), ApiError> {
+pub(crate) fn require_local(d: &Device) -> Result<(), ApiError> {
     if d.role == "local" {
         Ok(())
     } else {
@@ -220,6 +237,7 @@ struct AddTask {
     backend: Option<String>,
     profile: Option<String>,
     reviewer: Option<String>,
+    role: Option<String>,
     #[serde(default = "yes")]
     queue: bool,
 }
@@ -235,6 +253,9 @@ async fn add_task(State(shared): State<Arc<Shared>>, Json(b): Json<AddTask>) -> 
     if let Some(be) = &b.backend {
         shared.env.config.pick(Some(be))?;
     }
+    if let Some(r) = &b.role {
+        forge_core::roles::find_role(&shared.env.config.roles, r)?;
+    }
     let store = shared.store()?;
     let task = store.add_task(&NewTask {
         project: b.project,
@@ -245,6 +266,7 @@ async fn add_task(State(shared): State<Arc<Shared>>, Json(b): Json<AddTask>) -> 
         backend: b.backend,
         profile: b.profile,
         reviewer: b.reviewer,
+        role: b.role,
         queued: b.queue,
         ..Default::default()
     })?;

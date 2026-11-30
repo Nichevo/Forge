@@ -1,0 +1,252 @@
+//! The Forge window: its page, and the API calls only it makes.
+
+use std::sync::Arc;
+
+use forge_core::ForgeConfig;
+use forge_daemon::{app, prepare, read_local_token, Paths, Shared};
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+
+fn temp_paths(name: &str) -> Paths {
+    let dir = std::env::temp_dir().join(format!("forge-window-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    Paths {
+        config: dir.join("forge.toml"),
+        db: dir.join("forge.db"),
+        data_dir: dir,
+    }
+}
+
+async fn start(paths: Paths) -> (String, Arc<Shared>) {
+    let shared = Arc::new(Shared::new(paths, ForgeConfig::parse("").unwrap()));
+    prepare(&shared).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = app(shared.clone());
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    (format!("http://{addr}"), shared)
+}
+
+struct Client {
+    base: String,
+    token: String,
+    http: reqwest::Client,
+}
+
+impl Client {
+    async fn get(&self, path: &str) -> (u16, Value) {
+        let r = self
+            .http
+            .get(format!("{}{path}", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    }
+    async fn post(&self, path: &str, body: Value) -> (u16, Value) {
+        let r = self
+            .http
+            .post(format!("{}{path}", self.base))
+            .bearer_auth(&self.token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    }
+}
+
+#[tokio::test]
+async fn the_page_is_served_without_a_token_and_cannot_be_framed() {
+    let (base, _s) = start(temp_paths("page")).await;
+    let http = reqwest::Client::new();
+    for (path, kind) in [
+        ("/", "text/html"),
+        ("/app.js", "text/javascript"),
+        ("/style.css", "text/css"),
+        ("/icon.svg", "image/svg+xml"),
+    ] {
+        let r = http.get(format!("{base}{path}")).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 200, "{path}");
+        let h = r.headers();
+        assert!(h["content-type"].to_str().unwrap().starts_with(kind));
+        assert!(h["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("frame-ancestors 'none'"));
+    }
+    let page = http.get(format!("{base}/")).send().await.unwrap();
+    assert!(page.text().await.unwrap().contains("/app.js"));
+    // The page holds nothing private: data still needs a token.
+    let anon = http.get(format!("{base}/api/tasks")).send().await.unwrap();
+    assert_eq!(anon.status().as_u16(), 401);
+}
+
+#[tokio::test]
+async fn the_window_starts_tasks_and_playbooks_and_lists_models() {
+    let paths = temp_paths("work");
+    let data = paths.data_dir.clone();
+    let (base, _s) = start(paths).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+
+    let (code, t) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "inbox", "title": "Compare two databases", "role": "researcher", "queue": false}),
+        )
+        .await;
+    assert_eq!(code, 200, "{t}");
+    assert_eq!(t["role"], "researcher");
+    let (code, e) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "inbox", "title": "x", "role": "astronaut"}),
+        )
+        .await;
+    assert_eq!(code, 400, "an unknown role is refused: {e}");
+
+    let (_, roles) = c.get("/api/roles").await;
+    assert!(roles
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["name"] == "tester"));
+    let (_, pbs) = c.get("/api/playbooks").await;
+    assert!(pbs
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "mockup"));
+    let (code, started) = c
+        .post(
+            "/api/playbooks/mockup/run",
+            json!({"goal": "A settings page"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{started}");
+    let steps = started["tasks"].as_array().unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[1]["after_task"], steps[0]["id"]);
+
+    assert_eq!(c.get("/api/scores").await.0, 200);
+    assert_eq!(c.get("/api/models").await.0, 200);
+    assert_eq!(c.get("/api/projects").await.0, 200);
+    let (code, _) = c.get("/api/runs/999/walkthrough").await;
+    assert_eq!(code, 404);
+}
+
+#[tokio::test]
+async fn memory_is_for_this_pc_only() {
+    let paths = temp_paths("memory");
+    let data = paths.data_dir.clone();
+    let (base, _s) = start(paths).await;
+    let http = reqwest::Client::new();
+    let local = Client {
+        base: base.clone(),
+        token: read_local_token(&data).unwrap(),
+        http: http.clone(),
+    };
+
+    let (code, f) = local
+        .post(
+            "/api/memory",
+            json!({"body": "Builds run on the big GPU", "kind": "project"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{f}");
+    assert_eq!(f["body"], "Builds run on the big GPU");
+    let id = f["id"].as_str().unwrap().to_string();
+    let (_, list) = local.get("/api/memory?q=GPU").await;
+    assert_eq!(list["facts"][0]["id"], id.as_str());
+    let (code, e) = local
+        .post(
+            "/api/memory",
+            json!({"body": "the key is sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789"}),
+        )
+        .await;
+    assert_eq!(code, 400, "secrets are refused: {e}");
+
+    let (_, paired) = local.post("/api/devices", json!({"name": "phone"})).await;
+    let phone = Client {
+        base,
+        token: paired["token"].as_str().unwrap().into(),
+        http,
+    };
+    assert_eq!(phone.get("/api/memory").await.0, 403);
+    assert_eq!(phone.post("/api/memory", json!({"body": "x"})).await.0, 403);
+    assert_eq!(
+        phone.post("/api/update/install", json!({})).await.0,
+        403,
+        "only the main PC installs updates"
+    );
+
+    let (code, f) = local
+        .post(&format!("/api/memory/{id}/archive"), json!({}))
+        .await;
+    assert_eq!(code, 200);
+    assert_eq!(f["status"], "archived");
+    let (_, list) = local.get("/api/memory").await;
+    assert!(list["facts"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn only_a_runs_own_pictures_are_served() {
+    let paths = temp_paths("files");
+    let data = paths.data_dir.clone();
+    let (base, shared) = start(paths).await;
+    let token = read_local_token(&data).unwrap();
+    let store = shared.store().unwrap();
+    let task = store
+        .add_task(&forge_core::store::NewTask {
+            project: "inbox".into(),
+            title: "t".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let run = store.start_run(task.id, "main", "m", None).unwrap();
+    let page = forge_core::walkthrough::path_for(&data, task.id, run);
+    std::fs::create_dir_all(page.parent().unwrap()).unwrap();
+    std::fs::write(
+        page.parent().unwrap().join(format!("{run}-0-shot.png")),
+        b"png",
+    )
+    .unwrap();
+    std::fs::write(data.join("secret.png"), b"no").unwrap();
+
+    let http = reqwest::Client::new();
+    let get = |path: String| {
+        let http = http.clone();
+        let token = token.clone();
+        let base = base.clone();
+        async move {
+            http.get(format!("{base}{path}"))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+    let ok = get(format!("/api/runs/{run}/files/{run}-0-shot.png")).await;
+    assert_eq!(ok.status().as_u16(), 200);
+    assert_eq!(ok.headers()["content-type"], "image/png");
+    for bad in [
+        format!("/api/runs/{run}/files/secret.png"),
+        format!("/api/runs/{run}/files/{run}-..%2F..%2Fsecret.png"),
+        format!("/api/runs/{run}/files/{run}-0-shot.txt"),
+    ] {
+        assert_eq!(get(bad.clone()).await.status().as_u16(), 404, "{bad}");
+    }
+}
