@@ -32,8 +32,10 @@ OutputDir=..\dist
 OutputBaseFilename=Forge-Setup-{#MyVersion}
 SetupIconFile=forge.ico
 UninstallDisplayIcon={app}\forge.ico
-Compression=lzma2
-SolidCompression=yes
+; No compression: a packed, high-entropy overlay on an unsigned setup
+; program is what antivirus heuristics call "obfuscated". It is larger
+; but scans clean more often.
+Compression=none
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
