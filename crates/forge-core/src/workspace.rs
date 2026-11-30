@@ -518,6 +518,7 @@ pub async fn accept(
     branch: &str,
     worktree: Option<&Path>,
     message: &str,
+    squash: bool,
 ) -> Result<String> {
     if let Some(w) = worktree.filter(|w| w.is_dir()) {
         if !git(w, &["status", "--porcelain"]).await?.is_empty() {
@@ -539,6 +540,31 @@ pub async fn accept(
     if ahead == 0 {
         return Ok(format!("{base} already has everything from {branch}."));
     }
+    if squash {
+        if let Err(e) = git(repo, &["merge", "--squash", "-q", branch]).await {
+            let _ = git(repo, &["reset", "-q", "--merge"]).await;
+            bail!("{branch} does not merge cleanly into {base}, so nothing was changed: {e:#}");
+        }
+        if git(repo, &["diff", "--cached", "--quiet"]).await.is_ok() {
+            // Nothing staged: base already has the same content.
+            return Ok(format!("{base} already has everything from {branch}."));
+        }
+        git(repo, &["commit", "-q", "-m", message]).await?;
+        // The branch's commits are not in base after a squash, so it would
+        // look unmerged for ever: remove it and its folder.
+        if let Some(w) = worktree.filter(|w| w.is_dir()) {
+            let _ = git(
+                repo,
+                &["worktree", "remove", "--force", &w.to_string_lossy()],
+            )
+            .await;
+        }
+        let _ = git(repo, &["worktree", "prune"]).await;
+        let _ = git(repo, &["branch", "-D", "-q", branch]).await;
+        return Ok(format!(
+            "Squashed {ahead} commit(s) from {branch} into one commit on {base}, and removed the branch."
+        ));
+    }
     if git(repo, &["merge", "--ff-only", "-q", branch])
         .await
         .is_ok()
@@ -555,6 +581,95 @@ pub async fn accept(
     Ok(format!(
         "Merged {ahead} commit(s) from {branch} into {base} with a merge commit."
     ))
+}
+
+/// A branch Forge made for a task, for tidying up.
+#[derive(Debug, Clone, Serialize)]
+pub struct TaskBranch {
+    pub name: String,
+    pub task_id: Option<i64>,
+    /// Everything on it is already in the branch your copy is on.
+    pub merged: bool,
+    /// Commits on it that your branch does not have.
+    pub ahead: usize,
+    /// When its last commit was made (unix seconds).
+    pub last_commit: i64,
+    /// Its task folder, if it still has one.
+    pub worktree: Option<String>,
+}
+
+/// Forge's task branches (`forge/task-<id>`) in a repository.
+pub async fn task_branches(repo: &Path) -> Result<Vec<TaskBranch>> {
+    let refs = git(
+        repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)|%(committerdate:unix)",
+            "refs/heads/forge/",
+        ],
+    )
+    .await?;
+    let worktrees = git(repo, &["worktree", "list", "--porcelain"]).await?;
+    let mut folder_of = std::collections::HashMap::new();
+    let mut path: Option<String> = None;
+    for line in worktrees.lines() {
+        if let Some(p) = line.strip_prefix("worktree ") {
+            path = Some(p.to_string());
+        } else if let Some(b) = line.strip_prefix("branch refs/heads/") {
+            if let Some(p) = path.take() {
+                folder_of.insert(b.to_string(), p);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for line in refs.lines().filter(|l| !l.trim().is_empty()) {
+        let (name, when) = line.split_once('|').unwrap_or((line, "0"));
+        let ahead: usize = git(repo, &["rev-list", "--count", &format!("HEAD..{name}")])
+            .await
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0);
+        out.push(TaskBranch {
+            name: name.to_string(),
+            task_id: name
+                .strip_prefix("forge/task-")
+                .and_then(|n| n.split(['/', '-']).next())
+                .and_then(|n| n.parse().ok()),
+            merged: ahead == 0,
+            ahead,
+            last_commit: when.trim().parse().unwrap_or(0),
+            worktree: folder_of.get(name).cloned(),
+        });
+    }
+    out.sort_by_key(|b| std::cmp::Reverse(b.last_commit));
+    Ok(out)
+}
+
+/// Delete one of Forge's task branches and its folder. Only `forge/`
+/// branches can be removed this way.
+pub async fn delete_task_branch(repo: &Path, branch: &str) -> Result<()> {
+    if !branch.starts_with("forge/") {
+        bail!("{branch} is not one of Forge's task branches");
+    }
+    git(repo, &["rev-parse", "--verify", "--quiet", branch])
+        .await
+        .with_context(|| format!("there is no branch {branch}"))?;
+    let current = git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
+    if current == branch {
+        bail!("your copy of the project is on {branch}; switch away from it first");
+    }
+    if let Some(b) = task_branches(repo)
+        .await?
+        .into_iter()
+        .find(|b| b.name == branch)
+    {
+        if let Some(w) = b.worktree {
+            git(repo, &["worktree", "remove", "--force", &w]).await?;
+        }
+    }
+    git(repo, &["worktree", "prune"]).await?;
+    git(repo, &["branch", "-D", "-q", branch]).await?;
+    Ok(())
 }
 
 /// Throw a task's work away: remove its folder and delete its branch.
@@ -832,7 +947,7 @@ mod tests {
             c.diff
         );
 
-        let said = accept(&repo, "forge/task-4", Some(&ws.path), "Forge task 4")
+        let said = accept(&repo, "forge/task-4", Some(&ws.path), "Forge task 4", false)
             .await
             .unwrap();
         assert!(said.starts_with("Merged 1 commit"), "{said}");
@@ -851,5 +966,83 @@ mod tests {
         assert!(!ws5.path.exists());
         assert!(changes(&repo, "forge/task-5", None).await.is_err());
         assert!(!repo.join("junk.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn squash_merges_and_old_branches_are_tidied() {
+        let repo = temp_repo("squash").await;
+        let data = std::env::temp_dir().join(format!("forge-ws-sq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        // Task 7 makes two commits, then is squashed into one.
+        let ws = prepare(&data, "p", Some(&repo), 7, None).await.unwrap();
+        std::fs::write(ws.path.join("a.txt"), "a\n").unwrap();
+        git(&ws.path, &["add", "-A"]).await.unwrap();
+        git(&ws.path, &["commit", "-q", "-m", "one"]).await.unwrap();
+        std::fs::write(ws.path.join("b.txt"), "b\n").unwrap();
+        git(&ws.path, &["add", "-A"]).await.unwrap();
+        git(&ws.path, &["commit", "-q", "-m", "two"]).await.unwrap();
+        let before: usize = git(&repo, &["rev-list", "--count", "HEAD"])
+            .await
+            .unwrap()
+            .parse()
+            .unwrap();
+        let said = accept(
+            &repo,
+            "forge/task-7",
+            Some(&ws.path),
+            "Forge task 7: both",
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(said.starts_with("Squashed 2 commit"), "{said}");
+        let after: usize = git(&repo, &["rev-list", "--count", "HEAD"])
+            .await
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(after, before + 1, "one new commit");
+        assert!(repo.join("a.txt").exists() && repo.join("b.txt").exists());
+        assert_eq!(
+            git(&repo, &["log", "-1", "--format=%s"]).await.unwrap(),
+            "Forge task 7: both"
+        );
+        assert!(!ws.path.exists(), "the task folder is removed");
+        assert!(task_branches(&repo).await.unwrap().is_empty());
+
+        // Task 8 is merged normally; task 9 is not merged.
+        let ws8 = prepare(&data, "p", Some(&repo), 8, None).await.unwrap();
+        std::fs::write(ws8.path.join("c.txt"), "c\n").unwrap();
+        accept(
+            &repo,
+            "forge/task-8",
+            Some(&ws8.path),
+            "Forge task 8",
+            false,
+        )
+        .await
+        .unwrap();
+        let ws9 = prepare(&data, "p", Some(&repo), 9, None).await.unwrap();
+        std::fs::write(ws9.path.join("d.txt"), "d\n").unwrap();
+        git(&ws9.path, &["add", "-A"]).await.unwrap();
+        git(&ws9.path, &["commit", "-q", "-m", "d"]).await.unwrap();
+        let list = task_branches(&repo).await.unwrap();
+        assert_eq!(list.len(), 2);
+        let b8 = list.iter().find(|b| b.name == "forge/task-8").unwrap();
+        let b9 = list.iter().find(|b| b.name == "forge/task-9").unwrap();
+        assert!(b8.merged && b8.task_id == Some(8));
+        assert!(!b9.merged && b9.ahead == 1 && b9.worktree.is_some());
+        delete_task_branch(&repo, "forge/task-9").await.unwrap();
+        assert!(!ws9.path.exists());
+        assert!(delete_task_branch(&repo, "main").await.is_err());
+        let left: Vec<String> = task_branches(&repo)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|b| b.name)
+            .collect();
+        assert_eq!(left, vec!["forge/task-8".to_string()]);
+        let _ = std::fs::remove_dir_all(&repo);
+        let _ = std::fs::remove_dir_all(&data);
     }
 }
