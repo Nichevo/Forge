@@ -218,6 +218,9 @@ pub struct ForgeConfig {
     pub sandbox: crate::sandbox::SandboxConfig,
     #[serde(default)]
     pub models: crate::models::ModelsConfig,
+    /// Your Claude Code and Codex sessions (see `sessions.rs`).
+    #[serde(default)]
+    pub sessions: crate::sessions::SessionsConfig,
     /// Your time zone, such as "Pacific/Auckland". Unset: the one Windows
     /// is set to.
     #[serde(default)]
