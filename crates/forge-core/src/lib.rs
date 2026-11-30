@@ -32,6 +32,7 @@ pub mod service;
 pub mod store;
 pub mod tools;
 pub mod update;
+pub mod waiting;
 pub mod walkthrough;
 pub mod workspace;
 

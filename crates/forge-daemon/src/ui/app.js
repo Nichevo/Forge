@@ -340,7 +340,7 @@ async function home() {
       approvals.map(approvalCard),
       waiting.map((t) => h("div", { class: "card attention clickable", onclick: () => (location.hash = "#/tasks/" + t.id) },
         h("div", { class: "row spread" }, h("h3", {}, "#" + t.id + " " + t.title), pill(t.status)),
-        h("div", { class: "muted small" }, t.backend === "you" ? "Assigned to you" : "Has a question for you")))
+        h("div", { class: "muted small" }, t.waiting ? t.waiting.why : t.backend === "you" ? "Assigned to you" : "Waiting for you")))
     ) : empty("Nothing needs you right now."),
     h("h2", {}, "Running"),
     s.running.length ? s.running.map((r) => h("div", { class: "card clickable", onclick: () => (location.hash = "#/tasks/" + r.task_id) },
@@ -414,6 +414,7 @@ async function task(id, fresh) {
     actions,
     isLive(id) && status.running.find((r) => String(r.task_id) === String(id)).paused && h("div", { class: "banner aside", style: "margin-top:14px" },
       "Paused: Forge is stepping aside because " + status.running.find((r) => String(r.task_id) === String(id)).paused + "."),
+    d.waiting && waitingBanner(d.waiting, t),
     waitingReason(t) && h("div", { class: "banner", style: "margin-top:14px" },
       h("strong", {}, "Waiting to start: "), waitingReason(t), " ",
       h("a", { href: "#/system" }, "See this PC")),
@@ -435,6 +436,17 @@ async function task(id, fresh) {
     h("h2", {}, "Runs"),
     runs.length ? runs.map((r) => runCard(r, r === latest, (d.costs || []).find((c) => c.run_id === r.id))) : empty("Not run yet.")
   );
+}
+
+// Why a task is waiting for you and what to do, with Allow and Refuse
+// right here when it needs your OK.
+function waitingBanner(w, t) {
+  return h("div", { class: "banner attention", style: "margin-top:14px" },
+    h("div", {}, h("strong", {}, "Waiting for you: "), w.why),
+    h("div", { class: "small", style: "margin-top:4px" }, h("strong", {}, "What to do: "), w.todo),
+    w.approval && h("div", { class: "row", style: "margin-top:8px" },
+      h("button", { class: "primary", onclick: act(() => api("POST", "/api/approvals/" + w.approval, { allow: true }), "Allowed") }, "Allow"),
+      h("button", { class: "danger", onclick: act(() => api("POST", "/api/approvals/" + w.approval, { allow: false }), "Refused") }, "Refuse")));
 }
 
 function runCard(r, isLatest, cost) {

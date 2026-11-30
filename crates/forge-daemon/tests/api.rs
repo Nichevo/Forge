@@ -366,6 +366,21 @@ async fn questions_wait_for_your_answer_then_resume() {
         .unwrap()
         .iter()
         .any(|n| n["kind"] == "question" && n["body"] == "Blue or green?"));
+    // The task, Home and the walkthrough all say why it waits.
+    assert_eq!(t["waiting"]["kind"], "question", "{t}");
+    assert!(t["waiting"]["why"]
+        .as_str()
+        .unwrap()
+        .contains("Blue or green?"));
+    let (_, s) = c.get("/api/status").await;
+    assert_eq!(s["waiting"][0]["waiting"]["kind"], "question", "{s}");
+    let run = t["runs"][0]["id"].as_i64().unwrap();
+    let (_, w) = c.get(&format!("/api/runs/{run}/walkthrough")).await;
+    let page = w.to_string();
+    assert!(
+        page.contains("Blue or green?") && page.contains("What to do"),
+        "{page}"
+    );
 
     let (_, r) = c
         .post(
@@ -396,7 +411,8 @@ async fn tasks_for_you_wait_and_missed_schedules_are_caught_up() {
         )
         .await;
     let id = task["id"].as_i64().unwrap();
-    wait_for_status(&c, id, "waiting").await;
+    let t = wait_for_status(&c, id, "waiting").await;
+    assert_eq!(t["waiting"]["kind"], "you", "{t}");
     let (code, _) = c
         .post(
             &format!("/api/tasks/{id}/done"),

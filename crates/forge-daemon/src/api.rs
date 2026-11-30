@@ -207,7 +207,16 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
     Ok(Json(json!({
         "running": running,
         "queued": store.tasks_with_status(TaskStatus::Queued)?.len() + store.tasks_with_status(TaskStatus::HandedBack)?.len(),
-        "waiting": store.tasks_with_status(TaskStatus::Waiting)?,
+        "waiting": store
+            .tasks_with_status(TaskStatus::Waiting)?
+            .into_iter()
+            .map(|t| {
+                let why = forge_core::waiting::for_task(&store, &t).ok().flatten();
+                let mut v = json!(t);
+                v["waiting"] = json!(why);
+                v
+            })
+            .collect::<Vec<_>>(),
         "pending_approvals": store.list_approvals(Some(ApprovalStatus::Pending))?,
         "missed_schedules": *shared.missed.lock().unwrap(),
         "gpus": gpus,
@@ -367,6 +376,7 @@ async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> Api
             Some(id),
         )?,
         "live": live,
+        "waiting": forge_core::waiting::for_task(&store, &task)?,
     })))
 }
 
