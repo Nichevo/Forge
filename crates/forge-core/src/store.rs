@@ -1713,6 +1713,20 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Rows of `(labels…, value)` from a grouping query, for the metrics page.
+    pub fn metric_groups(&self, sql: &str) -> Result<Vec<(Vec<String>, f64)>> {
+        let mut stmt = self.conn.prepare(sql)?;
+        let n = stmt.column_count();
+        let rows = stmt.query_map([], |r| {
+            let mut labels = Vec::new();
+            for i in 0..n - 1 {
+                labels.push(r.get::<_, Option<String>>(i)?.unwrap_or_default());
+            }
+            Ok((labels, r.get::<_, Option<f64>>(n - 1)?.unwrap_or(0.0)))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// US dollars spent on cloud models since `since`.
     pub fn spend_since(&self, since: DateTime<Utc>) -> Result<f64> {
         Ok(self.conn.query_row(
@@ -2124,14 +2138,14 @@ impl Store {
     // ---- Memory keys and the read log ----
 
     /// Add a key for another tool or PC to reach memory. `access` is
-    /// `read`, `read-write` or `pc`.
+    /// `read`, `read-write` or `pc`; `metrics` keys open only `/metrics`.
     pub fn add_memory_key(&self, name: &str, token_hash: &str, access: &str) -> Result<()> {
         let name = name.trim();
         if name.is_empty() || name.len() > 60 {
             bail!("give the key a short name, such as the tool or PC it is for");
         }
-        if !matches!(access, "read" | "read-write" | "pc") {
-            bail!("access is read, read-write or pc");
+        if !matches!(access, "read" | "read-write" | "pc" | "metrics") {
+            bail!("access is read, read-write, pc or metrics");
         }
         let taken: Option<Option<String>> = self
             .conn
