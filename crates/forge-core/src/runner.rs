@@ -445,6 +445,8 @@ pub async fn run_task<H: RunHooks>(
     let uses_tools = profile.any_tools();
 
     let run_id = store.start_run(task.id, backend.name(), &opts.model, opts.num_ctx)?;
+    // Mockups are the HTML files written after this.
+    let run_started = std::time::SystemTime::now() - std::time::Duration::from_secs(1);
     let prompts = crate::prompts::Prompts::load(store)?;
     store.set_run_prompts(run_id, &prompts.label())?;
     store.set_task_status(task.id, TaskStatus::Running)?;
@@ -872,6 +874,35 @@ pub async fn run_task<H: RunHooks>(
             messages.push(msg);
         }
     };
+
+    // Keep each mockup the run wrote as a version for the mockup studio.
+    if toolbox.guard.profile().write_files != crate::permissions::Mode::Off {
+        let profile_dir = env.data_dir.join("browser-profile");
+        let browser = toolbox.browser.clone();
+        match crate::mockups::capture(
+            store,
+            &env.data_dir,
+            task.id,
+            run_id,
+            &ws_path,
+            run_started,
+            browser.as_deref().map(|b| (b, profile_dir.as_path())),
+        )
+        .await
+        {
+            Ok(saved) if !saved.is_empty() => {
+                let names: Vec<String> = saved
+                    .iter()
+                    .map(|m| format!("{} v{}", m.name, m.version))
+                    .collect();
+                store.add_event(run_id, "mockups", &json!({"saved": names}))?;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                store.add_event(run_id, "note", &json!({"mockups": format!("{e:#}")}))?;
+            }
+        }
+    }
 
     // A task's own container goes when its run ends.
     if let Some(p) = toolbox

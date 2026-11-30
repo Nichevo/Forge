@@ -75,8 +75,11 @@ pub fn builtin_roles() -> Vec<Role> {
             "1. Restate the brief and who it is for.\n\
              2. Make 2 or 3 genuinely different options.\n\
              3. For the one you recommend, write a mockup as a single self-contained HTML file in design/ \
-             (inline CSS, no external links), or a diagram, and check it with screenshot_page.\n\
-             4. Say what you would ask the person before building.",
+             (inline CSS, no external links, no network), or a diagram.\n\
+             4. Check it with screenshot_page. Look at the picture against the brief: list what is wrong \
+             (overlaps, cut-off text, poor contrast, missing parts), fix it and check again, at most twice.\n\
+             5. When asked for changes to a mockup, edit that same file so the person can compare versions.\n\
+             6. Say what you would ask the person before building.",
             &["Options", "Recommendation", "Mockup"],
         ),
         role(
