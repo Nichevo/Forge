@@ -441,13 +441,23 @@ fn is_model_server(name: &str) -> bool {
 
 /// Free space on the drive holding `dir` (the longest matching mount).
 pub fn disk_free_mb(dir: &Path) -> Option<u64> {
-    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let dir = plain_path(dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf()));
     let disks = Disks::new_with_refreshed_list();
     disks
         .iter()
         .filter(|d| dir.starts_with(d.mount_point()))
         .max_by_key(|d| d.mount_point().as_os_str().len())
         .map(|d| d.available_space() / MB)
+}
+
+/// Windows gives canonical paths a `\\?\` prefix (`\\?\D:\Forge`), which
+/// never starts with a drive's mount point (`D:\`). Drop it.
+fn plain_path(p: std::path::PathBuf) -> std::path::PathBuf {
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC\\") => std::path::PathBuf::from(rest),
+        _ => p,
+    }
 }
 
 /// What a task needs to start: its model's size and whether that model is
@@ -713,6 +723,20 @@ mod tests {
         r.gpus[0].util_percent = Some(95);
         assert!(r.step_aside(&l, false).unwrap().contains("GPU"));
         assert_eq!(r.step_aside(&l, true), None);
+    }
+
+    #[test]
+    fn windows_long_paths_match_their_drive() {
+        assert_eq!(
+            plain_path(r"\\?\D:\Forge\data".into()),
+            std::path::PathBuf::from(r"D:\Forge\data")
+        );
+        let unc = std::path::PathBuf::from(r"\\?\UNC\server\share");
+        assert_eq!(plain_path(unc.clone()), unc);
+        assert_eq!(
+            plain_path("/home/x".into()),
+            std::path::PathBuf::from("/home/x")
+        );
     }
 
     #[test]
