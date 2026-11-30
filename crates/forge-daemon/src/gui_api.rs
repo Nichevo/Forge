@@ -817,3 +817,64 @@ pub async fn activity(State(shared): State<Arc<Shared>>) -> ApiResult {
         "approvals": store.list_approvals(Some(forge_core::store::ApprovalStatus::Pending))?.len(),
     })))
 }
+
+#[derive(Deserialize)]
+pub struct SessionsQuery {
+    /// How many days back; 30 if left out.
+    days: Option<i64>,
+}
+
+/// Your Claude Code and Codex sessions on this PC, with what each would
+/// cost at API prices, in your currency too.
+pub async fn sessions(
+    State(shared): State<Arc<Shared>>,
+    Query(q): Query<SessionsQuery>,
+) -> ApiResult {
+    let days = q.days.unwrap_or(30).clamp(1, 365);
+    let since = chrono::Utc::now() - chrono::Duration::days(days);
+    let cfg = shared.env.config.clone();
+    let costs = forge_core::costs::effective(&shared.store()?, &cfg.costs)?;
+    let (list, claude, codex) = tokio::task::spawn_blocking(move || {
+        (
+            forge_core::sessions::scan(&cfg.sessions, &cfg.cloud, since),
+            forge_core::sessions::claude_dirs(&cfg.sessions),
+            forge_core::sessions::codex_dirs(&cfg.sessions),
+        )
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let zone = forge_core::everyday::local_zone(shared.env.config.timezone.as_deref());
+    let total = |tool: &str| -> f64 {
+        list.iter()
+            .filter(|s| s.tool == tool)
+            .map(|s| s.cost_usd)
+            .sum::<f64>()
+            + 0.0
+    };
+    let (cc, cx) = (total("claude-code"), total("codex"));
+    let mut unpriced: Vec<String> = list
+        .iter()
+        .flat_map(|s| s.models.iter())
+        .filter(|u| u.cost_usd.is_none())
+        .map(|u| u.model.clone())
+        .collect();
+    unpriced.sort();
+    unpriced.dedup();
+    Ok(Json(json!({
+        "since": since,
+        "days": days,
+        "daily": forge_core::sessions::by_day(&list, zone),
+        "totals": {
+            "claude_code_usd": cc,
+            "codex_usd": cx,
+            "sessions": list.len(),
+            "tokens": list.iter().map(|s| s.tokens()).sum::<u64>(),
+        },
+        "currency": costs.currency,
+        "per_usd": costs.per_usd,
+        "unpriced": unpriced,
+        "looked_in": {"claude_code": claude, "codex": codex},
+        "off": shared.env.config.sessions.off,
+        "sessions": list.into_iter().take(200).collect::<Vec<_>>(),
+    })))
+}

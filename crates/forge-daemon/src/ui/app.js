@@ -1491,6 +1491,53 @@ async function costSection() {
       r.unpriced.length > 0 && h("p", { class: "muted small" }, "No price known for " + r.unpriced.join(", ") + "; add one under [cloud] prices in forge.toml.")));
 }
 
+// Your Claude Code and Codex sessions on this PC, read from their logs,
+// with what each would cost at API prices, next to Forge's local runs.
+async function otherTools() {
+  let r, local;
+  try {
+    [r, local] = await Promise.all([api("GET", "/api/sessions?days=" + costDays), api("GET", "/api/costs?days=" + costDays)]);
+  } catch (e) { if (e instanceof NeedToken) throw e; return h("div", {}, h("h2", {}, "Claude Code and Codex"), empty(e.message)); }
+  const cur = r.currency;
+  const m = (usd) => usd ? money(usd * r.per_usd, cur) : cur + " 0.00";
+  // A session whose models all lack a price shows that, not a zero.
+  const cost = (s) => s.unpriced && !s.cost_usd ? h("span", { class: "muted", title: "Add the model's price under [cloud] prices in forge.toml" }, "price unknown") : m(s.cost_usd) + (s.unpriced ? "+" : "");
+  const toolUnpriced = (tool) => r.sessions.some((s) => s.tool === tool && s.unpriced);
+  const head = h("h2", {}, "Claude Code and Codex");
+  if (r.off) return h("div", {}, head, empty("Turned off ([sessions] off in forge.toml)."));
+  const looked = [...r.looked_in.claude_code, ...r.looked_in.codex];
+  if (!r.sessions.length) return h("div", {}, head, empty(looked.length
+    ? "No sessions in this time. Forge reads " + looked.join(", ") + "."
+    : "No Claude Code or Codex logs found on this PC. If they run in WSL, add their folders under [sessions] claude_dirs and codex_dirs in forge.toml."));
+  const t = r.totals;
+  const tools = { "claude-code": "Claude Code", codex: "Codex" };
+  const folder = (f) => (f || "").replace(/\\/g, "/").split("/").filter(Boolean).pop() || f || "";
+  const days = r.daily || [];
+  const running = (pick) => { let sum = 0; return days.map((d) => (sum += pick(d) || 0) * r.per_usd); };
+  return h("div", {}, head,
+    h("p", { class: "muted small" }, "Read from the logs Claude Code and Codex keep on this PC. The cost is what the same tokens would cost through the API at list prices; on a subscription you pay the subscription instead. Hand jobs that don't need them to Forge with ", h("code", {}, "claude mcp add forge -- forge mcp"), "."),
+    h("div", { class: "grid tiles" },
+      h("div", { class: "card tile" }, h("div", { class: "muted small" }, "Claude Code"), h("div", { class: "big" }, m(t.claude_code_usd)), toolUnpriced("claude-code") && h("div", { class: "muted small" }, "some prices unknown")),
+      h("div", { class: "card tile" }, h("div", { class: "muted small" }, "Codex"), h("div", { class: "big" }, m(t.codex_usd)), toolUnpriced("codex") && h("div", { class: "muted small" }, "some prices unknown")),
+      h("div", { class: "card tile" }, h("div", { class: "muted small" }, "Forge's local runs"), h("div", { class: "big" }, local.total.cost ? money(local.total.cost, cur) : cur + " 0.00"), h("div", { class: "muted small" }, local.total.runs + " runs")),
+      h("div", { class: "card tile" }, h("div", { class: "muted small" }, "Sessions"), h("div", { class: "big" }, t.sessions), h("div", { class: "muted small" }, compact(t.tokens) + " tokens"))),
+    days.length > 1 && h("div", { class: "card", style: "margin-top:12px" }, h("h3", {}, "Running total at API prices"),
+      chart([{ label: "Claude Code", color: COLORS.a, values: running((d) => d.claude_code_usd) },
+        { label: "Codex", color: COLORS.b, values: running((d) => d.codex_usd) }], 0, (v) => money(v, cur)),
+      h("div", { class: "row spread muted small" }, h("span", {}, days[0].day), h("span", {}, days[days.length - 1].day))),
+    h("div", { class: "table-wrap", style: "margin-top:12px" }, h("table", {},
+      h("tr", {}, h("th", {}, "Ended"), h("th", {}, "Tool"), h("th", {}, "Folder"), h("th", {}, "First ask"), h("th", {}, "Models"), h("th", { class: "num" }, "Tokens"), h("th", { class: "num" }, "At API prices")),
+      r.sessions.slice(0, 25).map((s) => h("tr", {},
+        h("td", { class: "small" }, localTime(s.ended)),
+        h("td", {}, tools[s.tool] || s.tool),
+        h("td", { class: "small", title: s.folder }, folder(s.folder)),
+        h("td", { class: "small" }, s.title || h("span", { class: "muted" }, "–")),
+        h("td", { class: "small muted" }, s.models.map((u) => u.model).join(", ")),
+        h("td", { class: "num" }, compact(s.models.reduce((a, u) => a + u.input + u.output + u.cache_write + u.cache_read, 0))),
+        h("td", { class: "num" }, cost(s)))))),
+    r.unpriced.length > 0 && h("p", { class: "muted small" }, "+ No price known for " + r.unpriced.join(", ") + "; add one under [cloud] prices in forge.toml to count it."));
+}
+
 // Charts for the cost section: what you paid against what the cloud would
 // have charged, tokens written each day, and each model's speed.
 function costCharts(r, compare, cur) {
@@ -1658,6 +1705,7 @@ async function models() {
     h("h1", {}, "Models"),
     installedSection(),
     await costSection(),
+    await otherTools(),
     h("h2", {}, "How each model has done"),
     h("p", { class: "muted small" }, "A run counts as good when it finished, passed its check and its review. Your 👍 and 👎 count too. When a task names no model, Forge picks the best one that fits."),
     scores.length ? h("div", { class: "table-wrap" }, h("table", {},
