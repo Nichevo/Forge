@@ -726,6 +726,8 @@ async function costSettings() {
   const usd = h("input", { type: "number", step: "0.01", min: "0", value: String(s.per_usd), "data-keep": "cost-usd" });
   const compare = h("input", { value: s.compare.join(", "), "data-keep": "cost-compare" });
   return h("div", { class: "card" },
+    s.guessed && h("div", { class: "banner", style: "margin-bottom:10px" },
+      "These are typical figures for your time zone. Check your power bill's price per kWh and today's exchange rate, then save."),
     h("div", { class: "grid2" },
       field("Electricity per kWh", rate),
       field("Currency", cur),

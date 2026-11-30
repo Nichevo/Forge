@@ -246,6 +246,8 @@ impl ForgeConfig {
         if let Some(z) = &self.timezone {
             crate::everyday::find_zone(z).context("timezone in forge.toml")?;
         }
+        self.costs
+            .guess_from_zone(crate::everyday::local_zone(self.timezone.as_deref()));
         if self.backends.is_empty() {
             let url =
                 std::env::var("OLLAMA_HOST").unwrap_or_else(|_| DEFAULT_OLLAMA_URL.to_string());
