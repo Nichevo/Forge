@@ -785,6 +785,19 @@ async fn a_tasks_changes_are_reviewed_then_merged() {
     assert_eq!(failed["link"], format!("#/tasks/{id}"));
     let (_, s) = c.get("/api/status").await;
     assert_eq!(s["tray"], true, "the window leaves notifying to the tray");
+    assert_eq!(s["tray_notify"], true);
+
+    // Turned off, the tray gets nothing to show; the window still does.
+    let (code, _) = c.post("/api/notify", json!({"tray": false})).await;
+    assert_eq!(code, 200);
+    let (_, quiet) = c
+        .get(&format!("/api/notices?tray=true&after={latest}"))
+        .await;
+    assert_eq!(quiet["notices"], json!([]), "{quiet}");
+    let (_, window) = c.get(&format!("/api/notices?after={latest}")).await;
+    assert!(!window["notices"].as_array().unwrap().is_empty());
+    assert_eq!(c.get("/api/status").await.1["tray_notify"], false);
+    c.post("/api/notify", json!({"tray": true})).await;
 
     // On hold, new tasks wait; running ones would carry on.
     c.post("/api/hold", json!({"on_hold": true})).await;

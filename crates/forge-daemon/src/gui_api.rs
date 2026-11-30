@@ -402,9 +402,12 @@ pub async fn notices(
     if q.tray {
         *shared.tray_seen.lock().unwrap() = Some(std::time::Instant::now());
     }
+    // The tray shows nothing when its notifications are turned off.
+    let quiet = q.tray && !tray_notify(&shared.store()?)?;
     let list = shared.notices.lock().unwrap();
     let latest = list.back().map_or(0, |n| n.id);
     let new: Vec<_> = match q.after {
+        _ if quiet => Vec::new(),
         None => Vec::new(),
         Some(after) => list.iter().filter(|n| n.id > after).cloned().collect(),
     };
@@ -415,6 +418,27 @@ pub async fn notices(
         "running": shared.running.lock().unwrap().len(),
         "stepping_aside": *shared.stepping_aside.lock().unwrap(),
     })))
+}
+
+/// Whether the tray icon shows Windows notifications (on unless turned off).
+pub fn tray_notify(store: &forge_core::store::Store) -> anyhow::Result<bool> {
+    Ok(store.get_setting("tray_notify")? != Some(Value::Bool(false)))
+}
+
+#[derive(Deserialize)]
+pub struct NotifySettings {
+    tray: bool,
+}
+
+/// Turn the tray icon's Windows notifications on or off.
+pub async fn set_notify(
+    State(shared): State<Arc<Shared>>,
+    Json(b): Json<NotifySettings>,
+) -> ApiResult {
+    shared
+        .store()?
+        .set_setting("tray_notify", &Value::Bool(b.tray))?;
+    Ok(Json(json!({"tray": b.tray})))
 }
 
 #[derive(Deserialize)]

@@ -192,16 +192,25 @@ function notificationSettings() {
   const supported = "Notification" in window;
   const allowed = supported && Notification.permission === "granted";
   const on = h("input", { type: "checkbox" });
-  on.checked = notificationsOn();
+  // With the tray icon running, Forge itself remembers the choice, because
+  // the tray shows the notifications, not this window.
+  on.checked = status.tray ? status.tray_notify !== false : notificationsOn();
   on.onchange = async () => {
-    writeStore("forge-notify", on.checked ? "on" : "off");
-    if (on.checked && supported && Notification.permission === "default") await Notification.requestPermission();
+    if (status.tray) {
+      await api("POST", "/api/notify", { tray: on.checked });
+      status.tray_notify = on.checked;
+    } else {
+      writeStore("forge-notify", on.checked ? "on" : "off");
+      if (on.checked && supported && Notification.permission === "default") await Notification.requestPermission();
+    }
     render();
   };
   return h("div", { class: "card" },
     h("label", { class: "row", style: "gap:8px;margin:0" }, on, "Tell me when a task finishes, fails or needs me"),
     h("div", { class: "muted small", style: "margin-top:6px" },
-      status.tray ? "The Forge icon in the taskbar tray shows them as Windows notifications." :
+      status.tray ? (on.checked
+        ? "The Forge icon in the taskbar tray pops up a Windows notification when a task finishes, fails or needs your answer. Click one to open that task. While this window is in front, they also show as a note at the bottom of the window."
+        : "Off: the tray icon stays quiet. While this window is in front, notes still show at the bottom of the window.") :
       !supported ? "This browser cannot show notifications; they appear in the window instead." :
       allowed ? "They show as notifications when this window is in the background, and in the window when it is in front." :
       Notification.permission === "denied" ? "Notifications are blocked for this page in the browser's site settings." :

@@ -106,6 +106,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/models/remove", post(models_api::remove))
         .route("/api/models/trial", post(models_api::trial))
         .route("/api/hold", post(gui_api::set_hold))
+        .route("/api/notify", post(gui_api::set_notify))
         .route("/api/costs", get(plan_api::costs))
         .route("/api/costs/settings", post(plan_api::save_cost_settings))
         .route("/api/problems", get(plan_api::problems))
@@ -220,6 +221,7 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "cloud_backend": shared.env.config.cloud.backend,
         "on_hold": *shared.on_hold.lock().unwrap(),
         "tray": shared.tray_running(),
+        "tray_notify": crate::gui_api::tray_notify(&store)?,
         "latest_notice": shared.notices.lock().unwrap().back().map(|n| n.id),
         "agents": agents(&shared).await,
         "version": forge_core::update::CURRENT_VERSION,
