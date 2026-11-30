@@ -158,6 +158,10 @@ pub async fn get_epic(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
     out["log"] = json!(log);
     out["diff"] = json!(diff);
     out["max_rounds"] = json!(forge_core::epics::MAX_ROUNDS);
+    out["outline"] = json!(forge_core::steps::outline(
+        &coverage.tasks,
+        coverage.epic.milestones.len()
+    ));
     out["setup"] = json!({
         "project": project.as_ref().map(|p| p.name.clone()),
         "folder": root,
@@ -557,4 +561,58 @@ pub async fn save_cost_settings(
         &store,
         &shared.env.config.costs
     )?)))
+}
+
+#[derive(Deserialize)]
+pub struct SplitIn {
+    /// Each step's title, or {title, spec}.
+    steps: Vec<Value>,
+}
+
+/// Split a step into child steps yourself. They run in order in its folder,
+/// and it runs again once they are done.
+pub async fn split_task(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(id): Path<i64>,
+    Json(b): Json<SplitIn>,
+) -> ApiResult {
+    if shared.running.lock().unwrap().contains_key(&id) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "the task is running; stop it first, or let it finish".into(),
+        ));
+    }
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    if task.status == forge_core::store::TaskStatus::Done {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "this task is done; add a new one instead".into(),
+        ));
+    }
+    let steps: Vec<(String, String)> = b
+        .steps
+        .iter()
+        .map(|v| match v {
+            Value::String(t) => (t.clone(), String::new()),
+            _ => (
+                v["title"].as_str().unwrap_or("").to_string(),
+                v["spec"].as_str().unwrap_or("").to_string(),
+            ),
+        })
+        .collect();
+    let made = forge_core::steps::split(&store, &task, &steps, &device.name)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    if !matches!(
+        task.status,
+        forge_core::store::TaskStatus::Running | forge_core::store::TaskStatus::Checking
+    ) {
+        store.set_task_status(id, forge_core::store::TaskStatus::Queued)?;
+    }
+    shared.set_waiting_reason(id, None);
+    shared.wake.notify_one();
+    Ok(Json(json!({"children": made})))
 }

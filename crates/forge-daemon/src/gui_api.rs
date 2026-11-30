@@ -667,3 +667,122 @@ pub async fn set_hold(State(shared): State<Arc<Shared>>, Json(b): Json<Hold>) ->
     }
     Ok(Json(json!({"on_hold": b.on_hold})))
 }
+
+/// Everything in motion, for the activity map: one lane per place a model
+/// runs, with what runs there now and what is queued for it; then what is
+/// queued for wherever has room, what waits for you, and what just ended.
+pub async fn activity(State(shared): State<Arc<Shared>>) -> ApiResult {
+    use forge_core::store::TaskStatus;
+    let store = shared.store()?;
+    let running: Vec<crate::RunningTask> = shared
+        .running
+        .lock()
+        .unwrap()
+        .values()
+        .map(|(t, _)| t.snapshot())
+        .collect();
+    let reasons = shared.waiting_reasons.lock().unwrap().clone();
+    let tasks = store.list_tasks(None)?;
+    let brief = |t: &forge_core::store::Task| {
+        json!({
+            "id": t.id,
+            "title": t.title,
+            "project": t.project,
+            "status": t.status,
+            "backend": t.backend,
+            "model": t.model,
+            "epic_id": t.epic_id,
+            "parent_id": t.parent_id,
+            "updated_at": t.updated_at,
+            "not_before": t.not_before,
+            "away": t.away,
+        })
+    };
+    let mut queued: Vec<&forge_core::store::Task> = tasks
+        .iter()
+        .filter(|t| matches!(t.status, TaskStatus::Queued | TaskStatus::HandedBack))
+        .collect();
+    queued.sort_by_key(|t| t.id);
+    let queued_json = |t: &forge_core::store::Task| {
+        let mut v = brief(t);
+        v["why"] = json!(reasons.get(&t.id));
+        v
+    };
+    let lanes: Vec<Value> = shared
+        .env
+        .config
+        .backends
+        .iter()
+        .filter(|b| b.kind != forge_core::backend::BackendKind::Human)
+        .map(|b| {
+            let here: Vec<Value> = running
+                .iter()
+                .filter(|r| r.backend == b.name)
+                .map(|r| {
+                    let mut v = json!(r);
+                    v["project"] =
+                        json!(tasks.iter().find(|t| t.id == r.task_id).map(|t| &t.project));
+                    v
+                })
+                .collect();
+            json!({
+                "name": b.name,
+                "cloud": b.cloud,
+                "local": b.is_local(),
+                "agent": b.agent_url.is_some(),
+                "running": here,
+                "queued": queued
+                    .iter()
+                    .filter(|t| t.backend.as_deref() == Some(b.name.as_str()))
+                    .map(|t| queued_json(t))
+                    .collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let named: std::collections::HashSet<&str> = shared
+        .env
+        .config
+        .backends
+        .iter()
+        .map(|b| b.name.as_str())
+        .collect();
+    let anywhere: Vec<Value> = queued
+        .iter()
+        .filter(|t| {
+            t.backend
+                .as_deref()
+                .map_or(true, |b| !named.contains(b) || b == "you")
+        })
+        .map(|t| queued_json(t))
+        .collect();
+    let waiting: Vec<Value> = tasks
+        .iter()
+        .filter(|t| t.status == TaskStatus::Waiting)
+        .map(|t| {
+            let mut v = brief(t);
+            v["why"] = json!(forge_core::waiting::for_task(&store, t).ok().flatten());
+            v
+        })
+        .collect();
+    let since = chrono::Utc::now() - chrono::Duration::hours(24);
+    let mut ended: Vec<&forge_core::store::Task> = tasks
+        .iter()
+        .filter(|t| {
+            matches!(
+                t.status,
+                TaskStatus::Done
+                    | TaskStatus::Failed
+                    | TaskStatus::NeedsReview
+                    | TaskStatus::Cancelled
+            ) && t.updated_at > since
+        })
+        .collect();
+    ended.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
+    Ok(Json(json!({
+        "lanes": lanes,
+        "queued": anywhere,
+        "waiting": waiting,
+        "ended": ended.into_iter().take(12).map(brief).collect::<Vec<_>>(),
+        "approvals": store.list_approvals(Some(forge_core::store::ApprovalStatus::Pending))?.len(),
+    })))
+}

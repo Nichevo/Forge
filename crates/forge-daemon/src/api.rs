@@ -112,9 +112,11 @@ pub fn router(shared: Arc<Shared>) -> Router {
             "/api/rules",
             get(crate::projects_api::rules).post(crate::projects_api::save_rule),
         )
+        .route("/api/tasks/:id/split", post(plan_api::split_task))
         .route("/api/tasks/:id/move", post(crate::projects_api::move_task))
         .route("/api/tasks/:id/bump", post(crate::projects_api::bump))
         .route("/api/resources", get(gui_api::resources))
+        .route("/api/activity", get(gui_api::activity))
         .route(
             "/api/epics",
             get(plan_api::list_epics).post(plan_api::add_epic),
@@ -563,6 +565,17 @@ async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> Api
         )?,
         "live": live,
         "waiting": forge_core::waiting::for_task(&store, &task)?,
+        // Steps split from this one, and the step this one was split from.
+        "children": store
+            .children_of(id)?
+            .iter()
+            .map(|c| json!({"id": c.id, "title": c.title, "status": c.status}))
+            .collect::<Vec<_>>(),
+        "parent": match task.parent_id {
+            Some(p) => store.get_task(p)?.map(|p| json!({"id": p.id, "title": p.title})),
+            None => None,
+        },
+        "may_split": forge_core::steps::may_split(&store, &task),
     })))
 }
 
