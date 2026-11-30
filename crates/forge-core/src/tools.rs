@@ -118,6 +118,29 @@ class ToolError(Exception):
     pass
 
 
+def _read(path):
+    # On Windows a file that was just renamed can be held open for a moment
+    # by a virus scanner or the indexer: try again for a few seconds.
+    for attempt in range(250):
+        try:
+            with open(path, encoding="utf-8") as f:
+                r = json.load(f)
+            break
+        except (PermissionError, ValueError):
+            if attempt == 249:
+                raise
+            time.sleep(0.02)
+    for _ in range(50):
+        try:
+            os.remove(path)
+            break
+        except PermissionError:
+            time.sleep(0.02)
+        except FileNotFoundError:
+            break
+    return r
+
+
 class _Tools:
     def __getattr__(self, name):
         def call(**arguments):
@@ -129,9 +152,7 @@ class _Tools:
             res = os.path.join(_RPC, i + ".res")
             while not os.path.exists(res):
                 time.sleep(0.02)
-            with open(res, encoding="utf-8") as f:
-                r = json.load(f)
-            os.remove(res)
+            r = _read(res)
             if "error" in r:
                 raise ToolError(r["error"])
             return r["text"]
@@ -807,7 +828,7 @@ impl Toolbox {
             "list_dir" => {
                 let raw = s("path");
                 let dir = self.guard.path(if raw.is_empty() { "." } else { &raw });
-                Ok(local(list_dir(&dir)?))
+                Ok(local(list_dir(&dir, &|p| self.guard.ignored(p))?))
             }
             "read_file" => Ok(local(read_text(&self.guard.path(&s("path")))?)),
             "screenshot_page" => {
@@ -981,6 +1002,7 @@ impl Toolbox {
                     &dir,
                     &s("pattern"),
                     self.guard.workspace(),
+                    &|p| self.guard.ignored(p),
                 )?))
             }
             "write_file" => {
@@ -1139,8 +1161,13 @@ impl Toolbox {
                 .collect();
             reqs.sort();
             for req in reqs {
-                let body = std::fs::read_to_string(&req).unwrap_or_default();
-                let _ = std::fs::remove_file(&req);
+                // A request a scanner still holds open is read on a later turn.
+                let Ok(body) = std::fs::read_to_string(&req) else {
+                    continue;
+                };
+                if std::fs::remove_file(&req).is_err() && req.exists() {
+                    continue;
+                }
                 calls += 1;
                 let reply = match self.script_call(&body, calls).await {
                     Ok((name, out)) => {
@@ -1152,7 +1179,13 @@ impl Toolbox {
                 };
                 let tmp = req.with_extension("restmp");
                 if std::fs::write(&tmp, reply.to_string()).is_ok() {
-                    let _ = std::fs::rename(&tmp, req.with_extension("res"));
+                    // The rename can be refused for a moment on Windows too.
+                    for _ in 0..50 {
+                        if std::fs::rename(&tmp, req.with_extension("res")).is_ok() {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
                 }
             }
         };
@@ -1547,10 +1580,11 @@ const SKIP_DIRS: &[&str] = &[
     "build",
 ];
 
-fn list_dir(dir: &Path) -> Result<String> {
+fn list_dir(dir: &Path, hidden: &dyn Fn(&Path) -> bool) -> Result<String> {
     let mut entries: Vec<(bool, String, u64)> = std::fs::read_dir(dir)
         .with_context(|| format!("reading folder {}", dir.display()))?
         .filter_map(|e| e.ok())
+        .filter(|e| !hidden(&e.path()))
         .map(|e| {
             let md = e.metadata().ok();
             (
@@ -1586,7 +1620,12 @@ fn read_text(p: &Path) -> Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn search_files(dir: &Path, pattern: &str, root: &Path) -> Result<String> {
+fn search_files(
+    dir: &Path,
+    pattern: &str,
+    root: &Path,
+    hidden: &dyn Fn(&Path) -> bool,
+) -> Result<String> {
     let re = Regex::new(pattern)
         .with_context(|| format!("'{pattern}' is not a valid regular expression"))?;
     let mut hits = Vec::new();
@@ -1599,6 +1638,9 @@ fn search_files(dir: &Path, pattern: &str, root: &Path) -> Result<String> {
         for e in rd.flatten() {
             let p = e.path();
             let name = e.file_name().to_string_lossy().into_owned();
+            if hidden(&p) {
+                continue;
+            }
             if p.is_dir() {
                 if !SKIP_DIRS.contains(&name.as_str()) {
                     stack.push(p);

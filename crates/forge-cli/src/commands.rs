@@ -405,6 +405,68 @@ pub fn project_list(store: &Store) -> Result<()> {
     Ok(())
 }
 
+/// List a project's task branches; with `clean`, delete the merged ones
+/// (and with `all`, unmerged ones too) whose task is finished.
+pub async fn project_branches(store: &Store, name: &str, clean: bool, all: bool) -> Result<()> {
+    let p = store
+        .get_project(name)?
+        .with_context(|| format!("there is no project {name}"))?;
+    let root = p
+        .root
+        .map(std::path::PathBuf::from)
+        .with_context(|| format!("{name} has no folder"))?;
+    let branches = forge_core::workspace::task_branches(&root).await?;
+    if branches.is_empty() {
+        println!("No task branches in {name}.");
+        return Ok(());
+    }
+    let finished = |id: Option<i64>| {
+        id.and_then(|id| store.get_task(id).ok().flatten())
+            .map_or(true, |t| {
+                matches!(
+                    t.status,
+                    TaskStatus::Done
+                        | TaskStatus::Failed
+                        | TaskStatus::Cancelled
+                        | TaskStatus::NeedsReview
+                        | TaskStatus::Ready
+                )
+            })
+    };
+    let mut deleted = 0;
+    for b in &branches {
+        let state = if b.merged {
+            "merged".to_string()
+        } else {
+            format!("{} not merged", b.ahead)
+        };
+        let gone = clean && (b.merged || all) && finished(b.task_id);
+        if gone {
+            forge_core::workspace::delete_task_branch(&root, &b.name).await?;
+            deleted += 1;
+        }
+        println!(
+            "{:<24} {:<14} {}{}",
+            b.name,
+            state,
+            b.task_id
+                .and_then(|id| store.get_task(id).ok().flatten())
+                .map(|t| format!("task {}: {}", t.id, truncate(&t.title, 50)))
+                .unwrap_or_else(|| "no task".into()),
+            if gone { "  (deleted)" } else { "" }
+        );
+    }
+    if clean {
+        println!("Deleted {deleted} branch(es).");
+    } else {
+        let merged = branches.iter().filter(|b| b.merged).count();
+        if merged > 0 {
+            println!("{merged} merged; delete them with `forge project branches {name} --clean`.");
+        }
+    }
+    Ok(())
+}
+
 /// Print a run's event log.
 pub fn events(store: &Store, run: i64, full: bool) -> Result<()> {
     let events = store.list_events(run)?;

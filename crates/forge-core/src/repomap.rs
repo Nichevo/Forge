@@ -153,8 +153,9 @@ fn files(root: &Path) -> Vec<String> {
 pub fn map(root: &Path, max: usize) -> Option<String> {
     let mut lines = Vec::new();
     let mut others = 0;
+    let ignore = crate::forgeignore::Ignore::load(&[root]);
     for rel in files(root) {
-        if rel.split('/').any(|p| SKIP.contains(&p)) {
+        if rel.split('/').any(|p| SKIP.contains(&p)) || ignore.matches(&rel, false) {
             continue;
         }
         let ext = rel.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());

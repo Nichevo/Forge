@@ -87,6 +87,14 @@ pub fn router(shared: Arc<Shared>) -> Router {
             "/api/projects",
             get(crate::projects_api::overview).post(crate::projects_api::save),
         )
+        .route(
+            "/api/projects/:name/branches",
+            get(crate::projects_api::branches).post(crate::projects_api::clean_branches),
+        )
+        .route(
+            "/api/projects/:name/ignore",
+            get(crate::projects_api::ignore).post(crate::projects_api::save_ignore),
+        )
         .route("/api/mockups", get(crate::mockups_api::list))
         .route("/api/mockups/:id", get(crate::mockups_api::one))
         .route("/api/mockups/:id/html", get(crate::mockups_api::html))
