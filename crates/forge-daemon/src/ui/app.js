@@ -377,7 +377,7 @@ async function home() {
   const projects = await loadProjects();
   const here = currentProject ? projectInfo(currentProject) : null;
   const queuedHere = here ? (await api("GET", "/api/tasks?project=" + encodeURIComponent(currentProject))).filter((t) => ["queued", "handed-back"].includes(t.status)).sort((a, b) => (b.bump - a.bump) || (a.id - b.id)) : [];
-  const prompt = h("textarea", { "data-keep": "new-prompt", placeholder: "What do you want done? e.g. Compare SQLite and DuckDB for a small app" });
+  const prompt = h("textarea", { "data-keep": "new-prompt", placeholder: "What do you want done? e.g. Compare SQLite and DuckDB for a small app. Start with @coder, @researcher or another role to pick who does it." });
   const role = select(here ? [["", "Project default" + (here.defaults.role ? " (" + here.defaults.role + ")" : "")], ...(await roleOptions()).slice(1)] : await roleOptions(), "", { "data-keep": "new-role" });
   const python = select(await pythonOptions(), "", { "data-keep": "new-python", title: "Where this task's Python runs" });
   const when = select(WHEN_OPTIONS, "", { "data-keep": "new-when", title: "When it starts. For a repeating task, use Schedules." });
@@ -1480,6 +1480,7 @@ async function epics() {
           location.hash = "#/epics/" + r.epic.id;
           return r;
         }, "Planning") }, "Plan it"))),
+    importTasksCard(),
     h("h2", {}, currentProject ? "Epics in " + currentProject : "All epics"),
     list.length ? h("div", { class: "table-wrap" }, h("table", {},
       h("tr", {}, h("th", {}, "Goal"), h("th", {}, "Status"), h("th", { class: "num" }, "Tasks done"), h("th", { class: "num" }, "Requirements met"), h("th", {}, "Started")),
@@ -1490,6 +1491,56 @@ async function epics() {
         h("td", { class: "num" }, e.requirements_met + " / " + e.requirements),
         h("td", { class: "muted" }, ago(e.created_at))))))
       : empty("No epics yet."));
+}
+
+// Bring in a plan written elsewhere (by you, Claude or another tool) as a
+// TASKS.md checklist. It waits for approval like any other plan.
+function importTasksCard() {
+  const text = h("textarea", { "data-keep": "epic-import", rows: 8, placeholder: "# A recipe app\n\n## Requirements\n- R1: Search recipes by ingredient\n\n## Milestone 1: Search\n- [ ] Write the search index (covers R1) @coder\n- [ ] Test search with 20 recipes (covers R1) @tester" });
+  const project = h("input", { "data-keep": "epic-import-project", placeholder: "Project", value: currentProject || "inbox" });
+  const file = h("input", { type: "file", accept: ".md,.markdown,.txt", style: "display:none", onchange: async () => {
+    const f = file.files[0];
+    if (f) text.value = await f.text();
+  } });
+  return h("details", { class: "card" },
+    h("summary", {}, "Import a TASKS.md"),
+    h("p", { class: "muted small" }, "A plan as a Markdown checklist: a # title, an optional Requirements list, ## milestones, and - [ ] steps. Add (covers R1) to say which requirement a step meets, @role to say who does it, and @you for a step that is yours. Ticked steps are left out. It waits for you to approve it, like any plan."),
+    text,
+    h("div", { class: "row", style: "margin-top:8px;flex-wrap:wrap" },
+      h("div", { class: "grow" }, project),
+      file,
+      h("button", { onclick: () => file.click() }, "Open a file"),
+      h("button", { class: "primary", onclick: act(async () => {
+        if (!text.value.trim()) throw new Error("Paste a TASKS.md or open one first.");
+        const r = await api("POST", "/api/epics/import", { markdown: text.value, project: project.value.trim() || "inbox" });
+        text.value = "";
+        location.hash = "#/epics/" + r.epic.id;
+        return r;
+      }, "Imported; look it over and approve it") }, "Import")));
+}
+
+// The epic as a TASKS.md, to read, copy or keep.
+function tasksMdCard(id) {
+  const pre = h("pre", { class: "small", style: "max-height:420px;overflow:auto" }, "Loading…");
+  let md = "";
+  const load = async () => {
+    if (!md) md = (await api("GET", "/api/epics/" + id + "/markdown")).markdown;
+    pre.textContent = md;
+    return md;
+  };
+  const box = h("details", { class: "card", ontoggle: () => {
+    if (box.open) load().catch((e) => { pre.textContent = String(e.message || e); });
+  } },
+    h("summary", {}, "As a TASKS.md"),
+    h("p", { class: "muted small" }, "The plan as a checklist, ticked as steps finish. Keep it in the project's folder, or hand it to Claude to look over."),
+    h("div", { class: "row", style: "margin-bottom:8px" },
+      // Not act(): that redraws the page and would close this box.
+      h("button", { class: "small", onclick: () => load().then((t) => navigator.clipboard.writeText(t)).then(() => toast("Copied"), handleError) }, "Copy"),
+      h("button", { class: "small", onclick: () => load().then((t) => {
+        h("a", { href: URL.createObjectURL(new Blob([t], { type: "text/markdown" })), download: "TASKS.md" }).click();
+      }, handleError) }, "Save as a file")),
+    pre);
+  return box;
 }
 
 const EPIC_STATUS = {
@@ -1549,7 +1600,8 @@ async function epic(id) {
     c.log.length > 0 && h("div", { class: "card epic-log" }, [...c.log].reverse().map((l) =>
       h("div", { class: "row small" }, h("span", { class: "muted", style: "min-width:90px" }, ago(l.at)), h("span", { class: "pill " + logPill(l.kind) }, l.kind), h("span", { class: "grow" }, l.text)))),
     live && c.status !== "stuck" && !e.proposal && c.total > 0 && h("details", { class: "card" },
-      h("summary", {}, "Re-plan or stop"), replanBox));
+      h("summary", {}, "Re-plan or stop"), replanBox),
+    c.status !== "planning" && tasksMdCard(id));
 }
 
 function logPill(kind) {
