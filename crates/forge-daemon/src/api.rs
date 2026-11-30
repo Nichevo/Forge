@@ -177,6 +177,14 @@ pub fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/memory/:id/approve", post(gui_api::memory_approve))
         .route("/api/memory/:id/archive", post(gui_api::memory_archive))
+        .route("/api/memory/:id/privacy", post(gui_api::memory_privacy))
+        .route("/api/memory/:id/history", get(gui_api::memory_history))
+        .route("/api/memory/:id/restore", post(gui_api::memory_restore))
+        .route("/api/memory/:id/keep", post(gui_api::memory_keep))
+        .route(
+            "/api/backups",
+            get(gui_api::backups).post(gui_api::backup_now),
+        )
         .route("/api/update/install", post(gui_api::install_update))
         .layer(middleware::from_fn_with_state(shared.clone(), authenticate));
     Router::new()
@@ -585,6 +593,7 @@ async fn add_note(
                     confidence: "high".into(),
                     tags: vec![forge_core::runner::ABOUT_YOU_TAG.into()],
                     pending: false,
+                    privacy: None,
                 },
                 &shared.env.secrets,
             )

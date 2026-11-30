@@ -208,6 +208,47 @@ async fn memory_is_for_this_pc_only() {
     assert_eq!(f["status"], "archived");
     let (_, list) = local.get("/api/memory").await;
     assert!(list["facts"].as_array().unwrap().is_empty());
+
+    // Private facts, and their history.
+    let (_, f) = local
+        .post(
+            "/api/memory",
+            json!({"body": "Saving for a new GPU", "privacy": "private"}),
+        )
+        .await;
+    assert_eq!(f["privacy"], "private");
+    let id = f["id"].as_str().unwrap().to_string();
+    let (code, f) = local
+        .post(
+            &format!("/api/memory/{id}/privacy"),
+            json!({"privacy": "shared"}),
+        )
+        .await;
+    assert_eq!((code, f["privacy"].as_str()), (200, Some("shared")));
+    let (code, h) = local.get(&format!("/api/memory/{id}/history")).await;
+    assert_eq!(code, 200, "{h}");
+    if h["history"] == true {
+        let versions = h["versions"].as_array().unwrap();
+        assert_eq!(versions.len(), 2, "{h}");
+        let first = versions[1]["commit"].as_str().unwrap();
+        let (code, f) = local
+            .post(
+                &format!("/api/memory/{id}/restore"),
+                json!({"commit": first}),
+            )
+            .await;
+        assert_eq!((code, f["privacy"].as_str()), (200, Some("private")));
+    }
+    assert_eq!(phone.get(&format!("/api/memory/{id}/history")).await.0, 403);
+
+    // Backups.
+    let (code, b) = local.post("/api/backups", json!({})).await;
+    assert_eq!(code, 200, "{b}");
+    assert!(b["bytes"].as_u64().unwrap() > 0);
+    let (_, all) = local.get("/api/backups").await;
+    assert_eq!(all["backups"].as_array().unwrap().len(), 1, "{all}");
+    assert_eq!(all["keep"], 14);
+    assert_eq!(phone.post("/api/backups", json!({})).await.0, 403);
 }
 
 #[tokio::test]

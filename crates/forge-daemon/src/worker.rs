@@ -835,6 +835,9 @@ pub(crate) async fn run_schedules(shared: Arc<Shared>) {
         if let Err(e) = write_report_if_due(&shared, started).await {
             shared.error("morning report", &e);
         }
+        if let Err(e) = backup_if_due(&shared, started) {
+            shared.error("backup", &e);
+        }
         if worktrees_tidied.map_or(true, |t| t.elapsed() > Duration::from_secs(3600)) {
             worktrees_tidied = Some(std::time::Instant::now());
             if let Err(e) = tidy_worktrees(&shared).await {
@@ -942,6 +945,22 @@ async fn write_report_if_due(shared: &Arc<Shared>, started: chrono::DateTime<Utc
     shared
         .notify("Forge morning report", &report.headline(), "sunrise")
         .await;
+    Ok(())
+}
+
+/// Back up the database, settings and memory when `[backup] cron` says so.
+fn backup_if_due(shared: &Arc<Shared>, started: chrono::DateTime<Utc>) -> Result<()> {
+    let cfg = &shared.env.config.backup;
+    if cfg.cron.trim().is_empty() {
+        return Ok(());
+    }
+    let data = &shared.paths.data_dir;
+    let last = forge_core::backup::last_made(cfg, data);
+    let schedule = forge_core::schedule::parse_cron(&cfg.cron)?;
+    if forge_core::schedule::due_between(&schedule, last.unwrap_or(started), Utc::now()).is_none() {
+        return Ok(());
+    }
+    crate::gui_api::make_backup(shared)?;
     Ok(())
 }
 

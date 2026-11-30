@@ -185,9 +185,26 @@ pub async fn memory_list(
             .filter(|f| f.status != Status::Archived)
             .collect(),
     };
+    let out: Vec<Value> = facts
+        .iter()
+        .map(|f| {
+            let mut v = fact_json(f);
+            // A merge the gardener proposed: the facts it would replace.
+            if let Some(list) = f.source.strip_prefix("tidy:") {
+                v["replaces"] = json!(list
+                    .split(',')
+                    .filter_map(|id| memory.get(id).ok())
+                    .map(|o| json!({"id": o.id, "body": o.body}))
+                    .collect::<Vec<_>>());
+            }
+            v
+        })
+        .collect();
     Ok(Json(json!({
         "folder": memory.dir,
-        "facts": facts.iter().map(fact_json).collect::<Vec<_>>(),
+        "history": memory.has_history(),
+        "changes": memory.changes(12),
+        "facts": out,
     })))
 }
 
@@ -198,6 +215,8 @@ pub struct AddFact {
     kind: String,
     #[serde(default)]
     tags: Vec<String>,
+    /// `private` or `shared`; the default for its kind if unset.
+    privacy: Option<forge_core::memory::Privacy>,
 }
 
 fn fact() -> String {
@@ -220,6 +239,7 @@ pub async fn memory_add(
             confidence: "high".into(),
             tags: b.tags,
             pending: false,
+            privacy: b.privacy,
         },
         &shared.env.secrets,
     )?;
@@ -249,6 +269,119 @@ pub async fn memory_archive(
         .memory(&store)?
         .set_status(&id, Status::Archived)?;
     Ok(Json(fact_json(&f)))
+}
+
+#[derive(Deserialize)]
+pub struct SetPrivacy {
+    privacy: forge_core::memory::Privacy,
+}
+
+pub async fn memory_privacy(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(id): Path<String>,
+    Json(b): Json<SetPrivacy>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let f = shared.env.memory(&store)?.set_privacy(&id, b.privacy)?;
+    Ok(Json(fact_json(&f)))
+}
+
+/// A fact's saved versions, each with its text.
+pub async fn memory_history(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(id): Path<String>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let memory = shared.env.memory(&store)?;
+    let versions: Vec<Value> = memory
+        .history(&id)?
+        .into_iter()
+        .map(|c| {
+            let v = memory.version(&id, &c.commit).ok();
+            json!({
+                "commit": c.commit,
+                "date": c.date,
+                "message": c.message,
+                "body": v.as_ref().map(|f| f.body.clone()),
+                "status": v.as_ref().map(|f| f.status),
+            })
+        })
+        .collect();
+    Ok(Json(
+        json!({"id": id, "history": memory.has_history(), "versions": versions}),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct Restore {
+    commit: String,
+}
+
+pub async fn memory_restore(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(id): Path<String>,
+    Json(b): Json<Restore>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let f = shared.env.memory(&store)?.restore(&id, &b.commit)?;
+    Ok(Json(fact_json(&f)))
+}
+
+/// Keep a fact the gardener suggested archiving.
+pub async fn memory_keep(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(id): Path<String>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let memory = shared.env.memory(&store)?;
+    let mut f = memory.get(&id)?;
+    f.tags.retain(|t| t != "suggest-archive");
+    memory.save(&f)?;
+    Ok(Json(fact_json(&f)))
+}
+
+/// Make a backup now (also used by the nightly one).
+pub(crate) fn make_backup(shared: &Shared) -> anyhow::Result<forge_core::backup::Backup> {
+    let store = shared.store()?;
+    let memory = shared.env.memory(&store).ok();
+    forge_core::backup::run(
+        &store,
+        &shared.env.config.backup,
+        &shared.paths.data_dir,
+        Some(&shared.paths.config),
+        memory.as_ref().map(|m| m.dir.as_path()),
+    )
+}
+
+pub async fn backups(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+) -> ApiResult {
+    require_local(&device)?;
+    let cfg = &shared.env.config.backup;
+    Ok(Json(json!({
+        "dir": forge_core::backup::dir(cfg, &shared.paths.data_dir),
+        "keep": cfg.keep,
+        "cron": cfg.cron,
+        "backups": forge_core::backup::list(cfg, &shared.paths.data_dir),
+    })))
+}
+
+pub async fn backup_now(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+) -> ApiResult {
+    require_local(&device)?;
+    let b = make_backup(&shared)?;
+    Ok(Json(json!(b)))
 }
 
 #[derive(Deserialize, Default)]

@@ -1952,34 +1952,81 @@ let memoryQuery = "";
 async function memory() {
   const d = await api("GET", "/api/memory" + (memoryQuery ? "?q=" + encodeURIComponent(memoryQuery) : ""));
   const pending = d.facts.filter((f) => f.status === "pending");
-  const active = d.facts.filter((f) => f.status !== "pending");
+  const suggested = d.facts.filter((f) => f.status !== "pending" && (f.tags || []).includes("suggest-archive"));
+  const active = d.facts.filter((f) => f.status !== "pending" && !(f.tags || []).includes("suggest-archive"));
   const search = h("input", { value: memoryQuery, placeholder: "Search memory", "data-keep": "mem-q" });
   search.addEventListener("keydown", (e) => { if (e.key === "Enter") { memoryQuery = search.value.trim(); render(); } });
   const body = h("textarea", { "data-keep": "mem-new", placeholder: "Something Forge should remember, e.g. Builds run on the 5090 PC" });
   const kind = select([["fact", "Fact"], ["preference", "Preference"], ["user", "About you"], ["project", "Project"], ["reference", "Reference"]], "fact");
-  const factCard = (f) => h("div", { class: "card" + (f.status === "pending" ? " attention" : "") },
-    h("div", {}, f.body),
-    h("div", { class: "row spread", style: "margin-top:6px" },
-      h("span", { class: "muted small" }, [f.type, "from " + f.source, f.date, ...(f.tags || [])].join(" · ")),
-      h("div", { class: "row" },
-        f.status === "pending" && h("button", { class: "primary", onclick: act(() => api("POST", `/api/memory/${f.id}/approve`), "Approved") }, "Approve"),
-        h("button", { onclick: act(() => api("POST", `/api/memory/${f.id}/archive`), "Archived") }, f.status === "pending" ? "Reject" : "Forget"))));
+  const priv = h("input", { type: "checkbox" });
+  const factCard = (f) => {
+    const hist = h("div", { class: "fact-history" });
+    const showHistory = async () => {
+      if (hist.childNodes.length) { hist.replaceChildren(); return; }
+      const r = await api("GET", `/api/memory/${f.id}/history`);
+      hist.replaceChildren(r.versions.length
+        ? h("div", {}, r.versions.map((v, i) => h("div", { class: "version-row" },
+          h("div", { class: "grow" },
+            h("div", { class: "muted small" }, ago(v.date) + " · " + v.message),
+            v.body && h("div", { class: i === 0 || v.body === f.body ? "" : "old-text" }, v.body)),
+          i > 0 && v.body && h("button", { onclick: act(() => api("POST", `/api/memory/${f.id}/restore`, { commit: v.commit }), "Brought back") }, "Bring back"))))
+        : h("p", { class: "muted small" }, r.history ? "No saved versions yet." : "No history: install git and Forge keeps every change from then on."));
+    };
+    return h("div", { class: "card" + (f.status === "pending" ? " attention" : "") },
+      f.replaces && f.replaces.length > 0 && h("div", { class: "merge" },
+        h("div", { class: "muted small" }, "The gardener would merge these:"),
+        f.replaces.map((o) => h("div", { class: "old-text" }, o.body)),
+        h("div", { class: "muted small", style: "margin-top:6px" }, "into:")),
+      h("div", {}, f.body),
+      h("div", { class: "row spread", style: "margin-top:6px;flex-wrap:wrap" },
+        h("span", { class: "muted small" },
+          f.privacy === "private" && h("span", { class: "pill private", title: "Only models on your own PCs; never other tools or exports" }, "private"), " ",
+          [f.type, "from " + f.source, f.date, ...(f.tags || []).filter((t) => t !== "suggest-archive")].join(" · ")),
+        h("div", { class: "row" },
+          f.status === "pending" && h("button", { class: "primary", onclick: act(() => api("POST", `/api/memory/${f.id}/approve`), f.replaces ? "Merged; the old facts are archived" : "Approved") }, f.replaces ? "Approve merge" : "Approve"),
+          f.status !== "pending" && (f.tags || []).includes("suggest-archive") && h("button", { onclick: act(() => api("POST", `/api/memory/${f.id}/keep`), "Kept") }, "Keep"),
+          f.status !== "pending" && h("button", { onclick: act(() => api("POST", `/api/memory/${f.id}/privacy`, { privacy: f.privacy === "private" ? "shared" : "private" }), f.privacy === "private" ? "Shared" : "Made private") }, f.privacy === "private" ? "Share" : "Make private"),
+          d.history && h("button", { onclick: showHistory }, "History"),
+          h("button", { onclick: act(() => api("POST", `/api/memory/${f.id}/archive`), "Archived") }, f.status === "pending" ? "Reject" : (f.tags || []).includes("suggest-archive") ? "Archive" : "Forget"))),
+      hist);
+  };
   return h("div", {},
     h("h1", {}, "Memory"),
-    h("p", { class: "muted small" }, "Private to this PC, kept in ", h("code", {}, d.folder), ". To give it to Claude, run ", h("code", {}, "forge memory export"), "."),
+    h("p", { class: "muted small" }, "Kept on this PC in ", h("code", {}, d.folder), ". Facts marked ", h("span", { class: "pill private" }, "private"),
+      " (facts about you, and any you choose) are used only by models on your own PCs: never by other tools through the memory server, and never in ", h("code", {}, "forge memory export"), ". Cloud models never get memory at all."),
     h("div", { class: "row" }, h("div", { class: "grow" }, search),
       h("button", { onclick: () => { memoryQuery = search.value.trim(); render(); } }, "Search")),
     pending.length ? h("div", {}, h("h2", {}, "Waiting for your approval"), pending.map(factCard)) : "",
+    suggested.length ? h("div", {}, h("h2", {}, "The gardener suggests archiving"), h("p", { class: "muted small" }, "A newer fact seems to replace these."), suggested.map(factCard)) : "",
     h("h2", {}, memoryQuery ? "Found" : "Remembered"),
     active.length ? active.map(factCard) : empty(memoryQuery ? "Nothing matches." : "Nothing yet."),
     h("h2", {}, "Add"),
     h("div", { class: "card" }, body,
-      h("div", { class: "row", style: "margin-top:8px" }, h("div", {}, kind),
+      h("div", { class: "row", style: "margin-top:8px;flex-wrap:wrap" }, h("div", {}, kind),
+        h("label", { class: "row small", style: "gap:6px;margin:0" }, priv, "Private"),
         h("button", { class: "primary", onclick: act(async () => {
-          const r = await api("POST", "/api/memory", { body: body.value, kind: kind.value });
+          const r = await api("POST", "/api/memory", { body: body.value, kind: kind.value, privacy: priv.checked ? "private" : undefined });
           body.value = "";
           return r;
-        }, "Remembered") }, "Remember"))));
+        }, "Remembered") }, "Remember"))),
+    h("h2", {}, "Recent changes"),
+    d.history
+      ? (d.changes.length ? h("div", { class: "card epic-log" }, d.changes.map((c) => h("div", { class: "row small" }, h("span", { class: "muted", style: "min-width:90px" }, ago(c.date)), h("span", { class: "grow" }, c.message)))) : empty("No changes yet."))
+      : h("p", { class: "muted small" }, "Install git (git-scm.com) and Forge keeps every change to memory, so any fact can be brought back as it was."));
+}
+
+async function backupSettings() {
+  const b = await api("GET", "/api/backups");
+  const mb = (n) => (n / 1e6).toFixed(1) + " MB";
+  return h("div", { class: "card" },
+    h("div", { class: "row spread" },
+      h("div", {}, "Every night (", h("code", {}, b.cron || "off"), ") Forge copies its database, settings and memory to ", h("code", {}, b.dir), " and keeps the newest " + b.keep + "."),
+      h("button", { class: "primary", onclick: act(() => api("POST", "/api/backups", {}), (r) => "Backed up (" + mb(r.bytes) + ")") }, "Back up now")),
+    h("p", { class: "muted small" }, "To keep copies off this PC, set ", h("code", {}, "dir"), " under ", h("code", {}, "[backup]"), " in forge.toml to another drive or a OneDrive folder."),
+    b.backups.length ? h("div", { class: "table-wrap" }, h("table", { class: "small" },
+      h("tr", {}, h("th", {}, "Made"), h("th", { class: "num" }, "Size")),
+      b.backups.slice(0, 7).map((x) => h("tr", {}, h("td", {}, x.made), h("td", { class: "num" }, mb(x.bytes))))))
+      : h("p", { class: "muted small" }, "No backups yet."));
 }
 
 // ---------- Settings ----------
@@ -1997,6 +2044,8 @@ async function settings() {
     notificationSettings(),
     h("h2", {}, "Try Forge"),
     await trySettings(),
+    h("h2", {}, "Backups"),
+    await backupSettings(),
     h("h2", {}, "Updates"),
     h("div", { class: "card" },
       u ? h("div", {},
