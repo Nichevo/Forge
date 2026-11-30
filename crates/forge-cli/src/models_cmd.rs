@@ -19,6 +19,16 @@ pub enum ModelsCmd {
     Remove { name: String },
     /// Try a model now on a few of your past tasks (the service runs them)
     Try { name: String },
+    /// Never let Forge pick this model (a name without a tag covers every
+    /// size); with no name, list the models Forge avoids and why
+    Avoid {
+        name: Option<String>,
+        /// Why, for the list
+        #[arg(long, default_value = "")]
+        reason: String,
+    },
+    /// Let Forge pick a model again, even one it avoids on its own
+    Allow { name: String },
 }
 
 fn gb(mb: u64) -> String {
@@ -111,6 +121,52 @@ pub async fn run(cfg: &ForgeConfig, wanted: Option<&str>, cmd: ModelsCmd) -> Res
                 let facts = backend.model_facts(&name).await.ok().flatten();
                 let _ = store.upsert_model(backend.name(), &name, None, facts.as_ref());
             }
+            Ok(())
+        }
+        ModelsCmd::Avoid { name: None, .. } => {
+            let store = forge_core::Store::open(&db)?;
+            let s = forge_core::reputation::load_avoid(&store)?;
+            let list = forge_core::reputation::avoided(
+                &s,
+                &store.list_models(None)?,
+                &store.scorecards(None)?,
+            );
+            if list.is_empty() {
+                println!("Forge avoids no models.");
+            }
+            for a in list {
+                println!("{:<32} {} ({})", a.model, a.reason, a.by);
+            }
+            for m in s.allow {
+                println!("{m:<32} allowed by you");
+            }
+            Ok(())
+        }
+        ModelsCmd::Avoid {
+            name: Some(name),
+            reason,
+        } => {
+            let store = forge_core::Store::open(&db)?;
+            let mut s = forge_core::reputation::load_avoid(&store)?;
+            s.avoid.retain(|e| !e.model.eq_ignore_ascii_case(&name));
+            s.allow.retain(|a| !a.eq_ignore_ascii_case(&name));
+            s.avoid.push(forge_core::reputation::AvoidEntry {
+                model: name.clone(),
+                reason,
+            });
+            forge_core::reputation::save_avoid(&store, &s)?;
+            println!("Forge won't pick {name}.");
+            Ok(())
+        }
+        ModelsCmd::Allow { name } => {
+            let store = forge_core::Store::open(&db)?;
+            let mut s = forge_core::reputation::load_avoid(&store)?;
+            s.avoid.retain(|e| !e.model.eq_ignore_ascii_case(&name));
+            if !s.allow.iter().any(|a| a.eq_ignore_ascii_case(&name)) {
+                s.allow.push(name.clone());
+            }
+            forge_core::reputation::save_avoid(&store, &s)?;
+            println!("Forge may pick {name} again.");
             Ok(())
         }
         ModelsCmd::Remove { name } => {
