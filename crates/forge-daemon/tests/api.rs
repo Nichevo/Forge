@@ -444,6 +444,46 @@ async fn questions_wait_for_your_answer_then_resume() {
 }
 
 #[tokio::test]
+async fn automatic_placement_uses_the_second_pc_when_the_first_is_busy() {
+    let main = fake_ollama(vec![say("Done on the main PC")]).await;
+    let second = fake_ollama(vec![say("Done on the second PC")]).await;
+    let paths = temp_paths("placement");
+    let data = paths.data_dir.clone();
+    let config = format!(
+        "default_model='m'\n[limits]\nmax_running=2\nmin_free_disk_mb=0\n\
+         [placement]\nauto=true\n\
+         [[backends]]\nname='main-pc'\nkind='ollama'\nurl='{main}'\n\
+         [[backends]]\nname='pc-2080'\nkind='ollama'\nurl='{second}'\n"
+    );
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    // Queue two tasks while on hold, then let them both go at once.
+    c.post("/api/hold", json!({"on_hold": true})).await;
+    let mut ids = Vec::new();
+    for title in ["First", "Second"] {
+        let (_, t) = c
+            .post("/api/tasks", json!({"project": "p", "title": title}))
+            .await;
+        ids.push(t["id"].as_i64().unwrap());
+    }
+    c.post("/api/hold", json!({"on_hold": false})).await;
+    let mut places = Vec::new();
+    for id in ids {
+        let t = wait_for_status(&c, id, "done").await;
+        let run = t["runs"][0]["id"].as_i64().unwrap();
+        places.push(t["runs"][0]["backend"].as_str().unwrap().to_string());
+        let (_, events) = c.get(&format!("/api/runs/{run}/events")).await;
+        assert!(events.to_string().contains("placed on"), "{events}");
+    }
+    places.sort();
+    assert_eq!(places, vec!["main-pc", "pc-2080"]);
+}
+
+#[tokio::test]
 async fn try_forge_examples_start_tasks_and_can_be_turned_off() {
     let paths = temp_paths("try");
     let data = paths.data_dir.clone();

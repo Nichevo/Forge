@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use chrono::Utc;
-use forge_core::backend::{Backend, BackendKind};
+use forge_core::backend::{Backend, BackendConfig, BackendKind};
 use forge_core::runner::{run_task, Answer, Outcome, RunHooks, RunOptions};
 use forge_core::store::{NewTask, RunStatus, Task, TaskStatus};
 use serde_json::Value;
@@ -95,13 +95,27 @@ impl RunHooks for DaemonHooks {
 /// the overall `[limits]` and, for a GPU on this PC, whether the model fits
 /// in VRAM without spilling into system RAM. `Err` says why it waits.
 async fn check_room(shared: &Shared, backend: &Backend, model: &str) -> Result<(), String> {
+    let config = &shared.env.config;
     let (busy, total) = {
         let running = shared.running.lock().unwrap();
         let busy = running
             .values()
             .filter(|(t, _)| t.backend == backend.name())
             .count();
-        (busy, running.len())
+        // With automatic placement each PC has its own GPU: tasks on another
+        // PC do not count against this PC's max_running, and a task for
+        // another PC is limited by that PC's max_parallel and free VRAM.
+        let total = if !config.placement.auto {
+            running.len()
+        } else if backend.config().is_local() {
+            running
+                .values()
+                .filter(|(t, _)| config.find(&t.backend).map_or(true, |b| b.is_local()))
+                .count()
+        } else {
+            0
+        };
+        (busy, total)
     };
     let limit = backend.config().max_parallel.unwrap_or(1).max(1) as usize;
     if busy >= limit {
@@ -219,11 +233,73 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
             .ok()
             .flatten()
             .and_then(|r| r.backend);
-        let cfg = match shared
-            .env
-            .config
-            .pick(task.backend.as_deref().or(role_backend.as_deref()))
-        {
+        let pinned = task.backend.as_deref().or(role_backend.as_deref());
+        // With automatic placement, a task that names no PC goes to
+        // whichever worker has room and a model for it.
+        let config = &shared.env.config;
+        let workers: Vec<BackendConfig> = if config.placement.auto && pinned.is_none() {
+            config.workers().into_iter().cloned().collect()
+        } else {
+            Vec::new()
+        };
+        if workers.len() > 1 {
+            if *shared.on_hold.lock().unwrap() {
+                shared.set_waiting_reason(
+                    task.id,
+                    Some("new tasks are on hold; resume them from the tray or Home".into()),
+                );
+                continue;
+            }
+            let mut why_not = Vec::new();
+            let mut started = false;
+            for cfg in &workers {
+                let backend = match Backend::connect_with(cfg, Some(&shared.env.secrets)) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        why_not.push(format!("{}: {e:#}", cfg.name));
+                        continue;
+                    }
+                };
+                // A PC that is off is skipped, not waited for.
+                if !cfg.is_local() {
+                    if let Err(e) = backend.list_models().await {
+                        why_not.push(format!("{} can't be reached ({e:#})", cfg.name));
+                        continue;
+                    }
+                }
+                let choice =
+                    match forge_core::router::pick_model(&mut store, &shared.env, &backend, &task)
+                        .await
+                    {
+                        Ok(Some(c)) => c,
+                        Ok(None) => {
+                            why_not.push(format!("{}: no model to use", cfg.name));
+                            continue;
+                        }
+                        Err(e) => {
+                            why_not.push(format!("{}: {e:#}", cfg.name));
+                            continue;
+                        }
+                    };
+                if let Err(why) = check_room(shared, &backend, &choice.model).await {
+                    why_not.push(format!("{}: {why}", cfg.name));
+                    continue;
+                }
+                shared.set_waiting_reason(task.id, None);
+                let why = format!(
+                    "{} (placed on {}, the first PC with room)",
+                    choice.why, cfg.name
+                );
+                start(shared, task.clone(), backend, choice.model, Some(why))?;
+                started = true;
+                break;
+            }
+            if !started {
+                shared.set_waiting_reason(task.id, Some(why_not.join("; ")));
+            }
+            continue;
+        }
+        let cfg = match config.pick(pinned) {
             Ok(c) => c.clone(),
             Err(e) => {
                 store.add_note(task.id, "forge", "message", &format!("{e:#}"))?;

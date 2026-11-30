@@ -266,6 +266,16 @@ Other tools, such as Claude Desktop or Claude Code, can read and add to the memo
 
 On the second PC, run `forge agent token`, then `forge agent serve`. On the main PC, add `agent_url` and `agent_token` (as a secret reference) to that PC's backend in `forge.toml`. The main PC then sees its GPU in `forge status` and only sends work there when the model fits.
 
+To have both PCs work at once, turn on automatic placement (off by default):
+
+```toml
+[placement]
+auto = true
+workers = ["main-pc", "office-pc"]   # in order of preference; leave out for every Ollama backend
+```
+
+A task that names no backend then goes to the first PC in `workers` that is reachable, has a model for it, and has room. Each PC counts its own tasks: `max_running` covers this PC, and another PC is limited by its backend's `max_parallel` and free VRAM. A PC that is off is skipped. The run records where it was placed and why. Tools (files, commands, Python) still run on this PC; only the model runs on the other.
+
 ### Limits: Forge never overloads your PC
 
 Forge checks the PC every two seconds and starts a task only when it fits within `[limits]` in `forge.toml`. Otherwise the task waits, and the window says why.

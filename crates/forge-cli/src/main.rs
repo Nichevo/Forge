@@ -1032,6 +1032,12 @@ note = "RTX 2080"
 # agent_url = "http://office-pc.your-tailnet.ts.net:7172"
 # agent_token = "secret:office-agent"
 
+# Let both PCs work at once: a task that names no backend goes to the
+# first of these with room and a model for it. Off by default.
+# [placement]
+# auto = true
+# workers = ["main-pc", "office-pc"]
+
 # Any OpenAI-compatible server: llama.cpp, LM Studio, vLLM, LocalAI.
 [[backends]]
 name = "lmstudio"
