@@ -564,6 +564,14 @@ async fn a_goal_is_planned_into_an_epic_and_every_requirement_is_met() {
         .unwrap()
         .iter()
         .all(|r| r["met"] == true));
+    // The setup card: no folder for the inbox project, so no git or branches,
+    // and every task's tools are listed.
+    let setup = &e["setup"];
+    assert_eq!(setup["project"], "inbox", "{setup}");
+    assert_eq!(setup["git"], false);
+    let rows = setup["tasks"].as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{setup}");
+    assert!(rows.iter().all(|r| r["tools"]["python"].is_string()), "{setup}");
 
     let (_, list) = c.get("/api/epics").await;
     assert_eq!(list[0]["requirements_met"], 2);

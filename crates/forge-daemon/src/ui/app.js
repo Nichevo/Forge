@@ -971,6 +971,7 @@ async function epic(id) {
       h("div", { class: "row spread small" }, h("span", {}, c.done + " of " + c.total + " tasks done"),
         h("span", {}, c.requirements.filter((r) => r.met).length + " of " + c.requirements.length + " requirements met")),
       h("div", { class: "bar light" }, h("div", { style: "width:" + pct + "%" }))),
+    c.setup && epicSetup(c.setup, byId),
     h("h2", {}, "Requirements"),
     c.requirements.length ? h("div", { class: "table-wrap" }, h("table", {},
       h("tr", {}, h("th", {}, ""), h("th", {}, "Requirement"), h("th", {}, "Covered by")),
@@ -983,6 +984,28 @@ async function epic(id) {
     c.tasks.map((t) => h("div", { class: "card clickable", onclick: () => (location.hash = "#/tasks/" + t.id) },
       h("div", { class: "row spread" }, h("h3", {}, "#" + t.id + " " + t.title), pill(t.status)),
       h("div", { class: "muted small" }, [t.kind === "plan" ? "writes the plan" : t.role && "role " + t.role, t.backend === "you" && "for you", t.covers.length && "covers " + t.covers.join(", ")].filter(Boolean).join(" · ")))));
+}
+
+// Where an epic's tasks work and what each one may do.
+function epicSetup(s, byId) {
+  const folder = s.folder
+    ? [h("code", {}, s.folder), " ", s.git ? h("span", { class: "pill done" }, "git repo") : h("span", { class: "pill" }, "not a git repo")]
+    : [h("span", { class: "muted" }, "No folder set for project " + (s.project || "?") + ", so tasks work in their own scratch folder.")];
+  const note = s.git ? "Each task works on its own branch, in its own copy of the repo." : s.folder ? "Tasks change files in this folder directly; there are no branches." : "";
+  const rows = s.tasks.filter((r) => byId[r.task] && byId[r.task].kind !== "plan");
+  const t = (r) => r.tools || {};
+  return h("div", { class: "card setup" },
+    h("div", { class: "row spread" }, h("h3", {}, "Setup"), h("span", { class: "muted small" }, "Project " + (s.project || "?"))),
+    h("div", { class: "row small", style: "gap:6px;flex-wrap:wrap" }, h("span", {}, "Folder:"), ...folder),
+    note && h("p", { class: "muted small" }, note),
+    rows.length ? h("div", { class: "table-wrap" }, h("table", { class: "small" },
+      h("tr", {}, ["Task", "Role", "Branch", "Files", "Commands", "Git", "Web", "Python"].map((x) => h("th", {}, x))),
+      rows.map((r) => h("tr", {},
+        h("td", {}, h("a", { href: "#/tasks/" + r.task }, "#" + r.task)),
+        h("td", {}, byId[r.task].backend === "you" ? "you" : (r.role || "none"), t(r).profile && h("div", { class: "muted" }, "profile " + t(r).profile)),
+        h("td", {}, r.branch ? h("code", {}, r.branch) : h("span", { class: "muted" }, "none"), r.branch_planned && h("div", { class: "muted" }, "when it starts")),
+        ["files", "commands", "git", "web", "python"].map((k) => h("td", { class: t(r)[k] === "off" ? "muted" : "" }, t(r)[k] || "?")))))
+    ) : h("p", { class: "muted small" }, "Tasks appear here once the plan is written."));
 }
 
 // ---------- Morning report ----------

@@ -70,7 +70,84 @@ pub async fn get_epic(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
     if store.get_epic(id)?.is_none() {
         return Err(ApiError(StatusCode::NOT_FOUND, format!("no epic {id}")));
     }
-    Ok(Json(json!(forge_core::planner::coverage(&store, id)?)))
+    let coverage = forge_core::planner::coverage(&store, id)?;
+    let project = store.get_project(&coverage.epic.project)?;
+    let env = &shared.env;
+    let mut tasks = Vec::new();
+    for t in &coverage.tasks {
+        let role = env.role_for(t).ok().flatten();
+        let profile = env.profile_for(t).ok();
+        tasks.push((t.id, t.branch.clone(), role.map(|r| r.name), profile));
+    }
+    drop(store);
+    let root = project.as_ref().and_then(|p| p.root.clone());
+    let git = match &root {
+        Some(r) => forge_core::workspace::is_git_repo(std::path::Path::new(r)).await,
+        None => false,
+    };
+    let setup: Vec<Value> = tasks
+        .into_iter()
+        .map(|(id, branch, role, profile)| {
+            // Tasks get their branch when they start; show the one they will get.
+            let (branch, planned) = match branch {
+                Some(b) => (Some(b), false),
+                None if git && profile.as_ref().is_some_and(|p| p.any_tools()) => {
+                    (Some(format!("forge/task-{id}")), true)
+                }
+                None => (None, false),
+            };
+            json!({
+                "task": id,
+                "role": role,
+                "branch": branch,
+                "branch_planned": planned,
+                "tools": profile.as_ref().map(tools),
+            })
+        })
+        .collect();
+    let mut out = json!(coverage);
+    out["setup"] = json!({
+        "project": project.as_ref().map(|p| p.name.clone()),
+        "folder": root,
+        "git": git,
+        "tasks": setup,
+    });
+    Ok(Json(out))
+}
+
+/// What a permission profile lets a task do, in a few plain words each.
+fn tools(p: &forge_core::permissions::Profile) -> Value {
+    use forge_core::permissions::{GitFreedom, Mode};
+    // "asks first" when it needs your OK each time.
+    let how = |what: &str, m: Mode| match m {
+        Mode::Off => "off".to_string(),
+        Mode::Ask => format!("{what}, asks first"),
+        Mode::Allow => what.to_string(),
+    };
+    let files = if p.write_files != Mode::Off {
+        how("read and write", p.write_files)
+    } else {
+        how("read only", p.read_files)
+    };
+    let web: Vec<String> = [("search", p.web_search), ("open pages", p.web_fetch), ("act", p.act)]
+        .iter()
+        .filter(|(_, m)| *m != Mode::Off)
+        .map(|(n, m)| how(n, *m))
+        .collect();
+    let git = match p.git_freedom {
+        GitFreedom::Advise => "read and advise",
+        GitFreedom::Branch => "commit on its branch",
+        GitFreedom::MergeOnGreen => "merge when checks pass",
+        GitFreedom::Full => "commit, merge and push",
+    };
+    json!({
+        "profile": p.name,
+        "files": files,
+        "commands": how("yes", p.shell),
+        "git": how(git, p.git),
+        "web": if web.is_empty() { "off".to_string() } else { web.join("; ") },
+        "python": how("yes", p.python),
+    })
 }
 
 pub async fn prompts(State(shared): State<Arc<Shared>>) -> ApiResult {
