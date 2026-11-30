@@ -190,13 +190,7 @@ impl Updater {
             .assets
             .iter()
             .find(|a| a.name == want)
-            .ok_or_else(|| {
-                anyhow!(
-                    "release {} has no build for this PC ({want}); download it from {}",
-                    release.version,
-                    release.page
-                )
-            })?;
+            .ok_or_else(|| anyhow!("{}", missing_build(release, want, chrono::Utc::now())))?;
         let sums = release
             .assets
             .iter()
@@ -418,6 +412,28 @@ pub fn remove_leftovers(dir: &Path) {
     }
 }
 
+/// Why a release has no download for this PC. Downloads are built after a
+/// release is published, which takes about a quarter of an hour.
+fn missing_build(release: &Release, want: &str, now: chrono::DateTime<chrono::Utc>) -> String {
+    let age = release
+        .published_at
+        .as_deref()
+        .and_then(|p| chrono::DateTime::parse_from_rfc3339(p).ok())
+        .map(|p| now.signed_duration_since(p).num_minutes());
+    match age {
+        Some(m) if (0..60).contains(&m) => format!(
+            "Forge {} was published {} ago and its downloads are still being built. Try again in about {} minutes.",
+            release.version,
+            if m == 1 { "1 minute".to_string() } else { format!("{m} minutes") },
+            (20 - m).max(5)
+        ),
+        _ => format!(
+            "release {} has no build for this PC ({want}); download it from {}",
+            release.version, release.page
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,5 +531,27 @@ mod tests {
         assert!(format!("{err:#}").contains("does not contain"), "{err:#}");
         assert_eq!(std::fs::read(d.join(&forge)).unwrap(), b"old forge");
         assert!(!d.join(format!("{forge}.new")).exists());
+    }
+
+    #[test]
+    fn a_fresh_release_says_its_downloads_are_still_building() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-30T03:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let mut r = Release {
+            version: "0.5.0".into(),
+            tag: "v0.5.0".into(),
+            notes: String::new(),
+            page: "https://example.invalid/r".into(),
+            published_at: Some("2026-11-30T02:58:00Z".into()),
+            assets: Vec::new(),
+        };
+        let fresh = missing_build(&r, "forge.zip", now);
+        assert!(
+            fresh.contains("2 minutes ago") && fresh.contains("still being built"),
+            "{fresh}"
+        );
+        r.published_at = Some("2026-11-29T03:00:00Z".into());
+        assert!(missing_build(&r, "forge.zip", now).contains("has no build for this PC"));
     }
 }
