@@ -142,6 +142,19 @@ impl Snapshot {
         })
     }
 
+    /// `path` relative to the folder. The task's tools may name it by its
+    /// full, canonical form (on Windows a long name where the folder was
+    /// given with a short one, or with a `\\?\` prefix), so both are tried.
+    fn relative(&self, path: &Path) -> Option<String> {
+        if let Some(r) = rel_of(&self.root, path) {
+            return Some(r);
+        }
+        let root = self.root.canonicalize().ok()?;
+        let name = path.file_name()?;
+        let parent = path.parent()?.canonicalize().ok()?;
+        rel_of(&root, &parent.join(name))
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -176,7 +189,7 @@ impl Snapshot {
 
     /// Keep a copy of `path` before it is written, the first time only.
     pub fn before_write(&self, path: &Path) -> Result<()> {
-        let Some(rel) = rel_of(&self.root, path) else {
+        let Some(rel) = self.relative(path) else {
             return Ok(());
         };
         let mut m = self.state.lock().unwrap();
@@ -378,6 +391,20 @@ mod tests {
         assert!(!root.join("new.txt").exists() && !root.join("made-by-command.txt").exists());
         assert!(root.join("node_modules/x.js").exists());
         assert!(!exists(&data, 7));
+    }
+
+    #[test]
+    fn a_file_named_another_way_is_still_kept() {
+        let (data, root) = dirs("alias");
+        let snap = Snapshot::open(&data, 9, &root).unwrap();
+        // The same file, reached through its full, canonical path.
+        let other = root.canonicalize().unwrap().join("notes").join("a.txt");
+        let alias = root.join("notes").join("..").join("notes").join("a.txt");
+        snap.before_write(&other).unwrap();
+        snap.before_write(&alias).unwrap();
+        std::fs::write(&other, "changed").unwrap();
+        let kinds: Vec<String> = snap.changes().into_iter().map(|c| c.path).collect();
+        assert_eq!(kinds, vec!["notes/a.txt".to_string()]);
     }
 
     #[test]
