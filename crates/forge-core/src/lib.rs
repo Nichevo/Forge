@@ -7,6 +7,7 @@ pub mod browser;
 pub mod chat;
 pub mod cloud;
 pub mod config;
+pub mod everyday;
 pub mod images;
 pub mod memory;
 pub mod monitor;

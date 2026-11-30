@@ -67,6 +67,8 @@ pub struct Toolbox {
     pub net_bytes: Arc<std::sync::atomic::AtomicU64>,
     /// Most this task may download in all ([limits] max_web_mb_per_task).
     pub max_download_bytes: u64,
+    /// The person's time zone, for the everyday tools.
+    pub timezone: chrono_tz::Tz,
 }
 
 /// Most one web response may be.
@@ -114,6 +116,7 @@ impl Toolbox {
             free_before_image: Vec::new(),
             net_bytes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             max_download_bytes: 200 * 1024 * 1024,
+            timezone: crate::everyday::local_zone(None),
         })
     }
 
@@ -273,6 +276,8 @@ impl Toolbox {
                     "confidence":{"type":"string","enum":["high","medium","low"]}},"required":["fact"]}),
             ));
         }
+        // The date and time, a calculator, date sums and this PC: every task.
+        out.extend(crate::everyday::specs());
         out.push(spec(
             "ask_human",
             "Ask the person a question when the task is unclear or a decision is theirs. The task waits for the answer.",
@@ -357,6 +362,8 @@ impl Toolbox {
             "remember" => Plan::Act(vec![Action::Remember(s("fact")?)]),
             "ask_human" => Plan::AskHuman(s("question")?),
             "hand_back" => Plan::HandBack(s("reason")?),
+            // Read nothing and send nothing, so always allowed.
+            name if crate::everyday::NAMES.contains(&name) => Plan::Act(Vec::new()),
             other => bail!("there is no tool named '{other}'"),
         })
     }
@@ -407,6 +414,13 @@ impl Toolbox {
             images: Vec::new(),
         };
         match call.name.as_str() {
+            name if crate::everyday::NAMES.contains(&name) => {
+                let (name, args, zone) = (name.to_string(), a.clone(), self.timezone);
+                let text =
+                    tokio::task::spawn_blocking(move || crate::everyday::run(&name, &args, zone))
+                        .await??;
+                Ok(local(text))
+            }
             "list_dir" => {
                 let raw = s("path");
                 let dir = self.guard.path(if raw.is_empty() { "." } else { &raw });
@@ -1082,11 +1096,38 @@ mod tests {
     fn tools_offered_follow_the_profile() {
         let names =
             |p: &str| -> Vec<String> { toolbox(p).0.specs().into_iter().map(|s| s.name).collect() };
-        assert_eq!(names("chat"), vec!["ask_human", "hand_back"]);
+        assert_eq!(
+            names("chat"),
+            vec![
+                "current_time",
+                "calculate",
+                "date_math",
+                "system_info",
+                "ask_human",
+                "hand_back"
+            ]
+        );
         let research = names("research");
         assert!(research.contains(&"web_search".to_string()));
         assert!(!research.contains(&"run_command".to_string()));
         assert!(names("coder").contains(&"git".to_string()));
+    }
+
+    #[tokio::test]
+    async fn everyday_tools_need_no_permission() {
+        let (mut tb, _dir) = toolbox("chat");
+        tb.timezone = chrono_tz::Tz::Pacific__Auckland;
+        let c = call("current_time", json!({}));
+        match tb.plan(&c).unwrap() {
+            Plan::Act(actions) => assert_eq!(tb.decide(&actions), Decision::Allow),
+            _ => panic!("expected an action"),
+        }
+        let out = tb.execute(&c).await;
+        assert!(out.text.contains("Pacific/Auckland"), "{}", out.text);
+        let out = tb
+            .execute(&call("calculate", json!({"expression": "2 + 2 * 10"})))
+            .await;
+        assert_eq!(out.text, "2 + 2 * 10 = 22");
     }
 
     #[tokio::test]

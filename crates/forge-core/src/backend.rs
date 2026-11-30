@@ -208,6 +208,10 @@ pub struct ForgeConfig {
     pub cloud: crate::cloud::CloudConfig,
     #[serde(default)]
     pub report: crate::report::ReportConfig,
+    /// Your time zone, such as "Pacific/Auckland". Unset: the one Windows
+    /// is set to.
+    #[serde(default)]
+    pub timezone: Option<String>,
 }
 
 impl ForgeConfig {
@@ -233,6 +237,9 @@ impl ForgeConfig {
     }
 
     fn finish(&mut self) -> Result<()> {
+        if let Some(z) = &self.timezone {
+            crate::everyday::find_zone(z).context("timezone in forge.toml")?;
+        }
         if self.backends.is_empty() {
             let url =
                 std::env::var("OLLAMA_HOST").unwrap_or_else(|_| DEFAULT_OLLAMA_URL.to_string());

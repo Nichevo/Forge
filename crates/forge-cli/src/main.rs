@@ -1007,6 +1007,10 @@ cloud = true
 # Profile used when a task does not name one (see `forge profiles`).
 # default_profile = "chat"
 
+# Your time zone, for the date and time models are given. Unset: the one
+# Windows is set to.
+# timezone = "Pacific/Auckland"
+
 [search]
 provider = "brave"
 api_key = "secret:brave"
