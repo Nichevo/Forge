@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use forge_core::runner::Answer;
-use forge_core::store::{ApprovalStatus, Device, NewTask, TaskStatus};
+use forge_core::store::{ApprovalStatus, Device, NewTask, Store, Task, TaskStatus};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -418,6 +418,99 @@ async fn shutdown(
 struct TaskQuery {
     status: Option<String>,
     project: Option<String>,
+    /// Also give the newest tasks' conversations (the Expanded view).
+    #[serde(default)]
+    expand: bool,
+}
+
+/// How many tasks get their conversation in the Expanded list.
+const EXPANDED_TASKS: usize = 40;
+
+/// A task as a conversation, oldest first: what you asked, your messages
+/// and answers, and each run's answer, question or error with its stats.
+pub(crate) fn conversation(
+    shared: &Shared,
+    store: &Store,
+    task: &Task,
+) -> anyhow::Result<Vec<Value>> {
+    let mut out: Vec<(chrono::DateTime<chrono::Utc>, Value)> = Vec::new();
+    let ask = if task.spec.trim().is_empty() {
+        task.title.trim()
+    } else {
+        task.spec.trim()
+    };
+    out.push((
+        task.created_at,
+        json!({"who": "you", "kind": "ask", "body": ask}),
+    ));
+    for n in store.list_notes(task.id)? {
+        let who = match (n.author.as_str(), n.kind.as_str()) {
+            ("you", "attachment") => "you",
+            ("you", _) => "you",
+            (_, "question") => "ask",
+            ("forge", _) => "forge",
+            _ => "model",
+        };
+        let body = if n.kind == "attachment" {
+            format!("Attached: {}", n.body.trim())
+        } else {
+            n.body.trim().to_string()
+        };
+        out.push((
+            n.at,
+            json!({"who": who, "kind": n.kind, "body": body, "author": n.author}),
+        ));
+    }
+    let costs = forge_core::costs::runs(
+        store,
+        &shared.env.config,
+        chrono::DateTime::<chrono::Utc>::MIN_UTC,
+        Some(task.id),
+    )?;
+    for r in store.list_runs(Some(task.id))? {
+        let why = store
+            .list_events(r.id)?
+            .into_iter()
+            .find(|e| e.kind == "route")
+            .map(|e| e.data["why"].clone());
+        let stats = json!({
+            "run_id": r.id, "model": r.model, "backend": r.backend, "outcome": r.outcome,
+            "total_ms": r.total_ms, "prompt_tokens": r.prompt_tokens,
+            "completion_tokens": r.completion_tokens, "tokens_per_second": r.tokens_per_second,
+            "cost": costs.iter().find(|c| c.run_id == r.id), "why": why,
+        });
+        let Some(at) = r.finished_at else {
+            out.push((
+                r.started_at,
+                json!({"who": "working", "kind": "running", "body": "", "run": stats}),
+            ));
+            continue;
+        };
+        // A question is already in the notes.
+        if r.outcome.as_deref() == Some("waiting") {
+            continue;
+        }
+        let text = r.output.trim();
+        if !text.is_empty() {
+            out.push((
+                at,
+                json!({"who": "model", "kind": "answer", "body": text, "run": stats}),
+            ));
+        } else if let Some(e) = r.error.as_deref().filter(|e| !e.trim().is_empty()) {
+            out.push((
+                at,
+                json!({"who": "error", "kind": "error", "body": e.trim(), "run": stats}),
+            ));
+        }
+    }
+    out.sort_by_key(|(at, _)| *at);
+    Ok(out
+        .into_iter()
+        .map(|(at, mut v)| {
+            v["at"] = json!(at);
+            v
+        })
+        .collect())
 }
 
 async fn list_tasks(State(shared): State<Arc<Shared>>, Query(q): Query<TaskQuery>) -> ApiResult {
@@ -430,7 +523,23 @@ async fn list_tasks(State(shared): State<Arc<Shared>>, Query(q): Query<TaskQuery
             .collect(),
         None => store.list_tasks(q.project.as_deref())?,
     };
-    Ok(Json(json!(tasks)))
+    if !q.expand {
+        return Ok(Json(json!(tasks)));
+    }
+    let mut tasks = tasks;
+    tasks.sort_by_key(|t| std::cmp::Reverse(t.id));
+    let out: Vec<Value> = tasks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let mut v = json!(t);
+            if i < EXPANDED_TASKS {
+                v["conversation"] = json!(conversation(&shared, &store, t).unwrap_or_default());
+            }
+            v
+        })
+        .collect();
+    Ok(Json(json!(out)))
 }
 
 #[derive(Deserialize)]
@@ -611,6 +720,7 @@ async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> Api
         },
         "may_split": forge_core::steps::may_split(&store, &task),
         "docs": crate::docs_api::for_task(&shared, &task),
+        "conversation": conversation(&shared, &store, &task)?,
     })))
 }
 
@@ -665,6 +775,10 @@ struct AddNote {
     /// Also save it to memory, so models are told it next time.
     #[serde(default)]
     remember: bool,
+    /// A follow-up: run the task again with this message, carrying on from
+    /// what it said before.
+    #[serde(default)]
+    run: bool,
 }
 
 fn message() -> String {
@@ -734,7 +848,16 @@ async fn add_note(
         };
     }
     let mut requeued = false;
-    if task.status == TaskStatus::Waiting && b.kind != "attachment" {
+    let finished = matches!(
+        task.status,
+        TaskStatus::Done
+            | TaskStatus::Failed
+            | TaskStatus::HandedBack
+            | TaskStatus::Cancelled
+            | TaskStatus::Ready
+            | TaskStatus::NeedsReview
+    ) && task.backend.as_deref() != Some("you");
+    if b.kind != "attachment" && (task.status == TaskStatus::Waiting || (b.run && finished)) {
         store.set_task_status(id, TaskStatus::Queued)?;
         shared.wake.notify_one();
         requeued = true;

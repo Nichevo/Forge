@@ -495,7 +495,7 @@ async function home() {
   const projects = await loadProjects();
   const here = currentProject ? projectInfo(currentProject) : null;
   const queuedHere = here ? (await api("GET", "/api/tasks?project=" + encodeURIComponent(currentProject))).filter((t) => ["queued", "handed-back"].includes(t.status)).sort((a, b) => (b.bump - a.bump) || (a.id - b.id)) : [];
-  const prompt = h("textarea", { "data-keep": "new-prompt", placeholder: "What do you want done? e.g. Compare SQLite and DuckDB for a small app. Start with @coder, @researcher or another role to pick who does it." });
+  const prompt = h("textarea", { "data-keep": "new-prompt", spellcheck: "true", placeholder: "What do you want done? e.g. Compare SQLite and DuckDB for a small app. Start with @coder, @researcher or another role to pick who does it." });
   const role = select(here ? [["", "Project default" + (here.defaults.role ? " (" + here.defaults.role + ")" : "")], ...(await roleOptions()).slice(1)] : await roleOptions(), "", { "data-keep": "new-role" });
   const python = select(await pythonOptions(), "", { "data-keep": "new-python", title: "Where this task's Python runs" });
   const model = select(await modelOptions(), "", { "data-keep": "new-model", title: "Which model does it. Forge picks the best one for this kind of work unless you choose." });
@@ -946,25 +946,126 @@ function approvalCard(a) {
 // ---------- Tasks ----------
 
 let taskFilter = "";
+let tasksView = (() => { try { return localStorage.getItem("forge-tasks-view") || "list"; } catch (e) { return "list"; } })();
+let tasksClosed = new Set();
 async function tasks() {
-  const q = [taskFilter && "status=" + taskFilter, currentProject && "project=" + encodeURIComponent(currentProject)].filter(Boolean).join("&");
+  const expanded = tasksView === "expanded";
+  const q = [taskFilter && "status=" + taskFilter, currentProject && "project=" + encodeURIComponent(currentProject), expanded && "expand=true"].filter(Boolean).join("&");
   const list = await api("GET", "/api/tasks" + (q ? "?" + q : ""));
   list.sort((a, b) => b.id - a.id);
   const filters = [["", "All"], ["running", "Running"], ["queued", "Queued"], ["waiting", "Waiting for you"], ["done", "Done"], ["failed", "Failed"], ["handed-back", "Handed back"]];
+  const setView = (v) => { tasksView = v; try { localStorage.setItem("forge-tasks-view", v); } catch (e) { /* kept for this window only */ } render(); };
+  const shown = list.slice(0, expanded ? 40 : 300);
   return h("div", {},
-    h("div", { class: "row spread" }, h("h1", {}, currentProject ? "Tasks in " + currentProject : "Tasks"), h("button", { class: "primary", onclick: () => (location.hash = "#/") }, "New task")),
-    h("div", { class: "tabs" }, filters.map(([v, t]) =>
-      h("button", { class: taskFilter === v ? "on" : "", onclick: () => { taskFilter = v; render(); } }, t))),
-    list.length ? h("div", { class: "table-wrap" }, h("table", {},
+    h("div", { class: "row spread" }, h("h1", {}, currentProject ? "Tasks in " + currentProject : "Tasks"),
+      h("div", { class: "row" },
+        h("div", { class: "seg", role: "group", "aria-label": "View" },
+          h("button", { class: expanded ? "" : "on", onclick: () => setView("list") }, "List"),
+          h("button", { class: expanded ? "on" : "", title: "Each task as a conversation you can reply to", onclick: () => setView("expanded") }, "Expanded")),
+        h("button", { class: "primary", onclick: () => (location.hash = "#/") }, "New task"))),
+    h("div", { class: "row spread" },
+      h("div", { class: "tabs" }, filters.map(([v, t]) =>
+        h("button", { class: taskFilter === v ? "on" : "", onclick: () => { taskFilter = v; render(); } }, t))),
+      expanded && list.length ? h("div", { class: "row", style: "margin-bottom:14px" },
+        h("button", { class: "small", onclick: () => { tasksClosed.clear(); render(); } }, "Expand all"),
+        h("button", { class: "small", onclick: () => { shown.forEach((t) => tasksClosed.add(t.id)); render(); } }, "Collapse all")) : null),
+    !list.length ? empty("No tasks here yet.")
+    : expanded ? h("div", { class: "task-list" }, shown.map(taskCard),
+        list.length > shown.length && h("p", { class: "muted small" }, "Showing the newest " + shown.length + ". Switch to List to see all " + list.length + "."))
+    : h("div", { class: "table-wrap" }, h("table", {},
       h("tr", {}, h("th", {}, "#"), h("th", {}, "Task"), h("th", {}, "Status"), h("th", {}, "Project"), h("th", {}, "Role"), h("th", {}, "Updated")),
-      list.slice(0, 300).map((t) => h("tr", { class: "clickable", onclick: () => (location.hash = "#/tasks/" + t.id) },
+      shown.map((t) => h("tr", { class: "clickable", onclick: () => (location.hash = "#/tasks/" + t.id) },
         h("td", {}, t.id), h("td", {}, t.title), h("td", {}, pill(t.status)),
         h("td", {}, projectTag(t.project)), h("td", {}, t.role || ""), h("td", { class: "muted" }, ago(t.updated_at))))))
-      : empty("No tasks here yet.")
   );
 }
 
+// One task in the Expanded list: its header, and its conversation.
+function taskCard(t) {
+  const conv = t.conversation || [];
+  const runs = conv.filter((m) => m.run);
+  const last = runs[runs.length - 1];
+  const cost = runs.reduce((sum, m) => sum + ((m.run.cost && m.run.cost.cost) || 0), 0);
+  const open = !tasksClosed.has(t.id);
+  const body = open ? chatView(t, conv, true) : null;
+  return h("div", { class: "task-card" },
+    h("div", { class: "task-head", onclick: () => { open ? tasksClosed.add(t.id) : tasksClosed.delete(t.id); render(); } },
+      h("span", { class: "muted" }, "#" + t.id),
+      h("span", { class: "task-title" }, t.title),
+      pill(t.status === "waiting" ? "waiting" : t.status)),
+    h("div", { class: "task-meta" },
+      projectTag(t.project), t.role && h("span", {}, "role " + t.role),
+      last && h("span", {}, h("b", {}, last.run.model), last.run.backend ? " on " + last.run.backend : ""),
+      cost > 0 && h("span", {}, h("b", {}, money(cost, status.currency || ""))),
+      h("span", {}, ago(t.updated_at)),
+      h("a", { href: "#/tasks/" + t.id, onclick: (e) => e.stopPropagation() }, "Open")),
+    body);
+}
+
+// A task as a chat: your asks and messages on the right, Forge's answers,
+// questions and errors on the left, run stats behind "Details", and a
+// reply box at the end that carries the same task on.
+function chatView(t, conv, clamp) {
+  const cur = status.currency || "";
+  const items = conv.map((m) => {
+    if (m.who === "forge") return h("div", { class: "msg-note muted small" }, m.body);
+    if (m.who === "working") return h("div", { class: "msg model working" }, h("div", { class: "who" }, "Working" + (m.run ? " · " + m.run.model : "")), h("div", { class: "bubble muted" }, "On it…"));
+    const who = { you: "You", model: "Forge", ask: "Forge asks you", error: "What went wrong" }[m.who] || m.author || "Forge";
+    const long = clamp && m.who === "model" && m.body.length > 420;
+    const bubble = h("div", { class: "bubble" }, m.who === "model" ? markdown(m.body) : m.body);
+    const el = h("div", { class: "event msg " + m.who + (long ? " clamp" : "") },
+      h("div", { class: "who" }, who + (m.at ? " · " + ago(m.at) : "")), bubble);
+    const links = h("div", { class: "msg-links" });
+    if (long) links.append(h("button", { class: "link", onclick: (e) => { const on = el.classList.toggle("clamp"); e.currentTarget.textContent = on ? "Show full answer" : "Show less"; } }, "Show full answer"));
+    if (m.run) {
+      const r = m.run;
+      const stats = h("div", { class: "msg-stats", hidden: true },
+        h("div", {}, h("b", {}, r.model), r.backend ? " on " + r.backend : "", r.total_ms ? " · took " + secs(r.total_ms) : "", r.tokens_per_second ? " · " + r.tokens_per_second.toFixed(0) + " tokens/s" : ""),
+        r.cost ? costLine(r.cost, cur) : null,
+        r.why && h("div", {}, h("b", {}, "Why this model: "), r.why),
+        h("a", { href: "#/tasks/" + t.id, class: "small" }, "Run " + r.run_id + " in full"));
+      links.append(h("button", { class: "link", onclick: (e) => { stats.hidden = !stats.hidden; e.currentTarget.textContent = stats.hidden ? "Details" : "Hide details"; } }, "Details"));
+      el.append(links, stats);
+    } else if (long) el.append(links);
+    if (m.who === "you" && ["correction", "message", "answer"].includes(m.kind))
+      el.append(h("button", { class: "link small", title: "Every task in this project, or in all projects, follows it from now on", onclick: (e) => ruleEditor(e.target, m.body, t.project) }, "Save as rule"));
+    return el;
+  });
+  return h("div", { class: "chat" }, items, replyBox(t));
+}
+
+function secs(ms) { const s = ms / 1000; return s >= 90 ? (s / 60).toFixed(1) + " min" : Math.round(s) + " s"; }
+
+// The box under a task's conversation. What sending does depends on where
+// the task is: an answer to its question, a note it reads at its next step,
+// or a follow-up that runs it again with what it said before.
+function replyBox(t) {
+  const running = t.status === "running" || t.status === "checking";
+  const asks = t.status === "waiting";
+  const forYou = t.backend === "you";
+  const box = h("textarea", { "data-keep": "reply-" + t.id, rows: 2, spellcheck: "true",
+    placeholder: asks ? "Your answer" : running ? "A message for it; it reads this at its next step" : t.status === "queued" ? "A note for when it starts" : forYou ? "Notes on what you did" : t.status === "failed" ? "Reply to carry on, e.g. \"allow web access\" or \"try a smaller file\"" : "Follow up on this answer" });
+  const keep = h("input", { type: "checkbox" });
+  const send = act(async () => {
+    if (!box.value.trim()) throw new Error("Write something first.");
+    const follow = !asks && !running && t.status !== "queued" && !forYou;
+    const r = await api("POST", `/api/tasks/${t.id}/notes`, { kind: asks ? "answer" : "message", body: box.value, run: follow, remember: asks && keep.checked });
+    box.value = "";
+    return r;
+  }, (r) => r.remembered && r.remembered.error ? "Sent, but not remembered: " + r.remembered.error : r.remembered && r.remembered.id ? "Sent and remembered" : r.requeued ? "Sent; the task carries on" : "Sent");
+  box.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(e); });
+  return h("div", { class: "reply" },
+    h("div", { class: "reply-row" }, box, h("button", { class: "primary", onclick: send }, asks ? "Answer" : "Send")),
+    h("div", { class: "muted small" },
+      asks ? h("span", { class: "row", style: "gap:14px" },
+        h("label", { class: "row small", style: "gap:6px;margin:0", title: "Saved to Forge's memory; models are told it, so they do not ask again" }, keep, "Remember my answer"),
+        h("span", {}, "Or ", h("button", { class: "link", onclick: act(() => api("POST", `/api/tasks/${t.id}/queue`), "Carrying on") }, "carry on without answering"), "; it says what it assumed."))
+      : running || t.status === "queued" || forYou ? ""
+      : "Carries this task on, with everything it already knows. Ctrl+Enter sends."));
+}
+
 let openRun = null;
+let runsOpen = false;
 async function task(id, fresh) {
   if (fresh) openRun = null;
   const d = await api("GET", "/api/tasks/" + id);
@@ -972,7 +1073,8 @@ async function task(id, fresh) {
   const runs = (d.runs || []).slice().sort((a, b) => b.id - a.id);
   const latest = runs[0];
   const running = t.status === "running" || t.status === "checking";
-  const message = h("textarea", { "data-keep": "task-msg-" + id, placeholder: t.status === "waiting" && !(d.waiting && d.waiting.kind === "question") ? "Your answer" : "A message or correction for the task" });
+  // The reply box under the conversation; "Mark done" sends what is in it.
+  const message = { get value() { const b = document.querySelector('[data-keep="reply-' + id + '"]'); return b ? b.value : ""; } };
   const actions = h("div", { class: "row" },
     !running && t.status !== "queued" && (d.waiting && d.waiting.kind === "question"
       ? h("button", { title: "The model makes a sensible assumption, says what it assumed, and carries on", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Carrying on") }, "Carry on without answering")
@@ -999,7 +1101,11 @@ async function task(id, fresh) {
     actions,
     isLive(id) && status.running.find((r) => String(r.task_id) === String(id)).paused && h("div", { class: "banner aside", style: "margin-top:14px" },
       "Paused: Forge is stepping aside because " + status.running.find((r) => String(r.task_id) === String(id)).paused + "."),
-    d.waiting && waitingBanner(d.waiting, t),
+    // A question is answered in the conversation below.
+    d.waiting && d.waiting.kind !== "question" && waitingBanner(d.waiting, t),
+    d.waiting && d.waiting.kind === "question" && h("div", { class: "banner attention row spread", style: "margin-top:14px" },
+      h("span", {}, h("strong", {}, "It asked you a question. "), "Answer it at the end of the conversation."),
+      h("button", { class: "small", onclick: () => document.querySelector('[data-keep="reply-' + id + '"]').focus() }, "Answer")),
     t.not_before && new Date(t.not_before) > new Date() && ["queued", "handed-back"].includes(t.status) && h("div", { class: "banner row spread", style: "margin-top:14px" },
       h("span", {}, "Starts " + localTime(t.not_before) + ", as asked."),
       h("button", { class: "small primary", onclick: act(() => api("POST", `/api/tasks/${id}/later`, {}), "Starting as soon as there is room") }, "Start now")),
@@ -1007,33 +1113,20 @@ async function task(id, fresh) {
       h("strong", {}, "Waiting to start: "), waitingReason(t), " ",
       h("a", { href: "#/system" }, "See this PC")),
     d.parent && h("div", { class: "muted small", style: "margin-top:10px" }, "Part of ", h("a", { href: "#/tasks/" + d.parent.id }, "#" + d.parent.id + " " + d.parent.title), ", which finishes up once all its parts are done."),
-    t.spec && t.spec !== t.title && h("div", { class: "card", style: "margin-top:14px" }, h("pre", {}, t.spec)),
     (d.children || []).length ? childSteps(d.children) : "",
     !running && d.may_split && !["done", "cancelled"].includes(t.status) && splitBox(t),
     !running && latest && assumptionsCard(t, latest),
     d.live && h("div", {}, h("h2", {}, "Live"), h("pre", { class: "live" }, d.live),
       isLive(id) && contextGauge(status.running.find((r) => String(r.task_id) === String(id)).context)),
     h("h2", {}, "Conversation"),
-    (d.notes || []).length ? h("div", { class: "card" }, d.notes.map((n) => h("div", { class: "events" },
-      h("div", { class: "event" },
-        h("div", { class: "row spread" }, h("span", { class: "muted small" }, n.author + " · " + n.kind + " · " + ago(n.at)),
-          ["correction", "message", "answer"].includes(n.kind) && n.author !== "forge" && n.author !== "model" &&
-            h("button", { class: "small", title: "Every task in this project, or in all projects, follows it from now on", onclick: (e) => ruleEditor(e.target, n.body, t.project) }, "Save as rule")),
-        h("div", {}, n.body)))))
-      : empty("No messages yet."),
-    h("div", { class: "card" }, message,
-      h("div", { class: "row", style: "margin-top:8px" },
-        h("button", { onclick: act(async () => {
-          if (!message.value.trim()) throw new Error("Write something first.");
-          const r = await api("POST", `/api/tasks/${id}/notes`, { kind: t.status === "waiting" ? "answer" : "message", body: message.value });
-          message.value = "";
-          return r;
-        }, (r) => (r.requeued ? "Sent; the task carries on" : "Sent")) }, "Send"))),
+    h("div", { class: "card chat-card" }, chatView(t, d.conversation || [], false)),
     t.branch && !running && changesSection(t),
     !t.branch && t.workspace && await snapshotSection(t, running),
     await taskMockups(t.id),
-    h("h2", {}, "Runs"),
-    runs.length ? runs.map((r) => runCard(r, r === latest, (d.costs || []).find((c) => c.run_id === r.id), (d.why_model || {})[r.id])) : empty("Not run yet.")
+    runs.length ? h("details", { class: "runs", open: runsOpen || null, ontoggle: (e) => { runsOpen = e.currentTarget.open; } },
+      h("summary", {}, h("h2", { style: "display:inline" }, "Runs"), h("span", { class: "muted small" }, " " + runs.length + " · each run's steps, costs and checks")),
+      runs.map((r) => runCard(r, r === latest, (d.costs || []).find((c) => c.run_id === r.id), (d.why_model || {})[r.id])))
+      : null
   );
 }
 
