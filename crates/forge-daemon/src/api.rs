@@ -64,6 +64,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/devices/:name", axum::routing::delete(revoke_device))
         .route("/api/shutdown", post(shutdown))
         .route("/api/projects", get(gui_api::projects))
+        .route("/api/resources", get(gui_api::resources))
         .route("/api/scores", get(gui_api::scores))
         .route("/api/models", get(gui_api::models))
         .route("/api/roles", get(gui_api::roles))
@@ -146,11 +147,16 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         .lock()
         .unwrap()
         .values()
-        .map(|(t, _)| t.clone())
+        .map(|(t, _)| t.snapshot())
         .collect();
-    let gpus = tokio::task::spawn_blocking(|| forge_core::Monitor::new().gpus())
-        .await
-        .unwrap_or_default();
+    // The sampler's latest reading; NVML is only opened once, by it.
+    let reading = shared.reading();
+    let gpus = match &reading {
+        Some(r) => r.gpus.clone(),
+        None => tokio::task::spawn_blocking(|| forge_core::Monitor::new().gpus())
+            .await
+            .unwrap_or_default(),
+    };
     Ok(Json(json!({
         "running": running,
         "queued": store.tasks_with_status(TaskStatus::Queued)?.len() + store.tasks_with_status(TaskStatus::HandedBack)?.len(),
@@ -158,6 +164,9 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "pending_approvals": store.list_approvals(Some(ApprovalStatus::Pending))?,
         "missed_schedules": *shared.missed.lock().unwrap(),
         "gpus": gpus,
+        "reading": reading,
+        "waiting_reasons": *shared.waiting_reasons.lock().unwrap(),
+        "limits": shared.env.config.limits,
         "agents": agents(&shared).await,
         "version": forge_core::update::CURRENT_VERSION,
         "update_available": *shared.update.lock().unwrap(),

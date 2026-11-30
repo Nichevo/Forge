@@ -923,6 +923,20 @@ cache = true                # keep fetched keys in Windows Credential Manager
 listen = "127.0.0.1:7171"   # share with your devices: `tailscale serve 7171`
 # ntfy_url = "https://ntfy.sh/your-secret-topic"
 
+[limits]                    # so Forge never overloads this PC; the window's This PC page shows them
+max_running = 1             # tasks running at once
+vram_reserve_mb = 1024      # VRAM always left free for Windows and other apps
+allow_cpu_offload = false   # a model too big for VRAM waits instead of spilling into RAM
+min_free_ram_mb = 4096      # start no task when less RAM than this is free
+max_cpu_percent = 90        # or when the CPU is busier than this
+max_gpu_temp_c = 83         # or when the GPU is hotter than this
+min_free_disk_mb = 5120     # or when the data folder's disk has less free
+max_task_minutes = 60       # stop a task that works longer (waiting for you does not count)
+max_web_mb_per_task = 200   # most a task may download
+min_schedule_minutes = 5    # schedules never fire more often
+max_log_mb = 10             # start the service log afresh past this size
+keep_worktrees_days = 7     # remove finished tasks' worktree folders after this (branches stay)
+
 [update]
 check = true                # the service looks once a day and tells you; it never installs by itself
 # repo = "owner/name"       # only needed for a copy you built yourself
@@ -1221,5 +1235,12 @@ mod tests {
     fn truncates_on_char_boundaries() {
         assert_eq!(truncate("qwen3-coder:30b", 8), "qwen3-c…");
         assert_eq!(truncate("°C°C", 10), "°C°C");
+    }
+
+    #[test]
+    fn the_example_config_is_valid() {
+        let cfg = forge_core::ForgeConfig::parse(super::EXAMPLE_CONFIG).unwrap();
+        assert_eq!(cfg.limits.max_running, 1);
+        assert_eq!(cfg.limits.keep_worktrees_days, 7);
     }
 }

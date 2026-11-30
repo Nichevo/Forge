@@ -63,7 +63,14 @@ pub struct Toolbox {
     pub images: Option<crate::images::Comfy>,
     /// Model backends to unload before an image job, to free VRAM.
     pub free_before_image: Vec<crate::backend::Backend>,
+    /// Bytes this task has downloaded with its web tools, shown live.
+    pub net_bytes: Arc<std::sync::atomic::AtomicU64>,
+    /// Most this task may download in all ([limits] max_web_mb_per_task).
+    pub max_download_bytes: u64,
 }
+
+/// Most one web response may be.
+const MAX_RESPONSE_BYTES: u64 = 5_000_000;
 
 fn spec(name: &str, description: &str, parameters: Value) -> ToolSpec {
     ToolSpec {
@@ -105,7 +112,33 @@ impl Toolbox {
             vision: false,
             images: None,
             free_before_image: Vec::new(),
+            net_bytes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            max_download_bytes: 200 * 1024 * 1024,
         })
+    }
+
+    /// Read a response body, counting it against this task's download
+    /// allowance and stopping at `MAX_RESPONSE_BYTES`.
+    async fn read_body(&self, mut resp: reqwest::Response, url: &str) -> Result<Vec<u8>> {
+        use std::sync::atomic::Ordering;
+        let mut out = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            let total = self
+                .net_bytes
+                .fetch_add(chunk.len() as u64, Ordering::Relaxed)
+                + chunk.len() as u64;
+            if total > self.max_download_bytes {
+                bail!(
+                    "this task has downloaded its limit of {} MB ([limits] max_web_mb_per_task)",
+                    self.max_download_bytes / 1024 / 1024
+                );
+            }
+            out.extend_from_slice(&chunk);
+            if out.len() as u64 > MAX_RESPONSE_BYTES {
+                bail!("{url} is larger than 5 MB");
+            }
+        }
+        Ok(out)
     }
 
     pub fn secrets(&self) -> &Secrets {
@@ -597,13 +630,37 @@ impl Toolbox {
             c
         };
         cmd.current_dir(self.guard.workspace()).kill_on_drop(true);
+        // Below-normal priority and no window, so your PC stays responsive.
+        #[cfg(windows)]
+        {
+            const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW);
+        }
         // Commands do not inherit Forge's secret variables.
         for (k, _) in std::env::vars() {
             if k.starts_with("FORGE_SECRET_") || k == "BW_SESSION" || k == "BWS_ACCESS_TOKEN" {
                 cmd.env_remove(k);
             }
         }
-        let out = tokio::time::timeout(self.command_timeout, cmd.output())
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().context("starting the command")?;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        // Keep at most MAX_COMMAND_OUTPUT of what the command prints, so a
+        // command that prints without end cannot fill Forge's memory.
+        let work = async {
+            let (o, e, status) =
+                tokio::join!(read_capped(stdout), read_capped(stderr), child.wait());
+            Ok::<_, std::io::Error>(std::process::Output {
+                status: status?,
+                stdout: o,
+                stderr: e,
+            })
+        };
+        let out = tokio::time::timeout(self.command_timeout, work)
             .await
             .map_err(|_| {
                 anyhow!(
@@ -611,7 +668,7 @@ impl Toolbox {
                     self.command_timeout.as_secs()
                 )
             })?
-            .context("starting the command")?;
+            .context("running the command")?;
         Ok(format_process_output(&out))
     }
 
@@ -636,7 +693,9 @@ impl Toolbox {
         if !status.is_success() {
             bail!("Brave Search returned {status}");
         }
-        let body: BraveResponse = resp.json().await.context("reading Brave Search results")?;
+        let bytes = self.read_body(resp, "Brave Search").await?;
+        let body: BraveResponse =
+            serde_json::from_slice(&bytes).context("reading Brave Search results")?;
         Ok(format_search_results(query, &body))
     }
 
@@ -668,11 +727,7 @@ impl Toolbox {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("")
                 .to_string();
-            let bytes = resp.bytes().await?;
-            if bytes.len() > 5_000_000 {
-                bail!("{url} is larger than 5 MB");
-            }
-            (bytes.to_vec(), ct)
+            (self.read_body(resp, url).await?, ct)
         };
         let text = page_to_text(&body, &content_type)?;
         Ok(format!(
@@ -707,7 +762,8 @@ impl Toolbox {
             .await
             .with_context(|| format!("could not reach {url}"))?;
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let body = self.read_body(resp, url).await?;
+        let text = String::from_utf8_lossy(&body);
         Ok(format!("{status}\n\n{}", truncate_middle(&text, 8_000)))
     }
 }
@@ -919,6 +975,33 @@ pub async fn run_git(dir: &Path, args: &[String], timeout: Duration) -> Result<S
     Ok(format_process_output(&out))
 }
 
+/// The most of a command's output Forge keeps, per stream.
+const MAX_COMMAND_OUTPUT: usize = 2_000_000;
+
+/// Read a stream to the end, keeping only the first `MAX_COMMAND_OUTPUT`
+/// bytes; the rest is read and dropped so the command does not stall.
+async fn read_capped<R: tokio::io::AsyncRead + Unpin>(stream: Option<R>) -> Vec<u8> {
+    use tokio::io::AsyncReadExt;
+    let Some(mut r) = stream else {
+        return Vec::new();
+    };
+    let mut kept = Vec::new();
+    let mut buf = [0u8; 16 * 1024];
+    let mut dropped = 0usize;
+    while let Ok(n) = r.read(&mut buf).await {
+        if n == 0 {
+            break;
+        }
+        let room = MAX_COMMAND_OUTPUT.saturating_sub(kept.len());
+        kept.extend_from_slice(&buf[..n.min(room)]);
+        dropped += n.saturating_sub(room);
+    }
+    if dropped > 0 {
+        kept.extend_from_slice(format!("\n[{dropped} more bytes not kept]").as_bytes());
+    }
+    kept
+}
+
 fn format_process_output(out: &std::process::Output) -> String {
     let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
     let err = String::from_utf8_lossy(&out.stderr);
@@ -1116,6 +1199,51 @@ mod tests {
             .await;
         assert!(out.text.contains("exit code 0"), "{}", out.text);
         assert!(out.text.contains("forge-ok"));
+    }
+
+    #[tokio::test]
+    async fn endless_command_output_is_cut_short() {
+        if cfg!(windows) {
+            return;
+        }
+        let (mut tb, _dir) = toolbox("builder");
+        let out = tb
+            .execute(&call(
+                "run_command",
+                json!({"command": "head -c 3000000 /dev/zero | tr '\\0' x"}),
+            ))
+            .await;
+        assert!(out.text.contains("exit code 0"), "{}", &out.text[..80]);
+        assert!(out.text.contains("more bytes not kept"));
+    }
+
+    #[tokio::test]
+    async fn downloads_stop_at_the_task_limit() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let body = vec![b'a'; 300_000];
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.write_all(&body).await;
+            }
+        });
+        let (mut tb, _dir) = toolbox("research");
+        tb.max_download_bytes = 500_000;
+        let url = format!("http://{addr}/");
+        let get = || reqwest::get(url.clone());
+        let first = tb.read_body(get().await.unwrap(), &url).await.unwrap();
+        assert_eq!(first.len(), 300_000);
+        let second = tb.read_body(get().await.unwrap(), &url).await;
+        assert!(format!("{:#}", second.unwrap_err()).contains("max_web_mb_per_task"));
+        assert!(tb.net_bytes.load(std::sync::atomic::Ordering::Relaxed) > 500_000);
     }
 
     #[test]

@@ -194,6 +194,8 @@ pub struct ForgeConfig {
     pub memory: crate::memory::MemoryConfig,
     #[serde(default)]
     pub images: crate::images::ImagesConfig,
+    #[serde(default)]
+    pub limits: crate::resources::LimitsConfig,
 }
 
 impl ForgeConfig {

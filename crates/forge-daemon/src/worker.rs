@@ -8,7 +8,6 @@ use chrono::Utc;
 use forge_core::backend::{Backend, BackendKind};
 use forge_core::runner::{run_task, Answer, Outcome, RunHooks, RunOptions};
 use forge_core::store::{NewTask, RunStatus, Task, TaskStatus};
-use forge_core::Monitor;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
@@ -51,75 +50,108 @@ impl RunHooks for DaemonHooks {
     ) -> impl std::future::Future<Output = Answer> + Send {
         let (tx, rx) = oneshot::channel();
         self.shared.approvals.lock().unwrap().insert(id, tx);
+        let clock = self
+            .shared
+            .running
+            .lock()
+            .unwrap()
+            .get(&self.task_id)
+            .map(|(t, _)| t.clock.clone());
         let shared = self.shared.clone();
         let hours = shared.env.config.daemon.approval_timeout_hours.max(1) as u64;
         let title = format!("Approve? Task {}: {}", self.task_id, self.title);
         let body = format!("{action}\nWhy it asks: {reason}\nApproval #{id}");
         async move {
+            // Waiting for you does not count towards the run time limit.
+            if let Some(c) = &clock {
+                c.pause();
+            }
             shared.notify(&title, &body, "question").await;
             let answer = match tokio::time::timeout(Duration::from_secs(hours * 3600), rx).await {
                 Ok(Ok(a)) => a,
                 _ => Answer::Later,
             };
             shared.approvals.lock().unwrap().remove(&id);
+            if let Some(c) = &clock {
+                c.resume();
+            }
             answer
         }
     }
 }
 
-/// True if this task may start on `backend` now: a free slot, and for a
-/// GPU on this PC, room in VRAM for the model (or the model already loaded).
-async fn has_room(shared: &Shared, backend: &Backend, model: &str) -> bool {
-    let busy = shared
-        .running
-        .lock()
-        .unwrap()
-        .values()
-        .filter(|(t, _)| t.backend == backend.name())
-        .count();
+/// May this task start on `backend` now? Checks the per-backend slots,
+/// the overall `[limits]` and, for a GPU on this PC, whether the model fits
+/// in VRAM without spilling into system RAM. `Err` says why it waits.
+async fn check_room(shared: &Shared, backend: &Backend, model: &str) -> Result<(), String> {
+    let (busy, total) = {
+        let running = shared.running.lock().unwrap();
+        let busy = running
+            .values()
+            .filter(|(t, _)| t.backend == backend.name())
+            .count();
+        (busy, running.len())
+    };
     let limit = backend.config().max_parallel.unwrap_or(1).max(1) as usize;
     if busy >= limit {
-        return false;
+        return Err(format!(
+            "{} is busy ({busy} of {limit} at a time; max_parallel in forge.toml)",
+            backend.name()
+        ));
     }
     let cfg = backend.config();
-    let measured = cfg.is_local() || cfg.agent_url.is_some();
-    if busy == 0 || !measured || cfg.kind != BackendKind::Ollama {
-        return true;
-    }
-    // Another task is already using this GPU: only start if the model is
-    // loaded or fits in what is free, so tasks do not push each other out.
-    if let Ok(Some(loaded)) = backend.loaded_models().await {
-        if loaded.iter().any(|m| m.name == model) {
-            return true;
-        }
-    }
-    let size_mb = backend
-        .list_models()
-        .await
-        .ok()
-        .and_then(|ms| ms.into_iter().find(|m| m.name == model))
-        .and_then(|m| m.size_bytes)
-        .map(|b| b / 1_048_576);
-    let free_mb = if cfg.is_local() {
-        tokio::task::spawn_blocking(|| {
-            Monitor::new()
-                .gpus()
+    let local_gpu = cfg.is_local() && cfg.kind == BackendKind::Ollama;
+    let mut need = forge_core::resources::Need {
+        local_gpu,
+        ..Default::default()
+    };
+    if cfg.kind == BackendKind::Ollama {
+        if let Ok(Some(loaded)) = backend.loaded_models().await {
+            let in_use: Vec<String> = shared
+                .running
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|(t, _)| t.backend == backend.name())
+                .map(|(t, _)| t.model.clone())
+                .collect();
+            need.loaded = loaded.iter().any(|m| m.name == model);
+            need.idle_models_mb = loaded
                 .iter()
-                .map(|g| g.vram_total_mb.saturating_sub(g.vram_used_mb))
-                .max()
-        })
-        .await
-        .ok()
-        .flatten()
-    } else {
-        // Another PC: ask its agent.
-        forge_core::agent::report(cfg, &shared.env.secrets)
+                .filter(|m| !in_use.contains(&m.name))
+                .map(|m| m.size_vram / 1_048_576)
+                .sum();
+        }
+        need.model_mb = backend
+            .list_models()
+            .await
+            .ok()
+            .and_then(|ms| ms.into_iter().find(|m| m.name == model))
+            .and_then(|m| m.size_bytes)
+            .map(|b| b / 1_048_576);
+    }
+    let reading = shared.reading();
+    if let Some(r) = &reading {
+        forge_core::resources::may_start(r, &shared.env.config.limits, total, &need)?;
+    } else if total >= shared.env.config.limits.max_running.max(1) {
+        return Err("another task is running".into());
+    }
+    // A GPU on another PC: ask its agent whether the model fits.
+    if !cfg.is_local() && cfg.agent_url.is_some() && cfg.kind == BackendKind::Ollama && !need.loaded
+    {
+        let free_mb = forge_core::agent::report(cfg, &shared.env.secrets)
             .await
             .ok()
             .flatten()
-            .and_then(|r| r.free_vram_mb())
-    };
-    fits(size_mb, free_mb)
+            .and_then(|r| r.free_vram_mb());
+        if busy > 0 && !fits(need.model_mb, free_mb) {
+            return Err(format!(
+                "the model does not fit in {}'s free VRAM",
+                cfg.name
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A model fits if its size plus a fifth for context fits in free VRAM.
@@ -233,9 +265,11 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
                 continue;
             }
         };
-        if !has_room(shared, &backend, &choice.model).await {
+        if let Err(why) = check_room(shared, &backend, &choice.model).await {
+            shared.set_waiting_reason(task.id, Some(why));
             continue;
         }
+        shared.set_waiting_reason(task.id, None);
         start(shared, task, backend, choice.model, Some(choice.why))?;
     }
     Ok(())
@@ -250,6 +284,8 @@ fn start(
 ) -> Result<()> {
     let mut opts = RunOptions::new(&model);
     opts.why_model = why;
+    let net_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    opts.net_bytes = Some(net_bytes.clone());
     if let Some(run) = task.resume_run {
         opts.resume_from = Some((run, None));
     }
@@ -260,13 +296,34 @@ fn start(
         model,
         started_at: Utc::now(),
         live: String::new(),
+        net_bytes,
+        web_mb: 0.0,
+        clock: Arc::new(crate::RunClock::default()),
     };
+    let clock = info.clock.clone();
     let sh = shared.clone();
     let task_id = task.id;
     // Hold the lock while spawning so the job cannot finish before it is listed.
     let mut running = shared.running.lock().unwrap();
+    let minutes = sh.env.config.limits.max_task_minutes.max(1);
     let handle = tokio::spawn(async move {
-        let result = run_job(sh.clone(), task, backend, opts).await;
+        // A run that works too long is stopped, so a stuck model or a
+        // loop cannot hold the GPU for hours. Time spent waiting for an
+        // approval does not count.
+        let limit = Duration::from_secs(minutes * 60);
+        let watchdog = async {
+            loop {
+                let left = limit.saturating_sub(clock.active());
+                if left.is_zero() {
+                    break;
+                }
+                tokio::time::sleep(left.min(Duration::from_secs(15))).await;
+            }
+        };
+        let result = tokio::select! {
+            r = run_job(sh.clone(), task, backend, opts) => r,
+            _ = watchdog => timed_out(&sh, task_id, minutes),
+        };
         sh.running.lock().unwrap().remove(&task_id);
         if let Err(e) = result {
             eprintln!("task {task_id}: {e:#}");
@@ -348,6 +405,48 @@ async fn run_job(
     Ok(())
 }
 
+/// Record a run stopped for taking longer than `[limits] max_task_minutes`.
+fn timed_out(shared: &Shared, task_id: i64, minutes: u64) -> Result<()> {
+    let store = shared.store()?;
+    let why = format!(
+        "stopped after {minutes} minutes, the most a run may take ([limits] max_task_minutes)"
+    );
+    for run in store.list_runs(Some(task_id))? {
+        if run.status == RunStatus::Running {
+            store.finish_run(run.id, RunStatus::Failed, "", Some(&why), None)?;
+            store.expire_approvals(Some(run.id))?;
+        }
+    }
+    store.set_task_status(task_id, TaskStatus::Failed)?;
+    store.add_note(task_id, "forge", "message", &format!("Stopped: {why}."))?;
+    Ok(())
+}
+
+/// Take a reading of this PC every two seconds, for the limits and the
+/// window. Runs on its own thread: GPU and process readings block.
+pub(crate) fn start_sampler(shared: Arc<Shared>) {
+    let data_dir = shared.paths.data_dir.clone();
+    let _ = std::thread::Builder::new()
+        .name("forge-sampler".into())
+        .spawn(move || {
+            let mut sampler = forge_core::resources::Sampler::new(&data_dir);
+            loop {
+                let r = sampler.read();
+                {
+                    let mut readings = shared.readings.lock().unwrap();
+                    readings.push_back(r);
+                    while readings.len() > crate::READINGS_KEPT {
+                        readings.pop_front();
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(2));
+                if Arc::strong_count(&shared) == 1 {
+                    return; // the service has gone
+                }
+            }
+        });
+}
+
 /// Stop a running task now.
 pub(crate) fn stop_task(shared: &Shared, task_id: i64, why: &str) -> Result<()> {
     let entry = shared.running.lock().unwrap().remove(&task_id);
@@ -370,6 +469,7 @@ pub(crate) fn stop_task(shared: &Shared, task_id: i64, why: &str) -> Result<()> 
 /// Fire due schedules every half minute, catching up missed ones.
 pub(crate) async fn run_schedules(shared: Arc<Shared>) {
     let started = Utc::now();
+    let mut worktrees_tidied: Option<std::time::Instant> = None;
     loop {
         if let Err(e) = fire_due(&shared).await {
             eprintln!("schedules: {e:#}");
@@ -377,8 +477,52 @@ pub(crate) async fn run_schedules(shared: Arc<Shared>) {
         if let Err(e) = tidy_memory_if_due(&shared, started).await {
             eprintln!("memory tidy: {e:#}");
         }
+        if worktrees_tidied.map_or(true, |t| t.elapsed() > Duration::from_secs(3600)) {
+            worktrees_tidied = Some(std::time::Instant::now());
+            if let Err(e) = tidy_worktrees(&shared).await {
+                eprintln!("worktree tidy: {e:#}");
+            }
+        }
         tokio::time::sleep(Duration::from_secs(30)).await;
     }
+}
+
+/// Remove worktree folders of tasks that finished more than
+/// `keep_worktrees_days` ago, so they do not fill the disk. Branches stay.
+pub(crate) async fn tidy_worktrees(shared: &Arc<Shared>) -> Result<usize> {
+    let days = shared.env.config.limits.keep_worktrees_days;
+    if days == 0 {
+        return Ok(0);
+    }
+    let cutoff = Utc::now() - chrono::Duration::days(days as i64);
+    let old: Vec<std::path::PathBuf> = {
+        let store = shared.store()?;
+        let mut old = Vec::new();
+        for (id, path) in forge_core::workspace::task_worktrees(&shared.paths.data_dir) {
+            let finished = match store.get_task(id)? {
+                Some(t) => {
+                    matches!(
+                        t.status,
+                        TaskStatus::Done | TaskStatus::Failed | TaskStatus::Cancelled
+                    ) && t.updated_at < cutoff
+                }
+                // The task was deleted.
+                None => true,
+            };
+            if finished {
+                old.push(path);
+            }
+        }
+        old
+    };
+    let mut removed = 0;
+    for path in old {
+        match forge_core::workspace::remove_worktree(&path).await {
+            Ok(()) => removed += 1,
+            Err(e) => eprintln!("could not remove {}: {e:#}", path.display()),
+        }
+    }
+    Ok(removed)
 }
 
 /// Have a local model tidy the memory when `[memory] tidy_cron` says so.
@@ -404,6 +548,16 @@ async fn tidy_memory_if_due(shared: &Arc<Shared>, started: chrono::DateTime<Utc>
     let since = memory.last_tidy().unwrap_or(started);
     if forge_core::schedule::due_between(&cron, since, Utc::now()).is_none() {
         return Ok(());
+    }
+    // Tidying uses a model too: only while no task runs and the PC has room.
+    if !shared.running.lock().unwrap().is_empty() {
+        return Ok(());
+    }
+    if let Some(r) = shared.reading() {
+        let need = forge_core::resources::Need::default();
+        if forge_core::resources::may_start(&r, &cfg.limits, 0, &need).is_err() {
+            return Ok(());
+        }
     }
     let backend = Backend::connect_with(cfg.pick(None)?, Some(&shared.env.secrets))?;
     let notes = forge_core::memory::tidy(&memory, &backend, &model, &shared.env.secrets).await?;
@@ -435,6 +589,26 @@ pub(crate) async fn fire_due(shared: &Arc<Shared>) -> Result<Vec<i64>> {
         }
         let cron = forge_core::schedule::parse_cron(&s.cron)?;
         let since = s.last_fired_at.unwrap_or(s.created_at);
+        // Never more often than [limits] min_schedule_minutes, and not while
+        // the task from its last firing is still queued or running.
+        let min_gap =
+            chrono::Duration::minutes(shared.env.config.limits.min_schedule_minutes as i64);
+        if s.last_fired_at.is_some_and(|l| now - l < min_gap) {
+            continue;
+        }
+        let batch = format!("schedule:{}", s.name);
+        let unfinished = store.tasks_in_batch(&batch)?.into_iter().any(|t| {
+            matches!(
+                t.status,
+                TaskStatus::Queued
+                    | TaskStatus::Running
+                    | TaskStatus::Checking
+                    | TaskStatus::HandedBack
+            )
+        });
+        if unfinished {
+            continue;
+        }
         let Some(due) = forge_core::schedule::due_between(&cron, since, now) else {
             continue;
         };
@@ -449,6 +623,7 @@ pub(crate) async fn fire_due(shared: &Arc<Shared>) -> Result<Vec<i64>> {
             profile: t.profile.clone(),
             reviewer: None,
             queued: true,
+            batch: Some(batch),
             ..Default::default()
         })?;
         store.add_note(

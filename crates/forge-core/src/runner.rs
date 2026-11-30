@@ -60,6 +60,8 @@ pub struct RunOptions {
     pub correction: Option<String>,
     /// Why this model was picked, recorded on the run.
     pub why_model: Option<String>,
+    /// Counts what the task downloads, for the live view.
+    pub net_bytes: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
 }
 
 impl RunOptions {
@@ -73,6 +75,7 @@ impl RunOptions {
             resume_from: None,
             correction: None,
             why_model: None,
+            net_bytes: None,
         }
     }
 }
@@ -413,6 +416,10 @@ pub async fn run_task<H: RunHooks>(
         toolbox.brave_url = url;
     }
     toolbox.task_id = Some(task.id);
+    toolbox.max_download_bytes = env.config.limits.max_web_mb_per_task.max(1) * 1024 * 1024;
+    if let Some(n) = &opts.net_bytes {
+        toolbox.net_bytes = n.clone();
+    }
     if profile.image != crate::permissions::Mode::Off {
         toolbox.images = Some(crate::images::Comfy::new(
             &env.config.images,

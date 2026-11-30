@@ -11,6 +11,7 @@ pub mod monitor;
 pub mod ollama;
 pub mod openai;
 pub mod permissions;
+pub mod resources;
 pub mod review;
 pub mod roles;
 pub mod router;

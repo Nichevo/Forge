@@ -356,6 +356,16 @@ async fn tasks_for_you_wait_and_missed_schedules_are_caught_up() {
         matches!(status, TaskStatus::Queued | TaskStatus::Waiting),
         "{status:?}"
     );
+
+    // A schedule never fires more often than [limits] min_schedule_minutes.
+    let every = store
+        .add_schedule("every-minute", "* * * * *", &tpl)
+        .unwrap();
+    store
+        .set_schedule_fired(every, chrono::Utc::now() - chrono::Duration::minutes(2))
+        .unwrap();
+    let created = forge_daemon::fire_due_schedules(&shared).await.unwrap();
+    assert!(created.is_empty(), "fired too soon: {created:?}");
 }
 
 #[tokio::test]
