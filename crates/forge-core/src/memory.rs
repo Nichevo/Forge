@@ -44,6 +44,9 @@ pub struct MemoryConfig {
     pub tidy_model: Option<String>,
     /// How many facts to put in a task's prompt.
     pub recall: usize,
+    /// Also tidy once this many facts were added since the last tidy
+    /// (0 turns it off).
+    pub tidy_after_new: usize,
 }
 
 impl Default for MemoryConfig {
@@ -54,6 +57,7 @@ impl Default for MemoryConfig {
             tidy_cron: "0 3 * * 0".into(),
             tidy_model: None,
             recall: 6,
+            tidy_after_new: 50,
         }
     }
 }
@@ -127,26 +131,113 @@ pub struct Fact {
     pub tags: Vec<String>,
     #[serde(default)]
     pub privacy: Privacy,
+    /// When you last said it is still true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<NaiveDate>,
     #[serde(skip)]
     pub body: String,
 }
 
 const KINDS: &[&str] = &["user", "preference", "project", "reference", "fact"];
 
+/// A fact not confirmed for this many days is flagged for a look.
+pub const STALE_DAYS: i64 = 90;
+
+/// Absolute file and folder paths a fact names: `C:\\...`, `D:/...`,
+/// `/home/...` or `~/...`. Windows paths are only checked on Windows.
+fn mentioned_paths(body: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in body.split(|c: char| c.is_whitespace() || "`'\"()<>,;".contains(c)) {
+        let w = raw.trim_end_matches(['.', ':', '!', '?']);
+        let b = w.as_bytes();
+        let windows = b.len() > 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && (b[2] == b'\\' || b[2] == b'/');
+        let unix = (w.starts_with('/') && w[1..].contains('/') && !w.starts_with("//"))
+            || w.starts_with("~/");
+        if ((windows && cfg!(windows)) || (unix && !w.contains("://")))
+            && !out.contains(&w.to_string())
+        {
+            out.push(w.to_string());
+        }
+    }
+    out
+}
+
+/// Model names a fact names, written as Ollama does: `name:tag`, such as
+/// `qwen3:30b` or `llama3.1:8b-instruct`.
+fn mentioned_models(body: &str) -> Vec<String> {
+    let re =
+        regex::Regex::new(r"\b([a-z][a-z0-9._-]*[a-z0-9]):([0-9][a-z0-9._-]*[a-z0-9]|latest)\b")
+            .expect("model pattern");
+    let mut out: Vec<String> = Vec::new();
+    for c in re.captures_iter(&body.to_lowercase()) {
+        let m = c[0].to_string();
+        // Times, ratios and addresses are not models.
+        if c[1].chars().all(|ch| ch.is_ascii_digit() || ch == '.') || c[1].starts_with("http") {
+            continue;
+        }
+        if !out.contains(&m) {
+            out.push(m);
+        }
+    }
+    out
+}
+
 impl Fact {
     pub fn render(&self) -> String {
         format!(
-            "---\nid: {}\ntype: {}\nsource: {}\ndate: {}\nconfidence: {}\nstatus: {}\nprivacy: {}\ntags: [{}]\n---\n\n{}\n",
+            "---\nid: {}\ntype: {}\nsource: {}\ndate: {}\n{}confidence: {}\nstatus: {}\nprivacy: {}\ntags: [{}]\n---\n\n{}\n",
             self.id,
             self.kind,
             self.source.replace('\n', " "),
             self.date,
+            self.confirmed
+                .map(|d| format!("confirmed: {d}\n"))
+                .unwrap_or_default(),
             self.confidence,
             self.status.as_str(),
             self.privacy.as_str(),
             self.tags.join(", "),
             self.body.trim()
         )
+    }
+
+    /// The day it was last known to be true: when you confirmed it, else
+    /// when it was written.
+    pub fn checked_on(&self) -> NaiveDate {
+        self.confirmed.unwrap_or(self.date).max(self.date)
+    }
+
+    /// Why this fact may be out of date, if it may be: not confirmed in
+    /// `STALE_DAYS`, or it names a file or folder that is gone, or a model
+    /// that is no longer installed (`models`, when known).
+    pub fn stale_reasons(&self, today: NaiveDate, models: &[String]) -> Vec<String> {
+        let mut out = Vec::new();
+        let days = (today - self.checked_on()).num_days();
+        if days > STALE_DAYS {
+            out.push(format!("not confirmed in {days} days"));
+        }
+        for path in mentioned_paths(&self.body) {
+            if !Path::new(&expand_home(&path)).exists() {
+                out.push(format!("refers to {path}, which is not there any more"));
+            }
+        }
+        if !models.is_empty() {
+            for m in mentioned_models(&self.body) {
+                let base = |n: &str| n.split(':').next().unwrap_or(n).to_lowercase();
+                let installed = models.iter().any(|x| {
+                    x.eq_ignore_ascii_case(&m)
+                        || (!m.contains(':') && base(x) == m.to_lowercase())
+                        || (m.ends_with(":latest") && base(x) == base(&m))
+                });
+                if !installed {
+                    out.push(format!("refers to the model {m}, which is not installed"));
+                }
+            }
+        }
+        out
     }
 
     pub fn parse(text: &str) -> Result<Self> {
@@ -166,6 +257,7 @@ impl Fact {
             status: Status::Active,
             tags: Vec::new(),
             privacy: Privacy::Shared,
+            confirmed: None,
             body: body.trim_start_matches('-').trim().to_string(),
         };
         let mut privacy = None;
@@ -180,6 +272,7 @@ impl Fact {
                 "source" => f.source = v.into(),
                 "date" => f.date = v.parse().context("date must look like 2026-11-30")?,
                 "confidence" => f.confidence = v.into(),
+                "confirmed" => f.confirmed = v.parse().ok(),
                 "status" => {
                     f.status = match v {
                         "pending" => Status::Pending,
@@ -273,8 +366,18 @@ impl Memory {
         std::fs::create_dir_all(resolved.join("facts"))
             .with_context(|| format!("creating {}", resolved.display()))?;
         let ignore = resolved.join(".gitignore");
-        if !ignore.exists() {
-            let _ = std::fs::write(&ignore, "summary.md\n.last-tidy\n");
+        let have = std::fs::read_to_string(&ignore).unwrap_or_default();
+        if !have.contains(".tidy-count") {
+            let mut text = if have.is_empty() {
+                "summary.md\n.last-tidy\n".to_string()
+            } else {
+                have
+            };
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(".tidy-count\n");
+            let _ = std::fs::write(&ignore, text);
         }
         let m = Self {
             dir: resolved,
@@ -499,6 +602,7 @@ impl Memory {
             privacy: new
                 .privacy
                 .unwrap_or_else(|| Privacy::default_for(&new.kind, &new.tags)),
+            confirmed: None,
             body: body.to_string(),
         };
         self.write(
@@ -687,9 +791,11 @@ pub fn tidy_prompt(facts: &[Fact]) -> String {
          Read the facts below and reply with JSON only, in this shape:\n\
          {\"summary\": \"a short Markdown overview of what matters most, under 300 words\",\n \
           \"merge\": [{\"ids\": [\"id1\", \"id2\"], \"into\": \"one clearer fact that keeps everything true in both\"}],\n \
-          \"archive\": [{\"id\": \"id3\", \"why\": \"out of date because ...\"}]}\n\
+          \"archive\": [{\"id\": \"id3\", \"why\": \"out of date because ...\"}],\n \
+          \"conflicts\": [{\"ids\": [\"id4\", \"id5\"], \"question\": \"one short question that asks the person which is right\"}]}\n\
          Merge only facts that say the same thing or one adds detail to the other. Archive only facts that a newer fact \
-         clearly replaces. Never invent facts. Leave lists empty when nothing needs doing.\n\nFacts:\n",
+         clearly replaces. List as conflicts facts that cannot both be true when you cannot tell which is right; \
+         the person is asked. Never invent facts. Leave lists empty when nothing needs doing.\n\nFacts:\n",
     );
     for f in facts {
         p.push_str(&format!(
@@ -713,6 +819,34 @@ pub struct TidyPlan {
     pub merge: Vec<Merge>,
     #[serde(default)]
     pub archive: Vec<ArchiveItem>,
+    #[serde(default)]
+    pub conflicts: Vec<ConflictItem>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct ConflictItem {
+    pub ids: Vec<String>,
+    #[serde(default)]
+    pub question: String,
+}
+
+/// Facts that disagree, waiting for you to say which is right.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+pub struct Conflict {
+    /// Stable id from the facts it is about.
+    pub id: String,
+    pub ids: Vec<String>,
+    pub question: String,
+    pub found: NaiveDate,
+    /// Set once you answered; kept so the same clash is not asked again.
+    #[serde(default)]
+    pub settled: bool,
+}
+
+fn conflict_id(ids: &[String]) -> String {
+    let mut v = ids.to_vec();
+    v.sort();
+    v.join("+")
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
@@ -786,6 +920,35 @@ impl Memory {
                 Err(e) => notes.push(format!("skipped a merge: {e}")),
             }
         }
+        let mut conflicts = self.all_conflicts();
+        for c in &plan.conflicts {
+            let ids: Vec<String> = c
+                .ids
+                .iter()
+                .filter(|i| known.contains(i))
+                .cloned()
+                .collect();
+            if ids.len() < 2 {
+                continue;
+            }
+            let id = conflict_id(&ids);
+            if conflicts.iter().any(|x| x.id == id) {
+                continue;
+            }
+            let question = match c.question.trim() {
+                "" => "These facts disagree. Which is right?".to_string(),
+                q => secrets.redact(q).chars().take(300).collect(),
+            };
+            notes.push(format!("asked about a clash between {}", ids.join(", ")));
+            conflicts.push(Conflict {
+                id,
+                ids,
+                question,
+                found: Local::now().date_naive(),
+                settled: false,
+            });
+        }
+        self.save_conflicts(&conflicts)?;
         for a in &plan.archive {
             if known.contains(&a.id) {
                 let mut f = self.get(&a.id)?;
@@ -811,6 +974,122 @@ impl Memory {
             }
         }
         Ok(archived)
+    }
+}
+
+impl Memory {
+    fn conflicts_file(&self) -> PathBuf {
+        self.dir.join(".conflicts.json")
+    }
+
+    fn all_conflicts(&self) -> Vec<Conflict> {
+        std::fs::read_to_string(self.conflicts_file())
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_conflicts(&self, list: &[Conflict]) -> Result<()> {
+        if list.is_empty() && !self.conflicts_file().exists() {
+            return Ok(());
+        }
+        std::fs::write(self.conflicts_file(), serde_json::to_string_pretty(list)?)?;
+        Ok(())
+    }
+
+    /// Clashes still waiting for you, with the facts they are about. A
+    /// clash whose facts were archived or removed since is left out.
+    pub fn conflicts(&self) -> Vec<(Conflict, Vec<Fact>)> {
+        self.all_conflicts()
+            .into_iter()
+            .filter(|c| !c.settled)
+            .filter_map(|c| {
+                let facts: Vec<Fact> = c
+                    .ids
+                    .iter()
+                    .filter_map(|i| self.get(i).ok())
+                    .filter(|f| f.status == Status::Active)
+                    .collect();
+                (facts.len() >= 2).then_some((c, facts))
+            })
+            .collect()
+    }
+
+    /// Answer a clash: `keep` is the fact that is right (the others are
+    /// archived), or `None` when they are all right.
+    pub fn settle(&self, conflict: &str, keep: Option<&str>) -> Result<Vec<String>> {
+        let mut list = self.all_conflicts();
+        let c = list
+            .iter_mut()
+            .find(|c| c.id == conflict)
+            .ok_or_else(|| anyhow!("no such clash"))?;
+        let mut archived = Vec::new();
+        if let Some(keep) = keep {
+            if !c.ids.iter().any(|i| i == keep) {
+                bail!("{keep} is not one of the facts in this clash");
+            }
+            for id in c.ids.iter().filter(|i| *i != keep) {
+                if self.set_status(id, Status::Archived).is_ok() {
+                    archived.push(id.clone());
+                }
+            }
+            self.confirm(keep)?;
+        } else {
+            for id in &c.ids {
+                let _ = self.confirm(id);
+            }
+        }
+        c.settled = true;
+        self.save_conflicts(&list)?;
+        Ok(archived)
+    }
+
+    /// Say a fact is still true: it is not flagged as stale again for a while.
+    pub fn confirm(&self, id: &str) -> Result<Fact> {
+        let mut f = self.get(id)?;
+        f.confirmed = Some(Local::now().date_naive());
+        self.write(&f, &format!("Confirmed {id}"))?;
+        Ok(f)
+    }
+
+    /// Active facts that may be out of date, with why.
+    pub fn stale(&self, models: &[String]) -> Result<Vec<(Fact, Vec<String>)>> {
+        let today = Local::now().date_naive();
+        Ok(self
+            .all()?
+            .into_iter()
+            .filter(|f| f.status == Status::Active)
+            .filter_map(|f| {
+                let why = f.stale_reasons(today, models);
+                (!why.is_empty()).then_some((f, why))
+            })
+            .collect())
+    }
+
+    /// How many fact files there are, archived ones too.
+    fn count(&self) -> usize {
+        std::fs::read_dir(self.facts_dir())
+            .map(|d| {
+                d.flatten()
+                    .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("md"))
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    /// Facts added since the last tidy.
+    pub fn added_since_tidy(&self) -> usize {
+        let at_tidy: usize = std::fs::read_to_string(self.dir.join(".tidy-count"))
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0);
+        self.count().saturating_sub(at_tidy)
+    }
+
+    fn mark_tidied(&self) -> Result<()> {
+        std::fs::write(self.dir.join(".last-tidy"), chrono::Utc::now().to_rfc3339())?;
+        std::fs::write(self.dir.join(".tidy-count"), self.count().to_string())?;
+        Ok(())
     }
 }
 
@@ -857,10 +1136,7 @@ pub async fn tidy(
         .await?;
     let plan = parse_tidy(&reply.content)?;
     let mut notes = memory.apply_tidy(&plan, secrets)?;
-    std::fs::write(
-        memory.dir.join(".last-tidy"),
-        chrono::Utc::now().to_rfc3339(),
-    )?;
+    memory.mark_tidied()?;
     notes.insert(0, format!("tidied {} facts with {model}", facts.len()));
     Ok(notes)
 }
@@ -1069,5 +1345,111 @@ mod tests {
         assert_eq!(m.get(&f.id).unwrap().body, "Prefers dark mode");
         assert!(m.changes(10)[0].message.starts_with("Brought back"));
         assert!(m.version(&f.id, "not-a-commit").is_err());
+    }
+
+    #[test]
+    fn stale_facts_are_flagged_and_confirmed() {
+        let m = mem("stale");
+        let secrets = Secrets::fixed(&[]);
+        let gone = m.dir.join("no-such-folder").join("notes.md");
+        let here = m.dir.join("facts");
+        let f = m
+            .add(
+                &fact(&format!("Notes live in {}", gone.display())),
+                &secrets,
+            )
+            .unwrap();
+        let g = m
+            .add(
+                &fact(&format!("Facts are kept in {}.", here.display())),
+                &secrets,
+            )
+            .unwrap();
+        let h = m
+            .add(&fact("Use qwen3:30b for code; meetings at 10:30"), &secrets)
+            .unwrap();
+        let today = Local::now().date_naive();
+        let models = vec!["llama3.1:8b".to_string()];
+        let why = m.get(&f.id).unwrap().stale_reasons(today, &models);
+        assert!(why.iter().any(|w| w.contains("not there")), "{why:?}");
+        assert!(m
+            .get(&g.id)
+            .unwrap()
+            .stale_reasons(today, &models)
+            .is_empty());
+        let why = m.get(&h.id).unwrap().stale_reasons(today, &models);
+        assert_eq!(
+            why,
+            vec!["refers to the model qwen3:30b, which is not installed"]
+        );
+        assert!(m
+            .get(&h.id)
+            .unwrap()
+            .stale_reasons(today, &["qwen3:30b".into()])
+            .is_empty());
+        // Old and never confirmed.
+        let mut old = m.get(&g.id).unwrap();
+        old.date = today - chrono::Duration::days(STALE_DAYS + 5);
+        m.save(&old).unwrap();
+        let why = m.get(&g.id).unwrap().stale_reasons(today, &[]);
+        assert_eq!(
+            why,
+            vec![format!("not confirmed in {} days", STALE_DAYS + 5)]
+        );
+        assert_eq!(m.stale(&models).unwrap().len(), 3);
+        let c = m.confirm(&g.id).unwrap();
+        assert_eq!(c.confirmed, Some(today));
+        assert!(m
+            .get(&g.id)
+            .unwrap()
+            .render()
+            .contains(&format!("confirmed: {today}")));
+        assert!(m.get(&g.id).unwrap().stale_reasons(today, &[]).is_empty());
+    }
+
+    #[test]
+    fn clashing_facts_are_asked_about() {
+        let m = mem("clash");
+        let secrets = Secrets::fixed(&[]);
+        let a = m.add(&fact("Builds run on the 5090 PC"), &secrets).unwrap();
+        let b = m.add(&fact("Builds run on the 2080 PC"), &secrets).unwrap();
+        let plan = parse_tidy(&format!(
+            r#"{{"summary":"","conflicts":[{{"ids":["{}","{}"],"question":"Which PC runs builds?"}},{{"ids":["{}","nope"]}}]}}"#,
+            a.id, b.id, a.id
+        ))
+        .unwrap();
+        m.apply_tidy(&plan, &secrets).unwrap();
+        // Asked once, even if the gardener finds it again.
+        m.apply_tidy(&plan, &secrets).unwrap();
+        let open = m.conflicts();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].0.question, "Which PC runs builds?");
+        assert_eq!(open[0].1.len(), 2);
+        let archived = m.settle(&open[0].0.id, Some(&a.id)).unwrap();
+        assert_eq!(archived, vec![b.id.clone()]);
+        assert_eq!(m.get(&b.id).unwrap().status, Status::Archived);
+        assert!(m.get(&a.id).unwrap().confirmed.is_some());
+        assert!(m.conflicts().is_empty());
+        m.apply_tidy(&plan, &secrets).unwrap();
+        assert!(
+            m.conflicts().is_empty(),
+            "a settled clash is not asked again"
+        );
+    }
+
+    #[test]
+    fn new_facts_since_the_last_tidy_are_counted() {
+        let m = mem("growth");
+        let secrets = Secrets::fixed(&[]);
+        m.add(&fact("one thing to keep"), &secrets).unwrap();
+        m.add(&fact("another thing to keep"), &secrets).unwrap();
+        assert_eq!(m.added_since_tidy(), 2);
+        m.mark_tidied().unwrap();
+        assert_eq!(m.added_since_tidy(), 0);
+        m.add(&fact("a third thing to keep"), &secrets).unwrap();
+        assert_eq!(m.added_since_tidy(), 1);
+        assert!(std::fs::read_to_string(m.dir.join(".gitignore"))
+            .unwrap()
+            .contains(".tidy-count"));
     }
 }
