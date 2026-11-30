@@ -25,6 +25,7 @@ sysinfo = { version = "0.32", default-features = false, features = ["system", "d
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "process", "sync", "signal", "fs"] }
 regex = "1"
 html2text = "0.12"
+pdf-extract = "0.7"
 cron = "0.12"
 sha2 = "0.10"
 getrandom = "0.2"
