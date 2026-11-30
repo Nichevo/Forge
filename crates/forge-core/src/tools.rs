@@ -118,6 +118,29 @@ class ToolError(Exception):
     pass
 
 
+def _read(path):
+    # On Windows a file that was just renamed can be held open for a moment
+    # by a virus scanner or the indexer: try again for a few seconds.
+    for attempt in range(250):
+        try:
+            with open(path, encoding="utf-8") as f:
+                r = json.load(f)
+            break
+        except (PermissionError, ValueError):
+            if attempt == 249:
+                raise
+            time.sleep(0.02)
+    for _ in range(50):
+        try:
+            os.remove(path)
+            break
+        except PermissionError:
+            time.sleep(0.02)
+        except FileNotFoundError:
+            break
+    return r
+
+
 class _Tools:
     def __getattr__(self, name):
         def call(**arguments):
@@ -129,9 +152,7 @@ class _Tools:
             res = os.path.join(_RPC, i + ".res")
             while not os.path.exists(res):
                 time.sleep(0.02)
-            with open(res, encoding="utf-8") as f:
-                r = json.load(f)
-            os.remove(res)
+            r = _read(res)
             if "error" in r:
                 raise ToolError(r["error"])
             return r["text"]
@@ -1140,8 +1161,13 @@ impl Toolbox {
                 .collect();
             reqs.sort();
             for req in reqs {
-                let body = std::fs::read_to_string(&req).unwrap_or_default();
-                let _ = std::fs::remove_file(&req);
+                // A request a scanner still holds open is read on a later turn.
+                let Ok(body) = std::fs::read_to_string(&req) else {
+                    continue;
+                };
+                if std::fs::remove_file(&req).is_err() && req.exists() {
+                    continue;
+                }
                 calls += 1;
                 let reply = match self.script_call(&body, calls).await {
                     Ok((name, out)) => {
@@ -1153,7 +1179,13 @@ impl Toolbox {
                 };
                 let tmp = req.with_extension("restmp");
                 if std::fs::write(&tmp, reply.to_string()).is_ok() {
-                    let _ = std::fs::rename(&tmp, req.with_extension("res"));
+                    // The rename can be refused for a moment on Windows too.
+                    for _ in 0..50 {
+                        if std::fs::rename(&tmp, req.with_extension("res")).is_ok() {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
                 }
             }
         };
