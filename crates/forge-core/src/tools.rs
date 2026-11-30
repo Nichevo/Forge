@@ -87,6 +87,57 @@ pub struct Toolbox {
     pub snapshot: Option<Arc<crate::snapshot::Snapshot>>,
 }
 
+/// Tools a code-mode script may call: they read, and send nothing out
+/// beyond what the task may already fetch.
+pub const CODE_MODE_TOOLS: &[&str] = &[
+    "list_dir",
+    "read_file",
+    "search_files",
+    "web_search",
+    "web_fetch",
+    "recall",
+    "current_time",
+    "calculate",
+    "date_math",
+];
+/// Most tool calls one script may make.
+pub const CODE_MODE_CALLS: usize = 50;
+
+/// `forge.py`, put next to a code-mode script: `tools.read_file(path=...)`
+/// writes a request file and waits for Forge's answer.
+const CODE_MODE_HELPER: &str = r#"import json, os, time, uuid
+
+_RPC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rpc")
+
+
+class ToolError(Exception):
+    pass
+
+
+class _Tools:
+    def __getattr__(self, name):
+        def call(**arguments):
+            i = "%d-%s" % (time.time_ns(), uuid.uuid4().hex[:8])
+            tmp = os.path.join(_RPC, i + ".tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"name": name, "arguments": arguments}, f)
+            os.replace(tmp, os.path.join(_RPC, i + ".req"))
+            res = os.path.join(_RPC, i + ".res")
+            while not os.path.exists(res):
+                time.sleep(0.02)
+            with open(res, encoding="utf-8") as f:
+                r = json.load(f)
+            os.remove(res)
+            if "error" in r:
+                raise ToolError(r["error"])
+            return r["text"]
+
+        return call
+
+
+tools = _Tools()
+"#;
+
 /// Most one web response may be.
 const MAX_RESPONSE_BYTES: u64 = 5_000_000;
 
@@ -346,6 +397,23 @@ impl Toolbox {
                  Print what you need to see. Each call starts a fresh Python process.",
                 json!({"type":"object","properties":{"code":{"type":"string"}},"required":["code"]}),
             ));
+            if self.sandbox.as_ref().is_some_and(|s| !s.read_only) {
+                let usable: Vec<&str> = CODE_MODE_TOOLS
+                    .iter()
+                    .copied()
+                    .filter(|t| {
+                        crate::everyday::NAMES.contains(t) || out.iter().any(|s| s.name == *t)
+                    })
+                    .collect();
+                out.push(spec(
+                    "run_script",
+                    &format!(
+                        "Code mode: run one Python script that calls Forge's tools itself, to do many steps in one go                          (read or search many files, fetch several pages, then work on the results) instead of one                          tool call at a time. In the script: `from forge import tools`, then e.g.                          `text = tools.read_file(path=\"notes.md\")`; each call takes the tool's arguments by name and                          returns its text, or raises an error. Tools you can call: {}. At most {CODE_MODE_CALLS} calls.                          Print only what you need back, such as a summary or the lines that matter.",
+                        usable.join(", ")
+                    ),
+                    json!({"type":"object","properties":{"code":{"type":"string"}},"required":["code"]}),
+                ));
+            }
         }
         // The date and time, a calculator, date sums and this PC: every task.
         out.extend(crate::everyday::specs());
@@ -517,7 +585,7 @@ impl Toolbox {
                 Action::GenerateImage(s("prompt")?),
                 Action::WriteFile(self.image_dir().join("image.png")),
             ]),
-            "run_python" => {
+            "run_python" | "run_script" => {
                 let code = s("code")?;
                 let first = code
                     .lines()
@@ -681,6 +749,7 @@ impl Toolbox {
                 }
                 Ok(local(text))
             }
+            "run_script" => self.run_script(&s("code")).await,
             "list_dir" => {
                 let raw = s("path");
                 let dir = self.guard.path(if raw.is_empty() { "." } else { &raw });
@@ -929,6 +998,147 @@ impl Toolbox {
             }),
             other => bail!("'{other}' is not a tool that runs"),
         }
+    }
+
+    /// Code mode: run a script whose `tools.name(...)` calls come back to
+    /// Forge through files in `.forge/rpc` in the task's folder (the
+    /// sandbox has no network). Only tools that read are served, and only
+    /// when the task's profile allows them without asking.
+    async fn run_script(&self, code: &str) -> Result<ToolOutput> {
+        let plan = self
+            .sandbox
+            .as_ref()
+            .ok_or_else(|| anyhow!("Python is off for this task"))?;
+        if plan.read_only {
+            bail!("this task's folder is read-only, so scripts cannot call tools; use run_python");
+        }
+        self.keep_folder()?;
+        let bridge = plan.host_dir.join(".forge");
+        let rpc = bridge.join("rpc");
+        let _ = std::fs::remove_dir_all(&rpc);
+        std::fs::create_dir_all(&rpc)?;
+        std::fs::write(bridge.join("forge.py"), CODE_MODE_HELPER)?;
+        let inner_dir = format!("{}/.forge", plan.workdir.trim_end_matches('/'));
+        let script = format!("import sys; sys.path.insert(0, {inner_dir:?})\n{code}");
+        let run = crate::sandbox::run_python(plan, &script);
+        let (ran, log, from_web) = self.serve_script(&rpc, run).await;
+        let _ = std::fs::remove_dir_all(&bridge);
+        let r = ran?;
+        let mut text = match (r.timed_out, r.exit_code) {
+            (true, _) => format!(
+                "Stopped after {} seconds, the most code may run.\n",
+                plan.timeout.as_secs()
+            ),
+            (_, Some(0)) => String::new(),
+            (_, Some(c)) => format!("Exit code {c}.\n"),
+            (_, None) => "The process ended without an exit code.\n".into(),
+        };
+        if !log.is_empty() {
+            text.push_str(&format!(
+                "[{} tool call(s): {}]\n",
+                log.len(),
+                log.join(", ")
+            ));
+        }
+        if !r.stdout.trim().is_empty() {
+            text.push_str(&r.stdout);
+        }
+        if !r.stderr.trim().is_empty() {
+            text.push_str("\n--- errors ---\n");
+            text.push_str(&r.stderr);
+        }
+        if r.stdout.trim().is_empty() && r.stderr.trim().is_empty() {
+            text.push_str("(no output; print what you want to see)");
+        }
+        Ok(ToolOutput {
+            text,
+            from_web,
+            images: Vec::new(),
+        })
+    }
+
+    /// Answer a running script's tool calls until it ends.
+    async fn serve_script<F>(
+        &self,
+        rpc: &Path,
+        run: F,
+    ) -> (Result<crate::sandbox::Ran>, Vec<String>, bool)
+    where
+        F: std::future::Future<Output = Result<crate::sandbox::Ran>>,
+    {
+        tokio::pin!(run);
+        let mut calls = 0usize;
+        let mut from_web = false;
+        let mut log: Vec<String> = Vec::new();
+        let ran = loop {
+            tokio::select! {
+                r = &mut run => break r,
+                _ = tokio::time::sleep(Duration::from_millis(40)) => {}
+            }
+            let Ok(rd) = std::fs::read_dir(rpc) else {
+                continue;
+            };
+            let mut reqs: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "req"))
+                .collect();
+            reqs.sort();
+            for req in reqs {
+                let body = std::fs::read_to_string(&req).unwrap_or_default();
+                let _ = std::fs::remove_file(&req);
+                calls += 1;
+                let reply = match self.script_call(&body, calls).await {
+                    Ok((name, out)) => {
+                        from_web |= out.from_web;
+                        log.push(name);
+                        json!({"text": self.secrets.redact(&truncate_middle(&out.text, MAX_OUTPUT_CHARS))})
+                    }
+                    Err(e) => json!({"error": format!("{e:#}")}),
+                };
+                let tmp = req.with_extension("restmp");
+                if std::fs::write(&tmp, reply.to_string()).is_ok() {
+                    let _ = std::fs::rename(&tmp, req.with_extension("res"));
+                }
+            }
+        };
+        (ran, log, from_web)
+    }
+
+    /// One tool call from a script: only reading tools the profile allows
+    /// without asking.
+    async fn script_call(&self, body: &str, n: usize) -> Result<(String, ToolOutput)> {
+        if n > CODE_MODE_CALLS {
+            bail!("a script may call tools at most {CODE_MODE_CALLS} times");
+        }
+        let v: Value = serde_json::from_str(body).context("reading the tool call")?;
+        let name = v["name"].as_str().unwrap_or("").to_string();
+        if !CODE_MODE_TOOLS.contains(&name.as_str()) {
+            bail!(
+                "scripts cannot call {name}; they may call {}",
+                CODE_MODE_TOOLS.join(", ")
+            );
+        }
+        if !self.specs().iter().any(|s| s.name == name) {
+            bail!("{name} is not allowed for this task");
+        }
+        let call = ToolCall {
+            id: format!("script-{n}"),
+            name: name.clone(),
+            arguments: v["arguments"].clone(),
+        };
+        match self.plan(&call)? {
+            Plan::Act(actions) => match self.decide(&actions) {
+                Decision::Allow => {}
+                Decision::Ask(why) => bail!(
+                    "{name} needs the person's OK here ({why}); call it as a normal tool instead"
+                ),
+                Decision::Deny(why) => bail!("refused: {why}"),
+            },
+            _ => bail!("{name} cannot be called from a script"),
+        }
+        let out = Box::pin(self.execute_inner(&call)).await?;
+        Ok((name, out))
     }
 
     /// In a folder without git, keep the file as it was so it can be undone.
@@ -1723,6 +1933,60 @@ mod tests {
             vec![("FORGE_KEY_BRAVE".to_string(), "BRAVEKEY12345".to_string())]
         );
         assert!(place_secrets("{{secret:missing-one}}", tb.secrets(), false).is_err());
+    }
+
+    #[tokio::test]
+    async fn code_mode_scripts_call_reading_tools_only() {
+        if std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let (tb, dir) = toolbox("builder");
+        std::fs::write(dir.join("a.txt"), "alpha").unwrap();
+        std::fs::write(dir.join("b.txt"), "beta").unwrap();
+        let bridge = dir.join(".forge");
+        let rpc = bridge.join("rpc");
+        std::fs::create_dir_all(&rpc).unwrap();
+        std::fs::write(bridge.join("forge.py"), CODE_MODE_HELPER).unwrap();
+        let script = format!(
+            "import sys; sys.path.insert(0, {:?})\n\
+             from forge import tools, ToolError\n\
+             print(tools.read_file(path='a.txt').strip(), tools.read_file(path='b.txt').strip())\n\
+             print(tools.calculate(expression='6*7'))\n\
+             try:\n    tools.run_command(command='echo no')\nexcept ToolError as e:\n    print('refused:', e)\n",
+            bridge.display().to_string()
+        );
+        // Run it with the PC's Python, standing in for the container.
+        let run = async {
+            let out = tokio::process::Command::new("python3")
+                .arg("-c")
+                .arg(&script)
+                .current_dir(&dir)
+                .output()
+                .await?;
+            Ok(crate::sandbox::Ran {
+                exit_code: out.status.code(),
+                stdout: String::from_utf8_lossy(&out.stdout).into(),
+                stderr: String::from_utf8_lossy(&out.stderr).into(),
+                timed_out: false,
+            })
+        };
+        let (ran, log, from_web) = tb.serve_script(&rpc, run).await;
+        let ran = ran.unwrap();
+        assert_eq!(ran.exit_code, Some(0), "{}", ran.stderr);
+        assert!(ran.stdout.contains("alpha beta"), "{}", ran.stdout);
+        assert!(ran.stdout.contains("42"), "{}", ran.stdout);
+        assert!(
+            ran.stdout
+                .contains("refused: scripts cannot call run_command"),
+            "{}",
+            ran.stdout
+        );
+        assert_eq!(log, vec!["read_file", "read_file", "calculate"]);
+        assert!(!from_web);
     }
 
     #[tokio::test]

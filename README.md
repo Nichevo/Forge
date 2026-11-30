@@ -111,6 +111,8 @@ Ordinary tasks share one container per profile, kept running while it is used an
 
 Profiles say what is installed: `python` (the standard library) and `data` (numpy, pandas, scipy, matplotlib, openpyxl) come built in; add your own on the page with PyPI packages, a different base image, or an existing image used as it is. Forge builds images itself the first time they are needed. Docker Desktop needs to be installed; Forge starts it if it is not running. Python is allowed in every built-in profile; for your own profiles set `python = "allow"` or `"ask"`.
 
+**Code mode.** Besides `run_python`, a model can use `run_script`: one Python script that calls Forge's reading tools itself (`from forge import tools`, then `tools.read_file(path="notes.md")`, `tools.web_fetch(url=...)` and so on), so it can read twenty files or fetch five pages and print only a summary, instead of twenty separate steps that each fill the context. Scripts may call reading tools only (files, search, web pages, memory, the everyday tools), and only those the task's profile allows without asking; anything else is refused and must be a normal tool call. At most 50 calls a script. The container still has no internet: the calls come back to Forge through files in the task's folder.
+
 ### Costs and benchmarks
 
 Forge records each run's tokens in and out, its speed, and the GPU's power while it ran. A local run costs the electricity: average GPU watts × time × your rate per kWh. Set the rate and currency in Settings (or `[costs]` in `forge.toml`); `per_usd` converts cloud list prices into your currency. Each run, each model and the total also show what the same tokens would cost on the compared cloud models (Claude Opus, Sonnet and Haiku by default), so you can see what running locally saves.
@@ -236,6 +238,10 @@ Keys are referred to by name, like `secret:brave`, and looked up only when a req
 4. Bitwarden Secrets Manager through `bws`, if `secrets_manager = true`
 
 `forge secrets list` shows what is referenced and where each was found; values are never printed. Web search uses the Brave Search API with `secret:brave`.
+
+**Keys in commands.** A task whose profile grants a secret (`secrets = ["github"]`) can use it in a command as `{{secret:github}}`, for example `curl -H "Authorization: Bearer {{secret:github}}" ...`. Forge passes the value in an environment variable, so it is not in the command line, the approval card or the log, and masks it if the command prints it. A model that types a key out in full is refused.
+
+**Undo in folders without git.** In a git project a task works on its own branch. A folder without git is changed in place, so Forge keeps a copy of each file before the task first changes it, and of the whole folder (up to 300 MB, leaving out `node_modules`, `target` and virtual environments) before its first command or script. The task's page lists what changed, and **Undo these changes** puts it all back and removes the files it added; in PowerShell, `forge undo 12`. Copies are kept for 30 days.
 
 ### Backends: where work runs
 
@@ -507,3 +513,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 14 Everyday polish (done) | QR pairing for a phone or iPad, `forge notify`, quick capture, rules saved from corrections, comments on lines of a change, comparing prompt versions, a browser tasks can click and type in, starting when you're away and waiting for mains power, opening a GitHub pull request | Small frictions in daily use are gone |
 | 15 See the work (done) | An Activity page with a lane per PC and the cloud, epic steps numbered as an outline (1.2.1), steps that split into smaller steps by the model or by you | You can see everything in motion, and a step too big for a small model gets broken down |
 | 16 Work with other tools (done) | Forge as an MCP server so Claude Code can hand it jobs, Claude Code and Codex sessions with what they would cost at API prices | Claude Code passes work to the local models, and you see every tool's cost in one place |
+| 17 Safer power tools (done) | Keys in commands by placeholder, undo for folders without git, code mode scripts that call Forge's reading tools | Tasks can use keys, change plain folders and do many steps at once without new risks |
