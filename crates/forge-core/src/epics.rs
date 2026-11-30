@@ -531,6 +531,9 @@ pub fn ask_again(store: &Store, epic_id: i64, note: &str) -> Result<i64> {
     let Some(p) = epic.proposal else {
         anyhow::bail!("epic {epic_id} has no plan waiting for approval");
     };
+    let Some(from) = p.from_task else {
+        anyhow::bail!("this plan was imported: change the file and import it again");
+    };
     if note.trim().is_empty() {
         anyhow::bail!("say what to change in the plan");
     }
@@ -544,17 +547,17 @@ pub fn ask_again(store: &Store, epic_id: i64, note: &str) -> Result<i64> {
     if !answered.is_empty() {
         body.push_str(&format!("\nAnswers: {}", answered.join(" / ")));
     }
-    store.add_note(p.from_task, "you", "message", &body)?;
+    store.add_note(from, "you", "message", &body)?;
     store.set_epic_proposal(epic_id, None)?;
     store.set_epic_stage(epic_id, "planning")?;
-    store.set_task_resume(p.from_task, None)?;
-    store.set_task_status(p.from_task, TaskStatus::Queued)?;
+    store.set_task_resume(from, None)?;
+    store.set_task_status(from, TaskStatus::Queued)?;
     store.add_epic_log(
         epic_id,
         "plan",
         &format!("You asked for a new plan: {}", note.trim()),
     )?;
-    Ok(p.from_task)
+    Ok(from)
 }
 
 /// Re-plan a stuck (or any running) epic now, with your note.

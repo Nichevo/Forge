@@ -1158,6 +1158,28 @@ async fn a_goal_is_planned_into_an_epic_and_every_requirement_is_met() {
         .await;
     assert_eq!(code, 400, "no cloud backend is set: {e}");
     assert_eq!(c.get("/api/spend").await.0, 200);
+
+    // A plan written elsewhere comes in as a TASKS.md and waits for you.
+    let md = "# Tidy the garden\n\n## Requirements\n- R1: The lawn is mown\n\n## Milestone 1: Lawn\n- [ ] Mow the lawn (covers R1) @you\n";
+    let (code, r) = c
+        .post(
+            "/api/epics/import",
+            json!({"markdown": md, "project": "home"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let imported = r["epic"]["id"].as_i64().unwrap();
+    let (_, e) = c.get(&format!("/api/epics/{imported}")).await;
+    assert_eq!(e["status"], "review", "{e}");
+    assert_eq!(e["epic"]["goal"], "Tidy the garden");
+    let (code, out) = c.get(&format!("/api/epics/{imported}/markdown")).await;
+    assert_eq!(code, 200);
+    let out = out["markdown"].as_str().unwrap();
+    assert!(out.contains("- [ ] Mow the lawn (covers R1) @you"), "{out}");
+    let (code, r) = c
+        .post("/api/epics/import", json!({"markdown": "just words"}))
+        .await;
+    assert_eq!(code, 400, "{r}");
 }
 
 #[tokio::test]

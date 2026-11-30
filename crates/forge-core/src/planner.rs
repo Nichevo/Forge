@@ -94,8 +94,9 @@ pub struct Proposal {
     /// Steps a re-plan would replace (those not done yet).
     #[serde(default)]
     pub replaces: Vec<i64>,
-    /// The planning task that wrote it.
-    pub from_task: i64,
+    /// The planning task that wrote it; none for a plan imported from a
+    /// TASKS.md.
+    pub from_task: Option<i64>,
 }
 
 /// An epic: a goal, its requirements and the tasks made for it.
@@ -353,7 +354,7 @@ pub fn accept(
         plan,
         reason,
         replaces,
-        from_task: plan_task.id,
+        from_task: Some(plan_task.id),
     };
     let run = |e: anyhow::Error| format!("{e:#}");
     if epic.review {
@@ -386,7 +387,7 @@ pub fn accept(
             )
             .map_err(run)?;
     }
-    apply(store, &roles, &epic, &proposal, plan_task.id)
+    apply(store, &roles, &epic, &proposal, Some(plan_task.id))
         .map(Accepted::Started)
         .map_err(run)
 }
@@ -418,7 +419,7 @@ pub fn apply(
     roles: &[Role],
     epic: &Epic,
     proposal: &Proposal,
-    first_after: i64,
+    first_after: Option<i64>,
 ) -> Result<Vec<Task>> {
     let plan = &proposal.plan;
     let replan = proposal.kind == "replan";
@@ -456,7 +457,7 @@ pub fn apply(
         roles,
         &epic,
         plan,
-        (!replan).then_some(first_after),
+        first_after.filter(|_| !replan),
         offset,
         new_round.then(|| milestones.len() - 1),
     )?;

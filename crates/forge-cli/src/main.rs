@@ -440,6 +440,23 @@ pub enum EpicCommand {
     },
     /// Stop an epic: nothing more of it starts
     Stop { id: i64 },
+    /// Make an epic from a TASKS.md (a checklist of steps); its plan waits
+    /// for your approval
+    Import {
+        file: std::path::PathBuf,
+        #[arg(long, default_value = "inbox")]
+        project: String,
+        /// The epic's goal (default: the file's `# title`)
+        #[arg(long)]
+        goal: Option<String>,
+    },
+    /// Write an epic out as a TASKS.md
+    Export {
+        id: i64,
+        /// Write to this file instead of the screen
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -734,9 +751,19 @@ async fn real_main() -> Result<()> {
                     attach,
                     queue,
                 } => {
-                    let role = role
+                    let mut role = role
                         .map(|r| forge_core::roles::find_role(&cfg.roles, &r).map(|r| r.name))
                         .transpose()?;
+                    // "@tester check the importer" hands it to that role.
+                    let mut title = title;
+                    if role.is_none() {
+                        if let Some((r, rest)) = forge_core::roles::mention(&cfg.roles, &title) {
+                            role = Some(r);
+                            if !rest.is_empty() {
+                                title = rest;
+                            }
+                        }
+                    }
                     if let Some(b) = &on {
                         cfg.pick(Some(b))?;
                     }
