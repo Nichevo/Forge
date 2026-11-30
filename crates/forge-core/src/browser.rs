@@ -239,7 +239,8 @@ pub async fn browse(
         .spawn()
         .with_context(|| format!("starting {}", browser.display()))?;
     let stderr = child.stderr.take().context("no output from the browser")?;
-    let port = tokio::time::timeout(Duration::from_secs(20), async {
+    // A cold start on a busy machine (or a CI runner) can take a while.
+    let port = tokio::time::timeout(Duration::from_secs(60), async {
         let mut lines = BufReader::new(stderr).lines();
         while let Some(line) = lines.next_line().await? {
             if let Some(rest) = line.split("ws://127.0.0.1:").nth(1) {

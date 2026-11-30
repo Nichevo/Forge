@@ -2387,3 +2387,77 @@ async fn doc_packs_are_built_linked_and_searched_by_tasks() {
     assert_eq!(t2["docs"]["picked"], json!([]), "{t2}");
     let _ = std::fs::remove_dir_all(&src);
 }
+
+#[tokio::test]
+async fn a_task_reads_as_a_conversation_and_a_follow_up_carries_on() {
+    let ollama = fake_ollama(vec![say("The total is 42."), say("With tax it is 48.30.")]).await;
+    let paths = temp_paths("conversation");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (_, t) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Add up the receipts", "spec": "Add up the receipts in the folder"}),
+        )
+        .await;
+    let id = t["id"].as_i64().unwrap();
+    wait_for_status(&c, id, "done").await;
+
+    let (_, list) = c.get("/api/tasks?expand=true").await;
+    let conv = list[0]["conversation"].as_array().unwrap().clone();
+    let who: Vec<&str> = conv.iter().map(|m| m["who"].as_str().unwrap()).collect();
+    assert_eq!(who, vec!["you", "model"], "{list}");
+    assert_eq!(conv[0]["body"], "Add up the receipts in the folder");
+    assert_eq!(conv[1]["body"], "The total is 42.");
+    assert_eq!(conv[1]["run"]["model"], "m");
+    let (_, plain) = c.get("/api/tasks").await;
+    assert!(plain[0].get("conversation").is_none());
+
+    // A follow-up runs the task again, and the model sees what it said.
+    let (code, r) = c
+        .post(
+            &format!("/api/tasks/{id}/notes"),
+            json!({"kind": "message", "body": "Now add 15% tax", "run": true}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["requeued"], true);
+    let mut t = Value::Null;
+    for _ in 0..100 {
+        let (_, x) = c.get(&format!("/api/tasks/{id}")).await;
+        if x["task"]["status"] == "done" && x["runs"].as_array().unwrap().len() == 2 {
+            t = x;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let conv = t["conversation"].as_array().unwrap();
+    let bodies: Vec<&str> = conv.iter().map(|m| m["body"].as_str().unwrap()).collect();
+    assert_eq!(
+        bodies,
+        vec![
+            "Add up the receipts in the folder",
+            "The total is 42.",
+            "Now add 15% tax",
+            "With tax it is 48.30."
+        ]
+    );
+    let run = t["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_i64().unwrap())
+        .max()
+        .unwrap();
+    let (_, events) = c.get(&format!("/api/runs/{run}/events")).await;
+    let text = events.to_string();
+    assert!(text.contains("[model reply] The total is 42."), "{text}");
+    assert!(text.contains("[you message] Now add 15% tax"), "{text}");
+}

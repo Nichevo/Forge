@@ -19,7 +19,11 @@ already been told.\n\
 \n\
 Otherwise assume and carry on. If you assumed anything that matters, start your answer with a line \
 \"Assumptions:\" followed by each assumption on its own line starting with \"- \", so the person can correct it. \
-Leave the section out if you assumed nothing important.";
+Leave the section out if you assumed nothing important.\n\
+\n\
+Typos: read the person's words as they meant them. If a misspelt or garbled word can only mean one thing, \
+just go with it, and if it matters list it under Assumptions (for example: - I read \"grammer\" as \"grammar\"). \
+If a typo leaves two reasonable readings that would lead to different answers, ask which one they meant.";
 
 pub const TOOLS: &str = "You have tools. Use them to look before you change anything, and check your work \
 (for code: build and run the tests) before you finish. Every tool call is checked against this task's permissions; \
