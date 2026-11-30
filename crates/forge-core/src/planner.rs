@@ -133,6 +133,95 @@ pub fn parse_plan(reply: &str) -> Result<Plan> {
     serde_json::from_str(&reply[start..=end]).context("the plan is not in the JSON shape asked for")
 }
 
+/// Words that mark a step as a decision for you rather than work only you
+/// can do.
+const DECISION_WORDS: &[&str] = &[
+    "sign off",
+    "sign-off",
+    "signoff",
+    "confirm",
+    "decide",
+    "decision",
+    "approve",
+    "approval",
+    "choose",
+    "pick ",
+    "agree",
+    "review the plan",
+    "check the plan",
+    "okay the",
+    "ok the",
+];
+
+/// True if a step for you is only a decision or a sign-off.
+pub fn is_decision_step(t: &PlannedTask) -> bool {
+    if t.role.as_deref().map(str::trim) != Some("you") {
+        return false;
+    }
+    let text = format!("{} {}", t.title, t.spec).to_lowercase();
+    DECISION_WORDS.iter().any(|w| text.contains(w))
+}
+
+/// Turn steps that only ask you to decide or sign off into questions with
+/// the answer assumed, so the epic does not stop for them. You can still
+/// change the answer on the epic page. The requirements such a step covered
+/// pass to the step after it (or before it, if it was last), and steps that
+/// came after it wait for what it waited for. Returns how many were folded.
+pub fn fold_decision_steps(plan: &mut Plan) -> usize {
+    let mut folded = 0;
+    while plan.tasks.len() > 1 {
+        let Some(r) = plan.tasks.iter().position(is_decision_step) else {
+            break;
+        };
+        let step = plan.tasks.remove(r);
+        // r is 0-based; its number in "after" lists is r + 1.
+        let num = r + 1;
+        let its_deps: Vec<usize> = match &step.after {
+            Some(list) => list.clone(),
+            None if num > 1 => vec![num - 1],
+            None => Vec::new(),
+        };
+        for t in plan.tasks.iter_mut() {
+            if let Some(list) = t.after.as_mut() {
+                let mut out: Vec<usize> = Vec::new();
+                for a in list.iter() {
+                    let mapped: Vec<usize> = if *a == num {
+                        its_deps.clone()
+                    } else {
+                        vec![*a]
+                    };
+                    for m in mapped {
+                        let m = if m > num { m - 1 } else { m };
+                        if !out.contains(&m) {
+                            out.push(m);
+                        }
+                    }
+                }
+                *list = out;
+            }
+        }
+        let heir = if r < plan.tasks.len() { r } else { r - 1 };
+        for c in &step.covers {
+            if !plan.tasks[heir].covers.contains(c) {
+                plan.tasks[heir].covers.push(c.clone());
+            }
+        }
+        let mut q = step.title.trim().to_string();
+        let spec = step.spec.trim();
+        if !spec.is_empty() {
+            q.push_str(": ");
+            q.extend(spec.chars().take(400));
+        }
+        plan.questions.push(Question {
+            q,
+            assume: "Go ahead with the defaults stated in the plan.".into(),
+            answer: None,
+        });
+        folded += 1;
+    }
+    folded
+}
+
 /// What is wrong with a plan, if anything.
 pub fn problems(plan: &Plan, roles: &[Role]) -> Vec<String> {
     let all: Vec<String> = plan.requirements.iter().map(|r| r.id.clone()).collect();
@@ -290,7 +379,7 @@ pub(crate) fn roles_list(roles: &[Role]) -> String {
     for r in roles {
         out.push_str(&format!("\n- {}: {}", r.name, r.description.trim()));
     }
-    out.push_str("\n- you: the person, for a decision or a step only they can do");
+    out.push_str("\n- you: the person, only for a step a model cannot do at all (never a decision or a sign-off)");
     out
 }
 
@@ -321,6 +410,7 @@ pub fn accept(
         .ok_or_else(|| format!("epic {epic_id} is gone"))?;
     let mut plan =
         parse_plan(answer).map_err(|e| format!("{e:#}. Reply with only the JSON object."))?;
+    fold_decision_steps(&mut plan);
     let roles = all_roles(custom_roles);
     let replan = plan_task.kind == "replan";
     let (wrong, replaces, reason) = if replan {
@@ -687,7 +777,7 @@ mod tests {
  ],
  "tasks": [
   {"title": "Mock up the page", "spec": "Make an HTML mockup.", "role": "designer", "covers": ["R1"]},
-  {"title": "Pick the layout", "spec": "Choose one mockup.", "role": "you", "covers": ["R1"]},
+  {"title": "Buy the domain name", "spec": "Buy app.example from a registrar.", "role": "you", "covers": ["R1"]},
   {"title": "Build it", "spec": "Build the page and the switch, with tests.", "role": "", "covers": ["R1", "R2"]}
  ]}
 ```"#;
@@ -713,6 +803,47 @@ mod tests {
         let mut bad_role = plan.clone();
         bad_role.tasks[0].role = Some("astronaut".into());
         assert!(problems(&bad_role, &roles)[0].contains("astronaut"));
+    }
+
+    #[test]
+    fn sign_off_steps_become_questions() {
+        let mut plan = parse_plan(
+            r#"{"requirements": [{"id": "R1", "text": "a"}, {"id": "R2", "text": "b"}],
+ "questions": [{"q": "What time?", "assume": "8am"}],
+ "tasks": [
+  {"title": "Set up the schedule", "spec": "x", "covers": ["R1"]},
+  {"title": "Sign off on the defaults", "spec": "Confirm the time and topics.", "role": "you", "covers": ["R2"]},
+  {"title": "Write the questions", "spec": "x", "covers": ["R1"]},
+  {"title": "Test it", "spec": "x", "covers": ["R1"], "after": [2, 3]},
+  {"title": "Buy a domain", "spec": "Buy one.", "role": "you", "covers": ["R1"]}
+ ]}"#,
+        )
+        .unwrap();
+        assert_eq!(fold_decision_steps(&mut plan), 1);
+        let titles: Vec<&str> = plan.tasks.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Set up the schedule",
+                "Write the questions",
+                "Test it",
+                "Buy a domain"
+            ]
+        );
+        // R2 passes to the step after, so the plan still covers it.
+        assert!(plan.tasks[1].covers.contains(&"R2".to_string()));
+        // "after 2" (the sign-off) now means what it waited for: step 1.
+        assert_eq!(plan.tasks[2].after, Some(vec![1, 2]));
+        assert_eq!(plan.questions.len(), 2);
+        assert!(plan.questions[1].q.starts_with("Sign off on the defaults"));
+        assert!(problems(&plan, &all_roles(&[])).is_empty());
+        // A plan of only a sign-off keeps it.
+        let mut one = parse_plan(
+            r#"{"requirements": [{"id": "R1", "text": "a"}],
+ "tasks": [{"title": "Approve it", "spec": "x", "role": "you", "covers": ["R1"]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(fold_decision_steps(&mut one), 0);
     }
 
     #[test]
