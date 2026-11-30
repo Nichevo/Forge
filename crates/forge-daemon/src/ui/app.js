@@ -371,6 +371,7 @@ async function task(id, fresh) {
           message.value = "";
           return r;
         }, (r) => (r.requeued ? "Sent; the task carries on" : "Sent")) }, "Send"))),
+    t.branch && !running && changesSection(t),
     h("h2", {}, "Runs"),
     runs.length ? runs.map((r) => runCard(r, r === latest, (d.costs || []).find((c) => c.run_id === r.id))) : empty("Not run yet.")
   );
@@ -394,6 +395,80 @@ function runCard(r, isLatest, cost) {
   if (open) loadWalkthrough(r, body);
   return card;
 }
+
+// ---------- Reviewing a task's changes ----------
+
+// Split a unified diff into one piece per file, keyed by its path.
+function splitDiff(diff) {
+  const files = {};
+  let current = null;
+  for (const line of diff.split("\n")) {
+    const m = line.match(/^diff --git a\/(.*) b\/(.*)$/);
+    if (m) { current = m[2]; files[current] = []; continue; }
+    if (current !== null) files[current].push(line);
+  }
+  return files;
+}
+
+function diffLines(lines) {
+  return h("pre", { class: "diff" }, lines
+    .filter((l) => !/^(index |new file|deleted file|similarity|rename |--- |\+\+\+ )/.test(l))
+    .map((l) => h("div", { class: l.startsWith("@@") ? "hunk" : l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : "" }, l || " ")));
+}
+
+function changesSection(t) {
+  const box = h("div", {}, h("h2", {}, "Changes"), h("div", { class: "muted small" }, "Loading the changes…"));
+  api("GET", `/api/tasks/${t.id}/changes`).then((r) => {
+    box.replaceChildren(h("h2", {}, "Changes"));
+    if (!r.available) {
+      box.append(h("div", { class: "card muted small" }, r.why, r.folder ? " Folder: " + r.folder : ""));
+      return;
+    }
+    const c = r.changes;
+    if (c.merged && !c.files.length) {
+      box.append(h("div", { class: "card muted small" }, `Everything from ${c.branch} is in ${c.base}.`));
+      return;
+    }
+    const pieces = splitDiff(c.diff);
+    const added = c.files.reduce((n, f) => n + f.added, 0);
+    const removed = c.files.reduce((n, f) => n + f.removed, 0);
+    box.append(h("div", { class: "card" },
+      h("div", { class: "row spread" },
+        h("div", {},
+          h("strong", {}, `${c.files.length} file${c.files.length === 1 ? "" : "s"} changed `),
+          h("span", { class: "add-n" }, "+" + added), " ", h("span", { class: "del-n" }, "−" + removed),
+          h("div", { class: "muted small" },
+            `On ${c.branch}` + (c.ahead ? `, ${c.ahead} commit${c.ahead === 1 ? "" : "s"} ahead of ${c.base}` : "") +
+            (c.uncommitted ? `, ${c.uncommitted} not committed yet` : ""))),
+        h("div", { class: "row" },
+          h("button", { class: "primary", title: `Merge into ${c.base}`, onclick: act(() => api("POST", `/api/tasks/${t.id}/changes/merge`), (r) => r.message) }, "Merge into " + c.base),
+          h("button", { class: "danger", title: "Delete the task's branch and folder", onclick: act(async () => {
+            if (!confirm(`Throw away everything on ${c.branch}? This cannot be undone.`)) throw new Error("Kept.");
+            return api("POST", `/api/tasks/${t.id}/changes/discard`);
+          }, "Thrown away") }, "Throw away"))),
+      c.truncated && h("div", { class: "banner", style: "margin-top:10px" }, "The diff is very long, so only the start is shown."),
+      h("div", { class: "files" }, c.files.map((f) => {
+        const d = h("details", { class: "file" },
+          h("summary", {},
+            h("span", { class: "pill " + f.status }, f.status),
+            h("span", { class: "mono grow" }, f.path),
+            h("span", { class: "add-n" }, "+" + f.added), h("span", { class: "del-n" }, "−" + f.removed)));
+        if (openFiles.has(t.id + ":" + f.path)) d.open = true;
+        d.addEventListener("toggle", () => {
+          const key = t.id + ":" + f.path;
+          if (d.open) {
+            openFiles.add(key);
+            if (d.children.length === 1) d.append(diffLines(pieces[f.path] || ["(no text to show)"]));
+          } else openFiles.delete(key);
+        });
+        if (d.open) d.append(diffLines(pieces[f.path] || ["(no text to show)"]));
+        return d;
+      }))));
+  }).catch((e) => box.replaceChildren(h("h2", {}, "Changes"), h("div", { class: "card bad small" }, e.message)));
+  return box;
+}
+
+const openFiles = new Set();
 
 // ---------- Containers: Python in Docker ----------
 

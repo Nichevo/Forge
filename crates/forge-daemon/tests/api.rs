@@ -713,3 +713,87 @@ async fn a_model_runs_python_in_the_shared_container() {
     );
     let _ = forge_core::sandbox::remove("docker", "forge-shared-python").await;
 }
+
+#[tokio::test]
+async fn a_tasks_changes_are_reviewed_then_merged() {
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    };
+    let paths = temp_paths("review");
+    let data = paths.data_dir.clone();
+    let repo = data.join("project");
+    std::fs::create_dir_all(&repo).unwrap();
+    if !git(&repo, &["init", "-q", "-b", "main"]) {
+        eprintln!("git is not installed; skipping");
+        return;
+    }
+    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+    assert!(git(&repo, &["add", "-A"]) && git(&repo, &["commit", "-q", "-m", "start"]));
+
+    let ollama = fake_ollama(vec!["not a model".into(); 4]).await;
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (_, task) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Say hello louder"}),
+        )
+        .await;
+    let id = task["id"].as_i64().unwrap();
+    wait_for_status(&c, id, "failed").await;
+
+    // No repository: nothing to review.
+    let (_, none) = c.get(&format!("/api/tasks/{id}/changes")).await;
+    assert_eq!(none["available"], false, "{none}");
+
+    // Give the task a worktree in a git project, as a coding run would.
+    shared
+        .store()
+        .unwrap()
+        .set_project("p", Some(&repo.to_string_lossy()), None)
+        .unwrap();
+    let ws = forge_core::workspace::prepare(&data, "p", Some(&repo), id, None)
+        .await
+        .unwrap();
+    shared
+        .store()
+        .unwrap()
+        .set_task_workspace(id, &ws.path.to_string_lossy(), ws.branch.as_deref())
+        .unwrap();
+    std::fs::write(ws.path.join("README.md"), "HELLO\n").unwrap();
+
+    let (code, review) = c.get(&format!("/api/tasks/{id}/changes")).await;
+    assert_eq!(code, 200);
+    let ch = &review["changes"];
+    assert_eq!(ch["uncommitted"], 1, "{review}");
+    assert_eq!(ch["files"][0]["path"], "README.md");
+    assert!(ch["diff"].as_str().unwrap().contains("+HELLO"));
+
+    let (code, merged) = c
+        .post(&format!("/api/tasks/{id}/changes/merge"), json!({}))
+        .await;
+    assert_eq!(code, 200, "{merged}");
+    assert_eq!(
+        std::fs::read_to_string(repo.join("README.md"))
+            .unwrap()
+            .trim(),
+        "HELLO"
+    );
+    let (_, after) = c.get(&format!("/api/tasks/{id}/changes")).await;
+    assert_eq!(after["changes"]["merged"], true, "{after}");
+}

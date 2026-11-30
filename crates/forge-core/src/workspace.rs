@@ -326,6 +326,244 @@ pub async fn remove_worktree(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// One changed file in a task's work.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ChangedFile {
+    pub path: String,
+    /// added, changed, removed, renamed or new (not yet committed).
+    pub status: String,
+    pub added: u64,
+    pub removed: u64,
+}
+
+/// A task's changes, for review before they reach your copy.
+#[derive(Debug, Clone, Serialize)]
+pub struct Changes {
+    pub branch: String,
+    /// The branch your copy of the project is on.
+    pub base: String,
+    /// Commits on the task's branch that `base` does not have.
+    pub ahead: usize,
+    /// Files changed in the task's folder but not committed yet.
+    pub uncommitted: usize,
+    /// True once everything on the branch is in `base`.
+    pub merged: bool,
+    pub files: Vec<ChangedFile>,
+    /// The unified diff, cut down if it is very long.
+    pub diff: String,
+    pub truncated: bool,
+}
+
+/// The longest diff the window is sent.
+const DIFF_LIMIT: usize = 400_000;
+
+/// What a task changed on its branch (and, if its folder still exists, what
+/// it has not committed yet), compared with where it left your branch.
+pub async fn changes(repo: &Path, branch: &str, worktree: Option<&Path>) -> Result<Changes> {
+    git(repo, &["rev-parse", "--verify", "--quiet", branch])
+        .await
+        .with_context(|| format!("the task's branch {branch} is gone"))?;
+    let base = git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
+    let fork = git(repo, &["merge-base", "HEAD", branch]).await?;
+    let ahead: usize = git(repo, &["rev-list", "--count", &format!("HEAD..{branch}")])
+        .await?
+        .parse()
+        .unwrap_or(0);
+    let worktree = worktree.filter(|w| w.is_dir());
+    // In the task's folder, diff its files (committed or not) against the
+    // fork point; otherwise diff the branch.
+    let (dir, target): (&Path, Vec<&str>) = match worktree {
+        Some(w) => (w, vec![fork.as_str()]),
+        None => (repo, vec![fork.as_str(), branch]),
+    };
+    let mut numstat_args = vec!["diff", "--numstat", "-M"];
+    numstat_args.extend(&target);
+    let mut status_args = vec!["diff", "--name-status", "-M"];
+    status_args.extend(&target);
+    let mut diff_args = vec!["diff", "-M", "--no-color"];
+    diff_args.extend(&target);
+    let numstat = git(dir, &numstat_args).await?;
+    let names = git(dir, &status_args).await?;
+    let mut diff = git(dir, &diff_args).await?;
+
+    let mut files: Vec<ChangedFile> = Vec::new();
+    for (stat, name) in numstat.lines().zip(names.lines()) {
+        let mut n = stat.split('\t');
+        let added = n.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let removed = n.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let mut parts = name.split('\t');
+        let code = parts.next().unwrap_or("M");
+        let path = parts.next_back().unwrap_or_default().to_string();
+        let status = match code.chars().next() {
+            Some('A') => "added",
+            Some('D') => "removed",
+            Some('R') => "renamed",
+            _ => "changed",
+        };
+        files.push(ChangedFile {
+            path,
+            status: status.into(),
+            added,
+            removed,
+        });
+    }
+    let mut uncommitted = 0;
+    if let Some(w) = worktree {
+        let status = git(w, &["status", "--porcelain"]).await?;
+        uncommitted = status.lines().filter(|l| !l.trim().is_empty()).count();
+        // New files git does not track yet are not in the diff: list them
+        // and show their text.
+        for line in status.lines().filter(|l| l.starts_with("??")) {
+            let rel = line[3..].trim().trim_matches('"').to_string();
+            let full = w.join(&rel);
+            let paths: Vec<(String, PathBuf)> = if full.is_dir() {
+                walk(&full)
+                    .into_iter()
+                    .map(|p| {
+                        let r = p
+                            .strip_prefix(w)
+                            .unwrap_or(&p)
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        (r, p)
+                    })
+                    .collect()
+            } else {
+                vec![(rel, full)]
+            };
+            for (rel, full) in paths {
+                let text = std::fs::read(&full)
+                    .ok()
+                    .filter(|b| b.len() < 200_000 && !b.contains(&0))
+                    .map(|b| String::from_utf8_lossy(&b).into_owned());
+                let lines = text.as_deref().map_or(0, |t| t.lines().count() as u64);
+                if diff.len() < DIFF_LIMIT {
+                    diff.push_str(&format!(
+                        "\ndiff --git a/{rel} b/{rel}\nnew file\n--- /dev/null\n+++ b/{rel}\n"
+                    ));
+                    match &text {
+                        Some(t) => {
+                            diff.push_str(&format!("@@ -0,0 +1,{lines} @@\n"));
+                            for l in t.lines() {
+                                diff.push('+');
+                                diff.push_str(l);
+                                diff.push('\n');
+                            }
+                        }
+                        None => diff.push_str("Binary or large file\n"),
+                    }
+                }
+                files.push(ChangedFile {
+                    path: rel,
+                    status: "new".into(),
+                    added: lines,
+                    removed: 0,
+                });
+            }
+        }
+    }
+    let truncated = diff.len() > DIFF_LIMIT;
+    if truncated {
+        let mut cut = DIFF_LIMIT;
+        while !diff.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        diff.truncate(cut);
+    }
+    let merged = ahead == 0 && uncommitted == 0;
+    Ok(Changes {
+        branch: branch.to_string(),
+        base,
+        ahead,
+        uncommitted,
+        merged,
+        files,
+        diff,
+        truncated,
+    })
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if out.len() < 500 {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Bring a task's work into your branch after you reviewed it. Anything
+/// left uncommitted in its folder is committed first. Your copy must be
+/// clean; a merge that conflicts is undone and nothing changes.
+pub async fn accept(
+    repo: &Path,
+    branch: &str,
+    worktree: Option<&Path>,
+    message: &str,
+) -> Result<String> {
+    if let Some(w) = worktree.filter(|w| w.is_dir()) {
+        if !git(w, &["status", "--porcelain"]).await?.is_empty() {
+            git(w, &["add", "-A"]).await?;
+            git(w, &["commit", "-q", "-m", message]).await?;
+        }
+    }
+    let base = git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
+    if !git(repo, &["status", "--porcelain", "--untracked-files=no"])
+        .await?
+        .is_empty()
+    {
+        bail!("your copy of the project has changes of its own; commit or stash them first");
+    }
+    let ahead: usize = git(repo, &["rev-list", "--count", &format!("HEAD..{branch}")])
+        .await?
+        .parse()
+        .unwrap_or(0);
+    if ahead == 0 {
+        return Ok(format!("{base} already has everything from {branch}."));
+    }
+    if git(repo, &["merge", "--ff-only", "-q", branch])
+        .await
+        .is_ok()
+    {
+        return Ok(format!(
+            "Merged {ahead} commit(s) from {branch} into {base}."
+        ));
+    }
+    let msg = format!("Merge {branch}: {message}");
+    if let Err(e) = git(repo, &["merge", "--no-ff", "-q", "-m", &msg, branch]).await {
+        let _ = git(repo, &["merge", "--abort"]).await;
+        bail!("{branch} does not merge cleanly into {base}, so nothing was changed: {e:#}");
+    }
+    Ok(format!(
+        "Merged {ahead} commit(s) from {branch} into {base} with a merge commit."
+    ))
+}
+
+/// Throw a task's work away: remove its folder and delete its branch.
+pub async fn discard(repo: &Path, branch: &str, worktree: Option<&Path>) -> Result<()> {
+    if let Some(w) = worktree.filter(|w| w.is_dir()) {
+        git(
+            repo,
+            &["worktree", "remove", "--force", &w.to_string_lossy()],
+        )
+        .await?;
+    }
+    git(repo, &["worktree", "prune"]).await?;
+    git(repo, &["branch", "-D", branch]).await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,5 +648,56 @@ mod tests {
         let dir = std::env::temp_dir();
         assert!(run_check(&dir, "echo ok").await.unwrap().passed);
         assert!(!run_check(&dir, "exit 3").await.unwrap().passed);
+    }
+
+    #[tokio::test]
+    async fn changes_can_be_reviewed_then_merged_or_discarded() {
+        if git(Path::new("."), &["--version"]).await.is_err() {
+            return;
+        }
+        let repo = temp_repo("review").await;
+        let data = repo
+            .join("..")
+            .join(format!("forge-ws-review-data-{}", std::process::id()));
+        let ws = prepare(&data, "p", Some(&repo), 4, None).await.unwrap();
+        std::fs::write(ws.path.join("README.md"), "hi\nmore\n").unwrap();
+        std::fs::create_dir_all(ws.path.join("src")).unwrap();
+        std::fs::write(ws.path.join("src/new.txt"), "a\nb\n").unwrap();
+        let c = changes(&repo, "forge/task-4", Some(&ws.path))
+            .await
+            .unwrap();
+        assert_eq!(c.base, "main");
+        assert_eq!(c.ahead, 0);
+        assert_eq!(c.uncommitted, 2);
+        assert!(!c.merged);
+        let readme = c.files.iter().find(|f| f.path == "README.md").unwrap();
+        assert_eq!((readme.status.as_str(), readme.added), ("changed", 1));
+        let new = c.files.iter().find(|f| f.path == "src/new.txt").unwrap();
+        assert_eq!((new.status.as_str(), new.added), ("new", 2));
+        assert!(
+            c.diff.contains("+more") && c.diff.contains("+b"),
+            "{}",
+            c.diff
+        );
+
+        let said = accept(&repo, "forge/task-4", Some(&ws.path), "Forge task 4")
+            .await
+            .unwrap();
+        assert!(said.starts_with("Merged 1 commit"), "{said}");
+        assert!(repo.join("src/new.txt").exists());
+        let after = changes(&repo, "forge/task-4", Some(&ws.path))
+            .await
+            .unwrap();
+        assert!(after.merged && after.files.is_empty(), "{after:?}");
+
+        // A second task is thrown away.
+        let ws5 = prepare(&data, "p", Some(&repo), 5, None).await.unwrap();
+        std::fs::write(ws5.path.join("junk.txt"), "x\n").unwrap();
+        discard(&repo, "forge/task-5", Some(&ws5.path))
+            .await
+            .unwrap();
+        assert!(!ws5.path.exists());
+        assert!(changes(&repo, "forge/task-5", None).await.is_err());
+        assert!(!repo.join("junk.txt").exists());
     }
 }

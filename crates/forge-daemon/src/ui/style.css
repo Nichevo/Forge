@@ -177,3 +177,22 @@ td.warn { color: var(--warn); font-weight: 600; }
 .card.problem pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; background: var(--panel-2); padding: 8px 10px; border-radius: 8px; max-height: 360px; overflow: auto; }
 .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 16px; }
 tr.total td { border-top: 2px solid var(--line); }
+
+/* Reviewing a task's changes */
+.files { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+details.file { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+details.file > summary { display: flex; gap: 10px; align-items: center; padding: 7px 10px; cursor: pointer; background: var(--panel-2); list-style: none; }
+details.file > summary::-webkit-details-marker { display: none; }
+details.file > summary::before { content: "▸"; color: var(--muted); }
+details.file[open] > summary::before { content: "▾"; }
+.mono { font-family: var(--mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.add-n { color: var(--ok); font-family: var(--mono); font-size: 12px; }
+.del-n { color: var(--bad); font-family: var(--mono); font-size: 12px; }
+pre.diff { margin: 0; border: 0; border-radius: 0; padding: 6px 0; max-height: 520px; overflow: auto; font-size: 12px; line-height: 1.45; }
+pre.diff > div { padding: 0 12px; white-space: pre; min-width: max-content; }
+pre.diff .add { background: #2f8a4c22; }
+pre.diff .del { background: #c0392b22; }
+pre.diff .hunk { color: var(--info); background: #2f6fb014; }
+.pill.added, .pill.new { background: #2f8a4c22; color: var(--ok); }
+.pill.removed { background: #c0392b22; color: var(--bad); }
+.pill.changed, .pill.renamed { background: #2f6fb022; color: var(--info); }
