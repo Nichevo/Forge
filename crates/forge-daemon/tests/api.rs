@@ -1607,6 +1607,62 @@ async fn models_are_listed_downloaded_tried_and_removed() {
     );
     assert_eq!(small["capabilities"], json!(["completion", "tools"]));
 
+    // The router's pick for each kind of work, leaving out what does not fit.
+    let coding = r["choice"]["main-pc"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["skill"] == "coding")
+        .unwrap()
+        .clone();
+    assert_eq!(coding["model"], "small:7b", "{coding}");
+    assert!(
+        coding["why"].as_str().unwrap().contains("starting estimate"),
+        "{coding}"
+    );
+    // Avoid it, and nothing is left to pick; allow it again.
+    let (code, a) = c
+        .post(
+            "/api/models/avoid",
+            json!({"model": "small:7b", "avoid": true, "reason": "too slow"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{a}");
+    let (_, r2) = c.get("/api/models/installed").await;
+    assert_eq!(r2["avoid"]["models"][0]["reason"], "too slow", "{r2}");
+    assert_eq!(r2["choice"]["main-pc"][0]["model"], Value::Null, "{r2}");
+    c.post(
+        "/api/models/avoid",
+        json!({"model": "small:7b", "avoid": false}),
+    )
+    .await;
+    let (_, r2) = c.get("/api/models/installed").await;
+    assert_eq!(r2["avoid"]["models"], json!([]), "{r2}");
+    // You can choose a task's model, or give the choice back.
+    let (_, t) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Fix the bug in the Python script", "queue": false}),
+        )
+        .await;
+    let tid = t["id"].as_i64().unwrap();
+    let (code, _) = c
+        .post(
+            &format!("/api/tasks/{tid}/model"),
+            json!({"model": "huge:70b"}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    let (_, t) = c.get(&format!("/api/tasks/{tid}")).await;
+    assert_eq!(
+        (t["task"]["model"].as_str(), t["skill"].as_str()),
+        (Some("huge:70b"), Some("coding"))
+    );
+    c.post(&format!("/api/tasks/{tid}/model"), json!({"model": null}))
+        .await;
+    let (_, t) = c.get(&format!("/api/tasks/{tid}")).await;
+    assert_eq!(t["task"]["model"], Value::Null);
+
     // Download one; the page follows its progress.
     let (_, n0) = c.get("/api/notices").await;
     let (code, _) = c

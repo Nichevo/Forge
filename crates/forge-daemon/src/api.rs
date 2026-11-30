@@ -52,6 +52,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/status", get(status))
         .route("/api/tasks", get(list_tasks).post(add_task))
         .route("/api/tasks/:id", get(get_task))
+        .route("/api/tasks/:id/model", post(set_task_model))
         .route("/api/tasks/:id/queue", post(queue_task))
         .route("/api/tasks/:id/notes", post(add_note))
         .route("/api/tasks/:id/stop", post(stop_task))
@@ -153,6 +154,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/models/pull", post(models_api::pull))
         .route("/api/models/remove", post(models_api::remove))
         .route("/api/models/trial", post(models_api::trial))
+        .route("/api/models/avoid", post(models_api::set_avoid))
         .route("/api/hold", post(gui_api::set_hold))
         .route("/api/notify", post(gui_api::set_notify))
         .route("/api/notify/test", post(gui_api::test_notification))
@@ -507,10 +509,30 @@ async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> Api
         .unwrap()
         .get(&id)
         .map(|(t, _)| t.live.clone());
+    let runs = store.list_runs(Some(id))?;
+    // Why each run got its model, as the router said.
+    let mut why_model = serde_json::Map::new();
+    for r in &runs {
+        if let Some(e) = store
+            .list_events(r.id)?
+            .into_iter()
+            .find(|e| e.kind == "route")
+        {
+            why_model.insert(r.id.to_string(), e.data["why"].clone());
+        }
+    }
+    let skill = forge_core::reputation::skill_for(
+        task.role.as_deref(),
+        &task.kind,
+        &task.title,
+        &task.spec,
+    );
     Ok(Json(json!({
         "task": task,
+        "skill": skill,
+        "why_model": why_model,
         "notes": store.list_notes(id)?,
-        "runs": store.list_runs(Some(id))?,
+        "runs": runs,
         "costs": forge_core::costs::runs(
             &store,
             &shared.env.config,
@@ -520,6 +542,33 @@ async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> Api
         "live": live,
         "waiting": forge_core::waiting::for_task(&store, &task)?,
     })))
+}
+
+#[derive(Deserialize)]
+struct SetModel {
+    /// None or empty: let Forge pick the best model for the task.
+    model: Option<String>,
+}
+
+/// Choose the model a task runs on next, or hand the choice back to Forge.
+async fn set_task_model(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<SetModel>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    if task.status == TaskStatus::Running {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "the task is running; change its model once it stops".into(),
+        ));
+    }
+    let model = b.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
+    store.set_task_model(id, model)?;
+    Ok(Json(json!({"task": id, "model": model})))
 }
 
 async fn queue_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {

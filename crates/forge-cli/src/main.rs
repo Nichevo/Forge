@@ -1235,7 +1235,7 @@ check = true                # the service looks once a day and tells you; it nev
 
 [router]
 enabled = true              # pick models from their measured results (`forge scores`)
-explore = 0.1               # share of runs that try a model with few results
+explore = 0.2               # share of runs that try a well-regarded runner-up
 prefer_loaded_within = 0.05 # take a model already in memory if it scores this close
 
 [memory]

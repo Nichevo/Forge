@@ -12,7 +12,7 @@ use crate::monitor::Sample;
 use crate::ollama::ChatStats;
 
 /// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -279,6 +279,12 @@ CREATE TABLE mockup_comments (
 /// milestones and the assumptions it runs on, and a log of what its
 /// supervisor did. A step can wait for several others (lanes) and belongs
 /// to a milestone.
+/// Schema 11: the kind of skill each run needed (coding, writing…), so
+/// scores from different roles and kinds of task add up.
+const MIGRATION_11: &str = r#"
+ALTER TABLE runs ADD COLUMN skill TEXT;
+"#;
+
 const MIGRATION_10: &str = r#"
 ALTER TABLE epics ADD COLUMN stage TEXT NOT NULL DEFAULT 'planning';
 ALTER TABLE epics ADD COLUMN review INTEGER NOT NULL DEFAULT 0;
@@ -639,6 +645,9 @@ impl Store {
         }
         if version < 10 {
             self.conn.execute_batch(MIGRATION_10)?;
+        }
+        if version < 11 {
+            self.conn.execute_batch(MIGRATION_11)?;
         }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -1672,6 +1681,15 @@ impl Store {
         Ok(self.list_runs(None)?.into_iter().find(|r| r.id == run_id))
     }
 
+    /// How many runs are going on a backend now.
+    pub fn running_on(&self, backend: &str) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM runs WHERE status = 'running' AND backend = ?1",
+            params![backend],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Mark runs left `running` by a crash or restart as cancelled.
     pub fn cancel_stale_runs(&self) -> Result<usize> {
         Ok(self.conn.execute(
@@ -1941,7 +1959,8 @@ impl Store {
     /// Record what a run achieved, for the scorecards.
     pub fn set_run_result(&self, run_id: i64, result: &RunResult) -> Result<()> {
         self.conn.execute(
-            "UPDATE runs SET outcome = ?2, kind = ?3, role = ?4, check_passed = ?5, review_accepted = ?6
+            "UPDATE runs SET outcome = ?2, kind = ?3, role = ?4, check_passed = ?5, review_accepted = ?6,
+                    skill = ?7
              WHERE id = ?1",
             params![
                 run_id,
@@ -1949,7 +1968,8 @@ impl Store {
                 result.kind,
                 result.role,
                 result.check_passed,
-                result.review_accepted
+                result.review_accepted,
+                result.skill
             ],
         )?;
         Ok(())
@@ -1978,11 +1998,12 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Scorecards per backend, model and kind of work (the role if the task
-    /// had one, else its kind). `key` limits them to one kind or role.
+    /// Scorecards per backend, model and kind of work (the skill the run
+    /// needed; for older runs the role, else the task's kind). `key` limits
+    /// them to one.
     pub fn scorecards(&self, key: Option<&str>) -> Result<Vec<Score>> {
         let mut stmt = self.conn.prepare(
-            "SELECT COALESCE(backend, ''), model, COALESCE(role, kind) AS k,
+            "SELECT COALESCE(backend, ''), model, COALESCE(skill, role, kind) AS k,
                     COUNT(*),
                     SUM(outcome = 'done'),
                     SUM(outcome = 'handed-back'),
@@ -1990,9 +2011,10 @@ impl Store {
                     SUM(rating = 1), SUM(rating = -1),
                     AVG(tokens_per_second),
                     AVG(total_ms) / 60000.0,
-                    SUM(check_passed = 1), SUM(check_passed IS NOT NULL)
+                    SUM(check_passed = 1), SUM(check_passed IS NOT NULL),
+                    SUM(review_accepted = 1), SUM(review_accepted = 0)
              FROM runs
-             WHERE outcome IS NOT NULL AND outcome != 'waiting' AND (?1 IS NULL OR COALESCE(role, kind) = ?1)
+             WHERE outcome IS NOT NULL AND outcome != 'waiting' AND (?1 IS NULL OR COALESCE(skill, role, kind) = ?1)
              GROUP BY 1, 2, 3
              ORDER BY 3, 2",
         )?;
@@ -2016,6 +2038,8 @@ impl Store {
                 minutes: r.get(10)?,
                 checks_passed: n(11)?,
                 checks_run: n(12)?,
+                reviews_passed: n(13)?,
+                reviews_failed: n(14)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -2092,6 +2116,15 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Set or clear the model a task runs on (none: the router picks).
+    pub fn set_task_model(&self, id: i64, model: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tasks SET model = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, model, now()],
+        )?;
+        Ok(())
     }
 
     /// Set or clear the role a task is handed to.
@@ -2327,6 +2360,8 @@ pub struct RunResult {
     pub role: Option<String>,
     pub check_passed: Option<bool>,
     pub review_accepted: Option<bool>,
+    /// The skill the task needed (see `reputation::skill_for`).
+    pub skill: Option<String>,
 }
 
 /// How a model has done on one kind of work on one backend.
@@ -2346,14 +2381,30 @@ pub struct Score {
     pub minutes: Option<f64>,
     pub checks_passed: i64,
     pub checks_run: i64,
+    pub reviews_passed: i64,
+    pub reviews_failed: i64,
 }
 
+/// How many runs a starting estimate counts for: after a few real runs
+/// the model's own results outweigh its reputation.
+pub const PRIOR_RUNS: f64 = 3.0;
+
 impl Score {
-    /// Estimated chance the model finishes this kind of task, with a prior
-    /// of one success and one failure so a single lucky run does not win,
-    /// nudged by your ratings.
+    /// Estimated chance the model does this kind of task well, with no
+    /// starting estimate (even odds).
     pub fn value(&self) -> f64 {
-        let base = (self.done as f64 + 1.0) / (self.runs as f64 + 2.0);
+        self.estimate(0.5)
+    }
+
+    /// Estimated chance the model does this kind of task well: its good
+    /// runs blended with a starting estimate `prior` worth `PRIOR_RUNS`
+    /// runs, so a single lucky run does not win, nudged by your ratings.
+    /// A run counts as good when it finished; a failed check or review
+    /// takes half of that back.
+    pub fn estimate(&self, prior: f64) -> f64 {
+        let checks_failed = (self.checks_run - self.checks_passed).max(0);
+        let good = (self.done as f64 - 0.5 * (checks_failed + self.reviews_failed) as f64).max(0.0);
+        let base = (good + prior * PRIOR_RUNS) / (self.runs as f64 + PRIOR_RUNS);
         (base + 0.05 * (self.thumbs_up - self.thumbs_down) as f64).clamp(0.0, 1.0)
     }
 }

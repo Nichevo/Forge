@@ -1110,6 +1110,7 @@ pub async fn run_task<H: RunHooks>(
             role: task.role.clone(),
             check_passed: check.as_ref().map(|c| c.passed),
             review_accepted: verdict.as_ref().map(|v| v.accept),
+            skill: Some(skill_of(&task)),
         },
     )?;
     let walkthrough =
@@ -1275,6 +1276,7 @@ async fn finish_failed(
             outcome: "failed".into(),
             kind: task.kind.clone(),
             role: task.role.clone(),
+            skill: Some(skill_of(task)),
             ..Default::default()
         },
     )?;
@@ -1362,6 +1364,11 @@ pub fn complete_by_human(
     }
     store.set_task_status(task.id, TaskStatus::Done)?;
     Ok(run_id)
+}
+
+/// The skill a task needs, as its runs are scored.
+fn skill_of(task: &Task) -> String {
+    crate::reputation::skill_for(task.role.as_deref(), &task.kind, &task.title, &task.spec).into()
 }
 
 #[cfg(test)]

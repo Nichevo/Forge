@@ -742,6 +742,8 @@ mod tests {
             minutes: None,
             checks_passed: 0,
             checks_run: 0,
+            reviews_passed: 0,
+            reviews_failed: 0,
         };
         let l = leaders(&[s("a", 10, 9), s("b", 2, 2), s("c", 10, 5)], "main");
         assert_eq!(l.get("a"), Some(&vec!["coder".to_string()]));
