@@ -110,10 +110,273 @@ pub fn next_after(schedule: &cron::Schedule, now: DateTime<Utc>) -> Option<DateT
         .map(|t| t.with_timezone(&Utc))
 }
 
+/// Turn plain words into a cron time: "every weekday at 7am", "daily at
+/// 18:30", "every monday and thursday at 9", "every hour", "every 30
+/// minutes", "on the 1st of every month at 9am". Five-field cron times
+/// pass through unchanged.
+pub fn from_words(text: &str) -> Result<String> {
+    let t = text.trim().to_lowercase();
+    if parse_cron(&t).is_ok() {
+        return Ok(t);
+    }
+    let t = t.replace(',', " ").replace(" and ", " ");
+    let words: Vec<&str> = t.split_whitespace().collect();
+    let has = |w: &str| words.contains(&w);
+    // "every hour", "hourly", "every 30 minutes"
+    if has("hourly") || (has("hour") && !has("at")) {
+        return Ok("0 * * * *".into());
+    }
+    if let Some(i) = words.iter().position(|w| w.starts_with("minute")) {
+        let n: u32 = words
+            .get(i.wrapping_sub(1))
+            .and_then(|w| w.parse().ok())
+            .unwrap_or(0);
+        if (1..60).contains(&n) {
+            return Ok(format!("*/{n} * * * *"));
+        }
+        bail!("say how many minutes apart, from 1 to 59, e.g. \"every 30 minutes\"");
+    }
+    let (hour, minute) = time_in(&words).ok_or_else(|| {
+        anyhow::anyhow!("say what time, e.g. \"every weekday at 7am\" or \"daily at 18:30\"")
+    })?;
+    // Day of the month: "on the 1st", "15th of every month".
+    if let Some(day) = words.iter().find_map(|w| {
+        let d = w.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        (d.len() < w.len() && !d.is_empty())
+            .then(|| d.parse::<u32>().ok())
+            .flatten()
+            .filter(|d| (1..=31).contains(d))
+    }) {
+        if has("month") || has("monthly") {
+            return Ok(format!("{minute} {hour} {day} * *"));
+        }
+    }
+    const DAYS: [(&str, &str); 7] = [
+        ("mon", "MON"),
+        ("tue", "TUE"),
+        ("wed", "WED"),
+        ("thu", "THU"),
+        ("fri", "FRI"),
+        ("sat", "SAT"),
+        ("sun", "SUN"),
+    ];
+    let named: Vec<&str> = DAYS
+        .iter()
+        .filter(|(short, _)| words.iter().any(|w| w.starts_with(short)))
+        .map(|(_, cron)| *cron)
+        .collect();
+    let days = if words.iter().any(|w| w.starts_with("weekday")) {
+        "MON-FRI".to_string()
+    } else if words.iter().any(|w| w.starts_with("weekend")) {
+        "SAT,SUN".to_string()
+    } else if !named.is_empty() {
+        named.join(",")
+    } else {
+        "*".to_string()
+    };
+    Ok(format!("{minute} {hour} * * {days}"))
+}
+
+/// The hour and minute in words like "at 7am", "7:30 pm", "18:00", "noon".
+fn time_in(words: &[&str]) -> Option<(u32, u32)> {
+    if words.contains(&"noon") || words.contains(&"midday") {
+        return Some((12, 0));
+    }
+    if words.contains(&"midnight") {
+        return Some((0, 0));
+    }
+    let at = words.iter().position(|w| *w == "at")?;
+    let mut spec = words.get(at + 1)?.to_string();
+    if let Some(next) = words.get(at + 2) {
+        if *next == "am" || *next == "pm" {
+            spec.push_str(next);
+        }
+    }
+    let pm = spec.ends_with("pm");
+    let am = spec.ends_with("am");
+    let digits = spec.trim_end_matches("am").trim_end_matches("pm");
+    let (h, m) = match digits.split_once([':', '.']) {
+        Some((h, m)) => (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?),
+        None => (digits.parse::<u32>().ok()?, 0),
+    };
+    let h = match (am, pm, h) {
+        (true, _, 12) => 0,
+        (_, true, h) if h < 12 => h + 12,
+        (_, _, h) => h,
+    };
+    (h < 24 && m < 60).then_some((h, m))
+}
+
+/// A cron time in plain words, for the window: "weekdays at 07:00".
+pub fn describe(cron: &str) -> String {
+    let f: Vec<&str> = cron.split_whitespace().collect();
+    if f.len() != 5 {
+        return cron.to_string();
+    }
+    let (min, hour, dom, month, dow) = (f[0], f[1], f[2], f[3], f[4]);
+    if let Some(n) = min.strip_prefix("*/") {
+        if hour == "*" && dom == "*" && month == "*" && dow == "*" {
+            return format!("every {n} minutes");
+        }
+    }
+    if hour == "*" && dom == "*" && month == "*" && dow == "*" {
+        if let Ok(m) = min.parse::<u32>() {
+            return format!("every hour at {m:02} past");
+        }
+    }
+    let (Ok(h), Ok(m)) = (hour.parse::<u32>(), min.parse::<u32>()) else {
+        return cron.to_string();
+    };
+    let at = format!("{h:02}:{m:02}");
+    if month != "*" {
+        return cron.to_string();
+    }
+    if dom != "*" {
+        if dow == "*" {
+            return format!("on day {dom} of every month at {at}");
+        }
+        return cron.to_string();
+    }
+    let days = match dow.to_uppercase().as_str() {
+        "*" => "every day".to_string(),
+        "MON-FRI" | "1-5" => "weekdays".to_string(),
+        "SAT,SUN" | "0,6" | "6,0" | "6-7" => "weekends".to_string(),
+        other => {
+            let names: Vec<String> = other
+                .split(',')
+                .map(|d| match d {
+                    "MON" | "1" => "Monday".into(),
+                    "TUE" | "2" => "Tuesday".into(),
+                    "WED" | "3" => "Wednesday".into(),
+                    "THU" | "4" => "Thursday".into(),
+                    "FRI" | "5" => "Friday".into(),
+                    "SAT" | "6" => "Saturday".into(),
+                    "SUN" | "0" | "7" => "Sunday".into(),
+                    d => d.to_string(),
+                })
+                .collect();
+            format!("every {}", names.join(" and "))
+        }
+    };
+    format!("{days} at {at}")
+}
+
+/// A start time for "run later" from words: "in 2 hours", "in 30 minutes",
+/// "tonight" (9pm), "tomorrow morning" (7am), "at 10pm", "tomorrow at 6",
+/// or a date and time such as "2026-12-01 22:00" or "2026-12-01T22:00".
+/// Times are this PC's local time; a time already past today means tomorrow.
+pub fn start_time(text: &str, now: DateTime<Local>) -> Result<DateTime<Utc>> {
+    use chrono::{Duration, NaiveDateTime, TimeZone};
+    let t = text.trim().to_lowercase();
+    if let Ok(at) = DateTime::parse_from_rfc3339(&t) {
+        return Ok(at.with_timezone(&Utc));
+    }
+    for fmt in ["%Y-%m-%dt%H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%dt%H:%M:%S"] {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(&t, fmt) {
+            return Local
+                .from_local_datetime(&naive)
+                .earliest()
+                .map(|d| d.with_timezone(&Utc))
+                .context("that time does not exist here (a clock change?)");
+        }
+    }
+    let words: Vec<&str> = t.split_whitespace().collect();
+    if words.first() == Some(&"in") {
+        let n: i64 = words
+            .get(1)
+            .and_then(|w| match *w {
+                "a" | "an" | "one" => Some(1),
+                w => w.parse().ok(),
+            })
+            .context("say how long, e.g. \"in 2 hours\"")?;
+        let unit = words.get(2).copied().unwrap_or("");
+        let d = if unit.starts_with("min") {
+            Duration::minutes(n)
+        } else if unit.starts_with("hour") || unit.starts_with("hr") {
+            Duration::hours(n)
+        } else if unit.starts_with("day") {
+            Duration::days(n)
+        } else {
+            bail!("say minutes, hours or days, e.g. \"in 2 hours\"");
+        };
+        return Ok((now + d).with_timezone(&Utc));
+    }
+    let tomorrow = words.contains(&"tomorrow");
+    let (h, m) = if let Some(hm) = time_in(&words) {
+        hm
+    } else if t.contains("tonight") || t.contains("evening") {
+        (21, 0)
+    } else if t.contains("morning") {
+        (7, 0)
+    } else if t.contains("afternoon") {
+        (14, 0)
+    } else if let Some(hm) = time_in(&["at", words.first().copied().unwrap_or("")]) {
+        hm
+    } else {
+        bail!("say when, e.g. \"tonight\", \"at 10pm\", \"in 2 hours\" or \"tomorrow at 6am\"");
+    };
+    let mut day = now.date_naive();
+    if tomorrow {
+        day = day.succ_opt().context("date out of range")?;
+    }
+    let naive = day.and_hms_opt(h, m, 0).context("not a time of day")?;
+    let mut at = Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .context("that time does not exist here (a clock change?)")?;
+    if !tomorrow && at <= now {
+        at += Duration::days(1);
+    }
+    Ok(at.with_timezone(&Utc))
+}
+
+/// A window of hours such as "18-23", or "22-6" over midnight.
+pub fn parse_hours(spec: &str) -> Option<(u32, u32)> {
+    let (a, b) = spec.split_once('-')?;
+    let a: u32 = a.trim().parse().ok()?;
+    let b: u32 = b.trim().parse().ok()?;
+    (a < 24 && b <= 24 && a != b).then_some((a, b))
+}
+
+/// True if `hour` (0-23) is inside the window from [`parse_hours`].
+pub fn in_hours(window: (u32, u32), hour: u32) -> bool {
+    let (a, b) = window;
+    if a < b {
+        hour >= a && hour < b
+    } else {
+        hour >= a || hour < b
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::Duration;
+
+    #[test]
+    fn start_times_from_words() {
+        use chrono::TimeZone;
+        let now = Local.with_ymd_and_hms(2026, 12, 1, 15, 0, 0).unwrap();
+        let at = |w: &str| start_time(w, now).unwrap().with_timezone(&Local);
+        assert_eq!(at("in 2 hours"), now + Duration::hours(2));
+        assert_eq!(at("in 30 minutes"), now + Duration::minutes(30));
+        assert_eq!(at("tonight").format("%d %H:%M").to_string(), "01 21:00");
+        assert_eq!(at("at 10pm").format("%d %H:%M").to_string(), "01 22:00");
+        assert_eq!(at("at 9am").format("%d %H:%M").to_string(), "02 09:00");
+        assert_eq!(
+            at("tomorrow morning").format("%d %H:%M").to_string(),
+            "02 07:00"
+        );
+        assert_eq!(
+            at("tomorrow at 6pm").format("%d %H:%M").to_string(),
+            "02 18:00"
+        );
+        assert_eq!(
+            at("2026-12-03T08:15").format("%d %H:%M").to_string(),
+            "03 08:15"
+        );
+        assert!(start_time("whenever", now).is_err());
+    }
 
     #[test]
     fn five_field_cron_is_accepted() {
@@ -149,5 +412,48 @@ mod tests {
         assert_eq!(weekday_names("1-5"), "MON-FRI");
         assert_eq!(weekday_names("0,6"), "SUN,SAT");
         assert_eq!(weekday_names("*/2"), "*/2");
+    }
+
+    #[test]
+    fn plain_words_become_cron_times() {
+        let w = |s: &str| from_words(s).unwrap();
+        assert_eq!(w("every weekday at 7am"), "0 7 * * MON-FRI");
+        assert_eq!(w("daily at 18:30"), "30 18 * * *");
+        assert_eq!(w("Every Monday and Thursday at 9"), "0 9 * * MON,THU");
+        assert_eq!(w("every weekend at 9.15 am"), "15 9 * * SAT,SUN");
+        assert_eq!(w("every day at 12am"), "0 0 * * *");
+        assert_eq!(w("every day at 7 pm"), "0 19 * * *");
+        assert_eq!(w("on the 1st of every month at 9am"), "0 9 1 * *");
+        assert_eq!(w("every 30 minutes"), "*/30 * * * *");
+        assert_eq!(w("hourly"), "0 * * * *");
+        assert_eq!(w("0 2 * * *"), "0 2 * * *");
+        assert!(from_words("sometimes").is_err());
+        for c in [
+            w("every weekday at 7am"),
+            w("on the 1st of every month at 9am"),
+        ] {
+            assert!(parse_cron(&c).is_ok(), "{c}");
+        }
+    }
+
+    #[test]
+    fn cron_times_read_as_words() {
+        assert_eq!(describe("0 7 * * MON-FRI"), "weekdays at 07:00");
+        assert_eq!(describe("30 18 * * *"), "every day at 18:30");
+        assert_eq!(
+            describe("0 9 * * MON,THU"),
+            "every Monday and Thursday at 09:00"
+        );
+        assert_eq!(describe("*/30 * * * *"), "every 30 minutes");
+        assert_eq!(describe("0 9 1 * *"), "on day 1 of every month at 09:00");
+    }
+
+    #[test]
+    fn hour_windows_can_run_over_midnight() {
+        let w = parse_hours("22-6").unwrap();
+        assert!(in_hours(w, 23) && in_hours(w, 2) && !in_hours(w, 12));
+        let w = parse_hours("18-23").unwrap();
+        assert!(in_hours(w, 18) && !in_hours(w, 23));
+        assert!(parse_hours("evening").is_none());
     }
 }

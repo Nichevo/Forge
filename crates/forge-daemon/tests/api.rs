@@ -119,6 +119,30 @@ impl Client {
             .unwrap();
         (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
     }
+    async fn delete(&self, path: &str) -> (u16, Value) {
+        let r = self
+            .http
+            .delete(format!("{}{path}", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    }
+}
+
+/// Wait until the worker gives a queued task a waiting reason containing `has`.
+async fn wait_for_reason(c: &Client, task: i64, has: &str) -> String {
+    for _ in 0..100 {
+        let (_, s) = c.get("/api/status").await;
+        if let Some(why) = s["waiting_reasons"][task.to_string()].as_str() {
+            if why.contains(has) {
+                return why.to_string();
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("task {task} never waited for '{has}'");
 }
 
 async fn wait_for_status(c: &Client, task: i64, want: &str) -> Value {
@@ -513,6 +537,86 @@ async fn try_forge_examples_start_tasks_and_can_be_turned_off() {
 
     c.post("/api/try/enabled", json!({"on": false})).await;
     assert_eq!(c.get("/api/try").await.1["enabled"], false);
+}
+
+#[tokio::test]
+async fn schedules_from_words_run_later_and_quiet_hours() {
+    let paths = temp_paths("sched");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+
+    // A schedule from plain words, checked before it is saved.
+    let (code, p) = c
+        .post(
+            "/api/schedules/preview",
+            json!({"when": "every weekday at 7am"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{p}");
+    assert_eq!(p["cron"], "0 7 * * MON-FRI");
+    assert_eq!(p["when"], "weekdays at 07:00");
+    let (code, r) = c
+        .post(
+            "/api/schedules",
+            json!({"ask": "Summarise the news", "when": "every weekday at 7am"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let name = r["name"].as_str().unwrap().to_string();
+    let (_, list) = c.get("/api/schedules").await;
+    assert_eq!(list[0]["when"], "weekdays at 07:00");
+    assert!(list[0]["next_local"].is_string(), "{list}");
+    assert_eq!(list[0]["template"]["spec"], "Summarise the news");
+    let (code, _) = c
+        .post("/api/schedules", json!({"ask": "x", "when": "sometimes"}))
+        .await;
+    assert_eq!(code, 400);
+    c.post(
+        &format!("/api/schedules/{name}/enabled"),
+        json!({"on": false}),
+    )
+    .await;
+    assert_eq!(c.get("/api/schedules").await.1[0]["enabled"], false);
+    let (code, _) = c.delete(&format!("/api/schedules/{name}")).await;
+    assert_eq!(code, 200);
+    assert_eq!(c.get("/api/schedules").await.1, json!([]));
+
+    // Run later: the task waits, and says until when.
+    let (code, t) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Later", "at": "in 2 hours"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{t}");
+    assert!(t["not_before"].is_string(), "{t}");
+    let id = t["id"].as_i64().unwrap();
+    wait_for_reason(&c, id, "waits until").await;
+    let (code, _) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "x", "at": "whenever"}),
+        )
+        .await;
+    assert_eq!(code, 400);
+
+    // Quiet hours all day hold it back once "Start now" is pressed.
+    let (code, _) = c.post("/api/quiet-hours", json!({"hours": "0-24"})).await;
+    assert_eq!(code, 200);
+    assert_eq!(c.get("/api/status").await.1["quiet_hours"], "0-24");
+    c.post(&format!("/api/tasks/{id}/later"), json!({})).await;
+    let (_, t) = c.get(&format!("/api/tasks/{id}")).await;
+    assert!(t["task"]["not_before"].is_null(), "{t}");
+    wait_for_reason(&c, id, "quiet hours").await;
+    let (code, _) = c.post("/api/quiet-hours", json!({"hours": "nope"})).await;
+    assert_eq!(code, 400);
+    c.post("/api/quiet-hours", json!({"hours": ""})).await;
+    assert!(c.get("/api/status").await.1["quiet_hours"].is_null());
 }
 
 #[tokio::test]

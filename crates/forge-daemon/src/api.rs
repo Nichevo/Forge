@@ -59,7 +59,24 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/runs/:id/events", get(run_events))
         .route("/api/approvals", get(list_approvals))
         .route("/api/approvals/:id", post(decide))
-        .route("/api/schedules", get(list_schedules))
+        .route(
+            "/api/schedules",
+            get(crate::schedule_api::list).post(crate::schedule_api::add),
+        )
+        .route("/api/schedules/preview", post(crate::schedule_api::preview))
+        .route(
+            "/api/schedules/:name",
+            axum::routing::delete(crate::schedule_api::delete),
+        )
+        .route(
+            "/api/schedules/:name/enabled",
+            post(crate::schedule_api::set_enabled),
+        )
+        .route(
+            "/api/quiet-hours",
+            post(crate::schedule_api::set_quiet_hours),
+        )
+        .route("/api/tasks/:id/later", post(crate::schedule_api::run_later))
         .route("/api/devices", get(list_devices).post(pair_device))
         .route("/api/devices/:name", axum::routing::delete(revoke_device))
         .route("/api/shutdown", post(shutdown))
@@ -224,6 +241,10 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
             .collect::<Vec<_>>(),
         "pending_approvals": store.list_approvals(Some(ApprovalStatus::Pending))?,
         "missed_schedules": *shared.missed.lock().unwrap(),
+        "quiet_hours": match store.get_setting("quiet_hours")? {
+            Some(Value::String(h)) if !h.is_empty() => Some(h),
+            _ => None,
+        },
         "gpus": gpus,
         "reading": reading,
         "waiting_reasons": *shared.waiting_reasons.lock().unwrap(),
@@ -332,6 +353,9 @@ struct AddTask {
     #[serde(default)]
     python: String,
     python_profile: Option<String>,
+    /// Start later: "tonight", "in 2 hours", "tomorrow at 6am".
+    #[serde(default)]
+    at: Option<String>,
 }
 
 fn yes() -> bool {
@@ -349,8 +373,9 @@ async fn add_task(State(shared): State<Arc<Shared>>, Json(b): Json<AddTask>) -> 
         forge_core::roles::find_role(&shared.env.config.roles, r)?;
     }
     let sandbox = sandbox_api::choice(&shared, &b.python, b.python_profile.as_deref())?;
+    let not_before = crate::schedule_api::parse_at(b.at.as_deref())?;
     let store = shared.store()?;
-    let task = store.add_task(&NewTask {
+    let mut task = store.add_task(&NewTask {
         project: b.project,
         title: b.title,
         spec: b.spec,
@@ -364,6 +389,10 @@ async fn add_task(State(shared): State<Arc<Shared>>, Json(b): Json<AddTask>) -> 
         sandbox,
         ..Default::default()
     })?;
+    if not_before.is_some() {
+        store.set_not_before(task.id, not_before)?;
+        task.not_before = not_before;
+    }
     shared.wake.notify_one();
     Ok(Json(json!(task)))
 }
@@ -583,10 +612,6 @@ async fn decide(
     Ok(Json(
         json!({"approval": approval, "resumed_live": resumed_live}),
     ))
-}
-
-async fn list_schedules(State(shared): State<Arc<Shared>>) -> ApiResult {
-    Ok(Json(json!(shared.store()?.list_schedules()?)))
 }
 
 async fn list_devices(

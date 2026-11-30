@@ -227,6 +227,33 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
                 Some(_) => continue,
             }
         }
+        // "Run later": a task with a start time waits until then.
+        if let Some(at) = task.not_before {
+            if at > Utc::now() {
+                shared.set_waiting_reason(
+                    task.id,
+                    Some(format!(
+                        "waits until {}, as asked",
+                        at.with_timezone(&chrono::Local).format("%a %d %b %H:%M")
+                    )),
+                );
+                continue;
+            }
+        }
+        // Quiet hours: nothing new starts in them.
+        if let Some(window) = quiet_hours(&store) {
+            use chrono::Timelike;
+            if forge_core::schedule::in_hours(window, chrono::Local::now().hour()) {
+                shared.set_waiting_reason(
+                    task.id,
+                    Some(format!(
+                        "quiet hours ({:02}:00 to {:02}:00); it starts after them",
+                        window.0, window.1
+                    )),
+                );
+                continue;
+            }
+        }
         let role_backend = shared
             .env
             .role_for(&task)
@@ -367,6 +394,14 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
         start(shared, task, backend, choice.model, Some(choice.why))?;
     }
     Ok(())
+}
+
+/// The quiet hours set in the window, such as 18 to 23, if any.
+pub(crate) fn quiet_hours(store: &forge_core::store::Store) -> Option<(u32, u32)> {
+    match store.get_setting("quiet_hours").ok()?? {
+        serde_json::Value::String(s) => forge_core::schedule::parse_hours(&s),
+        _ => None,
+    }
 }
 
 fn start(

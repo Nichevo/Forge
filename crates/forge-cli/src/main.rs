@@ -472,7 +472,8 @@ enum ScheduleCommand {
     Add {
         /// A name for the schedule
         name: String,
-        /// When, in cron form: minute hour day month weekday. "0 2 * * *" is 2am daily
+        /// When: plain words such as "every weekday at 7am", or cron form
+        /// (minute hour day month weekday). "0 2 * * *" is 2am daily
         #[arg(long)]
         cron: String,
         /// Title of the task each run creates

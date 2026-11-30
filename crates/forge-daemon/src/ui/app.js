@@ -288,7 +288,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { home, tasks, task, epics, epic, report, playbooks, models, memory, containers, system, problems, settings };
+  const views = { home, tasks, task, epics, epic, report, playbooks, models, memory, containers, system, problems, settings, schedules };
   const fn = views[view.name] || home;
   try {
     const node = await fn(view.arg, fresh);
@@ -323,6 +323,7 @@ async function home() {
   const prompt = h("textarea", { "data-keep": "new-prompt", placeholder: "What do you want done? e.g. Compare SQLite and DuckDB for a small app" });
   const role = select(await roleOptions(), "", { "data-keep": "new-role" });
   const python = select(await pythonOptions(), "", { "data-keep": "new-python", title: "Where this task's Python runs" });
+  const when = select(WHEN_OPTIONS, "", { "data-keep": "new-when", title: "When it starts. For a repeating task, use Schedules." });
   let tries = null;
   try { tries = await api("GET", "/api/try"); } catch (e) { if (e instanceof NeedToken) throw e; }
   return h("div", {},
@@ -335,6 +336,9 @@ async function home() {
     s.on_hold && h("div", { class: "banner aside row spread" },
       h("span", {}, "New tasks are on hold. Running tasks carry on; queued ones wait until you resume."),
       h("button", { class: "small primary", onclick: act(() => api("POST", "/api/hold", { on_hold: false }), "Resumed") }, "Resume")),
+    s.quiet_hours && inQuietHours(s.quiet_hours) && h("div", { class: "banner aside row spread" },
+      h("span", {}, "Quiet hours (" + quietWords(s.quiet_hours) + "): nothing new starts until they end."),
+      h("a", { href: "#/schedules" }, "Change")),
     s.stepping_aside && h("div", { class: "banner aside row spread" },
       h("span", {}, "Forge is stepping aside: " + s.stepping_aside + ". Nothing new starts, and running tasks pause, until it is over."),
       h("a", { href: "#/system" }, "This PC")),
@@ -349,17 +353,19 @@ async function home() {
       h("div", { class: "row", style: "margin-top:8px" },
         h("div", { class: "grow" }, role),
         h("div", {}, python),
+        h("div", {}, when),
         h("button", { class: "primary", onclick: act(async () => {
           const text = prompt.value.trim();
           if (!text) throw new Error("Say what you want done first.");
           const firstLine = text.split("\n")[0].slice(0, 80);
           const t = await api("POST", "/api/tasks", {
             project: "inbox", title: firstLine, spec: text, role: role.value || null, queue: true,
-            ...pythonChoice(python.value),
+            at: when.value || null, ...pythonChoice(python.value),
           });
           prompt.value = "";
           location.hash = "#/tasks/" + t.id;
-        }, "Started") }, "Start"))),
+          return t;
+        }, (t) => t.not_before ? "Starts " + localTime(t.not_before) : "Started") }, "Start"))),
     tries && tries.enabled && tryForge(tries.examples),
     h("h2", {}, "Waiting for you"),
     approvals.length || waiting.length ? h("div", {},
@@ -379,6 +385,74 @@ async function home() {
       s.missed_schedules.map((m) => h("div", { class: "card small" },
         `Schedule "${m.schedule}" missed ${m.missed} time(s) while the PC was off; ran once as task #${m.caught_up_as_task}.`))) : ""
   );
+}
+
+const WHEN_OPTIONS = [["", "Now"], ["in 1 hour", "In 1 hour"], ["tonight", "Tonight (9pm)"], ["tomorrow morning", "Tomorrow 7am"]];
+function localTime(iso) {
+  return new Date(iso).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
+}
+function quietWords(spec) {
+  const [a, b] = spec.split("-").map((x) => String(parseInt(x, 10)).padStart(2, "0") + ":00");
+  return a + " to " + b;
+}
+function inQuietHours(spec) {
+  const [a, b] = spec.split("-").map((x) => parseInt(x, 10));
+  const hr = new Date().getHours();
+  return a < b ? hr >= a && hr < b : hr >= a || hr < b;
+}
+
+// ---------- Schedules ----------
+
+async function schedules() {
+  const list = await api("GET", "/api/schedules");
+  const ask = h("textarea", { "data-keep": "sched-ask", placeholder: "What should Forge do each time? e.g. Summarise the news about local AI models" });
+  const when = h("input", { "data-keep": "sched-when", placeholder: "every weekday at 7am" });
+  const preview = h("div", { class: "small muted", style: "margin-top:6px" }, "Say when in plain words: every weekday at 7am, daily at 18:30, every monday and thursday at 9, every 30 minutes, on the 1st of every month at 9am.");
+  let timer = null;
+  when.addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      if (!when.value.trim()) return;
+      try {
+        const p = await api("POST", "/api/schedules/preview", { when: when.value });
+        preview.replaceChildren(h("strong", {}, "Runs " + p.when), p.next_local ? ", next on " + p.next_local + "." : ".");
+        preview.classList.remove("error");
+      } catch (e) {
+        preview.replaceChildren(e.message);
+        preview.classList.add("error");
+      }
+    }, 300);
+  });
+  const quiet = h("input", { value: status.quiet_hours || "", placeholder: "18-23", style: "width:7em" });
+  return h("div", {},
+    h("h1", {}, "Schedules"),
+    h("p", { class: "muted small" }, "Tasks that Forge starts on a timetable, in this PC's local time. If the PC was off when one was due, it runs once when Forge next starts."),
+    h("div", { class: "card" },
+      h("h3", {}, "New schedule"),
+      ask,
+      h("div", { class: "row", style: "margin-top:8px" },
+        h("div", { class: "grow" }, when),
+        h("button", { class: "primary", onclick: act(async () => {
+          const r = await api("POST", "/api/schedules", { ask: ask.value, when: when.value });
+          ask.value = ""; when.value = "";
+          return r;
+        }, (r) => "Added: runs " + r.when) }, "Add")),
+      preview),
+    list.length ? list.map((sc) => h("div", { class: "card" + (sc.enabled ? "" : " off") },
+      h("div", { class: "row spread" },
+        h("h3", {}, sc.template.title),
+        h("span", { class: "row" },
+          h("button", { class: "small", onclick: act(() => api("POST", `/api/schedules/${encodeURIComponent(sc.name)}/enabled`, { on: !sc.enabled }), sc.enabled ? "Paused" : "Resumed") }, sc.enabled ? "Pause" : "Resume"),
+          h("button", { class: "small danger", onclick: act(() => api("DELETE", `/api/schedules/${encodeURIComponent(sc.name)}`), "Deleted") }, "Delete"))),
+      h("div", { class: "small" }, "Runs " + sc.when + (sc.enabled ? (sc.next_local ? " · next " + sc.next_local : "") : " · paused")),
+      h("div", { class: "small muted" }, sc.name + (sc.last_fired_at ? " · last ran " + ago(sc.last_fired_at) : "") + " · project " + sc.template.project)))
+      : empty("No schedules yet."),
+    h("h2", {}, "Quiet hours"),
+    h("div", { class: "card" },
+      h("p", { class: "small muted", style: "margin-top:0" }, "Nothing new starts during these hours; a running task finishes. Give two hours, such as 18-23, or 22-6 over midnight. Schedules that fall in them wait until the hours end."),
+      h("div", { class: "row" }, quiet,
+        h("button", { onclick: act(() => api("POST", "/api/quiet-hours", { hours: quiet.value }), (r) => r.quiet_hours ? "Quiet hours set" : "Quiet hours off") }, "Save"),
+        status.quiet_hours && h("button", { class: "small", onclick: act(() => api("POST", "/api/quiet-hours", { hours: "" }), "Quiet hours off") }, "Turn off"))));
 }
 
 // One-click test asks, each saying what you should see. Turned off under
@@ -472,6 +546,9 @@ async function task(id, fresh) {
     isLive(id) && status.running.find((r) => String(r.task_id) === String(id)).paused && h("div", { class: "banner aside", style: "margin-top:14px" },
       "Paused: Forge is stepping aside because " + status.running.find((r) => String(r.task_id) === String(id)).paused + "."),
     d.waiting && waitingBanner(d.waiting, t),
+    t.not_before && new Date(t.not_before) > new Date() && ["queued", "handed-back"].includes(t.status) && h("div", { class: "banner row spread", style: "margin-top:14px" },
+      h("span", {}, "Starts " + localTime(t.not_before) + ", as asked."),
+      h("button", { class: "small primary", onclick: act(() => api("POST", `/api/tasks/${id}/later`, {}), "Starting as soon as there is room") }, "Start now")),
     waitingReason(t) && h("div", { class: "banner", style: "margin-top:14px" },
       h("strong", {}, "Waiting to start: "), waitingReason(t), " ",
       h("a", { href: "#/system" }, "See this PC")),
@@ -1243,6 +1320,7 @@ function problemCard(p) {
 
 function waitingReason(t) {
   if (!["queued", "handed-back"].includes(t.status)) return "";
+  if (t.not_before && new Date(t.not_before) > new Date()) return "";
   return (status.waiting_reasons || {})[String(t.id)] || "";
 }
 

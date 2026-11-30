@@ -163,6 +163,14 @@ Home shows one-click test asks (the clock, exact sums, Python, a vague ask, stat
 
 Settings → Notifications has **Send test notification**. If Windows holds notifications back (Do not disturb, a full-screen game, quiet time) or refuses one, Settings says so and it is logged on the Problems page.
 
+### Schedules, run later and quiet hours
+
+The **Schedules** page adds a repeating task in plain words: "every weekday at 7am", "daily at 18:30", "every monday and thursday at 9", "every 30 minutes", "on the 1st of every month at 9am". It shows what it understood and the next run before you add it, and each schedule can be paused, resumed or deleted. Times are this PC's local time.
+
+On Home, **When** starts a task later: in an hour, tonight (9pm) or tomorrow at 7am. The task waits and says until when; **Start now** on the task skips the wait.
+
+**Quiet hours** (on the Schedules page), such as 18-23 or 22-6 over midnight, stop anything new from starting in those hours. A running task finishes, and anything due waits until the hours end.
+
 ### The background service
 
 ```powershell
@@ -170,7 +178,7 @@ forge serve                                    # or run forged.exe
 forge task add "Tidy the changelog" -p myapp --profile coder -m qwen3-coder:30b --queue
 forge approvals                                # actions waiting for you
 forge approve 4                                # or: forge deny 4 --note "use the staging API"
-forge schedule add nightly --cron "0 2 * * *" --title "Summarise yesterday's commits" -p myapp --profile read-only
+forge schedule add nightly --cron "every day at 2am" --title "Summarise yesterday's commits" -p myapp --profile read-only
 forge stop 7
 ```
 
