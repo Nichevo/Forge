@@ -239,7 +239,7 @@ Then pick a backend per command with `--backend office-pc`, or pin a task to one
 
 ### Roles and playbooks
 
-A task can be handed to a role: `forge task add "Compare SQLite and DuckDB" --role researcher`. Each role has a method, a permission profile and the sections its answer must contain; an answer that leaves one out is handed back. `forge roles` lists them (researcher, designer, planner, coder, tester, reviewer, writer), and you can add your own under `[[roles]]` in `forge.toml`.
+A task can be handed to a role: `forge task add "Compare SQLite and DuckDB" --role researcher`, or start the ask with the role's name: `@researcher Compare SQLite and DuckDB` (in the window too). Each role has a method, a permission profile and the sections its answer must contain; an answer that leaves one out is handed back. `forge roles` lists them (researcher, designer, planner, coder, tester, reviewer, writer), and you can add your own under `[[roles]]` in `forge.toml`.
 
 A playbook chains roles, each step waiting for the one before and seeing its results:
 
@@ -355,6 +355,40 @@ Then it **finishes on its own**:
 - **A final check.** When every step is done, a model checks what the steps reported against each requirement. What is unmet is re-planned; when all are met the epic is done and you get a notice.
 - **When it is stuck** (out of re-plans), it says why and waits for you: **Re-plan** with a note, or **Stop the epic**. Each epic's page has a log of what happened.
 
+### Plans as a TASKS.md
+
+An epic's plan can be written anywhere (by you, by Claude, in your notes) as a Markdown checklist and brought into Forge:
+
+```markdown
+# A recipe app
+
+## Requirements
+- R1: Search recipes by ingredient
+- R2: A shopping list
+
+## Milestone 1: Search
+- [ ] Write the search index (covers R1) @coder
+  Use SQLite full-text search.
+- [ ] Test search with 20 recipes (covers R1) @tester
+
+## Milestone 2: Shopping list
+- [ ] Build the list (covers R2) @coder
+- [ ] Try it on my phone (covers R2) @you
+```
+
+`## Milestone` headings become milestones, `(covers R1)` says which requirement a step meets, `@role` says who does it (`@you` for your own steps), and indented lines are the step's details. Ticked steps are left out. Without a Requirements list, each step is its own requirement. The plan waits for your approval like any other.
+
+```powershell
+forge epic import TASKS.md --project recipes
+forge epic export 1 --out TASKS.md
+```
+
+In the window: **Import a TASKS.md** on the Epics page, and **As a TASKS.md** on an epic's page to copy or save it, ticked as steps finish.
+
+### Helping small models find their way
+
+A task that can read the project's folder gets a **map of the code** in its instructions: each code file, with the functions, types and classes it declares (Rust, Python, JavaScript and TypeScript, Go, Java, Kotlin, C#, Ruby and PHP), up to about 2,000 tokens. Small models find the right file much more often when they can see where things are before opening anything.
+
 ### Prompts
 
 The instructions Forge gives every model (system, tools, review and planner) can be changed in Settings or with `forge prompt set <name> <file>`. Every version is kept, each run records the versions it used, and **Bring back** (or `forge prompt restore`) returns to any of them, including Forge's own.
@@ -425,3 +459,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 8 Mockup studio (done) | Every mockup kept as a version with a screenshot, compare versions, comments pinned on the page, Ask for changes, Approve to let a playbook build it | See and steer a design before anything is built |
 | 9 Epics that finish on their own (done) | Approve the plan and answer its questions, milestones, steps side by side, retries, re-plans with what they change, a final check against every requirement, a log and notices | A big goal runs to a checked finish without you |
 | 10 Memory you can trust (done) | Private facts kept to your own PCs, every change kept with git and any version brought back, the gardener's merges shown side by side, nightly backups of the database, settings and memory | You can see, undo and recover anything Forge remembers |
+| 11 Helpers for small models (done) | A map of the code in every code task, @role at the start of an ask, plans imported and exported as a TASKS.md checklist | Small local models find their way around a project, and plans move between Forge and other tools |
