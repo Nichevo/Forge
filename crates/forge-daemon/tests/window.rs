@@ -357,3 +357,80 @@ async fn only_a_runs_own_pictures_are_served() {
         assert_eq!(get(bad.clone()).await.status().as_u16(), 404, "{bad}");
     }
 }
+
+#[tokio::test]
+async fn answer_scores_have_settings_a_quality_view_and_your_own_score() {
+    let paths = temp_paths("grading");
+    let (base, shared) = start(paths.clone()).await;
+    let c = Client {
+        base,
+        token: read_local_token(&paths.data_dir).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (code, r) = c.get("/api/grading").await;
+    assert_eq!(code, 200);
+    assert_eq!(r["settings"]["trials"], true);
+    assert!(r["settings"]["model"].is_null());
+    assert_eq!(r["defaults"].as_array().unwrap().len(), 4);
+
+    let (code, r) = c
+        .post("/api/grading", json!({"backend": "nowhere", "model": "m"}))
+        .await;
+    assert_eq!(code, 400, "{r}");
+    let (code, r) = c
+        .post(
+            "/api/grading",
+            json!({"model": "gpt-oss:20b", "criteria": [{"name": "Correct", "weight": 2}]}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["settings"]["criteria"][0]["weight"], 2.0);
+
+    // A finished answer, scored by you.
+    let run = {
+        let store = shared.store().unwrap();
+        let t = store
+            .add_task(&forge_core::store::NewTask {
+                project: "inbox".into(),
+                title: "Sum it".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let run = store.start_run(t.id, "local", "qwen3:8b", None).unwrap();
+        store
+            .finish_run(
+                run,
+                forge_core::store::RunStatus::Succeeded,
+                "42",
+                None,
+                None,
+            )
+            .unwrap();
+        run
+    };
+    let (code, _) = c
+        .post(&format!("/api/runs/{run}/your-score"), json!({"score": 11}))
+        .await;
+    assert_eq!(code, 400);
+    let (code, r) = c
+        .post(
+            &format!("/api/runs/{run}/your-score"),
+            json!({"score": 8, "reason": "right"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let task_id = r["grade"]["task_id"].as_i64().unwrap();
+    let (_, r) = c.get(&format!("/api/tasks/{task_id}/scores")).await;
+    assert_eq!(r["grades"][0]["judge"], "you");
+    assert_eq!(r["on"], true);
+    let (code, q) = c.get("/api/grading/quality?days=7").await;
+    assert_eq!(code, 200, "{q}");
+    assert_eq!(q["models"][0]["model"], "qwen3:8b");
+    assert_eq!(q["models"][0]["avg_score"], 8.0);
+    let (code, r) = c.post("/api/grading/past", json!({"days": 7})).await;
+    assert_eq!(
+        (code, r["queued"].as_i64()),
+        (200, Some(0)),
+        "already scored"
+    );
+}

@@ -702,8 +702,17 @@ pub struct TestQuality {
     pub worse: usize,
     /// The lowest-scored answer and why.
     pub weakest: Option<Weakest>,
+    /// Each model's average in this test (a bake-off has several).
+    pub per_model: Vec<ModelScore>,
     pub judges: Vec<String>,
     pub usd: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ModelScore {
+    pub model: String,
+    pub avg_score: f64,
+    pub scored: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -936,16 +945,20 @@ fn tests(
         let mut total = 0.0;
         let mut before_total = 0.0;
         let mut before_n = 0;
+        let mut per: BTreeMap<String, (f64, usize)> = BTreeMap::new();
         for t in &list {
             if let Some(m) = &t.model {
                 if !q.models.contains(m) {
                     q.models.push(m.clone());
                 }
             }
-            let Some((_, g)) = scored.get(&t.id) else {
+            let Some((r, g)) = scored.get(&t.id) else {
                 continue;
             };
             let score = g.score.unwrap_or(0.0);
+            let e = per.entry(r.model.clone()).or_default();
+            e.0 += score;
+            e.1 += 1;
             q.scored += 1;
             total += score;
             q.usd += g.usd.unwrap_or(0.0);
@@ -980,6 +993,16 @@ fn tests(
             q.before = Some(((before_total / before_n as f64) * 10.0).round() / 10.0);
         }
         q.models.sort();
+        q.per_model = per
+            .into_iter()
+            .map(|(model, (sum, n))| ModelScore {
+                model,
+                avg_score: ((sum / n as f64) * 10.0).round() / 10.0,
+                scored: n,
+            })
+            .collect();
+        q.per_model
+            .sort_by(|a, b| b.avg_score.total_cmp(&a.avg_score));
         out.push(q);
     }
     // Newest first: batches made later have higher task ids.
@@ -1286,6 +1309,8 @@ mod tests {
         assert_eq!((t.scored, t.avg_score, t.before), (2, Some(7.0), Some(7.0)));
         assert_eq!((t.better, t.same, t.worse), (1, 0, 1));
         assert_eq!(t.weakest.as_ref().unwrap().title, "Sum B");
+        assert_eq!(t.per_model.len(), 1);
+        assert_eq!(t.per_model[0].avg_score, 7.0);
         assert_eq!(q.models.len(), 2);
         let sib = same_task(&store, ta).unwrap();
         assert_eq!(sib.len(), 2);
