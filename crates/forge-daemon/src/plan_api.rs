@@ -291,9 +291,69 @@ pub async fn prompts(State(shared): State<Arc<Shared>>) -> ApiResult {
             "versions": store.prompt_versions(name)?,
             "results": store.prompt_results(name)?,
             "builtin": builtin,
+            "trial": trial_json(&store, name, now.version)?,
         }));
     }
     Ok(Json(json!(out)))
+}
+
+/// The test running on a prompt, with how it is going.
+fn trial_json(store: &forge_core::Store, name: &str, in_use: i64) -> anyhow::Result<Value> {
+    let Some(t) = forge_core::prompts::trial(store, name)? else {
+        return Ok(Value::Null);
+    };
+    let results = store.prompt_results(name)?;
+    let of = |v: i64| {
+        results.iter().find(|r| r.version == v).cloned().unwrap_or(
+            forge_core::store::PromptResult {
+                version: v,
+                ..Default::default()
+            },
+        )
+    };
+    Ok(json!({
+        "version": t.version,
+        "share": t.share,
+        "started": t.started,
+        "verdict": forge_core::prompts::verdict(&of(in_use), &of(t.version)),
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct StartTrial {
+    version: i64,
+    #[serde(default = "half")]
+    share: u32,
+}
+
+fn half() -> u32 {
+    50
+}
+
+/// Test another version of a prompt on a share of runs.
+pub async fn start_prompt_trial(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(name): Path<String>,
+    Json(b): Json<StartTrial>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let t = forge_core::prompts::start_trial(&store, &name, b.version, b.share)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(json!(t)))
+}
+
+pub async fn stop_prompt_trial(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(name): Path<String>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    forge_core::prompts::stop_trial(&store, &name)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(json!({"stopped": name})))
 }
 
 #[derive(Deserialize)]

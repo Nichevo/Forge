@@ -148,6 +148,129 @@ pub fn restore(store: &Store, name: &str, version: i64) -> Result<i64> {
     save(store, name, &body, &format!("back to version {version}"))
 }
 
+/// An A/B test of a prompt: a share of runs use `version` instead of the
+/// one in use, so the two can be compared on real work.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+pub struct Trial {
+    /// The version tried against the one in use (0 is the built-in text).
+    pub version: i64,
+    /// Percent of runs that use it.
+    pub share: u32,
+    pub started: String,
+}
+
+/// Runs each side needs before Forge says which did better.
+pub const TRIAL_MIN_RUNS: i64 = 10;
+
+fn trial_key(name: &str) -> String {
+    format!("prompt_trial:{name}")
+}
+
+/// The test running on a prompt, if any.
+pub fn trial(store: &Store, name: &str) -> Result<Option<Trial>> {
+    Ok(store
+        .get_setting(&trial_key(name))?
+        .and_then(|v| serde_json::from_value(v).ok()))
+}
+
+/// Start testing `version` of a prompt on `share` percent of runs.
+pub fn start_trial(store: &Store, name: &str, version: i64, share: u32) -> Result<Trial> {
+    built_in(name)?;
+    let now = current(store, name)?;
+    if version == now.version {
+        bail!("version {version} is the one in use; pick another to test against it");
+    }
+    if version != 0
+        && !store
+            .prompt_versions(name)?
+            .iter()
+            .any(|v| v.version == version)
+    {
+        bail!("prompt '{name}' has no version {version}");
+    }
+    let t = Trial {
+        version,
+        share: share.clamp(5, 95),
+        started: chrono::Utc::now().to_rfc3339(),
+    };
+    store.set_setting(&trial_key(name), &serde_json::to_value(&t)?)?;
+    Ok(t)
+}
+
+pub fn stop_trial(store: &Store, name: &str) -> Result<()> {
+    built_in(name)?;
+    store.set_setting(&trial_key(name), &serde_json::Value::Null)
+}
+
+/// The text of one version (0 is the built-in text).
+fn version_text(store: &Store, name: &str, version: i64) -> Result<String> {
+    if version == 0 {
+        return Ok(built_in(name)?.to_string());
+    }
+    store
+        .prompt_versions(name)?
+        .into_iter()
+        .find(|v| v.version == version)
+        .map(|v| v.body)
+        .ok_or_else(|| anyhow::anyhow!("prompt '{name}' has no version {version}"))
+}
+
+/// The prompt for one run: the one in use, or, while a test runs, the
+/// version under test for its share of runs. `roll` is 0..100.
+pub fn for_run(store: &Store, name: &str, roll: u32) -> Result<Versioned> {
+    let now = current(store, name)?;
+    match trial(store, name)? {
+        Some(t) if roll < t.share && t.version != now.version => {
+            match version_text(store, name, t.version) {
+                Ok(text) => Ok(Versioned {
+                    name: name.into(),
+                    version: t.version,
+                    text,
+                }),
+                Err(_) => Ok(now),
+            }
+        }
+        _ => Ok(now),
+    }
+}
+
+/// How a test is going, in a sentence.
+pub fn verdict(in_use: &crate::store::PromptResult, tried: &crate::store::PromptResult) -> String {
+    let need = |r: &crate::store::PromptResult| (TRIAL_MIN_RUNS - r.runs).max(0);
+    if need(in_use) > 0 || need(tried) > 0 {
+        return format!(
+            "Not enough runs to tell yet: {} and {} so far, {TRIAL_MIN_RUNS} each needed.",
+            in_use.runs, tried.runs
+        );
+    }
+    // Finished, and passed its check where there was one.
+    let score = |r: &crate::store::PromptResult| {
+        let done = r.done as f64 / r.runs as f64;
+        if r.checks_run > 0 {
+            (done + r.checks_passed as f64 / r.checks_run as f64) / 2.0
+        } else {
+            done
+        }
+    };
+    let (a, b) = (score(in_use) * 100.0, score(tried) * 100.0);
+    let pts = (b - a).round();
+    if pts.abs() < 10.0 {
+        format!(
+            "No clear winner yet: version {} scores {:.0}% and version {} {:.0}% over {} and {} runs.",
+            in_use.version, a, tried.version, b, in_use.runs, tried.runs
+        )
+    } else {
+        let (win, lose, w, l) = if pts > 0.0 {
+            (tried.version, in_use.version, b, a)
+        } else {
+            (in_use.version, tried.version, a, b)
+        };
+        format!(
+            "Version {win} is doing better: {w:.0}% of its runs finished and passed their checks, against {l:.0}% for version {lose}."
+        )
+    }
+}
+
 /// The prompts a run uses.
 #[derive(Debug, Clone)]
 pub struct Prompts {
@@ -158,12 +281,21 @@ pub struct Prompts {
 }
 
 impl Prompts {
+    /// The prompts for one run: those in use, or a version under test for
+    /// its share of runs.
     pub fn load(store: &Store) -> Result<Self> {
+        let mut b = [0u8; 4];
+        let _ = getrandom::getrandom(&mut b);
+        let roll = u32::from_le_bytes(b) % 100;
+        Self::load_with(store, roll)
+    }
+
+    pub fn load_with(store: &Store, roll: u32) -> Result<Self> {
         Ok(Self {
-            system: current(store, "system")?,
-            tools: current(store, "tools")?,
-            review: current(store, "review")?,
-            planner: current(store, "planner")?,
+            system: for_run(store, "system", roll)?,
+            tools: for_run(store, "tools", roll)?,
+            review: for_run(store, "review", roll)?,
+            planner: for_run(store, "planner", roll)?,
         })
     }
 
@@ -215,6 +347,38 @@ mod tests {
         assert!(save(&store, "nope", "x", "").is_err());
         assert!(save(&store, "system", "  ", "").is_err());
         assert_eq!(store.prompt_versions("system").unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_trial_gives_a_share_of_runs_to_another_version() {
+        use crate::store::PromptResult;
+        let store = Store::open_in_memory().unwrap();
+        save(&store, "system", "Be terse.", "").unwrap();
+        save(&store, "system", "Be very terse.", "").unwrap();
+        assert!(
+            start_trial(&store, "system", 2, 50).is_err(),
+            "it is in use"
+        );
+        assert!(start_trial(&store, "system", 9, 50).is_err());
+        let t = start_trial(&store, "system", 1, 30).unwrap();
+        assert_eq!(t.share, 30);
+        assert_eq!(Prompts::load_with(&store, 10).unwrap().system.version, 1);
+        assert_eq!(Prompts::load_with(&store, 30).unwrap().system.version, 2);
+        assert_eq!(Prompts::load_with(&store, 10).unwrap().tools.version, 0);
+        stop_trial(&store, "system").unwrap();
+        assert!(trial(&store, "system").unwrap().is_none());
+        assert_eq!(Prompts::load_with(&store, 10).unwrap().system.version, 2);
+
+        let r = |version, runs, done| PromptResult {
+            version,
+            runs,
+            done,
+            ..Default::default()
+        };
+        assert!(verdict(&r(2, 12, 6), &r(1, 4, 4)).starts_with("Not enough runs"));
+        assert!(verdict(&r(2, 12, 6), &r(1, 12, 7)).starts_with("No clear winner"));
+        assert!(verdict(&r(2, 12, 6), &r(1, 12, 11)).starts_with("Version 1 is doing better"));
+        assert!(verdict(&r(2, 12, 11), &r(1, 12, 6)).starts_with("Version 2 is doing better"));
     }
 
     #[test]

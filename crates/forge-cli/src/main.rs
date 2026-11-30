@@ -513,6 +513,20 @@ pub enum PromptCommand {
     },
     /// Go back to an earlier version (0 is Forge's own text)
     Restore { name: String, version: i64 },
+    /// Test another version against the one in use on a share of runs, or
+    /// see how the test is going
+    Trial {
+        name: String,
+        /// The version to test (0 is Forge's own text); leave out to see
+        /// how the test is going
+        version: Option<i64>,
+        /// Percent of runs that use it
+        #[arg(long, default_value_t = 50)]
+        share: u32,
+        /// End the test; every run uses the version in use again
+        #[arg(long)]
+        stop: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -615,6 +629,8 @@ enum DeviceCommand {
     Pair { name: String },
     /// Stop a device from reaching Forge
     Revoke { name: String },
+    /// Make a key that opens only /metrics, for Prometheus (shown once)
+    MetricsKey { name: String },
 }
 
 #[derive(Subcommand)]
