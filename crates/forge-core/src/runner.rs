@@ -350,6 +350,13 @@ pub fn build_messages(
                 "\n\nYour workspace is {}. Paths are relative to it.",
                 ws.display()
             ));
+            // Where things are, so a small model need not search for them.
+            if let Some(map) = crate::repomap::map(ws, crate::repomap::MAX_CHARS) {
+                system.push_str(
+                    "\n\nMap of the code in the workspace (each file and what it declares; open files to see more):\n",
+                );
+                system.push_str(&map);
+            }
         }
     }
     let mut user = format!("Task: {}", task.title.trim());

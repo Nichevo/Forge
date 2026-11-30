@@ -112,7 +112,9 @@ pub fn router(shared: Arc<Shared>) -> Router {
             "/api/epics",
             get(plan_api::list_epics).post(plan_api::add_epic),
         )
+        .route("/api/epics/import", post(plan_api::import_epic))
         .route("/api/epics/:id", get(plan_api::get_epic))
+        .route("/api/epics/:id/markdown", get(plan_api::epic_markdown))
         .route("/api/epics/:id/approve", post(plan_api::approve_epic))
         .route("/api/epics/:id/replan", post(plan_api::replan_epic))
         .route("/api/epics/:id/stop", post(plan_api::stop_epic))
@@ -426,6 +428,15 @@ fn yes() -> bool {
 }
 
 async fn add_task(State(shared): State<Arc<Shared>>, Json(mut b): Json<AddTask>) -> ApiResult {
+    // "@tester check the importer" hands the task to that role.
+    if b.role.is_none() {
+        if let Some((role, rest)) = forge_core::roles::mention(&shared.env.config.roles, &b.title) {
+            if !rest.is_empty() {
+                b.title = rest;
+            }
+            b.role = Some(role);
+        }
+    }
     // The project's defaults fill in what the task leaves out.
     if let Some(p) = shared.store()?.get_project(b.project.trim())? {
         let d = p.defaults;

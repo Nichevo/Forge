@@ -144,6 +144,27 @@ pub fn find_role(custom: &[Role], name: &str) -> Result<Role> {
         .ok_or_else(|| anyhow!("there is no role called '{name}'; see `forge roles` for the list"))
 }
 
+/// A role named with `@` in an ask ("@tester check the importer"): the
+/// role, and the ask without it. Only real roles count, so an email
+/// address or a handle is left alone.
+pub fn mention(custom: &[Role], text: &str) -> Option<(String, String)> {
+    let roles = all_roles(custom);
+    let words: Vec<&str> = text.split(' ').collect();
+    for (i, w) in words.iter().enumerate() {
+        let Some(name) = w.strip_prefix('@') else {
+            continue;
+        };
+        let name = name.trim_end_matches([',', ':', '.', ';']);
+        if let Some(r) = roles.iter().find(|r| r.name.eq_ignore_ascii_case(name)) {
+            let mut rest: Vec<&str> = words.clone();
+            rest.remove(i);
+            let rest = rest.join(" ").trim().to_string();
+            return Some((r.name.clone(), rest));
+        }
+    }
+    None
+}
+
 /// Every role: built-in ones, replaced or added to by `forge.toml`.
 pub fn all_roles(custom: &[Role]) -> Vec<Role> {
     let mut out: Vec<Role> = builtin_roles()
@@ -490,6 +511,15 @@ mod tests {
         assert_eq!(tasks.len(), 2);
         assert_eq!(tasks[0].role.as_deref(), Some("designer"));
         assert_eq!(tasks[0].after_task, None);
+        assert_eq!(
+            mention(&[], "@tester check the importer"),
+            Some(("tester".into(), "check the importer".into()))
+        );
+        assert_eq!(
+            mention(&[], "Tidy the README, @Writer: keep it short"),
+            Some(("writer".into(), "Tidy the README, keep it short".into()))
+        );
+        assert_eq!(mention(&[], "email me@example.com or @nobody"), None);
         assert_eq!(tasks[1].after_task, Some(tasks[0].id));
         assert_eq!(tasks[1].backend.as_deref(), Some("you"));
         assert_eq!(tasks[1].title, "Look at the mockup: Settings page");

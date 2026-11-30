@@ -1,7 +1,7 @@
 //! Commands added in Phase 3: planning epics, versioned prompts, cloud
 //! escalation and spend, the morning report, and the failure log.
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use chrono::{Duration, Utc};
 use forge_core::backend::ForgeConfig;
 use forge_core::store::{Store, TaskStatus};
@@ -70,6 +70,31 @@ pub fn epic(store: &Store, cfg: &ForgeConfig, cmd: EpicCommand) -> Result<()> {
         EpicCommand::Stop { id } => {
             let n = forge_core::epics::stop(store, id)?;
             println!("Stopped epic {id}; {n} steps cancelled.");
+        }
+        EpicCommand::Import {
+            file,
+            project,
+            goal,
+        } => {
+            let text = std::fs::read_to_string(&file)
+                .with_context(|| format!("reading {}", file.display()))?;
+            let e =
+                forge_core::tasks_md::import(store, &cfg.roles, &project, goal.as_deref(), &text)?;
+            let steps = e.proposal.as_ref().map_or(0, |p| p.plan.tasks.len());
+            println!(
+                "Epic {}: {} ({steps} steps). Check it with `forge epic show {}` and start it with `forge epic approve {}`.",
+                e.id, e.goal, e.id, e.id
+            );
+        }
+        EpicCommand::Export { id, out } => {
+            let md = forge_core::tasks_md::export(store, id)?;
+            match out {
+                Some(p) => {
+                    std::fs::write(&p, md).with_context(|| format!("writing {}", p.display()))?;
+                    println!("Wrote {}", p.display());
+                }
+                None => print!("{md}"),
+            }
         }
         EpicCommand::List => {
             let epics = store.list_epics()?;

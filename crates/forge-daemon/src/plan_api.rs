@@ -52,6 +52,42 @@ pub async fn add_epic(State(shared): State<Arc<Shared>>, Json(b): Json<NewEpic>)
     Ok(Json(json!({"epic": epic, "task": task})))
 }
 
+#[derive(Deserialize)]
+pub struct ImportEpic {
+    #[serde(default = "inbox")]
+    project: String,
+    goal: Option<String>,
+    markdown: String,
+}
+
+/// Make an epic from a TASKS.md; its plan waits for approval.
+pub async fn import_epic(
+    State(shared): State<Arc<Shared>>,
+    Json(b): Json<ImportEpic>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let epic = forge_core::tasks_md::import(
+        &store,
+        &shared.env.config.roles,
+        &b.project,
+        b.goal.as_deref(),
+        &b.markdown,
+    )
+    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(Json(json!({"epic": epic})))
+}
+
+/// An epic as a TASKS.md.
+pub async fn epic_markdown(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let store = shared.store()?;
+    if store.get_epic(id)?.is_none() {
+        return Err(ApiError(StatusCode::NOT_FOUND, format!("no epic {id}")));
+    }
+    Ok(Json(
+        json!({"markdown": forge_core::tasks_md::export(&store, id)?}),
+    ))
+}
+
 pub async fn list_epics(State(shared): State<Arc<Shared>>) -> ApiResult {
     let store = shared.store()?;
     let mut out = Vec::new();
