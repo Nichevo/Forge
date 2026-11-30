@@ -320,6 +320,26 @@ Other tools, such as Claude Desktop or Claude Code, can read and add to the memo
 { "mcpServers": { "forge-memory": { "command": "forge", "args": ["memory", "serve"] } } }
 ```
 
+### Docs library
+
+Give your models reference docs to look things up in while they work, such as the Python guide for Python tasks. Open **Docs** in the window:
+
+- **Ready-made packs** are one click: the Python standard library, the Python tutorial, the pandas user guide and the NumPy user guide. Each is fetched once and kept on this PC. The Python library is used by the coder role straight away.
+- **Your own packs** come from folders, files or links: Markdown, text, reStructuredText, HTML and PDF. Tick **also fetch the pages under each one** to take in a whole docs site. **Build again** after the files change.
+- **Used for** says which work a pack goes with: every task, some projects, or some roles (`@coder`). The ask box has a **Docs** picker to add a pack to one task.
+
+Forge cuts each pack into short sections under their headings and keeps a search index for it. A task with packs gets two tools: `search_docs`, which returns the best sections with a reference such as `python#120`, and `read_doc`, which reads a section in full. The model is told to look things up rather than guess, and to cite the sections it used, so the docs don't crowd its context and you can check where an answer came from. **Try a search** on the Docs page shows what a task would find.
+
+Packs made from your own files are private: cloud models don't search them.
+
+```powershell
+forge docs get python                          # a ready-made pack
+forge docs add "Our API notes" D:\Docs\api     # a folder (or files, or links; --site for a whole site)
+forge docs use python --project budget-tool --role coder
+forge docs search "read a csv file"
+forge docs list
+```
+
 ### Claude Code and other tools
 
 **Hand Forge jobs from Claude Code.** Forge is an MCP server too. Add it once:
@@ -514,3 +534,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 15 See the work (done) | An Activity page with a lane per PC and the cloud, epic steps numbered as an outline (1.2.1), steps that split into smaller steps by the model or by you | You can see everything in motion, and a step too big for a small model gets broken down |
 | 16 Work with other tools (done) | Forge as an MCP server so Claude Code can hand it jobs, Claude Code and Codex sessions with what they would cost at API prices | Claude Code passes work to the local models, and you see every tool's cost in one place |
 | 17 Safer power tools (done) | Keys in commands by placeholder, undo for folders without git, code mode scripts that call Forge's reading tools | Tasks can use keys, change plain folders and do many steps at once without new risks |
+| 18 Docs library (done) | Doc packs from folders, files, links or docs sites, ready-made Python, pandas and NumPy packs, a local search index, search_docs and read_doc with references, packs used for projects, roles or one task | Local models look things up in the right docs instead of guessing |
