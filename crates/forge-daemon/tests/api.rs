@@ -1617,7 +1617,10 @@ async fn models_are_listed_downloaded_tried_and_removed() {
         .clone();
     assert_eq!(coding["model"], "small:7b", "{coding}");
     assert!(
-        coding["why"].as_str().unwrap().contains("starting estimate"),
+        coding["why"]
+            .as_str()
+            .unwrap()
+            .contains("starting estimate"),
         "{coding}"
     );
     // Avoid it, and nothing is left to pick; allow it again.
