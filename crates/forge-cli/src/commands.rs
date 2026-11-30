@@ -929,3 +929,55 @@ pub fn sessions(store: &Store, cfg: &ForgeConfig, days: i64) -> Result<()> {
     println!("On a subscription you don't pay per token; this is what the same work would cost through the API. \"+\" means a model's price is unknown: add it under [cloud] prices.");
     Ok(())
 }
+
+/// `forge undo N`: put a folder without git back as it was before task N.
+pub async fn undo(cfg: &ForgeConfig, task: i64) -> Result<()> {
+    let snap = api(
+        cfg,
+        reqwest::Method::GET,
+        &format!("/api/tasks/{task}/snapshot"),
+        None,
+    )
+    .await?;
+    if snap["exists"] != true {
+        bail!(
+            "task {task} has no changes kept to undo (only tasks in folders without git keep them)"
+        );
+    }
+    let changes = snap["changes"].as_array().cloned().unwrap_or_default();
+    if changes.is_empty() {
+        println!("Task {task} changed nothing that is still different.");
+        return Ok(());
+    }
+    for c in &changes {
+        println!(
+            "  {:<8} {}",
+            c["kind"].as_str().unwrap_or(""),
+            c["path"].as_str().unwrap_or("")
+        );
+    }
+    print!(
+        "Undo these {} change(s) in {}? [y/N] ",
+        changes.len(),
+        snap["folder"].as_str().unwrap_or("the folder")
+    );
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    if !line.trim().eq_ignore_ascii_case("y") {
+        println!("Kept.");
+        return Ok(());
+    }
+    let r = api(
+        cfg,
+        reqwest::Method::POST,
+        &format!("/api/tasks/{task}/snapshot/undo"),
+        Some(serde_json::json!({})),
+    )
+    .await?;
+    println!(
+        "Undone: {} file(s) put back, {} added file(s) removed.",
+        r["undone"]["restored"], r["undone"]["removed"]
+    );
+    Ok(())
+}

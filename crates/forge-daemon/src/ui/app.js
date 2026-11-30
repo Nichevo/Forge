@@ -1026,10 +1026,33 @@ async function task(id, fresh) {
           return r;
         }, (r) => (r.requeued ? "Sent; the task carries on" : "Sent")) }, "Send"))),
     t.branch && !running && changesSection(t),
+    !t.branch && t.workspace && await snapshotSection(t, running),
     await taskMockups(t.id),
     h("h2", {}, "Runs"),
     runs.length ? runs.map((r) => runCard(r, r === latest, (d.costs || []).find((c) => c.run_id === r.id), (d.why_model || {})[r.id])) : empty("Not run yet.")
   );
+}
+
+// A folder without git is changed in place; Forge kept copies, so the
+// task's changes can be undone.
+async function snapshotSection(t, running) {
+  let r;
+  try { r = await api("GET", `/api/tasks/${t.id}/snapshot`); } catch (e) { if (e instanceof NeedToken) throw e; return null; }
+  if (!r.exists || !r.changes.length) return null;
+  const label = { changed: "changed", added: "added", removed: "removed" };
+  return h("div", {}, h("h2", {}, "Changes in your folder"),
+    h("div", { class: "card" },
+      h("p", { class: "muted small", style: "margin-top:0" }, "This folder has no git, so the task changed it in place. Forge kept a copy of each file first. ",
+        h("code", {}, r.folder)),
+      h("div", { class: "table-wrap" }, h("table", { class: "small" },
+        r.changes.slice(0, 200).map((c) => h("tr", {}, h("td", {}, h("span", { class: "pill " + (c.kind === "removed" ? "failed" : c.kind === "added" ? "done" : "") }, label[c.kind] || c.kind)), h("td", {}, h("code", {}, c.path)))))),
+      r.changes.length > 200 && h("p", { class: "muted small" }, "…and " + (r.changes.length - 200) + " more."),
+      r.partial && h("p", { class: "muted small" }, "The folder was too big to copy whole before the task's commands, so files a command changed may not all come back."),
+      !running && h("div", { class: "row", style: "margin-top:8px" },
+        h("button", { class: "danger", onclick: act(async () => {
+          if (!confirm(`Undo all ${r.changes.length} change(s) in ${r.folder}? Changed and removed files come back as they were; files the task added are deleted.`)) throw new Error("Kept.");
+          return api("POST", `/api/tasks/${t.id}/snapshot/undo`, {});
+        }, (x) => "Undone: " + x.undone.restored + " put back, " + x.undone.removed + " removed") }, "Undo these changes"))));
 }
 
 // The steps a task was split into, in the order they run.

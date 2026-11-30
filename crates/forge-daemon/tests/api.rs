@@ -2194,3 +2194,90 @@ async fn claude_code_hands_forge_a_job_over_mcp() {
     assert_eq!(mine["title"], "Tidy the readme");
     assert!((mine["cost_usd"].as_f64().unwrap() - 2.0).abs() < 1e-9);
 }
+
+#[tokio::test]
+async fn changes_in_a_folder_without_git_can_be_undone() {
+    let ollama = fake_ollama(vec![
+        call_tool(
+            "write_file",
+            json!({"path": "notes.txt", "content": "rewritten by the task"}),
+        ),
+        call_tool("run_command", json!({"command": "echo made > made.txt"})),
+        say("Done: rewrote the notes."),
+    ])
+    .await;
+    let paths = temp_paths("snapshot");
+    let data = paths.data_dir.clone();
+    // Outside Forge's data folder, like a real project.
+    let folder = std::env::temp_dir().join(format!("forge-plain-folder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("notes.txt"), "my notes").unwrap();
+    std::fs::write(folder.join("other.txt"), "untouched").unwrap();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (code, r) = c
+        .post(
+            "/api/projects",
+            json!({"name": "plain", "root": folder.display().to_string()}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let (_, task) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "plain", "title": "Rewrite the notes", "profile": "builder"}),
+        )
+        .await;
+    let id = task["id"].as_i64().unwrap();
+    wait_for_status(&c, id, "done").await;
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes.txt")).unwrap(),
+        "rewritten by the task"
+    );
+    assert!(folder.join("made.txt").exists());
+
+    let (_, s) = c.get(&format!("/api/tasks/{id}/snapshot")).await;
+    assert_eq!(s["exists"], true, "{s}");
+    let kinds: Vec<(String, String)> = s["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| {
+            (
+                x["path"].as_str().unwrap().to_string(),
+                x["kind"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ("made.txt".into(), "added".into()),
+            ("notes.txt".into(), "changed".into())
+        ]
+    );
+    let (code, r) = c
+        .post(&format!("/api/tasks/{id}/snapshot/undo"), json!({}))
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["undone"]["restored"], 1);
+    assert_eq!(r["undone"]["removed"], 1);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes.txt")).unwrap(),
+        "my notes"
+    );
+    assert!(!folder.join("made.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(folder.join("other.txt")).unwrap(),
+        "untouched"
+    );
+    let (_, s) = c.get(&format!("/api/tasks/{id}/snapshot")).await;
+    assert_eq!(s["exists"], false);
+}
