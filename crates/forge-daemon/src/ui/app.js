@@ -349,6 +349,7 @@ async function home() {
       h("span", {}, "Forge " + s.update_available.version + " is out."),
       h("a", { href: "#/settings" }, "Update")),
     h("div", { class: "card" },
+      askChips(prompt, role, python),
       prompt,
       h("div", { class: "row", style: "margin-top:8px" },
         h("div", { class: "grow" }, role),
@@ -385,6 +386,30 @@ async function home() {
       s.missed_schedules.map((m) => h("div", { class: "card small" },
         `Schedule "${m.schedule}" missed ${m.missed} time(s) while the PC was off; ran once as task #${m.caught_up_as_task}.`))) : ""
   );
+}
+
+// Chips above the ask box that start the ask for a tool, in plain words.
+const ASK_CHIPS = [
+  { name: "Remember", text: "Remember that ", role: "", hint: "Saved to memory for later tasks. See it on the Memory page." },
+  { name: "Schedule", text: "Every weekday at 7am, ", role: "", hint: "Say when and what. You confirm the schedule before it is added; see the Schedules page." },
+  { name: "Python", text: "Use Python to ", role: "", python: "", hint: "Runs in a locked-down container with no internet." },
+  { name: "Search web", text: "Search the web and ", role: "researcher", hint: "Searches and reads pages, then answers with links." },
+];
+function askChips(prompt, role, python) {
+  const hint = h("span", { class: "small muted" });
+  return h("div", { class: "row chips", style: "flex-wrap:wrap;gap:6px;margin-bottom:8px" },
+    ASK_CHIPS.map((c) => h("button", { class: "small chip", title: c.hint, onclick: () => {
+      const rest = prompt.value.trim();
+      const known = ASK_CHIPS.find((o) => rest.startsWith(o.text.trim()));
+      const body = known ? rest.slice(known.text.trim().length).trim() : rest;
+      prompt.value = c.text + body;
+      if ([...role.options].some((o) => o.value === c.role)) role.value = c.role;
+      if (c.python !== undefined) python.value = c.python;
+      hint.textContent = c.hint;
+      prompt.focus();
+      prompt.setSelectionRange(prompt.value.length, prompt.value.length);
+    } }, c.name)),
+    hint);
 }
 
 const WHEN_OPTIONS = [["", "Now"], ["in 1 hour", "In 1 hour"], ["tonight", "Tonight (9pm)"], ["tomorrow morning", "Tomorrow 7am"]];
@@ -445,7 +470,7 @@ async function schedules() {
           h("button", { class: "small", onclick: act(() => api("POST", `/api/schedules/${encodeURIComponent(sc.name)}/enabled`, { on: !sc.enabled }), sc.enabled ? "Paused" : "Resumed") }, sc.enabled ? "Pause" : "Resume"),
           h("button", { class: "small danger", onclick: act(() => api("DELETE", `/api/schedules/${encodeURIComponent(sc.name)}`), "Deleted") }, "Delete"))),
       h("div", { class: "small" }, "Runs " + sc.when + (sc.enabled ? (sc.next_local ? " · next " + sc.next_local : "") : " · paused")),
-      h("div", { class: "small muted" }, sc.name + (sc.last_fired_at ? " · last ran " + ago(sc.last_fired_at) : "") + " · project " + sc.template.project)))
+      h("div", { class: "small muted" }, sc.name + (sc.last_fired_at && sc.last_fired_at !== sc.created_at ? " · last ran " + ago(sc.last_fired_at) : "") + " · project " + sc.template.project)))
       : empty("No schedules yet."),
     h("h2", {}, "Quiet hours"),
     h("div", { class: "card" },

@@ -330,6 +330,28 @@ pub fn start_time(text: &str, now: DateTime<Local>) -> Result<DateTime<Utc>> {
     Ok(at.with_timezone(&Utc))
 }
 
+/// A schedule name from the first words of what it asks, made unique with
+/// the time: "summarise-the-news-071503".
+pub fn name_for(ask: &str) -> String {
+    let words: Vec<String> = ask
+        .split_whitespace()
+        .take(5)
+        .map(|w| {
+            w.chars()
+                .filter(|c| c.is_alphanumeric())
+                .collect::<String>()
+                .to_lowercase()
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+    let base = if words.is_empty() {
+        "schedule".to_string()
+    } else {
+        words.join("-")
+    };
+    format!("{base}-{}", Local::now().format("%H%M%S"))
+}
+
 /// A window of hours such as "18-23", or "22-6" over midnight.
 pub fn parse_hours(spec: &str) -> Option<(u32, u32)> {
     let (a, b) = spec.split_once('-')?;

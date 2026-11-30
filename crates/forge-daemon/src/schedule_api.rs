@@ -82,7 +82,7 @@ pub async fn add(
         return Err(anyhow::anyhow!("say what Forge should do each time").into());
     }
     let name = if b.name.trim().is_empty() {
-        name_from(ask)
+        schedule::name_for(ask)
     } else {
         b.name.trim().to_string()
     };
@@ -105,27 +105,6 @@ pub async fn add(
         "cron": cron,
         "when": schedule::describe(&cron),
     })))
-}
-
-/// A short unique-ish name from the first words of the ask.
-pub(crate) fn name_from(ask: &str) -> String {
-    let words: Vec<String> = ask
-        .split_whitespace()
-        .take(5)
-        .map(|w| {
-            w.chars()
-                .filter(|c| c.is_alphanumeric())
-                .collect::<String>()
-                .to_lowercase()
-        })
-        .filter(|w| !w.is_empty())
-        .collect();
-    let base = if words.is_empty() {
-        "schedule".to_string()
-    } else {
-        words.join("-")
-    };
-    format!("{base}-{}", Local::now().format("%H%M%S"))
 }
 
 #[derive(Deserialize)]

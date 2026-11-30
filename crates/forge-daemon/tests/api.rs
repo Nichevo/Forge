@@ -540,6 +540,61 @@ async fn try_forge_examples_start_tasks_and_can_be_turned_off() {
 }
 
 #[tokio::test]
+async fn asking_for_a_schedule_in_words_adds_it_after_your_ok() {
+    let ollama = fake_ollama(vec![
+        call_tool(
+            "create_schedule",
+            json!({"when": "every weekday at 7am", "ask": "Summarise the news about local AI"}),
+        ),
+        say("Set up: weekdays at 7am"),
+    ])
+    .await;
+    let paths = temp_paths("sched-tool");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (_, task) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "inbox", "title": "Every weekday at 7am, summarise the news about local AI", "profile": "chat"}),
+        )
+        .await;
+    let id = task["id"].as_i64().unwrap();
+    let mut pending = Value::Null;
+    for _ in 0..100 {
+        let (_, a) = c.get("/api/approvals?status=pending").await;
+        if a.as_array().map(|v| !v.is_empty()).unwrap_or(false) {
+            pending = a[0].clone();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        pending["action"],
+        "add a schedule, weekdays at 07:00: \"Summarise the news about local AI\"",
+        "{pending}"
+    );
+    // Nothing is added until you say yes.
+    assert_eq!(c.get("/api/schedules").await.1, json!([]));
+    c.post(
+        &format!("/api/approvals/{}", pending["id"]),
+        json!({"allow": true}),
+    )
+    .await;
+    wait_for_status(&c, id, "done").await;
+    let (_, list) = c.get("/api/schedules").await;
+    assert_eq!(list[0]["when"], "weekdays at 07:00", "{list}");
+    assert_eq!(list[0]["template"]["project"], "inbox");
+    assert_eq!(list[0]["template"]["profile"], "chat");
+}
+
+#[tokio::test]
 async fn schedules_from_words_run_later_and_quiet_hours() {
     let paths = temp_paths("sched");
     let data = paths.data_dir.clone();

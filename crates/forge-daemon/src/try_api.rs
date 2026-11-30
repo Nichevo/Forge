@@ -70,6 +70,22 @@ pub const EXAMPLES: &[Example] = &[
         repo: false,
     },
     Example {
+        key: "remember",
+        name: "Remember this",
+        ask: "Remember that I like answers short, in New Zealand English, with costs in NZD.",
+        expect: "It saves that with the remember tool and says so. It shows on the Memory page, and later tasks are given it.",
+        profile: "chat",
+        repo: false,
+    },
+    Example {
+        key: "schedule",
+        name: "Make a schedule",
+        ask: "Every Monday at 8am, give me one short tip for planning my week.",
+        expect: "It sets up a schedule. An Allow / Refuse card asks you first; once allowed it is on the Schedules page as \"every Monday at 08:00\", where you can pause or delete it.",
+        profile: "chat",
+        repo: false,
+    },
+    Example {
         key: "research",
         name: "Web research",
         ask: "Find the latest Ollama release and summarise what changed, with links.",

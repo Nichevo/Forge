@@ -159,11 +159,13 @@ A model asks you only when the right answer depends on something it cannot work 
 
 ### Try Forge
 
-Home shows one-click test asks (the clock, exact sums, Python, a vague ask, stated assumptions, web research, an approval, a change to review in a practice git repository, and a test notification), each saying what to expect. Turn them off under **Settings → Try Forge** once you are done.
+Home shows one-click test asks (the clock, exact sums, Python, a vague ask, stated assumptions, remembering something, making a schedule, web research, an approval, a change to review in a practice git repository, and a test notification), each saying what to expect. Turn them off under **Settings → Try Forge** once you are done.
 
 Settings → Notifications has **Send test notification**. If Windows holds notifications back (Do not disturb, a full-screen game, quiet time) or refuses one, Settings says so and it is logged on the Problems page.
 
 ### Schedules, run later and quiet hours
+
+You can also just ask: "every weekday at 7am, summarise …" sets up a schedule (an Allow / Refuse card asks you first), and "remember that …" saves a fact to memory. The chips above the Home ask box (**Remember**, **Schedule**, **Python**, **Search web**) start an ask like that for you.
 
 The **Schedules** page adds a repeating task in plain words: "every weekday at 7am", "daily at 18:30", "every monday and thursday at 9", "every 30 minutes", "on the 1st of every month at 9am". It shows what it understood and the next run before you add it, and each schedule can be paused, resumed or deleted. Times are this PC's local time.
 

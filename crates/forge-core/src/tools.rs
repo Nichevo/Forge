@@ -76,6 +76,20 @@ pub struct Toolbox {
 /// Most one web response may be.
 const MAX_RESPONSE_BYTES: u64 = 5_000_000;
 
+/// The tool that sets up a repeating task. It always asks the person first.
+pub fn schedule_spec() -> ToolSpec {
+    spec(
+        "create_schedule",
+        "Set up a task that Forge runs again and again on a timetable, when the person asks for \
+         something regular (\"every weekday at 7am …\", \"each Monday …\"). The person confirms \
+         it before it is added. Use it only when they ask for something repeating.",
+        json!({"type":"object","properties":{
+            "when":{"type":"string","description":"When, in plain words: \"every weekday at 7am\", \"daily at 18:30\", \"every monday and thursday at 9am\", \"every 30 minutes\", \"on the 1st of every month at 9am\"."},
+            "ask":{"type":"string","description":"What Forge should do each time, written as a full request that makes sense on its own."}},
+            "required":["when","ask"]}),
+    )
+}
+
 /// The tool a model uses to ask the person a question.
 pub fn ask_human_spec() -> ToolSpec {
     spec(
@@ -281,7 +295,7 @@ impl Toolbox {
             ));
             out.push(spec(
                 "remember",
-                "Save one short, lasting fact worth knowing in future tasks (a preference, a decision, where something is). Never save secrets or passing details.",
+                "Save one short, lasting fact worth knowing in future tasks (a preference, a decision, where something is). Use it whenever the person asks you to remember something. Never save secrets or passing details.",
                 json!({"type":"object","properties":{
                     "fact":{"type":"string"},
                     "type":{"type":"string","enum":["user","preference","project","reference","fact"]},
@@ -300,6 +314,7 @@ impl Toolbox {
         }
         // The date and time, a calculator, date sums and this PC: every task.
         out.extend(crate::everyday::specs());
+        out.push(schedule_spec());
         out.push(ask_human_spec());
         out.push(spec(
             "hand_back",
@@ -388,6 +403,13 @@ impl Toolbox {
             }
             "recall" => Plan::Act(vec![Action::Recall(s("query")?)]),
             "remember" => Plan::Act(vec![Action::Remember(s("fact")?)]),
+            "create_schedule" => {
+                let cron = crate::schedule::from_words(&s("when")?)?;
+                Plan::Act(vec![Action::Schedule {
+                    when: crate::schedule::describe(&cron),
+                    ask: s("ask")?,
+                }])
+            }
             "ask_human" => Plan::AskHuman(s("question")?),
             "hand_back" => Plan::HandBack(s("reason")?),
             // Read nothing and send nothing, so always allowed.
@@ -1158,6 +1180,7 @@ mod tests {
                 "calculate",
                 "date_math",
                 "system_info",
+                "create_schedule",
                 "ask_human",
                 "hand_back"
             ]
@@ -1166,6 +1189,27 @@ mod tests {
         assert!(research.contains(&"web_search".to_string()));
         assert!(!research.contains(&"run_command".to_string()));
         assert!(names("coder").contains(&"git".to_string()));
+    }
+
+    #[test]
+    fn a_schedule_always_asks_first() {
+        let (tb, _dir) = toolbox("builder");
+        let c = call(
+            "create_schedule",
+            json!({"when": "every weekday at 7am", "ask": "Summarise the news"}),
+        );
+        match tb.plan(&c).unwrap() {
+            Plan::Act(actions) => {
+                assert_eq!(
+                    actions[0].describe(),
+                    "add a schedule, weekdays at 07:00: \"Summarise the news\""
+                );
+                assert!(matches!(tb.decide(&actions), Decision::Ask(_)));
+            }
+            _ => panic!("expected an action"),
+        }
+        let bad = call("create_schedule", json!({"when": "sometimes", "ask": "x"}));
+        assert!(tb.plan(&bad).is_err());
     }
 
     #[tokio::test]
