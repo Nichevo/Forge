@@ -196,3 +196,11 @@ pre.diff .hunk { color: var(--info); background: #2f6fb014; }
 .pill.added, .pill.new { background: #2f8a4c22; color: var(--ok); }
 .pill.removed { background: #c0392b22; color: var(--bad); }
 .pill.changed, .pill.renamed { background: #2f6fb022; color: var(--info); }
+
+/* Speed bars on the Models page */
+.bars { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.hbar { display: grid; grid-template-columns: minmax(90px, 38%) 1fr 48px; gap: 8px; align-items: center; }
+.hbar > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hbar .track { height: 8px; background: var(--panel-2); border-radius: 4px; overflow: hidden; }
+.hbar .track > div { height: 100%; border-radius: 4px; }
+.hbar .num { text-align: right; font-variant-numeric: tabular-nums; }

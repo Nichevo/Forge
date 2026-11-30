@@ -138,6 +138,57 @@ pub struct CostReport {
     pub saved: BTreeMap<String, f64>,
     /// Compared models with no known price; they are left out.
     pub unpriced: Vec<String>,
+    /// Each day in the period (in your time zone), oldest first, for charts.
+    pub daily: Vec<DayCost>,
+}
+
+/// One day's runs added up.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct DayCost {
+    /// `YYYY-MM-DD` in your time zone.
+    pub day: String,
+    pub runs: usize,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub energy_wh: f64,
+    pub cost: f64,
+    pub would_cost: BTreeMap<String, f64>,
+}
+
+/// Add runs up by day, with a row for every day from `since` to today.
+fn by_day(list: &[RunCost], since: DateTime<Utc>, zone: chrono_tz::Tz) -> Vec<DayCost> {
+    let first = since.with_timezone(&zone).date_naive();
+    let last = Utc::now().with_timezone(&zone).date_naive();
+    let mut days: BTreeMap<chrono::NaiveDate, DayCost> = BTreeMap::new();
+    let mut d = first;
+    while d <= last {
+        days.insert(
+            d,
+            DayCost {
+                day: d.format("%Y-%m-%d").to_string(),
+                ..Default::default()
+            },
+        );
+        d = match d.succ_opt() {
+            Some(n) => n,
+            None => break,
+        };
+    }
+    for r in list {
+        let Some(at) = r.finished_at else { continue };
+        let Some(day) = days.get_mut(&at.with_timezone(&zone).date_naive()) else {
+            continue;
+        };
+        day.runs += 1;
+        day.prompt_tokens += r.prompt_tokens;
+        day.completion_tokens += r.completion_tokens;
+        day.energy_wh += r.energy_wh.unwrap_or(0.0);
+        day.cost += r.cost.unwrap_or(0.0);
+        for (m, c) in &r.would_cost {
+            *day.would_cost.entry(m.clone()).or_default() += c;
+        }
+    }
+    days.into_values().collect()
 }
 
 /// Price `stats` on a cloud model, in your currency.
@@ -323,6 +374,8 @@ pub fn report(
         .filter(|m| cfg.cloud.price(m).is_none())
         .cloned()
         .collect();
+    let zone = crate::everyday::local_zone(cfg.timezone.as_deref());
+    let daily = by_day(&list, since, zone);
     Ok(CostReport {
         since,
         settings,
@@ -330,6 +383,7 @@ pub fn report(
         total,
         saved,
         unpriced,
+        daily,
     })
 }
 
@@ -400,6 +454,12 @@ mod tests {
         assert_eq!(rep.total.completion_tokens, 100_000);
         assert!((rep.total.tokens_per_second.unwrap() - 250.0).abs() < 1e-9);
         assert!((rep.saved["claude-opus-5-5"] - (10.2 - 0.015)).abs() < 1e-9);
+        // Every day of the period has a row; the run lands on one of them.
+        assert!(!rep.daily.is_empty());
+        assert_eq!(rep.daily.iter().map(|d| d.runs).sum::<usize>(), 1);
+        let day = rep.daily.iter().find(|d| d.runs == 1).unwrap();
+        assert_eq!(day.completion_tokens, 100_000);
+        assert!((day.would_cost["claude-opus-5-5"] - 10.2).abs() < 1e-9);
 
         // The window's settings win over the file.
         store

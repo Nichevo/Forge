@@ -628,8 +628,42 @@ async function costSection() {
           compare.map((c) => h("th", { class: "num" }, "On " + shortModel(c)))),
         r.models.map((m) => row(m, false)),
         row(r.total, true))),
+      costCharts(r, compare, cur),
       r.models.some((m) => !m.cloud && m.runs > m.measured) && h("p", { class: "muted small" }, "* Some runs had no power reading (another PC, or no NVIDIA driver), so they count as free."),
       r.unpriced.length > 0 && h("p", { class: "muted small" }, "No price known for " + r.unpriced.join(", ") + "; add one under [cloud] prices in forge.toml.")));
+}
+
+// Charts for the cost section: what you paid against what the cloud would
+// have charged, tokens written each day, and each model's speed.
+function costCharts(r, compare, cur) {
+  const days = r.daily || [];
+  if (days.length < 2) return null;
+  const running = (pick) => { let sum = 0; return days.map((d) => (sum += pick(d) || 0)); };
+  const palette = [COLORS.b, COLORS.d, COLORS.c, "#7a6f66"];
+  const span = h("div", { class: "row spread muted small" }, h("span", {}, days[0].day), h("span", {}, days[days.length - 1].day));
+  const speeds = r.models.filter((m) => m.tokens_per_second);
+  const fastest = Math.max(1, ...speeds.map((m) => m.tokens_per_second));
+  return h("div", { class: "grid charts", style: "margin-top:12px" },
+    h("div", { class: "card" }, h("h3", {}, "Running total"),
+      h("div", { class: "muted small" }, "What you paid, against the same tokens on the cloud"),
+      chart([{ label: "You paid", color: COLORS.a, values: running((d) => d.cost) },
+        ...compare.map((c, i) => ({ label: shortModel(c), color: palette[i % palette.length], values: running((d) => d.would_cost[c]) }))],
+        0, (v) => money(v, cur)), span),
+    h("div", { class: "card" }, h("h3", {}, "Tokens written each day"),
+      h("div", { class: "muted small" }, "Every model, local and cloud"),
+      chart([{ label: "Tokens out", color: COLORS.a, values: days.map((d) => d.completion_tokens) },
+        { label: "Tokens in", color: COLORS.b, values: days.map((d) => d.prompt_tokens) }], 0, (v) => compact(v)), span.cloneNode(true)),
+    speeds.length > 0 && h("div", { class: "card" }, h("h3", {}, "Speed"),
+      h("div", { class: "muted small" }, "Tokens written per second, averaged over each model's runs"),
+      h("div", { class: "bars" }, speeds.map((m) => h("div", { class: "hbar" },
+        h("span", { class: "small" }, m.model),
+        h("div", { class: "track" }, h("div", { style: `width:${(100 * m.tokens_per_second) / fastest}%;background:${m.cloud ? COLORS.b : COLORS.a}` })),
+        h("span", { class: "small num" }, m.tokens_per_second.toFixed(1)))))));
+}
+function compact(n) {
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+  if (n >= 1e3) return (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + "k";
+  return String(Math.round(n));
 }
 
 async function costSettings() {
