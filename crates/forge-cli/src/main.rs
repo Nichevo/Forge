@@ -250,6 +250,16 @@ enum Command {
         #[arg(last = true)]
         command: Vec<String>,
     },
+    /// Serve Forge to Claude Code and other MCP clients over stdin/stdout,
+    /// so they can hand it jobs: `claude mcp add forge -- forge mcp`
+    Mcp,
+    /// Your Claude Code and Codex sessions on this PC, and what they would
+    /// cost at API prices
+    Sessions {
+        /// How many days back
+        #[arg(long, default_value_t = 7)]
+        days: i64,
+    },
     /// Rate a run's result; ratings count in the scorecards
     Rate {
         run: i64,
@@ -758,6 +768,8 @@ async fn real_main() -> Result<()> {
             failed,
             command,
         } => commands::notify(&cfg, message, title, done, failed, command).await,
+        Command::Mcp => commands::mcp(&cfg).await,
+        Command::Sessions { days } => commands::sessions(&open_store()?, &cfg, days),
         Command::Rate { run, verdict, note } => {
             phase2::rate(&open_store()?, run, &verdict, note.as_deref())
         }
@@ -1257,6 +1269,11 @@ electricity_per_kwh = 0.30  # in your currency
 currency = "USD"            # e.g. "NZD"
 per_usd = 1.0               # how much of your currency one US dollar buys
 compare = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]  # cloud models to price every run against
+
+[sessions]                  # your Claude Code and Codex sessions, on the Models page and in `forge sessions`
+# claude_dirs = ['\\wsl.localhost\Ubuntu\home\you\.claude']  # more places, e.g. inside WSL
+# codex_dirs = []
+# off = true                # leave them out
 
 [models]                    # managing the models on each PC (the Models page)
 trials = true               # try new models overnight on a few past tasks

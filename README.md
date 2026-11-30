@@ -32,7 +32,7 @@ The window is a page served by the background service, shown in an Edge or Chrom
 - **Tasks:** every task, with its conversation, runs, walkthroughs and what each run cost. Rate a run with 👍 or 👎. For a coding task, **Changes** lists the files it changed with their diff; **Merge into main** brings them into your copy (a merge that would conflict is undone) and **Throw away** deletes the task's branch and folder. Click any line of the diff to comment on it; **Send to the task** sends all your comments back together and the task works on them. For a project on GitHub, **Open a pull request** pushes the branch and opens one (with the GitHub CLI if it is signed in, else a token saved as the `github` secret, else it opens GitHub's page for you to finish).
 - **Epics:** give a big goal, and follow its requirements and planned tasks to the end.
 - **Playbooks:** start a chain of roles, such as a mockup or a new feature.
-- **Models:** each PC's installed models (size, whether it fits that GPU, runs, what it is best at) with **Download**, **Try** and **Remove**; cost and speed for each model (tokens, tokens per second, GPU energy, what you paid and what the cloud would have charged) with charts, scores by kind of work, and the models Forge has seen.
+- **Models:** each PC's installed models (size, whether it fits that GPU, runs, what it is best at) with **Download**, **Try** and **Remove**; cost and speed for each model (tokens, tokens per second, GPU energy, what you paid and what the cloud would have charged) with charts, your Claude Code and Codex sessions with what they would cost at API prices, scores by kind of work, and the models Forge has seen.
 - **Containers:** Docker's state, the containers running Python for tasks with stop buttons, container profiles, and turning Python on or off.
 - **Memory:** search, add, approve and forget facts. Memory is only shown on the main PC.
 - **This PC:** what the PC and Forge are using right now and over the last ten minutes (CPU, RAM, VRAM, network, free disk), what each running task holds, why a queued task is waiting, and the limits. CPU, RAM and network are also always shown at the bottom of the sidebar.
@@ -314,6 +314,18 @@ Other tools, such as Claude Desktop or Claude Code, can read and add to the memo
 { "mcpServers": { "forge-memory": { "command": "forge", "args": ["memory", "serve"] } } }
 ```
 
+### Claude Code and other tools
+
+**Hand Forge jobs from Claude Code.** Forge is an MCP server too. Add it once:
+
+```powershell
+claude mcp add forge -- forge mcp
+```
+
+Claude Code then has `forge_run` (start a job on the local models; it runs in the background, or pass `wait_seconds` to wait for the result), `forge_task` (how it went: status, result, the question it is waiting on, its branch), `forge_answer`, `forge_tasks`, `forge_status` and `forge_stop`. A job started from a folder that is a Forge project's folder goes to that project; otherwise to the inbox. It is good for work that doesn't need Claude watching: drafts, summaries, boilerplate, tests, long batch jobs. The background service must be running. Other MCP clients (Codex, Claude Desktop, opencode) use the same command.
+
+**What Claude Code and Codex cost.** Forge reads the logs Claude Code (`~/.claude/projects`) and Codex (`~/.codex/sessions`) keep on this PC and shows each session on the Models page, with its folder, first ask, models, tokens and what the same tokens would cost through the API, next to what Forge's local runs cost. On a subscription you pay the subscription instead; this shows what the work would cost by the token. `forge sessions --days 7` lists them in PowerShell. If they run inside WSL, add their folders under `[sessions]` in `forge.toml`; a model whose price Forge doesn't know goes under `[cloud] prices`.
+
 ### Pictures
 
 `forge image "a cosy cabin in the snow" -n 4` makes pictures with ComfyUI on this PC (set its address under `[images]`). Templates are `concept`, `icon` and `sketch`, or your own ComfyUI API workflows with `{{prompt}}` placeholders. Forge unloads Ollama's models first so the GPU has room, and saves the settings next to each picture so `--seed` can make variations. Tasks with the designer profile can make pictures too.
@@ -494,3 +506,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 13 Small models finish cleanly (done) | A nudge when a model stops short, context counted in the GPU fit, a context gauge and summaries of older steps, an honest give-up that passes the task on, a Not checked list in every result | Small local models finish what they start, and you can see what still needs a look |
 | 14 Everyday polish (done) | QR pairing for a phone or iPad, `forge notify`, quick capture, rules saved from corrections, comments on lines of a change, comparing prompt versions, a browser tasks can click and type in, starting when you're away and waiting for mains power, opening a GitHub pull request | Small frictions in daily use are gone |
 | 15 See the work (done) | An Activity page with a lane per PC and the cloud, epic steps numbered as an outline (1.2.1), steps that split into smaller steps by the model or by you | You can see everything in motion, and a step too big for a small model gets broken down |
+| 16 Work with other tools (done) | Forge as an MCP server so Claude Code can hand it jobs, Claude Code and Codex sessions with what they would cost at API prices | Claude Code passes work to the local models, and you see every tool's cost in one place |

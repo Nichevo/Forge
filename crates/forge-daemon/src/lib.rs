@@ -15,6 +15,7 @@ mod api;
 mod auth;
 pub mod desktop;
 mod gui_api;
+pub mod mcp;
 mod mockups_api;
 mod models_api;
 mod pairing;
