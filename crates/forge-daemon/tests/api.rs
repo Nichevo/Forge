@@ -179,7 +179,8 @@ async fn wait_for_status(c: &Client, task: i64, want: &str) -> Value {
 async fn devices_need_tokens_and_remote_ones_cannot_manage_devices() {
     let paths = temp_paths("auth");
     let data = paths.data_dir.clone();
-    let (base, _shared) = start(paths, "").await;
+    // Step-aside on, as by default, to check what the setting reports.
+    let (base, _shared) = start(paths, "[limits]\nstep_aside = true\n").await;
     let http = reqwest::Client::new();
 
     let health: Value = http
