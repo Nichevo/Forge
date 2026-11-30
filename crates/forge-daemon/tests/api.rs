@@ -73,7 +73,23 @@ fn call_tool(name: &str, args: Value) -> String {
 }
 
 async fn start(paths: Paths, config: &str) -> (String, Arc<Shared>) {
-    let cfg = ForgeConfig::parse(config).unwrap();
+    let mut cfg = ForgeConfig::parse(config).unwrap();
+    // The PC's own load is not under test: on a busy CI runner the other
+    // tests would make Forge step aside or wait for room. A test that sets
+    // one of these limits keeps its own value.
+    let l = &mut cfg.limits;
+    if !config.contains("step_aside") {
+        l.step_aside = false;
+    }
+    if !config.contains("max_cpu_percent") {
+        l.max_cpu_percent = 100.0;
+    }
+    if !config.contains("min_free_ram_mb") {
+        l.min_free_ram_mb = 0;
+    }
+    if !config.contains("min_free_disk_mb") {
+        l.min_free_disk_mb = 0;
+    }
     let shared = Arc::new(Shared::new(paths, cfg));
     prepare(&shared).unwrap();
     spawn_workers(shared.clone());
