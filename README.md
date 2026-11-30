@@ -17,6 +17,8 @@ Status: Phase 2 done, with the desktop window from Phase 4. See the roadmap belo
 
 Download `Forge-Setup-<version>.exe` from the latest release and run it. It installs for your user only, so no admin rights are needed, and you can pick any folder, such as `D:\Forge`. It adds Forge to the Start menu, and can add a desktop icon, start the background service when you sign in, and let you type `forge` in PowerShell.
 
+Forge is not code-signed yet, so Windows or your browser may warn about the download. SmartScreen's "Windows protected your PC" needs **More info**, then **Run anyway**. If Defender reports a threat whose name ends in `!ml`, that is a machine-learning guess about new programs; please report it to Microsoft as incorrectly detected at https://www.microsoft.com/en-us/wdsi/filesubmission. Every release is built by GitHub Actions from this repository, and `SHA256SUMS` lists each file's checksum.
+
 Open **Forge** from the Start menu. It starts the background service if needed and opens the Forge window. You need a model server such as [Ollama](https://ollama.com) running.
 
 To keep Forge's database, memory and settings somewhere other than `%APPDATA%\Forge\data`, set the `FORGE_HOME` environment variable to that folder before the first start.

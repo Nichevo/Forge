@@ -635,6 +635,7 @@ dependencies = [
  "reqwest",
  "serde_json",
  "tokio",
+ "winresource",
 ]
 
 [[package]]
@@ -677,6 +678,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+ "winresource",
 ]
 
 [[package]]
@@ -2921,6 +2923,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "winresource"
+version = "0.1.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
+dependencies = [
+ "version_check",
 ]
 
 [[package]]
