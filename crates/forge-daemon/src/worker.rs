@@ -1040,7 +1040,12 @@ async fn tidy_memory_if_due(shared: &Arc<Shared>, started: chrono::DateTime<Utc>
     };
     let cron = forge_core::schedule::parse_cron(&cfg.memory.tidy_cron)?;
     let since = memory.last_tidy().unwrap_or(started);
-    if forge_core::schedule::due_between(&cron, since, Utc::now()).is_none() {
+    let on_schedule = forge_core::schedule::due_between(&cron, since, Utc::now()).is_some();
+    // Also after a burst of new facts, but not more than once an hour.
+    let grown = cfg.memory.tidy_after_new > 0
+        && memory.added_since_tidy() >= cfg.memory.tidy_after_new
+        && Utc::now() - since > chrono::Duration::hours(1);
+    if !on_schedule && !grown {
         return Ok(());
     }
     // Tidying uses a model too: only while no task runs and the PC has room.
@@ -1060,12 +1065,32 @@ async fn tidy_memory_if_due(shared: &Arc<Shared>, started: chrono::DateTime<Utc>
         .iter()
         .filter(|f| f.status == forge_core::memory::Status::Pending)
         .count();
+    let clashes = memory.conflicts().len();
+    let models: Vec<String> = shared
+        .store()?
+        .list_models(None)?
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    let stale = memory.stale(&models)?.len();
+    let mut look = vec![format!("{waiting} fact(s) wait for your approval")];
+    if clashes > 0 {
+        look.push(format!("{clashes} clash(es) to settle"));
+    }
+    if stale > 0 {
+        look.push(format!("{stale} fact(s) may be out of date"));
+    }
     shared
         .notify(
-            "Memory tidied",
+            if grown && !on_schedule {
+                "Memory tidied after new facts"
+            } else {
+                "Memory tidied"
+            },
             &format!(
-                "{}\n{waiting} fact(s) wait for you: forge memory list --pending",
-                notes.join("\n")
+                "{}\n{}. See Memory in the Forge window.",
+                notes.join("\n"),
+                look.join(", ")
             ),
             "brain",
         )

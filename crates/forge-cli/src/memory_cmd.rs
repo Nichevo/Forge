@@ -59,9 +59,27 @@ pub enum MemoryCommand {
     Archive { ids: Vec<String> },
     /// Write every active fact as one Markdown file, to give to Claude
     Export {
-        /// File to write; prints to the screen if not given
+        /// File to write; prints to the screen if not given. You see the
+        /// file and confirm before it is written.
         #[arg(long, short)]
         out: Option<String>,
+        /// Write the file without showing it first
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Facts that may be out of date: not confirmed in 90 days, or naming a
+    /// file, folder or model that is gone
+    Stale,
+    /// Say facts are still true, so they are not flagged for a while
+    Confirm { ids: Vec<String> },
+    /// Facts that disagree, found by the tidy
+    Clashes,
+    /// Settle a clash: keep the fact that is right (the others are
+    /// archived), or leave --keep out when they are all right
+    Settle {
+        clash: String,
+        #[arg(long)]
+        keep: Option<String>,
     },
     /// Read facts from a Markdown or text file (each bullet or paragraph); they wait for approval
     Import {
@@ -256,9 +274,74 @@ pub async fn run(
                 println!("Archived {id}.");
             }
         }
-        MemoryCommand::Export { out } => {
+        MemoryCommand::Stale => {
+            let models: Vec<String> = store
+                .list_models(None)?
+                .into_iter()
+                .map(|m| m.name)
+                .collect();
+            let stale = mem.stale(&models)?;
+            if stale.is_empty() {
+                println!("Nothing looks out of date.");
+            }
+            for (f, why) in &stale {
+                print_fact(f);
+                println!("      {}", why.join("; "));
+            }
+            if !stale.is_empty() {
+                println!("Still true: `forge memory confirm <id>`. Out of date: `forge memory archive <id>`.");
+            }
+        }
+        MemoryCommand::Confirm { ids } => {
+            for id in ids {
+                mem.confirm(&id)?;
+                println!("Confirmed {id}.");
+            }
+        }
+        MemoryCommand::Clashes => {
+            let list = mem.conflicts();
+            if list.is_empty() {
+                println!("No facts disagree.");
+            }
+            for (c, facts) in list {
+                println!("{}\n  {}", c.id, c.question);
+                for f in facts {
+                    println!(
+                        "    {}  {}",
+                        f.id,
+                        truncate(f.body.lines().next().unwrap_or(""), 70)
+                    );
+                }
+            }
+        }
+        MemoryCommand::Settle { clash, keep } => {
+            let archived = mem.settle(&clash, keep.as_deref())?;
+            if archived.is_empty() {
+                println!("Settled: every fact kept.");
+            } else {
+                println!("Settled: archived {}.", archived.join(", "));
+            }
+        }
+        MemoryCommand::Export { out, yes } => {
             let text = mem.export()?;
             match out {
+                Some(path) if !yes => {
+                    use std::io::IsTerminal;
+                    if !std::io::stdin().is_terminal() {
+                        bail!("add --yes to write {path} without looking at it first");
+                    }
+                    println!("{text}");
+                    print!("Write this to {path}? [y/N] ");
+                    std::io::stdout().flush()?;
+                    let mut answer = String::new();
+                    std::io::stdin().lock().read_line(&mut answer)?;
+                    if !answer.trim().eq_ignore_ascii_case("y") {
+                        println!("Not written.");
+                        return Ok(());
+                    }
+                    std::fs::write(&path, &text).with_context(|| format!("writing {path}"))?;
+                    println!("Wrote {path}. Paste it into a Claude project's instructions, or attach it to a chat.");
+                }
                 Some(path) => {
                     std::fs::write(&path, &text).with_context(|| format!("writing {path}"))?;
                     println!("Wrote {path}. Paste it into a Claude project's instructions, or attach it to a chat.");
