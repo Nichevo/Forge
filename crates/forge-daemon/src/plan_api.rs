@@ -277,7 +277,7 @@ fn tools(p: &forge_core::permissions::Profile) -> Value {
 pub async fn prompts(State(shared): State<Arc<Shared>>) -> ApiResult {
     let store = shared.store()?;
     let mut out = Vec::new();
-    for (name, _, about) in forge_core::prompts::BUILT_IN {
+    for (name, builtin, about) in forge_core::prompts::BUILT_IN {
         let now = forge_core::prompts::current(&store, name)?;
         out.push(json!({
             "name": name,
@@ -285,6 +285,8 @@ pub async fn prompts(State(shared): State<Arc<Shared>>) -> ApiResult {
             "version": now.version,
             "text": now.text,
             "versions": store.prompt_versions(name)?,
+            "results": store.prompt_results(name)?,
+            "builtin": builtin,
         }));
     }
     Ok(Json(json!(out)))

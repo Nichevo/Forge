@@ -1863,3 +1863,122 @@ async fn a_model_can_say_a_task_is_beyond_it() {
     assert!(text.contains("m says this is beyond it"), "{text}");
     assert!(text.contains("tried: two approaches"), "{text}");
 }
+
+#[tokio::test]
+async fn everyday_polish_rules_notices_pairing_and_away_tasks() {
+    let ollama = fake_ollama(vec![say("Done, in NZD.")]).await;
+    let paths = temp_paths("polish");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+
+    // A rule for every project, and one for this project, reach the model.
+    assert_eq!(
+        c.post("/api/rules", json!({"text": "Show money in NZD"}))
+            .await
+            .0,
+        200
+    );
+    let (code, r) = c
+        .post(
+            "/api/rules",
+            json!({"text": "Keep answers short", "project": "p"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["rules"]["projects"]["p"][0], "Keep answers short");
+    let (_, t) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Price a GPU"}),
+        )
+        .await;
+    let id = t["id"].as_i64().unwrap();
+    let t = wait_for_status(&c, id, "done").await;
+    let run = t["runs"][0]["id"].as_i64().unwrap();
+    let (_, events) = c.get(&format!("/api/runs/{run}/events")).await;
+    let text = events.to_string();
+    assert!(
+        text.contains("Show money in NZD") && text.contains("Keep answers short"),
+        "{text}"
+    );
+    let (_, r) = c
+        .post(
+            "/api/rules",
+            json!({"text": "keep answers SHORT", "project": "p", "remove": true}),
+        )
+        .await;
+    assert!(
+        r["rules"]["projects"].as_object().unwrap().is_empty(),
+        "{r}"
+    );
+    assert_eq!(c.post("/api/rules", json!({"text": "  "})).await.0, 400);
+
+    // Prompt versions come with how their runs went.
+    let (_, prompts) = c.get("/api/prompts").await;
+    let system = prompts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "system")
+        .unwrap();
+    assert_eq!(system["results"][0]["runs"], 1, "{system}");
+    assert!(system["builtin"]
+        .as_str()
+        .unwrap()
+        .contains("careful assistant"));
+
+    // forge notify: a notice of your own.
+    let (_, before) = c.get("/api/notices").await;
+    let after = before["latest"].as_u64().unwrap();
+    assert_eq!(
+        c.post(
+            "/api/notify/send",
+            json!({"body": "Backup finished", "kind": "done"})
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        c.post("/api/notify/send", json!({"body": " "})).await.0,
+        400
+    );
+    let (_, n) = c.get(&format!("/api/notices?after={after}")).await;
+    assert_eq!(n["notices"][0]["body"], "Backup finished", "{n}");
+    assert_eq!(n["notices"][0]["kind"], "done");
+
+    // Pairing with an address gives a link and a QR code to scan.
+    let (code, p) = c
+        .post(
+            "/api/devices",
+            json!({"name": "ipad", "address": "forge-pc.tail1.ts.net"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{p}");
+    let link = p["link"].as_str().unwrap();
+    assert!(
+        link.starts_with("https://forge-pc.tail1.ts.net/#token=forge_"),
+        "{link}"
+    );
+    assert!(p["qr"].as_str().unwrap().contains("<svg"));
+    let (code, addr) = c.get("/api/devices/address").await;
+    assert_eq!(code, 200);
+    assert!(addr.get("installed").is_some());
+
+    // "When I'm away" is kept on the task.
+    let (_, t) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Tidy the photos", "at": "away", "queue": false}),
+        )
+        .await;
+    assert_eq!(t["away"], true, "{t}");
+    assert!(t["not_before"].is_null());
+}

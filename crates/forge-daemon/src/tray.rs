@@ -2,7 +2,8 @@
 //!
 //! It shows whether tasks are running, pops up a Windows notification when
 //! a task finishes, fails or needs you (clicking it opens that task), and
-//! has a menu to open the window or hold new tasks. It asks the background
+//! has a menu to open the window or hold new tasks. Ctrl+Alt+F anywhere
+//! opens a small box to jot down a new task (quick capture). It asks the background
 //! service for news every few seconds; only one copy runs at a time.
 
 use std::collections::VecDeque;
@@ -19,6 +20,9 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+};
 use windows_sys::Win32::UI::Shell::{
     SHQueryUserNotificationState, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP,
     NIIF_ERROR, NIIF_INFO, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
@@ -30,8 +34,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetCursorPos, GetMessageW, LoadIconW, PostMessageW, PostQuitMessage,
     RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenu, TranslateMessage,
     IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
-    WM_USER, WNDCLASSW, WS_OVERLAPPED,
+    WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+    WM_RBUTTONUP, WM_USER, WNDCLASSW, WS_OVERLAPPED,
 };
 
 use crate::{desktop, Paths};
@@ -42,6 +46,10 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_NEWS: u32 = WM_APP + 2;
 /// A notification was clicked.
 const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
+
+/// The quick capture hotkey's id, and its key: Ctrl+Alt+F.
+const HOTKEY_CAPTURE: i32 = 1;
+const HOTKEY_KEY: u32 = b'F' as u32;
 
 const MENU_OPEN: usize = 1;
 const MENU_HOLD: usize = 2;
@@ -134,6 +142,17 @@ pub fn run(paths: Paths, cfg: ForgeConfig) -> Result<()> {
     let hwnd = create_window()?;
     WINDOW.store(hwnd as isize, Ordering::SeqCst);
     add_icon(hwnd, NIM_ADD);
+    // Another program may own Ctrl+Alt+F already; the window's own
+    // shortcut (the N key) still works then.
+    // SAFETY: the window belongs to this thread.
+    unsafe {
+        RegisterHotKey(
+            hwnd,
+            HOTKEY_CAPTURE,
+            MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+            HOTKEY_KEY,
+        );
+    }
 
     let poller = std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -402,6 +421,10 @@ unsafe extern "system" fn window_proc(
         }
         WM_NEWS => {
             show_news(hwnd);
+            0
+        }
+        WM_HOTKEY if wparam as i32 == HOTKEY_CAPTURE => {
+            send(Command::Open("/capture".into()));
             0
         }
         WM_DESTROY => {

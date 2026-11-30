@@ -210,3 +210,45 @@ pub async fn bump(
     shared.wake.notify_one();
     Ok(Json(json!({"task": id, "bump": b.on})))
 }
+
+#[derive(Deserialize)]
+pub struct RuleIn {
+    text: String,
+    /// The project it is for; left out, every project.
+    #[serde(default)]
+    project: Option<String>,
+    /// Remove the rule instead of adding it.
+    #[serde(default)]
+    remove: bool,
+}
+
+/// Every rule, for all projects and for each.
+pub async fn rules(State(shared): State<Arc<Shared>>) -> ApiResult {
+    Ok(Json(json!(forge_core::rules::Rules::load(
+        &shared.store()?
+    )?)))
+}
+
+/// Add or remove a rule: something every task (in a project, or all of
+/// them) is told to follow.
+pub async fn save_rule(State(shared): State<Arc<Shared>>, Json(b): Json<RuleIn>) -> ApiResult {
+    let store = shared.store()?;
+    let project = b
+        .project
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    let mut rules = forge_core::rules::Rules::load(&store)?;
+    let text = if b.remove {
+        rules.remove(project, &b.text);
+        b.text.clone()
+    } else {
+        rules.add(project, &b.text).map_err(|e| {
+            crate::api::ApiError(axum::http::StatusCode::BAD_REQUEST, format!("{e:#}"))
+        })?
+    };
+    rules.save(&store)?;
+    Ok(Json(
+        json!({"rule": text, "project": project, "rules": rules}),
+    ))
+}

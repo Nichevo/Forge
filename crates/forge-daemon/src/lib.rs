@@ -17,6 +17,7 @@ pub mod desktop;
 mod gui_api;
 mod mockups_api;
 mod models_api;
+mod pairing;
 mod plan_api;
 mod projects_api;
 mod review_api;

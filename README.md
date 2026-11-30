@@ -28,7 +28,7 @@ To keep Forge's database, memory and settings somewhere other than `%APPDATA%\Fo
 The window is a page served by the background service, shown in an Edge or Chrome app window with no tabs or address bar. Its pages are:
 
 - **Home:** start a task, answer what is waiting for you (approvals, questions, steps assigned to you), and watch running tasks write live.
-- **Tasks:** every task, with its conversation, runs, walkthroughs and what each run cost. Rate a run with 👍 or 👎. For a coding task, **Changes** lists the files it changed with their diff; **Merge into main** brings them into your copy (a merge that would conflict is undone) and **Throw away** deletes the task's branch and folder.
+- **Tasks:** every task, with its conversation, runs, walkthroughs and what each run cost. Rate a run with 👍 or 👎. For a coding task, **Changes** lists the files it changed with their diff; **Merge into main** brings them into your copy (a merge that would conflict is undone) and **Throw away** deletes the task's branch and folder. Click any line of the diff to comment on it; **Send to the task** sends all your comments back together and the task works on them. For a project on GitHub, **Open a pull request** pushes the branch and opens one (with the GitHub CLI if it is signed in, else a token saved as the `github` secret, else it opens GitHub's page for you to finish).
 - **Epics:** give a big goal, and follow its requirements and planned tasks to the end.
 - **Playbooks:** start a chain of roles, such as a mockup or a new feature.
 - **Models:** each PC's installed models (size, whether it fits that GPU, runs, what it is best at) with **Download**, **Try** and **Remove**; cost and speed for each model (tokens, tokens per second, GPU energy, what you paid and what the cloud would have charged) with charts, scores by kind of work, and the models Forge has seen.
@@ -36,11 +36,13 @@ The window is a page served by the background service, shown in an Edge or Chrom
 - **Memory:** search, add, approve and forget facts. Memory is only shown on the main PC.
 - **This PC:** what the PC and Forge are using right now and over the last ten minutes (CPU, RAM, VRAM, network, free disk), what each running task holds, why a queued task is waiting, and the limits. CPU, RAM and network are also always shown at the bottom of the sidebar.
 - **Problems:** every failure, with its cause and what was going on at the time, and **Copy diagnostics**.
-- **Settings:** notifications, install an update, pair a phone, your electricity rate and currency, and the prompts Forge gives models.
+- **Settings:** notifications, install an update, pair a phone or iPad, rules for every project, your electricity rate and currency, and the prompts Forge gives models.
+
+**Quick capture.** Press **Ctrl+Alt+F** anywhere on the PC (while the tray icon runs), or **N** in the window, for a box to jot down a task: Enter starts it, **Save for later** keeps it in the project without starting.
 
 **Tray icon and notifications.** On Windows, Forge sits in the taskbar tray. Its tooltip says what is running. It shows a Windows notification when a task finishes, fails or needs you; click it to open that task. Right-click for **Open Forge**, **Hold new tasks** (running tasks carry on, nothing new starts) and **Close this icon**. It starts with the window and at sign-in. Without the tray, the window shows notifications itself. **Hold new tasks** is also on Home.
 
-On a phone, pair it in Settings, run `tailscale serve 7171` on the main PC, and open `https://<main-pc>.<tailnet>.ts.net` on the phone. Paste the token once and the same page works there. `forge app` opens the window from PowerShell.
+**On a phone or iPad.** Install Tailscale on the PC and the device, signed in to the same account, and run `tailscale serve --bg 7171` once on the PC. Then in Settings → Devices, name the device and press **Pair a device**: Forge fills in the PC's Tailscale address and shows a QR code. Scan it with the device's camera, and Forge opens signed in; choose Share → **Add to Home Screen** to keep it like an app. The code holds the device's token, so it is shown once; remove the device in Settings if it is lost. `forge app` opens the window from PowerShell.
 
 ## Build from source
 
@@ -76,6 +78,8 @@ forge run 2
 | `research` | Read, write notes, search the web, open pages |
 | `coder` | Edit code on the task's own branch; common build and test commands run, others ask |
 | `builder` | Like coder, but commands run without asking and Forge merges when the check passes |
+
+**Using a browser.** With Chrome, Edge or Chromium installed, a task can open a page, or an HTML file it made, and use it: click buttons and links, type into fields, choose options and press keys, then read the page and take a screenshot. Opening a site counts as opening a page; clicking or typing on a site is an outward action, so it follows the profile's `act` setting and its `sites`, and asks once the task has read web content. Forge's browser has its own empty profile, signed in to nothing.
 
 Add your own under `[[profiles]]` in `forge.toml` (see `forge backends --example`). Each capability is `off`, `ask` or `allow`, and a profile also lists extra read-only `folders`, `sites` for web actions, `commands` that run without asking, and the `secrets` it may use.
 
@@ -150,6 +154,10 @@ forge fork 12 --at 9 --say "Don't touch the tests; fix the parser instead"
 
 Every run is stored as an append-only event log. `forge fork` rewinds a run to any step and carries on from there with your correction.
 
+**Rules.** A correction you would otherwise repeat can become a rule: **Save as rule** on a message in a task's conversation lets you reword it and choose this project or every project. Every task it covers is told to follow it. Rules are listed, added and removed in a project's settings and in Settings (for every project), or with `forge rules add "Show money in NZD" [--project myapp]`, `forge rules list` and `forge rules remove`.
+
+**Notifications from anything.** `forge notify "Backup finished"` sends a notification the way Forge's own arrive (tray, window and phone through ntfy). `forge notify -- cargo build --release` runs the command and notifies you when it ends, with how long it took and whether it worked; the command's exit code is passed on.
+
 ### Questions and assumptions
 
 A model asks you only when the right answer depends on something it cannot work out or reasonably assume, and then asks one to three short questions at once. Otherwise it carries on and lists what it assumed under **Assumptions** at the top of its answer. Forge tells every model what it already knows about you (your country from your time zone, your currency, and answers you asked it to remember), so it does not ask those again.
@@ -189,7 +197,7 @@ You can also just ask: "every weekday at 7am, summarise …" sets up a schedule 
 
 The **Schedules** page adds a repeating task in plain words: "every weekday at 7am", "daily at 18:30", "every monday and thursday at 9", "every 30 minutes", "on the 1st of every month at 9am". It shows what it understood and the next run before you add it, and each schedule can be paused, resumed or deleted. Times are this PC's local time.
 
-On Home, **When** starts a task later: in an hour, tonight (9pm) or tomorrow at 7am. The task waits and says until when; **Start now** on the task skips the wait.
+On Home, **When** starts a task later: in an hour, tonight (9pm), tomorrow at 7am, or **When I'm away**, which waits until the keyboard and mouse have been still for 10 minutes (`[limits] away_minutes`). The task waits and says until when; **Start now** on the task skips the wait.
 
 **Quiet hours** (on the Schedules page), such as 18-23 or 22-6 over midnight, stop anything new from starting in those hours. A running task finishes, and anything due waits until the hours end.
 
@@ -344,7 +352,7 @@ Forge also gives way to whatever you are doing. It starts nothing new, and pause
 - a program on your step-aside list runs (add one on This PC with **Always step aside**, or under `step_aside_for`)
 - other programs use more than 60% of the CPU, hold more than 4 GB of VRAM, or keep the GPU over 50% busy while Forge is not using it
 
-Once every running task has paused, Forge unloads its models so their VRAM is yours, and it carries on about 30 seconds after the PC is free again. Paused time does not count towards a task's run time. Forge and the model server run at below-normal priority throughout. Set `step_aside = false` under `[limits]` to turn this off.
+Once every running task has paused, Forge unloads its models so their VRAM is yours, and it carries on about 30 seconds after the PC is free again. Paused time does not count towards a task's run time. Forge and the model server run at below-normal priority throughout. On a laptop running on battery, Forge also waits for mains power (`step_aside_on_battery = false` to turn that off). Set `step_aside = false` under `[limits]` to turn all of this off.
 
 ### Epics: big goals in planned steps
 
@@ -410,7 +418,7 @@ Small local models tend to fail in a few familiar ways. Forge watches for them:
 
 ### Prompts
 
-The instructions Forge gives every model (system, tools, review and planner) can be changed in Settings or with `forge prompt set <name> <file>`. Every version is kept, each run records the versions it used, and **Bring back** (or `forge prompt restore`) returns to any of them, including Forge's own.
+The instructions Forge gives every model (system, tools, review and planner) can be changed in Settings or with `forge prompt set <name> <file>`. Every version is kept, each run records the versions it used, and **Bring back** (or `forge prompt restore`) returns to any of them, including Forge's own. Under each prompt, **How each version has done** compares the versions by their runs (finished, checks and reviews passed, your 👍 and 👎, and which models ran them), and **What changed** shows the lines that differ between any two.
 
 ### Claude and Gemini in the cloud, with a spend cap
 
@@ -481,3 +489,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 11 Helpers for small models (done) | A map of the code in every code task, @role at the start of an ask, plans imported and exported as a TASKS.md checklist | Small local models find their way around a project, and plans move between Forge and other tools |
 | 12 Picking the right model (done) | The kind of work each task needs, starting estimates per model family, learning from results, trying well-regarded runners-up when unsure, an avoid list, why each model was picked, a model picker | Each task goes to the model best suited to it, and Forge gets better at choosing |
 | 13 Small models finish cleanly (done) | A nudge when a model stops short, context counted in the GPU fit, a context gauge and summaries of older steps, an honest give-up that passes the task on, a Not checked list in every result | Small local models finish what they start, and you can see what still needs a look |
+| 14 Everyday polish (done) | QR pairing for a phone or iPad, `forge notify`, quick capture, rules saved from corrections, comments on lines of a change, comparing prompt versions, a browser tasks can click and type in, starting when you're away and waiting for mains power, opening a GitHub pull request | Small frictions in daily use are gone |
