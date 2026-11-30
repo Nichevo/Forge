@@ -595,6 +595,17 @@ pub async fn run_task<H: RunHooks>(
             }
         }
     }
+    // Reference docs linked to this task, its role, its project or all work.
+    // Your own files are not searched by cloud models.
+    match crate::docs::Links::load(store) {
+        Ok(links) => {
+            let slugs = links.for_task(task.id, &task.project, task.role.as_deref());
+            toolbox.docs = crate::docs::Attached::for_task(&env.data_dir, &slugs, cloud);
+        }
+        Err(e) => {
+            store.add_event(run_id, "note", &json!({"docs": format!("{e:#}")}))?;
+        }
+    }
     // Every task gets the everyday tools (date and time, calculator, …),
     // unless the model is known not to take tools at all.
     let model_takes_tools = store
@@ -641,6 +652,10 @@ pub async fn run_task<H: RunHooks>(
     if let Some(rules) = crate::rules::paragraph(store, &task.project) {
         about.push_str("\n\n");
         about.push_str(&rules);
+    }
+    if let (Some(d), true) = (toolbox.docs.as_ref(), !specs.is_empty()) {
+        about.push_str("\n\n");
+        about.push_str(&d.note());
     }
     note_the_time(
         &mut messages,
