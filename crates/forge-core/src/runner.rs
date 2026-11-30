@@ -331,6 +331,10 @@ pub fn build_messages(
     // A planning task gets the planner's instructions and nothing else.
     let mut system = if task.kind == "plan" {
         prompts.planner.text.clone()
+    } else if task.kind == "replan" {
+        format!("{}{}", prompts.planner.text, crate::epics::REPLAN)
+    } else if task.kind == "verify" {
+        crate::epics::VERIFY.to_string()
     } else {
         prompts.system.text.clone()
     };
@@ -942,14 +946,25 @@ pub async fn run_task<H: RunHooks>(
         LoopEnd::Finished(content) => {
             let mut outcome = Outcome::Done;
             // A plan becomes the epic's tasks once it covers every requirement.
-            if task.kind == "plan" {
+            if task.kind == "plan" || task.kind == "replan" {
                 match crate::planner::accept(store, &env.config.roles, &task, &content) {
-                    Ok(made) => {
+                    Ok(crate::planner::Accepted::Started(made)) => {
                         let ids: Vec<i64> = made.iter().map(|t| t.id).collect();
                         store.add_event(run_id, "plan", &json!({"tasks": ids}))?;
                         hooks.event("plan", &json!({"tasks": ids}));
                     }
+                    Ok(crate::planner::Accepted::Proposed) => {
+                        store.add_event(run_id, "plan", &json!({"proposed": true}))?;
+                        hooks.event("plan", &json!({"proposed": true}));
+                    }
                     Err(why) => outcome = Outcome::HandedBack(why),
+                }
+            }
+            // The final check of an epic: done, or re-plan what is unmet.
+            if task.kind == "verify" {
+                if let Err(why) = crate::epics::on_verify(store, &env.config.roles, &task, &content)
+                {
+                    outcome = Outcome::HandedBack(why);
                 }
             }
             // 0. The role's output contract: the sections it must hand back.
@@ -970,7 +985,9 @@ pub async fn run_task<H: RunHooks>(
             }
             // 1. The project's own check command, run by Forge.
             // (Skipped when the answer is already handed back.)
-            let check_cmd = if outcome == Outcome::Done && task.kind != "plan" {
+            let check_cmd = if outcome == Outcome::Done
+                && !matches!(task.kind.as_str(), "plan" | "replan" | "verify")
+            {
                 store.get_project(&task.project)?.and_then(|p| p.check_cmd)
             } else {
                 None

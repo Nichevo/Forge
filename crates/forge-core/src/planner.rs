@@ -2,10 +2,15 @@
 //!
 //! Planning is itself a task (kind `plan`), so it waits for room on the PC
 //! like any other work and uses whichever model the router picks. Its answer
-//! is a list of requirements and the tasks that meet them. Forge checks that
-//! every requirement is covered by at least one task before creating them;
-//! if not, the plan is handed back with what is missing. The tasks then run
-//! one after another, and the epic shows which requirements are met.
+//! is a list of requirements, the tasks that meet them, any questions it
+//! had (with the answer it assumed), and optional milestones. Forge checks
+//! that every requirement is covered by at least one task; if not, the plan
+//! is handed back with what is missing.
+//!
+//! An epic that asks for review keeps the plan as a proposal until you
+//! approve it. Then its steps run: one after another, or side by side in
+//! lanes when a step says which earlier steps it needs. The supervisor in
+//! [`crate::epics`] retries, re-plans and checks the finished work.
 
 use std::collections::HashSet;
 
@@ -24,6 +29,29 @@ pub struct Requirement {
     pub text: String,
 }
 
+/// Something the planner was unsure of, and the answer it assumed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Question {
+    #[serde(alias = "question")]
+    pub q: String,
+    #[serde(default, alias = "assumption")]
+    pub assume: String,
+    /// Your answer, once you give one.
+    #[serde(default)]
+    pub answer: Option<String>,
+}
+
+impl Question {
+    /// The answer the work goes ahead on.
+    pub fn decided(&self) -> &str {
+        self.answer
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .unwrap_or(self.assume.trim())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlannedTask {
     pub title: String,
@@ -33,12 +61,41 @@ pub struct PlannedTask {
     pub role: Option<String>,
     #[serde(default)]
     pub covers: Vec<String>,
+    /// Milestone number, from 1.
+    #[serde(default)]
+    pub milestone: Option<usize>,
+    /// Numbers (from 1) of the earlier tasks this one needs. Left out, it
+    /// needs the task before it; an empty list lets it start with the
+    /// first task of its milestone, in its own lane.
+    #[serde(default)]
+    pub after: Option<Vec<usize>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Plan {
+    #[serde(default)]
     pub requirements: Vec<Requirement>,
     pub tasks: Vec<PlannedTask>,
+    #[serde(default)]
+    pub questions: Vec<Question>,
+    #[serde(default)]
+    pub milestones: Vec<String>,
+}
+
+/// A plan or re-plan waiting for you to approve it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Proposal {
+    /// `plan` or `replan`.
+    pub kind: String,
+    pub plan: Plan,
+    /// Why a re-plan was made.
+    #[serde(default)]
+    pub reason: String,
+    /// Steps a re-plan would replace (those not done yet).
+    #[serde(default)]
+    pub replaces: Vec<i64>,
+    /// The planning task that wrote it.
+    pub from_task: i64,
 }
 
 /// An epic: a goal, its requirements and the tasks made for it.
@@ -52,6 +109,16 @@ pub struct Epic {
     /// The planning task.
     pub planner_task: Option<i64>,
     pub created_at: String,
+    /// `planning`, `review`, `running`, `checking`, `stuck` or `done`.
+    pub stage: String,
+    /// Wait for you to approve the plan (and any re-plan) first.
+    pub review: bool,
+    pub proposal: Option<Proposal>,
+    /// Re-plans so far.
+    pub rounds: i64,
+    pub milestones: Vec<String>,
+    /// The planner's questions and the answers the work goes ahead on.
+    pub assumptions: Vec<Question>,
 }
 
 /// Read the planner's JSON answer.
@@ -67,6 +134,13 @@ pub fn parse_plan(reply: &str) -> Result<Plan> {
 
 /// What is wrong with a plan, if anything.
 pub fn problems(plan: &Plan, roles: &[Role]) -> Vec<String> {
+    let all: Vec<String> = plan.requirements.iter().map(|r| r.id.clone()).collect();
+    problems_covering(plan, roles, &all)
+}
+
+/// [`problems`], where only the requirements in `must` need a task (a
+/// re-plan covers what is still open).
+pub fn problems_covering(plan: &Plan, roles: &[Role], must: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     if plan.requirements.is_empty() {
         out.push("there are no requirements".into());
@@ -88,7 +162,14 @@ pub fn problems(plan: &Plan, roles: &[Role]) -> Vec<String> {
             out.push(format!("requirement id {} is used twice", r.id));
         }
     }
+    for q in &plan.questions {
+        if q.q.trim().is_empty() || q.assume.trim().is_empty() {
+            out.push("every question needs the question and the answer you assume".into());
+            break;
+        }
+    }
     let mut covered = HashSet::new();
+    let mut last_milestone = 0;
     for (i, t) in plan.tasks.iter().enumerate() {
         let n = i + 1;
         if t.title.trim().is_empty() {
@@ -108,6 +189,32 @@ pub fn problems(plan: &Plan, roles: &[Role]) -> Vec<String> {
                 ));
             }
         }
+        if let Some(m) = t.milestone {
+            if m == 0 || m > plan.milestones.len() {
+                out.push(format!(
+                    "task {n} ({}) is in milestone {m}, but there are {} milestones",
+                    t.title,
+                    plan.milestones.len()
+                ));
+            } else if m < last_milestone {
+                out.push(format!(
+                    "task {n} ({}) is in milestone {m} after a task in milestone {last_milestone}; list tasks milestone by milestone",
+                    t.title
+                ));
+            } else {
+                last_milestone = m;
+            }
+        } else if !plan.milestones.is_empty() {
+            out.push(format!("task {n} ({}) has no milestone", t.title));
+        }
+        for a in t.after.iter().flatten() {
+            if *a == 0 || *a >= n {
+                out.push(format!(
+                    "task {n} ({}) comes after task {a}; it can only come after earlier tasks",
+                    t.title
+                ));
+            }
+        }
         if t.covers.is_empty() {
             out.push(format!("task {n} ({}) covers no requirement", t.title));
         }
@@ -123,7 +230,8 @@ pub fn problems(plan: &Plan, roles: &[Role]) -> Vec<String> {
         }
     }
     for r in &plan.requirements {
-        if !r.id.trim().is_empty() && !covered.contains(r.id.trim()) {
+        let id = r.id.trim();
+        if !id.is_empty() && must.iter().any(|m| m == id) && !covered.contains(id) {
             out.push(format!("no task covers {} ({})", r.id, r.text));
         }
     }
@@ -131,7 +239,8 @@ pub fn problems(plan: &Plan, roles: &[Role]) -> Vec<String> {
     out
 }
 
-/// Start planning a goal: creates the epic and its planning task.
+/// Start planning a goal: creates the epic and its planning task. With
+/// `review`, the plan waits for you to approve it.
 #[allow(clippy::too_many_arguments)]
 pub fn start(
     store: &Store,
@@ -142,23 +251,20 @@ pub fn start(
     backend: Option<String>,
     model: Option<String>,
     queued: bool,
+    review: bool,
 ) -> Result<(Epic, Task)> {
     let goal = goal.trim();
     if goal.is_empty() {
         bail!("say what the goal is, e.g. \"A settings page with dark mode\"");
     }
-    let epic_id = store.add_epic(project, goal, spec.trim())?;
+    let epic_id = store.add_epic(project, goal, spec.trim(), review)?;
     let roles = all_roles(custom_roles);
     let mut task_spec = format!("Goal: {goal}");
     if !spec.trim().is_empty() {
         task_spec.push_str("\n\nNotes:\n");
         task_spec.push_str(spec.trim());
     }
-    task_spec.push_str("\n\nRoles you can give tasks:");
-    for r in &roles {
-        task_spec.push_str(&format!("\n- {}: {}", r.name, r.description.trim()));
-    }
-    task_spec.push_str("\n- you: the person, for a decision or a step only they can do");
+    task_spec.push_str(&roles_list(&roles));
     let task = store.add_task(&NewTask {
         project: project.into(),
         title: format!("Plan: {goal}"),
@@ -178,48 +284,231 @@ pub fn start(
     Ok((epic, task))
 }
 
-/// Turn a planning task's answer into the epic's tasks. `Err` lists what to
-/// fix, and the planning task is handed back with it.
+pub(crate) fn roles_list(roles: &[Role]) -> String {
+    let mut out = String::from("\n\nRoles you can give tasks:");
+    for r in roles {
+        out.push_str(&format!("\n- {}: {}", r.name, r.description.trim()));
+    }
+    out.push_str("\n- you: the person, for a decision or a step only they can do");
+    out
+}
+
+/// What became of a planner's answer.
+#[derive(Debug)]
+pub enum Accepted {
+    /// The steps were made and run now.
+    Started(Vec<Task>),
+    /// The plan waits for you to approve it.
+    Proposed,
+}
+
+/// Turn a planning (or re-planning) task's answer into the epic's tasks, or
+/// a proposal to approve. `Err` lists what to fix, and the task is handed
+/// back with it.
 pub fn accept(
     store: &Store,
     custom_roles: &[Role],
     plan_task: &Task,
     answer: &str,
-) -> Result<Vec<Task>, String> {
+) -> Result<Accepted, String> {
     let epic_id = plan_task
         .epic_id
         .ok_or_else(|| "this planning task belongs to no epic".to_string())?;
-    let plan =
+    let epic = store
+        .get_epic(epic_id)
+        .map_err(|e| format!("{e:#}"))?
+        .ok_or_else(|| format!("epic {epic_id} is gone"))?;
+    let mut plan =
         parse_plan(answer).map_err(|e| format!("{e:#}. Reply with only the JSON object."))?;
     let roles = all_roles(custom_roles);
-    let wrong = problems(&plan, &roles);
+    let replan = plan_task.kind == "replan";
+    let (wrong, replaces, reason) = if replan {
+        // A re-plan keeps the epic's requirements and covers the open ones.
+        plan.requirements = epic.requirements.clone();
+        let c = coverage(store, epic_id).map_err(|e| format!("{e:#}"))?;
+        let open: Vec<String> = crate::epics::open_of(plan_task).unwrap_or_else(|| {
+            c.requirements
+                .iter()
+                .filter(|r| !r.met)
+                .map(|r| r.id.clone())
+                .collect()
+        });
+        let replaces: Vec<i64> = steps(&c.tasks)
+            .filter(|t| t.status != TaskStatus::Done)
+            .map(|t| t.id)
+            .collect();
+        (
+            problems_covering(&plan, &roles, &open),
+            replaces,
+            reason_of(plan_task),
+        )
+    } else {
+        (problems(&plan, &roles), Vec::new(), String::new())
+    };
     if !wrong.is_empty() {
         return Err(format!("the plan needs fixing: {}", wrong.join("; ")));
     }
-    create_tasks(store, &roles, epic_id, plan_task, &plan).map_err(|e| format!("{e:#}"))
+    let proposal = Proposal {
+        kind: if replan { "replan" } else { "plan" }.into(),
+        plan,
+        reason,
+        replaces,
+        from_task: plan_task.id,
+    };
+    let run = |e: anyhow::Error| format!("{e:#}");
+    if epic.review {
+        store
+            .set_epic_proposal(epic_id, Some(&proposal))
+            .map_err(run)?;
+        store.set_epic_stage(epic_id, "review").map_err(run)?;
+        let what = if replan {
+            "A new plan for the rest of the work is ready for you to approve."
+        } else if proposal.plan.questions.is_empty() {
+            "The plan is ready for you to approve."
+        } else {
+            "The plan is ready for you to approve, with questions to answer."
+        };
+        store.add_epic_log(epic_id, "review", what).map_err(run)?;
+        return Ok(Accepted::Proposed);
+    }
+    if !proposal.plan.questions.is_empty() {
+        let list: Vec<String> = proposal
+            .plan
+            .questions
+            .iter()
+            .map(|q| format!("{} {}", q.q.trim(), q.assume.trim()))
+            .collect();
+        store
+            .add_epic_log(
+                epic_id,
+                "plan",
+                &format!("Going ahead on these assumptions: {}", list.join(" / ")),
+            )
+            .map_err(run)?;
+    }
+    apply(store, &roles, &epic, &proposal, plan_task.id)
+        .map(Accepted::Started)
+        .map_err(run)
+}
+
+/// Why a re-plan task was made: the first line of its spec after "Why:".
+fn reason_of(t: &Task) -> String {
+    t.spec
+        .lines()
+        .find_map(|l| l.strip_prefix("Why: "))
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
+/// The epic's own steps: not the planning, re-planning, checking or
+/// replaced tasks.
+pub fn steps(tasks: &[Task]) -> impl Iterator<Item = &Task> {
+    tasks.iter().filter(|t| is_step(t))
+}
+
+pub fn is_step(t: &Task) -> bool {
+    !matches!(t.kind.as_str(), "plan" | "replan" | "verify" | "replaced")
+}
+
+/// Make the proposal's steps, replacing any it replaces. `first_after` is
+/// the task the first steps wait for (the planning task), if any.
+pub fn apply(
+    store: &Store,
+    roles: &[Role],
+    epic: &Epic,
+    proposal: &Proposal,
+    first_after: i64,
+) -> Result<Vec<Task>> {
+    let plan = &proposal.plan;
+    let replan = proposal.kind == "replan";
+    if replan {
+        for id in &proposal.replaces {
+            store.replace_task(*id)?;
+        }
+    } else {
+        store.set_epic_requirements(epic.id, &plan.requirements)?;
+    }
+    // A re-plan's milestones follow the ones before it.
+    let offset = if replan { epic.milestones.len() } else { 0 };
+    let mut milestones = if replan {
+        epic.milestones.clone()
+    } else {
+        Vec::new()
+    };
+    milestones.extend(plan.milestones.iter().map(|m| m.trim().to_string()));
+    let new_round = replan && plan.milestones.is_empty() && !epic.milestones.is_empty();
+    if new_round {
+        milestones.push(format!("Re-plan {}", epic.rounds));
+    }
+    let mut assumptions = epic.assumptions.clone();
+    if !replan {
+        assumptions = plan.questions.clone();
+    } else {
+        assumptions.extend(plan.questions.iter().cloned());
+    }
+    store.set_epic_plan_info(epic.id, &milestones, &assumptions)?;
+    let epic = store
+        .get_epic(epic.id)?
+        .ok_or_else(|| anyhow!("epic {} vanished", epic.id))?;
+    let tasks = create_tasks(
+        store,
+        roles,
+        &epic,
+        plan,
+        (!replan).then_some(first_after),
+        offset,
+        new_round.then(|| milestones.len() - 1),
+    )?;
+    store.set_epic_proposal(epic.id, None)?;
+    store.set_epic_stage(epic.id, "running")?;
+    let lanes = tasks.iter().filter(|t| t.after_task.is_none()).count();
+    store.add_epic_log(
+        epic.id,
+        if replan { "replan" } else { "plan" },
+        &format!(
+            "{} {} step{}{}.",
+            if replan {
+                "Re-planned the rest of the work:"
+            } else {
+                "Started"
+            },
+            tasks.len(),
+            if tasks.len() == 1 { "" } else { "s" },
+            if lanes > 1 && replan {
+                format!(", {lanes} side by side")
+            } else {
+                String::new()
+            }
+        ),
+    )?;
+    Ok(tasks)
 }
 
 fn create_tasks(
     store: &Store,
     roles: &[Role],
-    epic_id: i64,
-    plan_task: &Task,
+    epic: &Epic,
     plan: &Plan,
+    first_after: Option<i64>,
+    milestone_offset: usize,
+    all_in_milestone: Option<usize>,
 ) -> Result<Vec<Task>> {
-    store.set_epic_requirements(epic_id, &plan.requirements)?;
-    let epic = store
-        .get_epic(epic_id)?
-        .ok_or_else(|| anyhow!("epic {epic_id} vanished"))?;
+    let epic_id = epic.id;
     let batch = format!("epic-{epic_id}");
     let text = |id: &str| {
-        plan.requirements
+        epic.requirements
             .iter()
             .find(|r| r.id == id)
             .map(|r| format!("{id}: {}", r.text))
             .unwrap_or_else(|| id.to_string())
     };
+    let decisions: Vec<String> = epic
+        .assumptions
+        .iter()
+        .map(|q| format!("- {} {}", q.q.trim(), q.decided()))
+        .collect();
     let mut tasks: Vec<Task> = Vec::new();
-    let mut after = plan_task.id;
     for (i, p) in plan.tasks.iter().enumerate() {
         let role = p
             .role
@@ -234,7 +523,42 @@ fn create_tasks(
                     .unwrap_or_else(|| r.to_string())
             });
         let human = role.as_deref() == Some("you");
-        let spec = format!(
+        let milestone = p
+            .milestone
+            .map(|m| (m - 1 + milestone_offset) as i64)
+            .or(all_in_milestone.map(|m| m as i64));
+        // What this step waits for.
+        let mut deps: Vec<i64> = match &p.after {
+            Some(list) => list
+                .iter()
+                .filter_map(|n| tasks.get(n.wrapping_sub(1)).map(|t| t.id))
+                .collect(),
+            None => tasks.last().map(|t| t.id).into_iter().collect(),
+        };
+        // A step that starts a milestone waits for all of the one before.
+        if let Some(m) = milestone {
+            let in_same = deps
+                .iter()
+                .any(|d| tasks.iter().any(|t| t.id == *d && t.milestone == Some(m)));
+            let before = tasks
+                .iter()
+                .filter_map(|t| t.milestone)
+                .filter(|x| *x < m)
+                .max();
+            if !in_same {
+                if let Some(b) = before {
+                    deps = tasks
+                        .iter()
+                        .filter(|t| t.milestone == Some(b))
+                        .map(|t| t.id)
+                        .collect();
+                }
+            }
+        }
+        if deps.is_empty() {
+            deps.extend(first_after);
+        }
+        let mut spec = format!(
             "{}\n\nStep {} of {} in epic #{epic_id}: {}\nThis step must meet:\n{}",
             p.spec.trim(),
             i + 1,
@@ -246,8 +570,12 @@ fn create_tasks(
                 .collect::<Vec<_>>()
                 .join("\n")
         );
+        if !decisions.is_empty() {
+            spec.push_str("\n\nDecided for this epic:\n");
+            spec.push_str(&decisions.join("\n"));
+        }
         let t = store.add_task(&NewTask {
-            project: plan_task.project.clone(),
+            project: epic.project.clone(),
             title: p.title.trim().to_string(),
             spec,
             kind: Some(if human {
@@ -257,14 +585,15 @@ fn create_tasks(
             }),
             backend: if human { Some("you".into()) } else { None },
             role: if human { None } else { role },
-            after_task: Some(after),
+            after_task: deps.first().copied(),
+            wait_for: deps.iter().skip(1).copied().collect(),
+            milestone,
             batch: Some(batch.clone()),
             epic_id: Some(epic_id),
             covers: p.covers.iter().map(|c| c.trim().to_string()).collect(),
             queued: true,
             ..Default::default()
         })?;
-        after = t.id;
         tasks.push(t);
     }
     Ok(tasks)
@@ -274,7 +603,8 @@ fn create_tasks(
 #[derive(Debug, Clone, Serialize)]
 pub struct Coverage {
     pub epic: Epic,
-    /// `planning`, `running`, `waiting`, `done` or `failed`.
+    /// `planning`, `review`, `running`, `waiting`, `checking`, `stuck`,
+    /// `done` or `failed`.
     pub status: String,
     pub requirements: Vec<RequirementState>,
     pub tasks: Vec<Task>,
@@ -296,7 +626,7 @@ pub fn coverage(store: &Store, epic_id: i64) -> Result<Coverage> {
         .get_epic(epic_id)?
         .ok_or_else(|| anyhow!("there is no epic {epic_id}"))?;
     let all = store.tasks_for_epic(epic_id)?;
-    let (plan, steps): (Vec<Task>, Vec<Task>) = all.into_iter().partition(|t| t.kind == "plan");
+    let (steps, helpers): (Vec<Task>, Vec<Task>) = all.into_iter().partition(is_step);
     let requirements: Vec<RequirementState> = epic
         .requirements
         .iter()
@@ -314,36 +644,33 @@ pub fn coverage(store: &Store, epic_id: i64) -> Result<Coverage> {
         .iter()
         .filter(|t| t.status == TaskStatus::Done)
         .count();
+    let live = |t: &&Task| t.kind != "replaced";
     let any = |s: &[TaskStatus]| {
         steps
             .iter()
-            .chain(plan.iter())
+            .chain(helpers.iter())
+            .filter(live)
             .any(|t| s.contains(&t.status))
     };
-    let status = if steps.is_empty() {
-        if any(&[TaskStatus::Failed, TaskStatus::Cancelled]) {
-            "failed"
-        } else if any(&[TaskStatus::Waiting]) {
-            "waiting"
-        } else {
-            "planning"
-        }
-    } else if done == steps.len() {
-        "done"
-    } else if any(&[TaskStatus::Failed, TaskStatus::Cancelled]) {
-        "failed"
-    } else if any(&[TaskStatus::Waiting]) {
-        "waiting"
-    } else {
-        "running"
+    let needs_you = [TaskStatus::Waiting, TaskStatus::NeedsReview];
+    let status = match epic.stage.as_str() {
+        "review" | "checking" | "stuck" | "done" => epic.stage.clone(),
+        "planning" if any(&[TaskStatus::Failed, TaskStatus::Cancelled]) => "failed".into(),
+        "planning" if any(&needs_you) => "waiting".into(),
+        "planning" => "planning".into(),
+        _ if any(&needs_you) => "waiting".into(),
+        _ => "running".into(),
     };
+    let total = steps.len();
+    let mut tasks: Vec<Task> = helpers.into_iter().chain(steps).collect();
+    tasks.sort_by_key(|t| t.id);
     Ok(Coverage {
         epic,
-        status: status.into(),
+        status,
         requirements,
-        total: steps.len(),
+        total,
         done,
-        tasks: plan.into_iter().chain(steps).collect(),
+        tasks,
     })
 }
 
@@ -399,6 +726,7 @@ mod tests {
             None,
             None,
             true,
+            false,
         )
         .unwrap();
         assert_eq!(plan_task.kind, "plan");
@@ -414,7 +742,9 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("no requirements"), "{e}");
-        let tasks = accept(&store, &[], &plan_task, ANSWER).unwrap();
+        let Accepted::Started(tasks) = accept(&store, &[], &plan_task, ANSWER).unwrap() else {
+            panic!("no review asked for, so the steps start")
+        };
         assert_eq!(tasks.len(), 3);
         assert_eq!(tasks[0].after_task, Some(plan_task.id));
         assert_eq!(tasks[1].after_task, Some(tasks[0].id));
@@ -439,7 +769,91 @@ mod tests {
             .set_task_status(tasks[2].id, TaskStatus::Done)
             .unwrap();
         let c = coverage(&store, epic.id).unwrap();
-        assert_eq!(c.status, "done");
         assert!(c.requirements.iter().all(|r| r.met));
+        // Every step done: the supervisor has the result checked.
+        crate::epics::supervise(&store, &[], epic.id).unwrap();
+        let c = coverage(&store, epic.id).unwrap();
+        assert_eq!(c.status, "checking");
+        let check = c.tasks.iter().find(|t| t.kind == "verify").unwrap();
+        assert!(check.spec.contains("R2: Dark mode"), "{}", check.spec);
+        assert!(
+            crate::epics::on_verify(&store, &[], check, "{\"met\": [\"R1\"]}")
+                .unwrap_err()
+                .contains("missing: R2")
+        );
+        crate::epics::on_verify(
+            &store,
+            &[],
+            check,
+            "{\"met\": [\"R1\", \"R2\"], \"unmet\": []}",
+        )
+        .unwrap();
+        assert_eq!(coverage(&store, epic.id).unwrap().status, "done");
+    }
+
+    const LANES: &str = r#"{"questions": [{"q": "Which colours?", "assume": "The brand orange"}],
+ "milestones": ["Design", "Build"],
+ "requirements": [{"id": "R1", "text": "A page"}, {"id": "R2", "text": "A switch"}],
+ "tasks": [
+  {"title": "Mock up the page", "spec": "x", "covers": ["R1"], "milestone": 1},
+  {"title": "Mock up the switch", "spec": "x", "covers": ["R2"], "milestone": 1, "after": []},
+  {"title": "Build the page", "spec": "x", "covers": ["R1"], "milestone": 2},
+  {"title": "Build the switch", "spec": "x", "covers": ["R2"], "milestone": 2, "after": [2]},
+  {"title": "Tie them together", "spec": "x", "covers": ["R1", "R2"], "milestone": 2, "after": [3, 4]}
+ ]}"#;
+
+    #[test]
+    fn a_reviewed_plan_waits_then_runs_in_lanes_and_milestones() {
+        let store = Store::open_in_memory().unwrap();
+        let (epic, plan_task) =
+            start(&store, &[], "app", "Settings", "", None, None, true, true).unwrap();
+        assert!(matches!(
+            accept(&store, &[], &plan_task, LANES).unwrap(),
+            Accepted::Proposed
+        ));
+        let c = coverage(&store, epic.id).unwrap();
+        assert_eq!(c.status, "review");
+        assert_eq!(c.total, 0, "nothing runs before you approve");
+        let p = c.epic.proposal.unwrap();
+        assert_eq!(p.plan.questions[0].assume, "The brand orange");
+
+        let tasks = crate::epics::approve(
+            &store,
+            &[],
+            epic.id,
+            &["Dark grey".into()],
+            Some(vec![Requirement {
+                id: "R1".into(),
+                text: "A settings page".into(),
+            }]),
+        )
+        .unwrap();
+        assert_eq!(tasks.len(), 5);
+        let e = store.get_epic(epic.id).unwrap().unwrap();
+        assert_eq!((e.stage.as_str(), e.milestones.len()), ("running", 2));
+        assert_eq!(e.requirements[0].text, "A settings page");
+        assert_eq!(e.assumptions[0].decided(), "Dark grey");
+        assert!(tasks[0].spec.contains("Which colours? Dark grey"));
+        // Two lanes in milestone 1, both after the plan.
+        assert_eq!(tasks[0].after_task, Some(plan_task.id));
+        assert_eq!(tasks[1].after_task, Some(plan_task.id));
+        // Milestone 2 starts when all of milestone 1 is done.
+        assert_eq!(tasks[2].after_task, Some(tasks[0].id));
+        assert_eq!(tasks[2].wait_for, vec![tasks[1].id]);
+        // A step that only needs one from the milestone before still waits
+        // for all of it.
+        assert_eq!(tasks[3].after_task, Some(tasks[0].id));
+        assert_eq!(tasks[3].wait_for, vec![tasks[1].id]);
+        // And a step can join two lanes.
+        assert_eq!(tasks[4].after_task, Some(tasks[2].id));
+        assert_eq!(tasks[4].wait_for, vec![tasks[3].id]);
+        assert_eq!(tasks[2].milestone, Some(1));
+
+        let mut bad = parse_plan(LANES).unwrap();
+        bad.tasks[1].after = Some(vec![2]);
+        bad.tasks[0].milestone = Some(3);
+        let p = problems(&bad, &all_roles(&[])).join("; ");
+        assert!(p.contains("only come after earlier tasks"), "{p}");
+        assert!(p.contains("there are 2 milestones"), "{p}");
     }
 }

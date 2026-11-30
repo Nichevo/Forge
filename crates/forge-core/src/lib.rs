@@ -9,6 +9,7 @@ pub mod clarify;
 pub mod cloud;
 pub mod config;
 pub mod costs;
+pub mod epics;
 pub mod everyday;
 pub mod images;
 pub mod memory;

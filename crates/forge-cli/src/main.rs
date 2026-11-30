@@ -265,6 +265,9 @@ enum Command {
         /// Model that writes the plan; the router picks if unset
         #[arg(long)]
         model: Option<String>,
+        /// Wait for you to approve the plan (`forge epic approve`) first
+        #[arg(long)]
+        review: bool,
     },
     /// Epics and which of their requirements are met
     #[command(subcommand)]
@@ -416,6 +419,22 @@ pub enum EpicCommand {
     List,
     /// Show an epic's requirements and tasks
     Show { id: i64 },
+    /// Approve the plan waiting on an epic
+    Approve {
+        id: i64,
+        /// Your answer to each of the planner's questions, in order
+        #[arg(long = "answer")]
+        answers: Vec<String>,
+    },
+    /// Have the waiting plan written again, or re-plan the rest now
+    Replan {
+        id: i64,
+        /// What to change
+        #[arg(default_value = "")]
+        note: String,
+    },
+    /// Stop an epic: nothing more of it starts
+    Stop { id: i64 },
 }
 
 #[derive(Subcommand)]
@@ -648,8 +667,18 @@ async fn real_main() -> Result<()> {
             project,
             spec,
             model,
-        } => phase3::plan(&open_store()?, &cfg, &goal, &project, &spec, wanted, model),
-        Command::Epic(cmd) => phase3::epic(&open_store()?, cmd),
+            review,
+        } => phase3::plan(
+            &open_store()?,
+            &cfg,
+            &goal,
+            &project,
+            &spec,
+            wanted,
+            model,
+            review,
+        ),
+        Command::Epic(cmd) => phase3::epic(&open_store()?, &cfg, cmd),
         Command::Prompt(cmd) => phase3::prompt(&open_store()?, cmd),
         Command::Escalate { task, to } => {
             phase3::escalate(&open_store()?, &cfg, task, to.as_deref())

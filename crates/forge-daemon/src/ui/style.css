@@ -266,3 +266,23 @@ ol.comments { padding-left: 22px; }
 ol.comments li { margin: 6px 0; }
 a.button.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 .studio-bar select { width: auto; }
+
+/* Epics: plan review, milestones, log */
+.review-plan { border-color: var(--accent); }
+.review-plan h3 { margin: 14px 0 6px; }
+.q-row { margin-bottom: 8px; }
+.q-row label { display: block; margin-bottom: 4px; }
+.step-row { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; border-top: 1px solid var(--line); }
+.step-n { min-width: 24px; height: 24px; border-radius: 12px; background: var(--panel-2); display: inline-flex; align-items: center; justify-content: center; font-size: 12px; }
+.milestone { margin: 10px 0 14px; padding-left: 12px; border-left: 3px solid var(--line); }
+.milestone-head { font-weight: 600; margin-bottom: 6px; }
+.diff-list { margin: 0; padding-left: 18px; }
+.diff-list li.dropped { color: var(--bad); text-decoration: line-through; }
+.diff-list li.added { color: var(--ok); }
+.diff-list li.kept { color: var(--muted); }
+.card.faded { opacity: 0.55; }
+.epic-log .row { padding: 4px 0; border-top: 1px solid var(--line); align-items: baseline; }
+.epic-log .row:first-child { border-top: 0; }
+.banner.warn { border-color: var(--warn); color: var(--warn); }
+.pill.review, .pill.stuck { background: #d9661f22; color: var(--accent); }
+.pill.stopped, .pill.replaced { background: var(--panel-2); color: var(--muted); }

@@ -45,8 +45,15 @@ and names the requirements it covers. List them in the order they must run: a ta
 Give each a role from the list when one fits, or leave role empty. Use the role \"you\" for a step only the person can do \
 (a decision, a purchase, a sign-off).\n\
 \n\
-Reply with only a JSON object: {\"requirements\": [{\"id\": \"R1\", \"text\": \"...\"}], \
-\"tasks\": [{\"title\": \"...\", \"spec\": \"...\", \"role\": \"...\", \"covers\": [\"R1\"]}]}";
+Optional: tasks that do not depend on each other can run side by side; give such a task \"after\": the numbers (from 1) \
+of the earlier tasks it needs, or [] for none. Without \"after\" a task needs the one before it. For a big goal, group tasks \
+into a few \"milestones\" (names) and give each task its milestone number; a milestone starts when the one before it is done.\n\
+\n\
+If something important is unclear, do not stop: add it to \"questions\" with the answer you assume, and plan on that answer.\n\
+\n\
+Reply with only a JSON object: {\"questions\": [{\"q\": \"...\", \"assume\": \"...\"}], \"milestones\": [\"...\"], \
+\"requirements\": [{\"id\": \"R1\", \"text\": \"...\"}], \
+\"tasks\": [{\"title\": \"...\", \"spec\": \"...\", \"role\": \"...\", \"covers\": [\"R1\"], \"milestone\": 1, \"after\": [1]}]}";
 
 /// Every prompt Forge has, with its built-in text and what it is for.
 pub const BUILT_IN: &[(&str, &str, &str)] = &[

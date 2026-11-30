@@ -8,6 +8,7 @@ use forge_core::store::{Store, TaskStatus};
 
 use crate::{truncate, EpicCommand, PromptCommand};
 
+#[allow(clippy::too_many_arguments)]
 pub fn plan(
     store: &Store,
     cfg: &ForgeConfig,
@@ -16,6 +17,7 @@ pub fn plan(
     spec: &str,
     backend: Option<&str>,
     model: Option<String>,
+    review: bool,
 ) -> Result<()> {
     if let Some(b) = backend {
         cfg.pick(Some(b))?;
@@ -29,12 +31,17 @@ pub fn plan(
         backend.map(str::to_string),
         model,
         true,
+        review,
     )?;
     println!(
         "Epic {} started. Planning is task {} in the queue.",
         epic.id, task.id
     );
-    println!("The background service writes the plan, checks it covers every requirement, then runs the steps in order.");
+    if review {
+        println!("The background service writes the plan and checks it covers every requirement; approve it with `forge epic approve {}`.", epic.id);
+    } else {
+        println!("The background service writes the plan, checks it covers every requirement, runs the steps and checks the result.");
+    }
     println!(
         "Follow it with `forge epic show {}` or in the Forge window.",
         epic.id
@@ -42,8 +49,28 @@ pub fn plan(
     Ok(())
 }
 
-pub fn epic(store: &Store, cmd: EpicCommand) -> Result<()> {
+pub fn epic(store: &Store, cfg: &ForgeConfig, cmd: EpicCommand) -> Result<()> {
     match cmd {
+        EpicCommand::Approve { id, answers } => {
+            let tasks = forge_core::epics::approve(store, &cfg.roles, id, &answers, None)?;
+            println!("Approved. {} steps are queued.", tasks.len());
+        }
+        EpicCommand::Replan { id, note } => {
+            let epic = store
+                .get_epic(id)?
+                .ok_or_else(|| anyhow!("there is no epic {id}"))?;
+            if epic.proposal.as_ref().is_some_and(|p| p.kind == "plan") {
+                let t = forge_core::epics::ask_again(store, id, &note)?;
+                println!("The plan will be written again (task {t}).");
+            } else {
+                let t = forge_core::epics::replan_now(store, &cfg.roles, id, &note)?;
+                println!("Re-planning the rest of the work (task {}).", t.id);
+            }
+        }
+        EpicCommand::Stop { id } => {
+            let n = forge_core::epics::stop(store, id)?;
+            println!("Stopped epic {id}; {n} steps cancelled.");
+        }
         EpicCommand::List => {
             let epics = store.list_epics()?;
             if epics.is_empty() {
@@ -68,6 +95,25 @@ pub fn epic(store: &Store, cmd: EpicCommand) -> Result<()> {
             println!("Epic {}: {} ({})", c.epic.id, c.epic.goal, c.status);
             if !c.epic.spec.is_empty() {
                 println!("{}", c.epic.spec);
+            }
+            if let Some(p) = &c.epic.proposal {
+                println!(
+                    "\nA {} is waiting for you: {} steps. `forge epic approve {}` or `forge epic replan {} \"what to change\"`.",
+                    if p.kind == "replan" { "re-plan" } else { "plan" },
+                    p.plan.tasks.len(),
+                    c.epic.id,
+                    c.epic.id
+                );
+                for (i, q) in p.plan.questions.iter().enumerate() {
+                    println!("  Q{}: {}  (assumed: {})", i + 1, q.q, q.assume);
+                }
+            }
+            let log = store.epic_log(id)?;
+            if !log.is_empty() {
+                println!("\nLog:");
+                for l in log.iter().rev().take(8).rev() {
+                    println!("  {}  {}", l.at.format("%d %b %H:%M"), l.text);
+                }
             }
             println!("\nRequirements:");
             if c.requirements.is_empty() {

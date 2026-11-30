@@ -1464,16 +1464,18 @@ async function epics() {
   const goal = h("textarea", { "data-keep": "epic-goal", placeholder: "A big goal, e.g. A recipe app with search and a shopping list" });
   const notes = h("textarea", { "data-keep": "epic-notes", placeholder: "Notes (optional): constraints, what done looks like" });
   const project = h("input", { "data-keep": "epic-project", placeholder: "Project", value: currentProject || "inbox" });
+  const review = h("input", { type: "checkbox", checked: "checked" });
   return h("div", {},
     h("h1", {}, "Epics"),
-    h("p", { class: "muted" }, "Forge plans a big goal as requirements and small tasks that together meet every one, then runs the tasks in order. A plan that leaves a requirement uncovered is sent back before anything runs."),
+    h("p", { class: "muted" }, "Forge plans a big goal as requirements and small tasks that together meet every one. Once you approve the plan it runs on its own: steps that do not need each other run side by side, a failed step is tried again and then re-planned, and at the end the results are checked against every requirement."),
     h("div", { class: "card" },
       goal, h("div", { style: "margin-top:8px" }, notes),
-      h("div", { class: "row", style: "margin-top:8px" },
+      h("div", { class: "row", style: "margin-top:8px;flex-wrap:wrap" },
         h("div", { class: "grow" }, project),
+        h("label", { class: "row small", style: "gap:6px;margin:0" }, review, "Let me approve the plan first"),
         h("button", { class: "primary", onclick: act(async () => {
           if (!goal.value.trim()) throw new Error("Say what the goal is first.");
-          const r = await api("POST", "/api/epics", { goal: goal.value, spec: notes.value, project: project.value.trim() || "inbox" });
+          const r = await api("POST", "/api/epics", { goal: goal.value, spec: notes.value, project: project.value.trim() || "inbox", review: review.checked });
           goal.value = ""; notes.value = "";
           location.hash = "#/epics/" + r.epic.id;
           return r;
@@ -1490,30 +1492,161 @@ async function epics() {
       : empty("No epics yet."));
 }
 
+const EPIC_STATUS = {
+  planning: "The plan is being written.",
+  review: "The plan is ready. Look it over, answer any questions, and approve it to start.",
+  running: "Running on its own.",
+  waiting: "A step is waiting for you.",
+  checking: "Every step is done. A model is checking the results against each requirement.",
+  done: "Done. Every requirement was checked and met.",
+  stuck: "Stuck: it needs you.",
+  stopped: "Stopped. Nothing more of it starts.",
+  failed: "The plan could not be written.",
+};
+
 async function epic(id) {
   const c = await api("GET", "/api/epics/" + id);
+  const e = c.epic;
   const byId = Object.fromEntries(c.tasks.map((t) => [t.id, t]));
   const pct = c.total ? Math.round((100 * c.done) / c.total) : 0;
+  const lastStuck = [...c.log].reverse().find((l) => l.kind === "stuck");
+  const live = !["done", "stopped"].includes(e.stage);
+  const note = h("textarea", { "data-keep": "epic-note-" + id, placeholder: "What to change (optional)" });
+  const replanBox = h("div", { class: "card" },
+    h("h3", {}, "Re-plan the rest"),
+    h("p", { class: "muted small" }, "The planner keeps what is done and plans what is left. It re-plans on its own up to " + c.max_rounds + " times; this one is yours."),
+    note,
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("button", { class: "primary", onclick: act(() => api("POST", "/api/epics/" + id + "/replan", { note: note.value }), "Re-planning") }, "Re-plan"),
+      h("button", { onclick: act(() => api("POST", "/api/epics/" + id + "/stop", {}), "Stopped") }, "Stop the epic")));
   return h("div", {},
-    h("div", { class: "row spread" }, h("h1", {}, "Epic #" + c.epic.id + " " + c.epic.goal), pill(c.status)),
-    c.epic.spec && h("div", { class: "card" }, h("pre", {}, c.epic.spec)),
-    h("div", { class: "card" },
-      h("div", { class: "row spread small" }, h("span", {}, c.done + " of " + c.total + " tasks done"),
+    h("div", { class: "row spread" }, h("h1", {}, "Epic #" + e.id + " " + e.goal), pill(c.status)),
+    h("div", { class: "banner" + (c.status === "stuck" ? " warn" : "") },
+      e.proposal && e.proposal.kind === "replan" ? "A step could not be done, so the rest was re-planned. Approve the new steps to go on." : EPIC_STATUS[c.status] || c.status,
+      c.status === "stuck" && lastStuck ? " " + lastStuck.text : ""),
+    e.spec && h("div", { class: "card" }, h("pre", {}, e.spec)),
+    e.proposal && (e.proposal.kind === "replan" ? replanReview(c) : planReview(c)),
+    c.status === "stuck" && replanBox,
+    c.total > 0 && h("div", { class: "card" },
+      h("div", { class: "row spread small" }, h("span", {}, c.done + " of " + c.total + " steps done"),
         h("span", {}, c.requirements.filter((r) => r.met).length + " of " + c.requirements.length + " requirements met")),
       h("div", { class: "bar light" }, h("div", { style: "width:" + pct + "%" }))),
-    c.setup && epicSetup(c.setup, byId),
-    h("h2", {}, "Requirements"),
-    c.requirements.length ? h("div", { class: "table-wrap" }, h("table", {},
+    e.assumptions.length > 0 && !e.proposal && h("div", { class: "card" },
+      h("h3", {}, "Decided for this epic"),
+      h("ul", { class: "small" }, e.assumptions.map((q) => h("li", {}, q.q + " ", h("strong", {}, q.answer || q.assume), q.answer ? "" : h("span", { class: "muted" }, " (assumed)"))))),
+    c.setup && c.total > 0 && epicSetup(c.setup, byId),
+    !e.proposal && h("h2", {}, "Requirements"),
+    !e.proposal && (c.requirements.length ? h("div", { class: "table-wrap" }, h("table", {},
       h("tr", {}, h("th", {}, ""), h("th", {}, "Requirement"), h("th", {}, "Covered by")),
       c.requirements.map((r) => h("tr", {},
         h("td", {}, r.met ? h("span", { class: "pill done" }, "met") : h("span", { class: "pill" }, "open")),
         h("td", {}, h("strong", {}, r.id + " "), r.text),
         h("td", {}, r.tasks.map((t) => h("a", { href: "#/tasks/" + t, style: "margin-right:8px" }, "#" + t + (byId[t] && byId[t].status === "done" ? " ✓" : "")))))))
-      ) : empty(c.status === "planning" ? "The plan is being written. Requirements appear once it covers every part of the goal." : "No requirements."),
-    h("h2", {}, "Tasks, in order"),
-    c.tasks.map((t) => h("div", { class: "card clickable", onclick: () => (location.hash = "#/tasks/" + t.id) },
-      h("div", { class: "row spread" }, h("h3", {}, "#" + t.id + " " + t.title), pill(t.status)),
-      h("div", { class: "muted small" }, [t.kind === "plan" ? "writes the plan" : t.role && "role " + t.role, t.backend === "you" && "for you", t.covers.length && "covers " + t.covers.join(", ")].filter(Boolean).join(" · ")))));
+      ) : empty(c.status === "planning" ? "The plan is being written. Requirements appear once it covers every part of the goal." : "No requirements.")),
+    h("h2", {}, "Steps"),
+    epicSteps(c, byId),
+    c.log.length > 0 && h("h2", {}, "What happened"),
+    c.log.length > 0 && h("div", { class: "card epic-log" }, [...c.log].reverse().map((l) =>
+      h("div", { class: "row small" }, h("span", { class: "muted", style: "min-width:90px" }, ago(l.at)), h("span", { class: "pill " + logPill(l.kind) }, l.kind), h("span", { class: "grow" }, l.text)))),
+    live && c.status !== "stuck" && !e.proposal && c.total > 0 && h("details", { class: "card" },
+      h("summary", {}, "Re-plan or stop"), replanBox));
+}
+
+function logPill(kind) {
+  return { done: "done", stuck: "failed", stopped: "cancelled", retry: "waiting", review: "attention", approved: "done", milestone: "done" }[kind] || "";
+}
+
+// The plan waiting for approval: questions, requirements, steps.
+function planReview(c) {
+  const p = c.epic.proposal.plan;
+  const answers = p.questions.map((q) => h("input", { value: q.answer || q.assume, "aria-label": q.q }));
+  const reqs = p.requirements.map((r) => h("input", { value: r.text, "aria-label": r.id }));
+  const note = h("textarea", { placeholder: "What should be different?" });
+  return h("div", { class: "card review-plan" },
+    h("h2", { style: "margin-top:0" }, "Approve the plan"),
+    p.questions.length > 0 && h("div", {},
+      h("h3", {}, "Questions"),
+      h("p", { class: "muted small" }, "The planner assumed an answer to each. Change any that are wrong; every step is told the answers."),
+      p.questions.map((q, i) => h("div", { class: "q-row" }, h("label", {}, q.q), answers[i]))),
+    h("h3", {}, "Requirements"),
+    h("p", { class: "muted small" }, "What must be true when it is done. You can change the wording."),
+    p.requirements.map((r, i) => h("div", { class: "row q-row" }, h("strong", { style: "min-width:32px" }, r.id), h("div", { class: "grow" }, reqs[i]))),
+    h("h3", {}, "Steps"),
+    plannedSteps(p),
+    h("div", { class: "row", style: "margin-top:12px;flex-wrap:wrap" },
+      h("button", { class: "primary", onclick: act(() => api("POST", "/api/epics/" + c.epic.id + "/approve", {
+        answers: answers.map((a) => a.value),
+        requirements: p.requirements.map((r, i) => ({ id: r.id, text: reqs[i].value })),
+      }), "Approved; the steps are queued") }, "Approve and start")),
+    h("details", { style: "margin-top:10px" }, h("summary", {}, "Ask for a different plan"),
+      note,
+      h("div", { class: "row", style: "margin-top:8px" },
+        h("button", { onclick: act(() => api("POST", "/api/epics/" + c.epic.id + "/replan", { note: note.value }), "Asked for a new plan") }, "Write it again"))));
+}
+
+// A re-plan waiting for approval: why, and what it changes.
+function replanReview(c) {
+  const p = c.epic.proposal;
+  const d = c.diff || { kept: [], dropped: [], added: [] };
+  const list = (items, cls, label) => items.length > 0 && h("div", {},
+    h("h3", {}, label), h("ul", { class: "diff-list" }, items.map((x) => h("li", { class: cls }, x))));
+  return h("div", { class: "card review-plan" },
+    h("h2", { style: "margin-top:0" }, "Approve the re-plan"),
+    p.reason && h("p", {}, "Why: " + p.reason),
+    list(d.kept, "kept", "Kept (done)"),
+    list(d.dropped, "dropped", "Dropped"),
+    list(d.added, "added", "New steps"),
+    h("div", { class: "row", style: "margin-top:12px" },
+      h("button", { class: "primary", onclick: act(() => api("POST", "/api/epics/" + c.epic.id + "/approve", {}), "Approved; the new steps are queued") }, "Approve the re-plan"),
+      h("button", { onclick: act(() => api("POST", "/api/epics/" + c.epic.id + "/stop", {}), "Stopped") }, "Stop the epic")));
+}
+
+// Planned steps (not made yet), by milestone, with what each waits for.
+function plannedSteps(p) {
+  const rows = p.tasks.map((t, i) => {
+    const after = t.after === null || t.after === undefined ? (i ? [i] : []) : t.after;
+    // A step that needs nothing in its own milestone waits for the one before.
+    const m = t.milestone;
+    const prevM = m ? Math.max(0, ...p.tasks.slice(0, i).map((x) => x.milestone || 0).filter((x) => x < m)) : 0;
+    const inSame = after.some((n) => p.tasks[n - 1] && p.tasks[n - 1].milestone === m);
+    const lane = m && prevM && !inSame ? "when milestone " + prevM + " is done"
+      : after.length === 0 ? (i ? "starts with the others" : "first")
+      : "after " + after.join(" and ");
+    return h("div", { class: "step-row" },
+      h("span", { class: "step-n" }, i + 1),
+      h("div", { class: "grow" }, h("div", {}, t.title), h("div", { class: "muted small" }, [t.role && (t.role === "you" ? "for you" : "role " + t.role), "covers " + t.covers.join(", "), lane].filter(Boolean).join(" · "))));
+  });
+  if (!p.milestones.length) return h("div", {}, rows);
+  return h("div", {}, p.milestones.map((m, mi) => h("div", { class: "milestone" },
+    h("div", { class: "milestone-head" }, "Milestone " + (mi + 1) + ": " + m),
+    rows.filter((_, i) => p.tasks[i].milestone === mi + 1))));
+}
+
+// The epic's tasks, by milestone, with lanes and helpers marked.
+function epicSteps(c, byId) {
+  const ms = c.epic.milestones;
+  const helper = { plan: "writes the plan", replan: "re-plans the rest", verify: "checks the results", replaced: "replaced by a re-plan" };
+  const card = (t) => {
+    const waits = [t.after_task, ...(t.wait_for || [])].filter((x) => x && byId[x] && !["plan", "replan"].includes(byId[x].kind));
+    return h("div", { class: "card clickable" + (t.kind === "replaced" ? " faded" : ""), onclick: () => (location.hash = "#/tasks/" + t.id) },
+      h("div", { class: "row spread" }, h("h3", {}, "#" + t.id + " " + t.title), pill(t.kind === "replaced" ? "replaced" : t.status)),
+      h("div", { class: "muted small" }, [helper[t.kind] || (t.role && "role " + t.role), t.backend === "you" && "for you", t.covers.length && "covers " + t.covers.join(", "),
+        waits.length > 1 ? "waits for " + waits.map((x) => "#" + x).join(", ") : "", t.retries ? "tried again" : ""].filter(Boolean).join(" · ")));
+  };
+  if (!ms.length) return h("div", {}, c.tasks.map(card));
+  const inM = (m) => c.tasks.filter((t) => t.milestone === m);
+  const others = c.tasks.filter((t) => t.milestone === null || t.milestone === undefined);
+  return h("div", {},
+    others.filter((t) => t.kind === "plan").map(card),
+    ms.map((name, m) => {
+      const steps = inM(m);
+      const live = steps.filter((t) => t.kind !== "replaced");
+      const done = live.length > 0 && live.every((t) => t.status === "done");
+      return h("div", { class: "milestone" },
+        h("div", { class: "milestone-head row spread" }, h("span", {}, "Milestone " + (m + 1) + ": " + name), done ? pill("done") : h("span", { class: "muted small" }, live.filter((t) => t.status === "done").length + " of " + live.length + " done")),
+        steps.map(card));
+    }),
+    others.filter((t) => t.kind !== "plan").map(card));
 }
 
 // Where an epic's tasks work and what each one may do.
@@ -1522,7 +1655,7 @@ function epicSetup(s, byId) {
     ? [h("code", {}, s.folder), " ", s.git ? h("span", { class: "pill done" }, "git repo") : h("span", { class: "pill" }, "not a git repo")]
     : [h("span", { class: "muted" }, "No folder set for project " + (s.project || "?") + ", so tasks work in their own scratch folder.")];
   const note = s.git ? "Each task works on its own branch, in its own copy of the repo." : s.folder ? "Tasks change files in this folder directly; there are no branches." : "";
-  const rows = s.tasks.filter((r) => byId[r.task] && byId[r.task].kind !== "plan");
+  const rows = s.tasks.filter((r) => byId[r.task] && !["plan", "replan", "verify", "replaced"].includes(byId[r.task].kind));
   const t = (r) => r.tools || {};
   return h("div", { class: "card setup" },
     h("div", { class: "row spread" }, h("h3", {}, "Setup"), h("span", { class: "muted small" }, "Project " + (s.project || "?"))),

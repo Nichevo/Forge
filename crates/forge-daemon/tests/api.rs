@@ -992,6 +992,13 @@ async fn a_goal_is_planned_into_an_epic_and_every_requirement_is_met() {
         say(&plan.to_string()),
         say("The list is written."),
         say("The total is 12."),
+        say(r#"{"met": ["R1", "R2"], "unmet": []}"#),
+        say(&json!({
+            "questions": [{"q": "Which shop?", "assume": "The nearest one"}],
+            "requirements": [{"id": "R1", "text": "The shopping is bought"}],
+            "tasks": [{"title": "Buy it", "spec": "Go shopping.", "role": "you", "covers": ["R1"]}]
+        })
+        .to_string()),
     ])
     .await;
     let paths = temp_paths("epic");
@@ -1007,7 +1014,7 @@ async fn a_goal_is_planned_into_an_epic_and_every_requirement_is_met() {
     let (code, started) = c
         .post(
             "/api/epics",
-            json!({"goal": "A shopping list with a total"}),
+            json!({"goal": "A shopping list with a total", "review": false}),
         )
         .await;
     assert_eq!(code, 200, "{started}");
@@ -1034,6 +1041,14 @@ async fn a_goal_is_planned_into_an_epic_and_every_requirement_is_met() {
     }
     assert_eq!(e["status"], "done", "{e}");
     assert_eq!(e["total"], 2);
+    // It was checked against each requirement before it counted as done.
+    let log: Vec<&str> = e["log"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["kind"].as_str().unwrap())
+        .collect();
+    assert!(log.contains(&"check") && log.contains(&"done"), "{log:?}");
     assert!(e["requirements"]
         .as_array()
         .unwrap()
@@ -1045,7 +1060,7 @@ async fn a_goal_is_planned_into_an_epic_and_every_requirement_is_met() {
     assert_eq!(setup["project"], "inbox", "{setup}");
     assert_eq!(setup["git"], false);
     let rows = setup["tasks"].as_array().unwrap();
-    assert_eq!(rows.len(), 3, "{setup}");
+    assert_eq!(rows.len(), 4, "{setup}");
     assert!(
         rows.iter().all(|r| r["tools"]["python"].is_string()),
         "{setup}"
@@ -1053,6 +1068,54 @@ async fn a_goal_is_planned_into_an_epic_and_every_requirement_is_met() {
 
     let (_, list) = c.get("/api/epics").await;
     assert_eq!(list[0]["requirements_met"], 2);
+
+    // By default the plan waits for you, with its questions.
+    let (_, second) = c
+        .post("/api/epics", json!({"goal": "Do the shopping"}))
+        .await;
+    let second = second["epic"]["id"].as_i64().unwrap();
+    let mut e = Value::Null;
+    for _ in 0..100 {
+        e = c.get(&format!("/api/epics/{second}")).await.1;
+        if e["status"] == "review" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(e["status"], "review", "{e}");
+    assert_eq!(e["total"], 0);
+    assert_eq!(
+        e["epic"]["proposal"]["plan"]["questions"][0]["assume"],
+        "The nearest one"
+    );
+    let (code, r) = c
+        .post(
+            &format!("/api/epics/{second}/approve"),
+            json!({"answers": ["The market"]}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let step = r["tasks"][0].as_i64().unwrap();
+    let (_, t) = c.get(&format!("/api/tasks/{step}")).await;
+    assert!(
+        t["task"]["spec"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Which shop? The market")
+            || t["spec"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Which shop? The market"),
+        "{t}"
+    );
+    let (code, _) = c
+        .post(&format!("/api/epics/{second}/approve"), json!({}))
+        .await;
+    assert_eq!(code, 400, "nothing is waiting any more");
+    let (code, r) = c
+        .post(&format!("/api/epics/{second}/stop"), json!({}))
+        .await;
+    assert_eq!((code, r["cancelled"].as_i64()), (200, Some(1)), "{r}");
     let (code, report) = c.get("/api/report?hours=1").await;
     assert_eq!(code, 200);
     assert!(report["markdown"]
