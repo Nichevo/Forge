@@ -368,13 +368,14 @@ async function task(id, fresh) {
           return r;
         }, (r) => (r.requeued ? "Sent; the task carries on" : "Sent")) }, "Send"))),
     h("h2", {}, "Runs"),
-    runs.length ? runs.map((r) => runCard(r, r === latest)) : empty("Not run yet.")
+    runs.length ? runs.map((r) => runCard(r, r === latest, (d.costs || []).find((c) => c.run_id === r.id))) : empty("Not run yet.")
   );
 }
 
-function runCard(r, isLatest) {
+function runCard(r, isLatest, cost) {
   const open = openRun === r.id || (openRun === null && isLatest);
   const body = h("div", {});
+  const cur = status.currency || "";
   const card = h("div", { class: "card" },
     h("div", { class: "row spread" },
       h("div", { class: "row" },
@@ -384,9 +385,90 @@ function runCard(r, isLatest) {
         h("button", { title: "Good result", onclick: act(() => api("POST", `/api/runs/${r.id}/rate`, { up: true }), "Thanks, noted") }, "👍"),
         h("button", { title: "Bad result", onclick: act(() => api("POST", `/api/runs/${r.id}/rate`, { up: false }), "Noted") }, "👎"),
         h("button", { onclick: () => { openRun = open ? -1 : r.id; render(); } }, open ? "Hide" : "Show"))),
+    cost && costLine(cost, cur),
     body);
   if (open) loadWalkthrough(r, body);
   return card;
+}
+
+// ---------- Costs ----------
+
+function money(v, cur) {
+  if (v === null || v === undefined) return "–";
+  const digits = Math.abs(v) >= 1 ? 2 : Math.abs(v) >= 0.01 ? 3 : 5;
+  return (cur ? cur + " " : "") + v.toFixed(digits);
+}
+function count(n) { return (n || 0).toLocaleString(); }
+function shortModel(m) { return m.replace(/^claude-/, "").replace(/-(\d)-(\d)$/, " $1.$2").replace(/-(\d)$/, " $1"); }
+
+// One line under a run: tokens, time, energy and cost, and the cloud price.
+function costLine(c, cur) {
+  const parts = [
+    count(c.prompt_tokens) + " tokens in, " + count(c.completion_tokens) + " out",
+    c.model_seconds ? (c.model_seconds >= 90 ? (c.model_seconds / 60).toFixed(1) + " min" : Math.round(c.model_seconds) + " s") : null,
+    c.energy_wh !== null && c.energy_wh !== undefined ? c.energy_wh.toFixed(2) + " Wh at " + Math.round(c.avg_power_w) + " W" : null,
+    c.cost !== null && c.cost !== undefined ? (c.cloud ? "cost " : "electricity ") + money(c.cost, cur) : (c.cloud ? null : "power not measured"),
+  ].filter(Boolean);
+  const would = Object.entries(c.would_cost || {}).map(([m, v]) => shortModel(m) + " " + money(v, cur));
+  return h("div", { class: "muted small", style: "margin-top:6px" }, parts.join(" · "),
+    would.length > 0 && !c.cloud ? h("div", {}, "On the cloud: " + would.join(", ")) : "");
+}
+
+let costDays = 30;
+async function costSection() {
+  const r = await api("GET", "/api/costs?days=" + costDays);
+  const cur = r.settings.currency;
+  const compare = r.settings.compare.filter((m) => !r.unpriced.includes(m));
+  const row = (m, isTotal) => h("tr", { class: isTotal ? "total" : "" },
+    h("td", {}, isTotal ? h("strong", {}, m.model) : m.model, !isTotal && h("div", { class: "muted small" }, (m.backend || "") + (m.cloud ? " · cloud" : ""))),
+    h("td", { class: "num" }, m.runs),
+    h("td", { class: "num" }, count(m.prompt_tokens)),
+    h("td", { class: "num" }, count(m.completion_tokens)),
+    h("td", { class: "num" }, m.tokens_per_second ? m.tokens_per_second.toFixed(1) : "–"),
+    h("td", { class: "num" }, m.energy_wh ? m.energy_wh.toFixed(1) + " Wh" : "–"),
+    h("td", { class: "num" }, money(m.cost, "") + (m.runs > m.measured && !m.cloud ? "*" : "")),
+    h("td", { class: "num" }, m.cost_per_mtok !== null && m.cost_per_mtok !== undefined ? money(m.cost_per_mtok, "") : "–"),
+    compare.map((c) => h("td", { class: "num" }, money(m.would_cost[c], ""))));
+  const pick = select([["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "A year"]], String(costDays), { onchange: (e) => { costDays = Number(e.target.value); render(); } });
+  const best = Object.entries(r.saved).sort((a, b) => b[1] - a[1])[0];
+  return h("div", {},
+    h("div", { class: "row spread" }, h("h2", {}, "Cost and speed"), pick),
+    h("p", { class: "muted small" },
+      "Local runs cost the electricity the GPU drew (" + money(r.settings.electricity_per_kwh, cur) + " per kWh, set in Settings). ",
+      "The last columns are what the same tokens would cost on cloud models at list prices. Costs are in " + cur + "."),
+    r.total.runs === 0 ? empty("No finished runs in this time.") : h("div", {},
+      best && best[1] > 0 && h("div", { class: "banner" }, "Running locally saved about " + money(best[1], cur) + " against " + shortModel(best[0]) + " in this time."),
+      h("div", { class: "table-wrap" }, h("table", {},
+        h("tr", {}, h("th", {}, "Model"), h("th", { class: "num" }, "Runs"), h("th", { class: "num" }, "Tokens in"), h("th", { class: "num" }, "Tokens out"),
+          h("th", { class: "num" }, "Tokens/s"), h("th", { class: "num" }, "GPU energy"), h("th", { class: "num" }, "Cost"),
+          h("th", { class: "num", title: "Cost per million tokens written" }, "Per M out"),
+          compare.map((c) => h("th", { class: "num" }, "On " + shortModel(c)))),
+        r.models.map((m) => row(m, false)),
+        row(r.total, true))),
+      r.models.some((m) => !m.cloud && m.runs > m.measured) && h("p", { class: "muted small" }, "* Some runs had no power reading (another PC, or no NVIDIA driver), so they count as free."),
+      r.unpriced.length > 0 && h("p", { class: "muted small" }, "No price known for " + r.unpriced.join(", ") + "; add one under [cloud] prices in forge.toml.")));
+}
+
+async function costSettings() {
+  let r;
+  try { r = await api("GET", "/api/costs?days=1"); } catch (e) { if (e instanceof NeedToken) throw e; return empty(e.message); }
+  const s = r.settings;
+  const rate = h("input", { type: "number", step: "0.01", min: "0", value: String(s.electricity_per_kwh), "data-keep": "cost-rate" });
+  const cur = h("input", { value: s.currency, maxlength: "5", "data-keep": "cost-cur" });
+  const usd = h("input", { type: "number", step: "0.01", min: "0", value: String(s.per_usd), "data-keep": "cost-usd" });
+  const compare = h("input", { value: s.compare.join(", "), "data-keep": "cost-compare" });
+  return h("div", { class: "card" },
+    h("div", { class: "grid2" },
+      field("Electricity per kWh", rate),
+      field("Currency", cur),
+      field("One US dollar is worth", usd),
+      field("Compare with these cloud models", compare)),
+    h("div", { class: "row", style: "margin-top:10px" },
+      h("button", { class: "primary", onclick: act(() => api("POST", "/api/costs/settings", {
+        electricity_per_kwh: Number(rate.value), currency: cur.value, per_usd: Number(usd.value),
+        compare: compare.value.split(",").map((m) => m.trim()).filter(Boolean),
+      }), "Saved") }, "Save"),
+      h("span", { class: "muted small" }, "Cloud prices are in US dollars and are turned into your currency with this rate.")));
 }
 
 async function loadWalkthrough(r, into) {
@@ -497,6 +579,7 @@ async function models() {
   scores.sort((a, b) => a.key.localeCompare(b.key) || b.score - a.score);
   return h("div", {},
     h("h1", {}, "Models"),
+    await costSection(),
     h("h2", {}, "How each model has done"),
     h("p", { class: "muted small" }, "A run counts as good when it finished, passed its check and its review. Your 👍 and 👎 count too. When a task names no model, Forge picks the best one that fits."),
     scores.length ? h("div", { class: "table-wrap" }, h("table", {},
@@ -916,6 +999,9 @@ async function settings() {
       pairedToken && h("div", { style: "margin-top:10px" },
         h("div", { class: "small muted" }, `Token for ${pairedToken.name}, shown once. Paste it on that device:`),
         h("div", { class: "secret" }, pairedToken.token))),
+    h("h2", {}, "Electricity and costs"),
+    h("p", { class: "muted small" }, "Used to cost runs on this PC and compare them with cloud models, on the Models page."),
+    await costSettings(),
     h("h2", {}, "Prompts"),
     h("p", { class: "muted small" }, "Forge's instructions to models. Every change is kept as a new version, and each run records the versions it used."),
     await promptEditors(),

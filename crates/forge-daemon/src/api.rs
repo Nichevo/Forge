@@ -80,6 +80,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
             get(plan_api::step_aside).post(plan_api::set_step_aside),
         )
         .route("/api/report", get(plan_api::report))
+        .route("/api/costs", get(plan_api::costs))
+        .route("/api/costs/settings", post(plan_api::save_cost_settings))
         .route("/api/problems", get(plan_api::problems))
         .route("/api/problems/seen", post(plan_api::problems_seen))
         .route("/api/diagnostics", get(plan_api::diagnostics))
@@ -188,6 +190,7 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "cloud_ready": shared.env.config.cloud.backend.is_some(),
         "stepping_aside": *shared.stepping_aside.lock().unwrap(),
         "problems_unseen": store.unseen_problems()?,
+        "currency": forge_core::costs::effective(&store, &shared.env.config.costs)?.currency,
         "cloud_backend": shared.env.config.cloud.backend,
         "agents": agents(&shared).await,
         "version": forge_core::update::CURRENT_VERSION,
@@ -320,6 +323,12 @@ async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> Api
         "task": task,
         "notes": store.list_notes(id)?,
         "runs": store.list_runs(Some(id))?,
+        "costs": forge_core::costs::runs(
+            &store,
+            &shared.env.config,
+            chrono::DateTime::<chrono::Utc>::MIN_UTC,
+            Some(id),
+        )?,
         "live": live,
     })))
 }

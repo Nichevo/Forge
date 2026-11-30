@@ -266,3 +266,80 @@ pub async fn diagnostics(
     let text = forge_core::problems::diagnostics(&store, &shared.env, live)?;
     Ok(Json(json!({"text": text})))
 }
+
+#[derive(Deserialize)]
+pub struct CostsQuery {
+    days: Option<i64>,
+}
+
+/// Tokens, time and cost per model, and what the cloud would have charged.
+pub async fn costs(State(shared): State<Arc<Shared>>, Query(q): Query<CostsQuery>) -> ApiResult {
+    let since = Utc::now() - Duration::days(q.days.unwrap_or(30).clamp(1, 3650));
+    let store = shared.store()?;
+    Ok(Json(json!(forge_core::costs::report(
+        &store,
+        &shared.env.config,
+        since
+    )?)))
+}
+
+#[derive(Deserialize)]
+pub struct CostSettings {
+    electricity_per_kwh: f64,
+    currency: String,
+    per_usd: f64,
+    #[serde(default)]
+    compare: Vec<String>,
+}
+
+/// Your electricity rate and currency. Only this PC changes them.
+pub async fn save_cost_settings(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Json(b): Json<CostSettings>,
+) -> ApiResult {
+    require_local(&device)?;
+    let currency = b.currency.trim().to_ascii_uppercase();
+    if !(0.0..=100.0).contains(&b.electricity_per_kwh) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "the electricity rate should be per kWh, between 0 and 100".into(),
+        ));
+    }
+    if !(b.per_usd > 0.0 && b.per_usd < 100_000.0) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "how much one US dollar buys must be more than 0".into(),
+        ));
+    }
+    if currency.is_empty()
+        || currency.len() > 5
+        || !currency.chars().all(|c| c.is_ascii_alphabetic())
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "the currency should be a code such as NZD".into(),
+        ));
+    }
+    let compare: Vec<String> = b
+        .compare
+        .iter()
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty() && m.len() <= 100)
+        .take(8)
+        .collect();
+    let mut saved = json!({
+        "electricity_per_kwh": b.electricity_per_kwh,
+        "currency": currency,
+        "per_usd": b.per_usd,
+    });
+    if !compare.is_empty() {
+        saved["compare"] = json!(compare);
+    }
+    let store = shared.store()?;
+    store.set_setting("costs", &saved)?;
+    Ok(Json(json!(forge_core::costs::effective(
+        &store,
+        &shared.env.config.costs
+    )?)))
+}

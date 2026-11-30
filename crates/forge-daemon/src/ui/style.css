@@ -175,3 +175,5 @@ td.warn { color: var(--warn); font-weight: 600; }
 .card.problem .summary { margin: 8px 0 4px; font-weight: 600; overflow-wrap: anywhere; }
 .card.problem .facts { margin-bottom: 4px; }
 .card.problem pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; background: var(--panel-2); padding: 8px 10px; border-radius: 8px; max-height: 360px; overflow: auto; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 16px; }
+tr.total td { border-top: 2px solid var(--line); }

@@ -272,6 +272,15 @@ enum Command {
         #[arg(long)]
         hours: Option<i64>,
     },
+    /// Tokens, speed and cost per model, and what the cloud would have charged
+    Costs {
+        /// Cover the last this many days
+        #[arg(long, default_value_t = 30)]
+        days: i64,
+        /// Show each run of one task instead
+        #[arg(long)]
+        task: Option<i64>,
+    },
     /// Recent failures, with their causes and what was going on at the time
     Problems {
         /// Include problems already seen
@@ -595,6 +604,7 @@ async fn real_main() -> Result<()> {
         Command::Escalate { task } => phase3::escalate(&open_store()?, &cfg, task),
         Command::Spend => phase3::spend(&open_store()?, &cfg),
         Command::Report { hours } => phase3::report(&open_store()?, &cfg, hours),
+        Command::Costs { days, task } => phase3::costs(&open_store()?, &cfg, days, task),
         Command::Problems { all, verbose } => phase3::problems(&open_store()?, all, verbose),
         Command::Diagnostics { out } => phase3::diagnostics(&open_store()?, &cfg, out),
         Command::Roles => phase2::roles(&cfg),
@@ -1059,6 +1069,12 @@ task_usd = 2                # or past this for one task
 
 [report]
 cron = "0 7 * * *"          # the morning report, local time; "" turns it off
+
+[costs]                     # what runs cost; the window's Settings page can change these
+electricity_per_kwh = 0.30  # in your currency
+currency = "USD"            # e.g. "NZD"
+per_usd = 1.0               # how much of your currency one US dollar buys
+compare = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]  # cloud models to price every run against
 
 [update]
 check = true                # the service looks once a day and tells you; it never installs by itself

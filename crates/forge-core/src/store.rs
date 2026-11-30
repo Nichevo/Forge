@@ -1148,6 +1148,25 @@ impl Store {
         Ok(())
     }
 
+    /// The average GPU power sampled during each run that has samples.
+    pub fn average_power_by_run(&self) -> Result<std::collections::HashMap<i64, f64>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT run_id, AVG(power_w) FROM resource_samples
+             WHERE run_id IS NOT NULL AND power_w IS NOT NULL GROUP BY run_id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// US dollars each run spent on cloud models.
+    pub fn spend_by_run(&self) -> Result<std::collections::HashMap<i64, f64>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT run_id, SUM(usd) FROM spend WHERE run_id IS NOT NULL GROUP BY run_id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// US dollars spent on cloud models since `since`.
     pub fn spend_since(&self, since: DateTime<Utc>) -> Result<f64> {
         Ok(self.conn.query_row(

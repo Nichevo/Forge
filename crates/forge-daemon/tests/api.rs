@@ -201,6 +201,14 @@ async fn devices_need_tokens_and_remote_ones_cannot_manage_devices() {
     let (_, aside) = phone.get("/api/step-aside").await;
     assert_eq!(aside["list"], json!(["Game.exe", "Resolve.exe"]));
     assert_eq!(aside["enabled"], true);
+    let rate = json!({"electricity_per_kwh": 0.32, "currency": "nzd", "per_usd": 1.7});
+    assert_eq!(phone.post("/api/costs/settings", rate.clone()).await.0, 403);
+    let (code, saved) = local.post("/api/costs/settings", rate).await;
+    assert_eq!(code, 200, "{saved}");
+    assert_eq!(saved["currency"], "NZD");
+    let (_, costs) = phone.get("/api/costs?days=7").await;
+    assert_eq!(costs["settings"]["electricity_per_kwh"], 0.32);
+    assert_eq!(costs["total"]["runs"], 0);
     let (_, status) = local.get("/api/status").await;
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
 
