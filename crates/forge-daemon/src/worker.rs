@@ -413,7 +413,14 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
             }
         };
         if cfg.kind == BackendKind::Human {
-            store.add_note(task.id, "forge", "message", "This task is assigned to you.")?;
+            const YOURS: &str = "This task is assigned to you.";
+            let said = store
+                .list_notes(task.id)?
+                .iter()
+                .any(|n| n.author == "forge" && n.body == YOURS);
+            if !said {
+                store.add_note(task.id, "forge", "message", YOURS)?;
+            }
             store.set_task_status(task.id, TaskStatus::Waiting)?;
             shared
                 .notify(

@@ -898,6 +898,35 @@ async fn tasks_for_you_wait_and_missed_schedules_are_caught_up() {
     assert_eq!(code, 200);
     wait_for_status(&c, id, "done").await;
 
+    // A reply on a step that is yours hands it to a model, instead of
+    // putting it straight back on your list.
+    let (_, task) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Sign off on the defaults", "backend": "you"}),
+        )
+        .await;
+    let id = task["id"].as_i64().unwrap();
+    wait_for_status(&c, id, "waiting").await;
+    let (code, r) = c
+        .post(
+            &format!("/api/tasks/{id}/notes"),
+            json!({"kind": "answer", "body": "8am is fine, but mix in some fun questions"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["handed_to_model"], true, "{r}");
+    let t = shared.store().unwrap().get_task(id).unwrap().unwrap();
+    assert_eq!(t.backend, None);
+    let notes = shared.store().unwrap().list_notes(id).unwrap();
+    assert_eq!(
+        notes
+            .iter()
+            .filter(|n| n.body == "This task is assigned to you.")
+            .count(),
+        1
+    );
+
     // A schedule that last fired five hours ago, hourly: one task, four missed.
     let store = shared.store().unwrap();
     let tpl = TaskTemplate {

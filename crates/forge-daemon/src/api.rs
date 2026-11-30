@@ -889,6 +889,27 @@ async fn add_note(
         };
     }
     let mut requeued = false;
+    // A reply on a step that was yours to do: a model picks it up, takes
+    // your reply as your decision (or answers your question) and finishes
+    // the step, so an epic carries on instead of waiting for Mark done.
+    let yours = task.backend.as_deref() == Some("you");
+    if yours
+        && task.status == TaskStatus::Waiting
+        && matches!(b.kind.as_str(), "message" | "answer" | "correction")
+    {
+        store.set_task_backend(id, None)?;
+        store.add_note(
+            id,
+            "forge",
+            "message",
+            "You replied, so a model takes this step from here: it goes with what you said, answers any question, and finishes the step.",
+        )?;
+        store.set_task_status(id, TaskStatus::Queued)?;
+        shared.wake.notify_one();
+        return Ok(Json(
+            json!({"note": note, "requeued": true, "remembered": remembered, "handed_to_model": true}),
+        ));
+    }
     let finished = matches!(
         task.status,
         TaskStatus::Done

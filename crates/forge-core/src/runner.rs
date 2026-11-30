@@ -322,6 +322,14 @@ pub const ABOUT_YOU_TAG: &str = "about-you";
 const EVERYDAY_NOTE: &str = "You have tools for the current time anywhere, exact arithmetic, \
 date sums and this PC's details, and may have sandboxed Python. Use them instead of guessing.";
 
+/// For a step that was the person's to do, picked up by a model after
+/// they replied on it.
+pub const SIGN_OFF_REPLY: &str = "This step was the person's to do, and they replied on it instead. \
+Take what they wrote as their decision: where they changed or added to the defaults in the task, their words win; \
+where they said nothing, keep the defaults. If they asked a question, answer it plainly. Then finish the step: \
+your answer is what later steps are told, so start it with \"Decided:\" and list every decision in full, one per line \
+starting with \"- \". Ask the person something only if their reply leaves a decision that cannot be defaulted.";
+
 pub fn build_messages(
     task: &Task,
     notes: &[Note],
@@ -344,6 +352,10 @@ pub fn build_messages(
     if let Some(r) = role {
         system.push_str("\n\n");
         system.push_str(&r.prompt());
+    }
+    if task.kind == "sign-off" {
+        system.push_str("\n\n");
+        system.push_str(SIGN_OFF_REPLY);
     }
     if tools {
         system.push_str("\n\n");
