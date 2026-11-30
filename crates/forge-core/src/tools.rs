@@ -28,8 +28,9 @@ pub enum Plan {
     Act(Vec<Action>),
     /// The model needs an answer from you before it can go on.
     AskHuman(String),
-    /// The model cannot do the task as asked and hands it back.
-    HandBack(String),
+    /// The model cannot do the task as asked and hands it back: why, and
+    /// what kind of reason (`too_hard`, `needs_you` or `not_possible`).
+    HandBack(String, String),
 }
 
 /// A tool's result.
@@ -318,8 +319,13 @@ impl Toolbox {
         out.push(ask_human_spec());
         out.push(spec(
             "hand_back",
-            "Hand the task back when it cannot be done as written: say why and what is needed.",
-            json!({"type":"object","properties":{"reason":{"type":"string"}},"required":["reason"]}),
+            "Hand the task back honestly instead of guessing. Use kind too_hard when it is beyond you \
+             (a stronger model will take it), needs_you when the person must decide or provide \
+             something, not_possible when it cannot be done as asked. Say why, and what you tried.",
+            json!({"type":"object","properties":{
+                "reason":{"type":"string"},
+                "kind":{"type":"string","enum":["too_hard","needs_you","not_possible"]},
+                "tried":{"type":"string"}},"required":["reason"]}),
         ));
         out
     }
@@ -411,7 +417,23 @@ impl Toolbox {
                 }])
             }
             "ask_human" => Plan::AskHuman(s("question")?),
-            "hand_back" => Plan::HandBack(s("reason")?),
+            "hand_back" => {
+                let kind = a
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .filter(|k| ["too_hard", "needs_you", "not_possible"].contains(k))
+                    .unwrap_or("needs_you")
+                    .to_string();
+                let mut reason = s("reason")?;
+                if let Some(t) = a
+                    .get("tried")
+                    .and_then(Value::as_str)
+                    .filter(|t| !t.trim().is_empty())
+                {
+                    reason.push_str(&format!(" (tried: {})", t.trim()));
+                }
+                Plan::HandBack(reason, kind)
+            }
             // Read nothing and send nothing, so always allowed.
             name if crate::everyday::NAMES.contains(&name) => Plan::Act(Vec::new()),
             other => bail!("there is no tool named '{other}'"),
@@ -1407,7 +1429,15 @@ mod tests {
         assert_eq!(
             tb.plan(&call("hand_back", json!({"reason": "no"})))
                 .unwrap(),
-            Plan::HandBack("no".into())
+            Plan::HandBack("no".into(), "needs_you".into())
+        );
+        assert_eq!(
+            tb.plan(&call(
+                "hand_back",
+                json!({"reason": "too deep", "kind": "too_hard", "tried": "two fixes"})
+            ))
+            .unwrap(),
+            Plan::HandBack("too deep (tried: two fixes)".into(), "too_hard".into())
         );
         assert!(tb.plan(&call("format_disk", json!({}))).is_err());
         assert!(tb.plan(&call("read_file", json!({}))).is_err());

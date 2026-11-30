@@ -88,6 +88,8 @@ pub struct RunningTask {
     pub clock: Arc<RunClock>,
     /// Why the task is paused to step aside for another program.
     pub paused: Option<String>,
+    /// Tokens of context in use, and the window's size, after the last turn.
+    pub context: Option<(u64, u64)>,
 }
 
 /// How long a run has been working, leaving out the time it waited for

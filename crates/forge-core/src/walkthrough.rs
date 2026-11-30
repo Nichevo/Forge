@@ -145,6 +145,13 @@ pub fn write(store: &Store, data_dir: &Path, run_id: i64, outcome: &str) -> Resu
             md.push_str(&format!("\n## Git\n\n{summary}\n"));
         }
     }
+    let unchecked = not_checked(&events, &run.output);
+    if !unchecked.is_empty() {
+        md.push_str("\n## Not checked\n\n");
+        for u in &unchecked {
+            md.push_str(&format!("- {u}\n"));
+        }
+    }
     if !run.output.trim().is_empty() {
         md.push_str("\n## Answer\n\n");
         md.push_str(run.output.trim());
@@ -154,6 +161,57 @@ pub fn write(store: &Store, data_dir: &Path, run_id: i64, outcome: &str) -> Resu
     }
     std::fs::write(&path, md)?;
     Ok(path)
+}
+
+/// What nobody verified in a run, so you know what to look at yourself:
+/// changes no check ran on, an answer no other model reviewed, facts from
+/// the web, commands the answer claims but the run never ran, assumptions,
+/// and steps that were summarised or nudged.
+pub fn not_checked(events: &[RunEvent], output: &str) -> Vec<String> {
+    let did = |prefix: &str| {
+        events.iter().any(|e| {
+            e.kind == "decision"
+                && e.data["decision"] == "allow"
+                && e.data["action"]
+                    .as_str()
+                    .is_some_and(|a| a.split(", ").any(|one| one.starts_with(prefix)))
+        })
+    };
+    let answered = !output.trim().is_empty();
+    let mut out = Vec::new();
+    let changed = did("write ") || did("git commit") || did("git apply");
+    if changed && find(events, "check").is_none() {
+        out.push("No check ran on the changes, so nothing proves they work (set a check command for the project).".to_string());
+    }
+    if answered && find(events, "review").is_none() {
+        out.push("No second model reviewed the answer.".into());
+    }
+    if did("search the web") || did("open ") {
+        out.push("Facts taken from the web were not cross-checked; open the sources to confirm what matters.".into());
+    }
+    let lower = output.to_ascii_lowercase();
+    let claims_runs =
+        lower.contains("what i ran") || lower.contains("i ran ") || lower.contains("tests pass");
+    if claims_runs && !did("run `") && !did("run Python") {
+        out.push("The answer talks about running things, but no command ran during this run: treat those results as unverified.".into());
+    }
+    if output
+        .lines()
+        .any(|l| l.trim_start().starts_with("Assumptions:"))
+    {
+        out.push("The assumptions at the top of the answer were not confirmed with you.".into());
+    }
+    let compacted = events.iter().filter(|e| e.kind == "compacted").count();
+    if compacted > 0 {
+        out.push(format!("Older steps were summarised {compacted} time(s) to save room; details from them may have been lost."));
+    }
+    let nudges = events.iter().filter(|e| e.kind == "nudge").count();
+    if nudges > 0 {
+        out.push(format!(
+            "The model stopped short and was asked to carry on {nudges} time(s)."
+        ));
+    }
+    out
 }
 
 fn find<'a>(events: &'a [RunEvent], kind: &str) -> Option<&'a RunEvent> {
@@ -168,4 +226,65 @@ fn strings(v: &Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn ev(kind: &str, data: Value) -> RunEvent {
+        RunEvent {
+            run_id: 1,
+            seq: 0,
+            at: chrono::Utc::now(),
+            kind: kind.into(),
+            data,
+        }
+    }
+
+    #[test]
+    fn unverified_parts_of_a_run_are_listed() {
+        let events = vec![
+            ev(
+                "decision",
+                json!({"action": "read a.rs, write a.rs", "decision": "allow"}),
+            ),
+            ev(
+                "decision",
+                json!({"action": "search the web for \"x\"", "decision": "allow"}),
+            ),
+            ev("nudge", json!({})),
+            ev("compacted", json!({})),
+        ];
+        let out = not_checked(
+            &events,
+            "Assumptions: Rust 1.80\n\nI ran the tests and they pass.",
+        );
+        let all = out.join("\n");
+        assert!(all.contains("No check ran"), "{all}");
+        assert!(all.contains("No second model"));
+        assert!(all.contains("from the web"));
+        assert!(all.contains("no command ran"));
+        assert!(all.contains("assumptions"));
+        assert!(all.contains("summarised 1"));
+        assert!(all.contains("carry on 1"));
+    }
+
+    #[test]
+    fn a_checked_reviewed_run_has_little_to_flag() {
+        let events = vec![
+            ev(
+                "decision",
+                json!({"action": "write a.rs", "decision": "allow"}),
+            ),
+            ev(
+                "decision",
+                json!({"action": "run `cargo test`", "decision": "allow"}),
+            ),
+            ev("check", json!({"passed": true})),
+            ev("review", json!({"passed": true})),
+        ];
+        assert!(not_checked(&events, "I ran cargo test; tests pass.").is_empty());
+    }
 }

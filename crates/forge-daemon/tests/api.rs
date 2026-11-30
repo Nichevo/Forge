@@ -1752,3 +1752,114 @@ async fn models_are_listed_downloaded_tried_and_removed() {
     let (_, r) = c.get("/api/models/installed").await;
     assert!(fit(&r, "huge:70b").is_none());
 }
+
+#[tokio::test]
+async fn a_model_that_stops_short_is_asked_to_carry_on() {
+    let ollama = fake_ollama(vec![
+        say("<think>I should add them up.</think>"),
+        say("The total is 12."),
+    ])
+    .await;
+    let paths = temp_paths("nudge");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (_, t) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Add 5 and 7"}),
+        )
+        .await;
+    let id = t["id"].as_i64().unwrap();
+    let t = wait_for_status(&c, id, "done").await;
+    let run = t["runs"][0]["id"].as_i64().unwrap();
+    let (_, events) = c.get(&format!("/api/runs/{run}/events")).await;
+    let text = events.to_string();
+    assert!(text.contains("\"nudge\""), "{text}");
+    assert!(text.contains("Carry on"), "{text}");
+    assert!(
+        t["runs"][0]["output"].as_str().unwrap().contains("12"),
+        "{t}"
+    );
+}
+
+#[tokio::test]
+async fn a_nearly_full_context_folds_older_steps_into_a_summary() {
+    // Each turn reports 900 of a 1,000-token window in use.
+    let full = |body: String| {
+        body.replace(
+            "\"eval_count\":1",
+            "\"eval_count\":1,\"prompt_eval_count\":900",
+        )
+    };
+    let mut replies = Vec::new();
+    for i in 0..4 {
+        replies.push(full(call_tool(
+            "calculate",
+            json!({"expression": format!("{i} + 1")}),
+        )));
+    }
+    replies.push(say("Summary: added up four numbers."));
+    replies.push(say("All four sums are done."));
+    let ollama = fake_ollama(replies).await;
+    let paths = temp_paths("compact");
+    let data = paths.data_dir.clone();
+    let config = format!(
+        "default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n[models]\ncontext=1000\ntrials=false\n"
+    );
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (_, t) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Add some numbers"}),
+        )
+        .await;
+    let id = t["id"].as_i64().unwrap();
+    let t = wait_for_status(&c, id, "done").await;
+    let run = t["runs"][0]["id"].as_i64().unwrap();
+    assert_eq!(t["runs"][0]["num_ctx"], 1000, "{t}");
+    let (_, events) = c.get(&format!("/api/runs/{run}/events")).await;
+    let text = events.to_string();
+    assert!(text.contains("\"compacted\""), "{text}");
+    assert!(text.contains("folded into this summary"), "{text}");
+    assert!(text.contains("added up four numbers"), "{text}");
+}
+
+#[tokio::test]
+async fn a_model_can_say_a_task_is_beyond_it() {
+    let ollama = fake_ollama(vec![call_tool(
+        "hand_back",
+        json!({"reason": "the proof needs maths I can't do", "kind": "too_hard", "tried": "two approaches"}),
+    )])
+    .await;
+    let paths = temp_paths("give-up");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (_, t) = c
+        .post("/api/tasks", json!({"project": "p", "title": "Prove it"}))
+        .await;
+    let id = t["id"].as_i64().unwrap();
+    // No cloud is set up, so it waits for you and says why.
+    let t = wait_for_status(&c, id, "waiting").await;
+    let text = t.to_string();
+    assert!(text.contains("m says this is beyond it"), "{text}");
+    assert!(text.contains("tried: two approaches"), "{text}");
+}

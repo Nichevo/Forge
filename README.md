@@ -119,7 +119,7 @@ Runs on another PC without a power reading count as free and are marked.
 
 ### Managing models
 
-The Models page, and `forge models overview`, list every PC's installed models with whether each fits that PC's GPU (**fits**, **just fits**, or **too big**, meaning part runs from RAM and much slower), how often it has run, and which kinds of work it is best at.
+The Models page, and `forge models overview`, list every PC's installed models with whether each fits that PC's GPU (**fits**, **just fits**, or **too big**, meaning part runs from RAM and much slower) together with room for its context window, which a long run fills, how often it has run, and which kinds of work it is best at.
 
 - **Download** a model by name (as Ollama lists it, such as `qwen3:30b`) and follow its progress, or `forge models pull qwen3:30b`. Use `-b office-pc` from the command line for the second PC.
 - **Try** runs a model on a few of your past tasks now (`forge models try <name>`).
@@ -133,6 +133,7 @@ trial_hours = "1-6"    # local time; "22-5" runs over midnight
 trial_tasks = 3        # past tasks per trial
 new_for_days = 14      # a model counts as new for this long
 unused_days = 30       # suggest removing after this long unused
+context = 16384        # context window for local runs, in tokens
 ```
 
 Downloading and removing work on Ollama backends; other servers are listed but managed with their own tools.
@@ -274,7 +275,7 @@ The window shows **why each run got its model** on the task's page, and the Mode
 
 ### Walkthroughs
 
-Every finished run writes a short page saying what happened: the model and why it was picked, each step, any pictures it made, the check, the review and the answer. `forge walkthrough <task>` opens the latest one. Tasks with a browser can take screenshots of pages they build, and models that can see are shown them.
+Every finished run writes a short page saying what happened: the model and why it was picked, each step, any pictures it made, the check, the review and the answer, and a **Not checked** list: changes no check ran on, an answer no second model reviewed, facts from the web, commands the answer mentions but never ran, assumptions you have not confirmed, and steps that were summarised or nudged. That is what to look at yourself. `forge walkthrough <task>` opens the latest one. Tasks with a browser can take screenshots of pages they build, and models that can see are shown them.
 
 ### Memory
 
@@ -398,6 +399,15 @@ In the window: **Import a TASKS.md** on the Epics page, and **As a TASKS.md** on
 
 A task that can read the project's folder gets a **map of the code** in its instructions: each code file, with the functions, types and classes it declares (Rust, Python, JavaScript and TypeScript, Go, Java, Kotlin, C#, Ruby and PHP), up to about 2,000 tokens. Small models find the right file much more often when they can see where things are before opening anything.
 
+### Small models that finish cleanly
+
+Small local models tend to fail in a few familiar ways. Forge watches for them:
+
+- **Stopping short.** A model that ends a step with nothing to show (an empty reply, only thinking, or "Next I'll check the tests." and then nothing) is asked to carry on, up to twice. After that the task comes back to you with what it had, rather than counting as done.
+- **Running out of room.** Local runs use a context window of `[models] context` tokens (16k by default), and the GPU fit on the Models page counts the memory it needs, so a model that fits on paper doesn't spill into RAM halfway through a long task. When a run's context is three quarters full, Forge asks the model to summarise the older steps and carries on with the summary, keeping the task and the latest steps word for word. A gauge on Home and on the task's page shows how full the context is.
+- **Struggling on.** A model can say a task is beyond it, with what it tried. Forge then passes the task to Claude or Gemini if you have set one up (within your spend cap), or brings it back to you saying why.
+- **Claiming more than it did.** Every result ends with what was **not checked** (see Walkthroughs).
+
 ### Prompts
 
 The instructions Forge gives every model (system, tools, review and planner) can be changed in Settings or with `forge prompt set <name> <file>`. Every version is kept, each run records the versions it used, and **Bring back** (or `forge prompt restore`) returns to any of them, including Forge's own.
@@ -470,3 +480,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 10 Memory you can trust (done) | Private facts kept to your own PCs, every change kept with git and any version brought back, the gardener's merges shown side by side, nightly backups of the database, settings and memory | You can see, undo and recover anything Forge remembers |
 | 11 Helpers for small models (done) | A map of the code in every code task, @role at the start of an ask, plans imported and exported as a TASKS.md checklist | Small local models find their way around a project, and plans move between Forge and other tools |
 | 12 Picking the right model (done) | The kind of work each task needs, starting estimates per model family, learning from results, trying well-regarded runners-up when unsure, an avoid list, why each model was picked, a model picker | Each task goes to the model best suited to it, and Forge gets better at choosing |
+| 13 Small models finish cleanly (done) | A nudge when a model stops short, context counted in the GPU fit, a context gauge and summaries of older steps, an honest give-up that passes the task on, a Not checked list in every result | Small local models finish what they start, and you can see what still needs a look |
