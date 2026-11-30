@@ -139,6 +139,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/prompts", get(plan_api::prompts))
         .route("/api/prompts/:name", post(plan_api::save_prompt))
         .route("/api/prompts/:name/restore", post(plan_api::restore_prompt))
+        .route(
+            "/api/prompts/:name/trial",
+            post(plan_api::start_prompt_trial).delete(plan_api::stop_prompt_trial),
+        )
         .route("/api/tasks/:id/escalate", post(plan_api::escalate))
         .route("/api/spend", get(plan_api::spend))
         .route(
@@ -259,6 +263,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         )
         // Memory keys, not device tokens, open these.
         .route("/mcp/memory", post(crate::memory_api::mcp))
+        .route("/metrics", get(crate::metrics::metrics))
         .route(
             "/memory/sync",
             get(crate::memory_api::sync_list).post(crate::memory_api::sync_take),
