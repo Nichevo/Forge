@@ -188,6 +188,15 @@ async function checkNotices() {
   }
 }
 
+async function trySettings() {
+  const r = await api("GET", "/api/try");
+  const on = h("input", { type: "checkbox", checked: r.enabled ? "checked" : null });
+  on.onchange = act(() => api("POST", "/api/try/enabled", { on: on.checked }), on.checked ? "Test asks are back on Home" : "Test asks hidden from Home");
+  return h("div", { class: "card" },
+    h("label", { class: "row", style: "gap:8px;margin:0" }, on, "Show one-click test asks on Home"),
+    h("div", { class: "muted small", style: "margin-top:6px" }, "Each one shows a feature (the clock, Python, questions, assumptions, approvals, reviewing a change) and says what to expect. Turn this off once you are done testing."));
+}
+
 function notificationSettings() {
   const supported = "Notification" in window;
   const allowed = supported && Notification.permission === "granted";
@@ -205,8 +214,21 @@ function notificationSettings() {
     }
     render();
   };
+  const rep = status.tray_report;
+  const test = h("button", { class: "small", onclick: act(async () => {
+    const r = await api("POST", "/api/notify/test", {});
+    // The tray picks it up within a few seconds and says how it went.
+    setTimeout(render, 7000);
+    return r;
+  }, (r) => r.tray ? "Sent. It should pop up within 5 seconds." : "Sent. It shows here in the window; start the tray icon for Windows notifications.") }, "Send test notification");
+  const report = status.tray && rep && h("div", { class: "small", style: "margin-top:8px" },
+    rep.shown && rep.windows === "accepts" ? "Last notification: Windows took it and is showing notifications. If you did not see it, check Windows Settings → System → Notifications: Do not disturb is off and Forge is allowed." :
+    rep.shown ? h("span", { class: "warn-text" }, "Last notification: Windows took it but is holding notifications back (" + rep.windows_words + "). They show in the notification centre instead of popping up.") :
+    h("span", { class: "warn-text" }, "Last notification: Windows did not take it. " + (rep.error || "") + " Try Quit on the tray icon's menu and start Forge again."));
   return h("div", { class: "card" },
-    h("label", { class: "row", style: "gap:8px;margin:0" }, on, "Tell me when a task finishes, fails or needs me"),
+    h("div", { class: "row spread" },
+      h("label", { class: "row", style: "gap:8px;margin:0" }, on, "Tell me when a task finishes, fails or needs me"),
+      test),
     h("div", { class: "muted small", style: "margin-top:6px" },
       status.tray ? (on.checked
         ? "The Forge icon in the taskbar tray pops up a Windows notification when a task finishes, fails or needs your answer. Click one to open that task. While this window is in front, they also show as a note at the bottom of the window."
@@ -214,7 +236,8 @@ function notificationSettings() {
       !supported ? "This browser cannot show notifications; they appear in the window instead." :
       allowed ? "They show as notifications when this window is in the background, and in the window when it is in front." :
       Notification.permission === "denied" ? "Notifications are blocked for this page in the browser's site settings." :
-      h("span", {}, "They appear in the window. ", h("button", { class: "small", onclick: act(async () => { await Notification.requestPermission(); }, "Done") }, "Allow notifications"), " to see them when the window is in the background.")));
+      h("span", {}, "They appear in the window. ", h("button", { class: "small", onclick: act(async () => { await Notification.requestPermission(); }, "Done") }, "Allow notifications"), " to see them when the window is in the background.")),
+    report);
 }
 
 // ---------- sidebar ----------
@@ -300,6 +323,8 @@ async function home() {
   const prompt = h("textarea", { "data-keep": "new-prompt", placeholder: "What do you want done? e.g. Compare SQLite and DuckDB for a small app" });
   const role = select(await roleOptions(), "", { "data-keep": "new-role" });
   const python = select(await pythonOptions(), "", { "data-keep": "new-python", title: "Where this task's Python runs" });
+  let tries = null;
+  try { tries = await api("GET", "/api/try"); } catch (e) { if (e instanceof NeedToken) throw e; }
   return h("div", {},
     h("h1", {}, "Home"),
     h("div", { class: "row spread small", style: "margin:-6px 0 12px" },
@@ -335,6 +360,7 @@ async function home() {
           prompt.value = "";
           location.hash = "#/tasks/" + t.id;
         }, "Started") }, "Start"))),
+    tries && tries.enabled && tryForge(tries.examples),
     h("h2", {}, "Waiting for you"),
     approvals.length || waiting.length ? h("div", {},
       approvals.map(approvalCard),
@@ -353,6 +379,34 @@ async function home() {
       s.missed_schedules.map((m) => h("div", { class: "card small" },
         `Schedule "${m.schedule}" missed ${m.missed} time(s) while the PC was off; ran once as task #${m.caught_up_as_task}.`))) : ""
   );
+}
+
+// One-click test asks, each saying what you should see. Turned off under
+// Settings once you are done testing.
+let tryOpen = null;
+function tryForge(examples) {
+  const card = h("div", { class: "card try" });
+  const draw = () => {
+    const ex = examples.find((e) => e.key === tryOpen);
+    card.replaceChildren(
+      h("div", { class: "row spread" }, h("h3", {}, "Try Forge"),
+        h("a", { href: "#/settings", class: "small" }, "Turn off in Settings")),
+      h("div", { class: "row", style: "flex-wrap:wrap;gap:6px;margin-top:6px" },
+        examples.map((e) => h("button", { class: "small" + (e.key === tryOpen ? " primary" : ""), onclick: () => { tryOpen = tryOpen === e.key ? null : e.key; draw(); } }, e.name)),
+        h("button", { class: "small", onclick: act(() => api("POST", "/api/notify/test", {}), (r) => r.tray ? "Sent: a Windows notification should pop up within 5 seconds" : "Sent: it shows here in the window") }, "Test notification")),
+      ex && h("div", { class: "try-detail" },
+        h("div", { class: "small muted" }, "Asks:"),
+        h("div", {}, ex.ask),
+        h("div", { class: "small muted", style: "margin-top:6px" }, "What to expect:"),
+        h("div", { class: "small" }, ex.expect),
+        h("button", { class: "primary", style: "margin-top:8px", onclick: act(async () => {
+          const r = await api("POST", "/api/try/" + ex.key, {});
+          tryOpen = null;
+          location.hash = "#/tasks/" + r.task.id;
+        }, "Started") }, "Run this")));
+  };
+  draw();
+  return card;
 }
 
 function approvalCard(a) {
@@ -421,6 +475,7 @@ async function task(id, fresh) {
       h("strong", {}, "Waiting to start: "), waitingReason(t), " ",
       h("a", { href: "#/system" }, "See this PC")),
     t.spec && t.spec !== t.title && h("div", { class: "card", style: "margin-top:14px" }, h("pre", {}, t.spec)),
+    !running && latest && assumptionsCard(t, latest),
     d.live && h("div", {}, h("h2", {}, "Live"), h("pre", { class: "live" }, d.live)),
     h("h2", {}, "Conversation"),
     (d.notes || []).length ? h("div", { class: "card" }, d.notes.map((n) => h("div", { class: "events" },
@@ -446,6 +501,7 @@ function waitingBanner(w, t) {
   if (w.kind === "question") {
     // The question, big, with the answer box right under it.
     const box = h("textarea", { "data-keep": "task-answer-" + t.id, placeholder: "Your answer" });
+    const keep = h("input", { type: "checkbox" });
     return h("div", { class: "banner attention question", style: "margin-top:14px" },
       h("div", { class: "small muted" }, "The model asked you:"),
       h("div", { class: "asked" }, w.why.replace(/^It asked you: /, "")),
@@ -453,10 +509,11 @@ function waitingBanner(w, t) {
       h("div", { class: "row", style: "margin-top:8px" },
         h("button", { class: "primary", onclick: act(async () => {
           if (!box.value.trim()) throw new Error("Write your answer first.");
-          const r = await api("POST", `/api/tasks/${t.id}/notes`, { kind: "answer", body: box.value });
+          const r = await api("POST", `/api/tasks/${t.id}/notes`, { kind: "answer", body: box.value, remember: keep.checked });
           box.value = "";
           return r;
-        }, "Sent; the task carries on") }, "Send answer"),
+        }, (r) => r.remembered && r.remembered.error ? "Sent, but not remembered: " + r.remembered.error : r.remembered ? "Sent and remembered" : "Sent; the task carries on") }, "Send answer"),
+        h("label", { class: "row small", style: "gap:6px;margin:0", title: "Saved to Forge's memory; models are told it, so they do not ask again" }, keep, "Remember my answer"),
         h("span", { class: "muted small" }, "Or press Carry on without answering, and it will assume and say what it assumed.")));
   }
   return h("div", { class: "banner attention", style: "margin-top:14px" },
@@ -465,6 +522,57 @@ function waitingBanner(w, t) {
     w.approval && h("div", { class: "row", style: "margin-top:8px" },
       h("button", { class: "primary", onclick: act(() => api("POST", "/api/approvals/" + w.approval, { allow: true }), "Allowed") }, "Allow"),
       h("button", { class: "danger", onclick: act(() => api("POST", "/api/approvals/" + w.approval, { allow: false }), "Refused") }, "Refuse")));
+}
+
+// The assumptions a model listed at the top of its answer, under a line
+// "Assumptions:", one per "- " line.
+function assumptionsIn(text) {
+  const lines = (text || "").split("\n");
+  const start = lines.findIndex((l) => /^\W*assumptions?\W*:?\W*$/i.test(l.trim()));
+  if (start < 0) return [];
+  const out = [];
+  for (const l of lines.slice(start + 1)) {
+    const m = l.match(/^\s*(?:[-*•]|\d+[.)])\s+(.*)$/);
+    if (m) out.push(m[1].replace(/\*\*/g, "").trim());
+    else if (l.trim() === "" && out.length === 0) continue;
+    else break;
+  }
+  return out;
+}
+
+// Each assumption with a Correct button: your correction re-runs the task,
+// and can be remembered so models are told it next time.
+function assumptionsCard(t, run) {
+  const list = assumptionsIn(run.output);
+  if (!list.length) return null;
+  return h("div", { class: "card assumptions", style: "margin-top:14px" },
+    h("h3", {}, "Assumptions"),
+    h("p", { class: "muted small" }, "What the model assumed. Correct any that are wrong and the task runs again with your correction."),
+    list.map((a, i) => {
+      const row = h("div", { class: "assumption" });
+      const show = () => row.replaceChildren(
+        h("div", { class: "row spread" }, h("span", {}, a),
+          h("button", { class: "small", onclick: () => edit() }, "Correct")));
+      const edit = () => {
+        const box = h("input", { "data-keep": `assume-${t.id}-${i}`, placeholder: "What is actually true" });
+        const keep = h("input", { type: "checkbox", checked: "checked" });
+        row.replaceChildren(
+          h("div", { class: "muted small" }, a),
+          box,
+          h("div", { class: "row", style: "margin-top:6px" },
+            h("button", { class: "primary small", onclick: act(async () => {
+              if (!box.value.trim()) throw new Error("Write the correction first.");
+              await api("POST", `/api/tasks/${t.id}/notes`, { kind: "correction", body: `The assumption "${a}" is wrong: ${box.value.trim()}`, remember: keep.checked });
+              if (t.status !== "waiting") await api("POST", `/api/tasks/${t.id}/queue`, {});
+              return null;
+            }, "Running again with your correction") }, "Correct and run again"),
+            h("label", { class: "row small", style: "gap:6px;margin:0" }, keep, "Remember this for future tasks"),
+            h("button", { class: "small", onclick: () => show() }, "Cancel")));
+        box.focus();
+      };
+      show();
+      return row;
+    }));
 }
 
 // A run's result for the task, not just whether the run went through:
@@ -1368,6 +1476,8 @@ async function settings() {
     h("h1", {}, "Settings"),
     h("h2", {}, "Notifications"),
     notificationSettings(),
+    h("h2", {}, "Try Forge"),
+    await trySettings(),
     h("h2", {}, "Updates"),
     h("div", { class: "card" },
       u ? h("div", {},

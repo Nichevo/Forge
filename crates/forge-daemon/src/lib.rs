@@ -21,6 +21,7 @@ mod review_api;
 mod sandbox_api;
 #[cfg(windows)]
 pub mod tray;
+mod try_api;
 mod ui;
 mod worker;
 
@@ -169,6 +170,8 @@ pub struct Shared {
     pub(crate) notices: Mutex<std::collections::VecDeque<Notice>>,
     /// When the tray icon last asked for notifications.
     pub(crate) tray_seen: Mutex<Option<std::time::Instant>>,
+    /// What the tray icon said about the last notification it showed.
+    pub(crate) tray_report: Mutex<Option<serde_json::Value>>,
     /// True while you have put new tasks on hold.
     pub(crate) on_hold: Mutex<bool>,
     /// Model downloads, by "backend/model".
@@ -199,6 +202,7 @@ fn notice_kind(tags: &str) -> &'static str {
         "x" | "warning" => "failed",
         "question" | "raising_hand" => "question",
         "hourglass" => "waiting",
+        "test" => "test",
         _ => "info",
     }
 }
@@ -258,6 +262,7 @@ impl Shared {
             waiting_reasons: Mutex::new(HashMap::new()),
             notices: Mutex::new(std::collections::VecDeque::new()),
             tray_seen: Mutex::new(None),
+            tray_report: Mutex::new(None),
             on_hold: Mutex::new(false),
             pulls: Mutex::new(HashMap::new()),
             http: reqwest::Client::new(),

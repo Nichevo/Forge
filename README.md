@@ -149,6 +149,20 @@ forge fork 12 --at 9 --say "Don't touch the tests; fix the parser instead"
 
 Every run is stored as an append-only event log. `forge fork` rewinds a run to any step and carries on from there with your correction.
 
+### Questions and assumptions
+
+A model asks you only when the right answer depends on something it cannot work out or reasonably assume, and then asks one to three short questions at once. Otherwise it carries on and lists what it assumed under **Assumptions** at the top of its answer. Forge tells every model what it already knows about you (your country from your time zone, your currency, and answers you asked it to remember), so it does not ask those again.
+
+- A question shows at the top of the task with an answer box. Tick **Remember my answer** to save it to memory. **Carry on without answering** has the model assume and say what it assumed.
+- The task page lists the assumptions, each with a **Correct** button that runs the task again with your correction (and can remember it).
+- `forge check-asking --model <name>` sends a few vague and clear asks to a model and shows whether it asked exactly when it should.
+
+### Try Forge
+
+Home shows one-click test asks (the clock, exact sums, Python, a vague ask, stated assumptions, web research, an approval, a change to review in a practice git repository, and a test notification), each saying what to expect. Turn them off under **Settings → Try Forge** once you are done.
+
+Settings → Notifications has **Send test notification**. If Windows holds notifications back (Do not disturb, a full-screen game, quiet time) or refuses one, Settings says so and it is logged on the Problems page.
+
 ### The background service
 
 ```powershell

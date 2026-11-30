@@ -218,3 +218,8 @@ tr.suggest td { background: #b7791f0d; }
 .pull { margin-top: 10px; }
 .pull .track { height: 6px; background: var(--panel-2); border-radius: 3px; overflow: hidden; margin-top: 4px; }
 .pull .track > div { height: 100%; background: var(--accent); transition: width .4s; }
+
+/* Assumptions a model made, each with a Correct button. */
+.assumptions .assumption { padding: 8px 0; border-top: 1px solid var(--line); }
+.assumptions .assumption:first-of-type { border-top: 0; }
+.try .try-detail { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
