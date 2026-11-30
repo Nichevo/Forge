@@ -1,0 +1,178 @@
+//! Phase 3 calls: epics the planner splits, versioned prompts, sending a
+//! task to the cloud, cloud spend and the morning report.
+
+use std::sync::Arc;
+
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::{Extension, Json};
+use chrono::{Duration, Utc};
+use forge_core::store::{Device, TaskStatus};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::api::{require_local, ApiError, ApiResult};
+use crate::Shared;
+
+#[derive(Deserialize)]
+pub struct NewEpic {
+    goal: String,
+    #[serde(default = "inbox")]
+    project: String,
+    #[serde(default)]
+    spec: String,
+    /// Backend for the planning step.
+    on: Option<String>,
+    /// Model for the planning step; the router picks if unset.
+    model: Option<String>,
+}
+
+fn inbox() -> String {
+    "inbox".into()
+}
+
+pub async fn add_epic(State(shared): State<Arc<Shared>>, Json(b): Json<NewEpic>) -> ApiResult {
+    let cfg = &shared.env.config;
+    if let Some(on) = &b.on {
+        cfg.pick(Some(on))?;
+    }
+    let store = shared.store()?;
+    let (epic, task) = forge_core::planner::start(
+        &store, &cfg.roles, &b.project, &b.goal, &b.spec, b.on, b.model, true,
+    )?;
+    shared.wake.notify_one();
+    Ok(Json(json!({"epic": epic, "task": task})))
+}
+
+pub async fn list_epics(State(shared): State<Arc<Shared>>) -> ApiResult {
+    let store = shared.store()?;
+    let mut out = Vec::new();
+    for e in store.list_epics()? {
+        let c = forge_core::planner::coverage(&store, e.id)?;
+        out.push(json!({
+            "id": e.id,
+            "goal": e.goal,
+            "project": e.project,
+            "created_at": e.created_at,
+            "status": c.status,
+            "done": c.done,
+            "total": c.total,
+            "requirements": c.requirements.len(),
+            "requirements_met": c.requirements.iter().filter(|r| r.met).count(),
+        }));
+    }
+    Ok(Json(json!(out)))
+}
+
+pub async fn get_epic(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let store = shared.store()?;
+    if store.get_epic(id)?.is_none() {
+        return Err(ApiError(StatusCode::NOT_FOUND, format!("no epic {id}")));
+    }
+    Ok(Json(json!(forge_core::planner::coverage(&store, id)?)))
+}
+
+pub async fn prompts(State(shared): State<Arc<Shared>>) -> ApiResult {
+    let store = shared.store()?;
+    let mut out = Vec::new();
+    for (name, _, about) in forge_core::prompts::BUILT_IN {
+        let now = forge_core::prompts::current(&store, name)?;
+        out.push(json!({
+            "name": name,
+            "about": about,
+            "version": now.version,
+            "text": now.text,
+            "versions": store.prompt_versions(name)?,
+        }));
+    }
+    Ok(Json(json!(out)))
+}
+
+#[derive(Deserialize)]
+pub struct SavePrompt {
+    body: String,
+    #[serde(default)]
+    note: String,
+}
+
+/// Prompts steer every model, so only this PC changes them.
+pub async fn save_prompt(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(name): Path<String>,
+    Json(b): Json<SavePrompt>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let v = forge_core::prompts::save(&store, &name, &b.body, &b.note)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(json!({"name": name, "version": v})))
+}
+
+#[derive(Deserialize)]
+pub struct Restore {
+    version: i64,
+}
+
+pub async fn restore_prompt(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(name): Path<String>,
+    Json(b): Json<Restore>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let v = forge_core::prompts::restore(&store, &name, b.version)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(json!({"name": name, "version": v})))
+}
+
+/// Send a task to the cloud model now, within the spend caps.
+pub async fn escalate(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    if matches!(task.status, TaskStatus::Running | TaskStatus::Checking) {
+        return Err(crate::api::conflict("the task is running; stop it first"));
+    }
+    let (to, model) = forge_core::cloud::escalation(&shared.env.config, &store, &task)
+        .map_err(|why| ApiError(StatusCode::BAD_REQUEST, why))?;
+    store.route_task(id, &to, &model)?;
+    store.add_note(id, "you", "message", &format!("Sent to {model} on {to}."))?;
+    store.set_task_status(id, TaskStatus::Queued)?;
+    shared.wake.notify_one();
+    Ok(Json(json!({"task": id, "backend": to, "model": model})))
+}
+
+pub async fn spend(State(shared): State<Arc<Shared>>) -> ApiResult {
+    let store = shared.store()?;
+    let cfg = &shared.env.config.cloud;
+    Ok(Json(json!({
+        "summary": forge_core::cloud::summary(&store, cfg)?,
+        "backend": cfg.backend,
+        "model": cfg.model,
+        "escalate_after_handbacks": cfg.escalate_after_handbacks,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct ReportQuery {
+    hours: Option<i64>,
+}
+
+/// The morning report for the last `hours` (default: since the last one,
+/// or a day).
+pub async fn report(State(shared): State<Arc<Shared>>, Query(q): Query<ReportQuery>) -> ApiResult {
+    let since = match q.hours {
+        Some(h) => Utc::now() - Duration::hours(h.clamp(1, 24 * 31)),
+        None => crate::worker::last_report(&shared.paths.data_dir)
+            .unwrap_or_else(|| Utc::now() - Duration::hours(24)),
+    };
+    let store = shared.store()?;
+    let r = forge_core::report::gather(&store, &shared.env.config, since)?;
+    let markdown = r.markdown();
+    let mut v: Value = json!(r);
+    v["markdown"] = json!(markdown);
+    Ok(Json(v))
+}

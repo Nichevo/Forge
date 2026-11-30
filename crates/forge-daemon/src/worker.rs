@@ -477,6 +477,9 @@ pub(crate) async fn run_schedules(shared: Arc<Shared>) {
         if let Err(e) = tidy_memory_if_due(&shared, started).await {
             eprintln!("memory tidy: {e:#}");
         }
+        if let Err(e) = write_report_if_due(&shared, started).await {
+            eprintln!("morning report: {e:#}");
+        }
         if worktrees_tidied.map_or(true, |t| t.elapsed() > Duration::from_secs(3600)) {
             worktrees_tidied = Some(std::time::Instant::now());
             if let Err(e) = tidy_worktrees(&shared).await {
@@ -485,6 +488,42 @@ pub(crate) async fn run_schedules(shared: Arc<Shared>) {
         }
         tokio::time::sleep(Duration::from_secs(30)).await;
     }
+}
+
+/// When the last morning report was written.
+pub(crate) fn last_report(data_dir: &std::path::Path) -> Option<chrono::DateTime<Utc>> {
+    std::fs::read_to_string(data_dir.join("reports").join(".last"))
+        .ok()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s.trim()).ok())
+        .map(|d| d.with_timezone(&Utc))
+}
+
+/// Write the morning report when `[report] cron` says so: a Markdown file
+/// in `reports/`, and a notification with the headline.
+async fn write_report_if_due(shared: &Arc<Shared>, started: chrono::DateTime<Utc>) -> Result<()> {
+    let cron = shared.env.config.report.cron.trim();
+    if cron.is_empty() {
+        return Ok(());
+    }
+    let dir = shared.paths.data_dir.join("reports");
+    let last = last_report(&shared.paths.data_dir);
+    let schedule = forge_core::schedule::parse_cron(cron)?;
+    if forge_core::schedule::due_between(&schedule, last.unwrap_or(started), Utc::now()).is_none() {
+        return Ok(());
+    }
+    let since = last.unwrap_or_else(|| Utc::now() - chrono::Duration::hours(24));
+    let report = {
+        let store = shared.store()?;
+        forge_core::report::gather(&store, &shared.env.config, since)?
+    };
+    std::fs::create_dir_all(&dir)?;
+    let file = dir.join(format!("{}.md", chrono::Local::now().format("%Y-%m-%d")));
+    std::fs::write(&file, report.markdown())?;
+    std::fs::write(dir.join(".last"), Utc::now().to_rfc3339())?;
+    shared
+        .notify("Forge morning report", &report.headline(), "sunrise")
+        .await;
+    Ok(())
 }
 
 /// Remove worktree folders of tasks that finished more than

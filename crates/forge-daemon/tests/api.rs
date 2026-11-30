@@ -418,3 +418,98 @@ async fn the_agent_reports_only_to_its_token() {
     )
     .is_err());
 }
+
+#[tokio::test]
+async fn a_goal_is_planned_into_an_epic_and_every_requirement_is_met() {
+    let gap = json!({
+        "requirements": [{"id": "R1", "text": "A list"}, {"id": "R2", "text": "A total"}],
+        "tasks": [{"title": "Make the list", "spec": "Write it.", "covers": ["R1"]}]
+    });
+    let plan = json!({
+        "requirements": [{"id": "R1", "text": "A list"}, {"id": "R2", "text": "A total"}],
+        "tasks": [
+            {"title": "Make the list", "spec": "Write it.", "covers": ["R1"]},
+            {"title": "Add the total", "spec": "Sum it.", "role": "", "covers": ["R2"]}
+        ]
+    });
+    let ollama = fake_ollama(vec![
+        say(&gap.to_string()),
+        say(&plan.to_string()),
+        say("The list is written."),
+        say("The total is 12."),
+    ])
+    .await;
+    let paths = temp_paths("epic");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (code, started) = c
+        .post(
+            "/api/epics",
+            json!({"goal": "A shopping list with a total"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{started}");
+    let epic = started["epic"]["id"].as_i64().unwrap();
+    let plan_task = started["task"]["id"].as_i64().unwrap();
+
+    // The first plan leaves R2 uncovered, so it is handed back and redone.
+    let t = wait_for_status(&c, plan_task, "done").await;
+    assert!(
+        t["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["body"].as_str().unwrap().contains("no task covers R2")),
+        "{t}"
+    );
+    let mut e = Value::Null;
+    for _ in 0..100 {
+        e = c.get(&format!("/api/epics/{epic}")).await.1;
+        if e["status"] == "done" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(e["status"], "done", "{e}");
+    assert_eq!(e["total"], 2);
+    assert!(e["requirements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["met"] == true));
+
+    let (_, list) = c.get("/api/epics").await;
+    assert_eq!(list[0]["requirements_met"], 2);
+    let (code, report) = c.get("/api/report?hours=1").await;
+    assert_eq!(code, 200);
+    assert!(report["markdown"]
+        .as_str()
+        .unwrap()
+        .contains("2 of 2 requirements met"));
+    let (code, prompts) = c.get("/api/prompts").await;
+    assert_eq!(code, 200);
+    assert!(prompts
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "planner"));
+    let (code, v) = c
+        .post(
+            "/api/prompts/system",
+            json!({"body": "Be brief.", "note": "test"}),
+        )
+        .await;
+    assert_eq!((code, v["version"].as_i64()), (200, Some(1)));
+    let (code, e) = c
+        .post(&format!("/api/tasks/{plan_task}/escalate"), json!({}))
+        .await;
+    assert_eq!(code, 400, "no cloud backend is set: {e}");
+    assert_eq!(c.get("/api/spend").await.0, 200);
+}

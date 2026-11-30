@@ -15,6 +15,7 @@ mod api;
 mod auth;
 pub mod desktop;
 mod gui_api;
+mod plan_api;
 mod ui;
 mod worker;
 

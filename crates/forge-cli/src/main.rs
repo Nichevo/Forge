@@ -3,6 +3,7 @@
 mod commands;
 mod memory_cmd;
 mod phase2;
+mod phase3;
 mod top;
 mod update;
 
@@ -242,6 +243,35 @@ enum Command {
         #[arg(long, default_value_t = 3)]
         tasks: usize,
     },
+    /// Split a big goal into an epic of tasks; the background service plans and runs it
+    Plan {
+        /// What you want done, e.g. "A settings page with dark mode"
+        goal: String,
+        #[arg(long, short, default_value = "inbox")]
+        project: String,
+        /// More detail: constraints, what done looks like
+        #[arg(long, default_value = "")]
+        spec: String,
+        /// Model that writes the plan; the router picks if unset
+        #[arg(long)]
+        model: Option<String>,
+    },
+    /// Epics and which of their requirements are met
+    #[command(subcommand)]
+    Epic(EpicCommand),
+    /// Forge's prompts to models, with every version kept
+    #[command(subcommand)]
+    Prompt(PromptCommand),
+    /// Send a task to the cloud model now, within the spend caps
+    Escalate { task: i64 },
+    /// What cloud models have cost, against the caps
+    Spend,
+    /// The morning report: what happened, what waits for you, epics and cost
+    Report {
+        /// Cover the last this many hours (default: since the last report, or a day)
+        #[arg(long)]
+        hours: Option<i64>,
+    },
     /// Open the Forge window (starts the background service if needed)
     App,
     /// Live dashboard: GPUs, running tasks, approvals, scores
@@ -338,6 +368,36 @@ pub enum PlaybookCommand {
     },
     /// Show the steps of a playbook run and where each is
     Show { batch: String },
+}
+
+#[derive(Subcommand)]
+pub enum EpicCommand {
+    /// List epics
+    List,
+    /// Show an epic's requirements and tasks
+    Show { id: i64 },
+}
+
+#[derive(Subcommand)]
+pub enum PromptCommand {
+    /// List the prompts and the version in use
+    List,
+    /// Show a prompt (the version in use, or an older one)
+    Show {
+        name: String,
+        #[arg(long)]
+        version: Option<i64>,
+    },
+    /// Save a new version of a prompt from a text file
+    Set {
+        name: String,
+        file: std::path::PathBuf,
+        /// Why it changed
+        #[arg(long, default_value = "")]
+        note: String,
+    },
+    /// Go back to an earlier version (0 is Forge's own text)
+    Restore { name: String, version: i64 },
 }
 
 #[derive(Subcommand)]
@@ -508,6 +568,17 @@ async fn real_main() -> Result<()> {
         Command::Agent(AgentCommand::Serve { listen }) => {
             forge_daemon::serve_agent(&config::data_dir()?, &listen).await
         }
+        Command::Plan {
+            goal,
+            project,
+            spec,
+            model,
+        } => phase3::plan(&open_store()?, &cfg, &goal, &project, &spec, wanted, model),
+        Command::Epic(cmd) => phase3::epic(&open_store()?, cmd),
+        Command::Prompt(cmd) => phase3::prompt(&open_store()?, cmd),
+        Command::Escalate { task } => phase3::escalate(&open_store()?, &cfg, task),
+        Command::Spend => phase3::spend(&open_store()?, &cfg),
+        Command::Report { hours } => phase3::report(&open_store()?, &cfg, hours),
         Command::Roles => phase2::roles(&cfg),
         Command::Playbook(cmd) => phase2::playbook(&open_store()?, &cfg, cmd),
         Command::Scores { kind } => phase2::scores(&open_store()?, kind.as_deref()),
@@ -891,14 +962,23 @@ name = "lmstudio"
 kind = "openai"
 url = "http://127.0.0.1:1234/v1"
 
-# A cloud API with an OpenAI-compatible endpoint. The key is a secret
-# reference: Forge looks it up in Bitwarden (item "cloud" in your "Forge"
-# folder) or Windows Credential Manager. Keys are never stored in this file.
+# Claude, through Anthropic's own API. The key is a secret reference:
+# Forge looks it up in Bitwarden (item "anthropic" in your "Forge" folder)
+# or Windows Credential Manager. Keys are never stored in this file.
 [[backends]]
-name = "cloud"
+name = "claude"
+kind = "anthropic"
+api_key = "secret:anthropic"
+cloud = true
+effort = "high"             # low, medium, high, xhigh or max
+
+# Gemini, through Google's OpenAI-compatible endpoint. Give its prices
+# under [cloud] so the spend cap can count them.
+[[backends]]
+name = "gemini"
 kind = "openai"
-url = "https://api.example.com/v1"
-api_key = "secret:cloud"
+url = "https://generativelanguage.googleapis.com/v1beta/openai"
+api_key = "secret:gemini"
 cloud = true
 
 # You are always a backend too, named "you": `forge task add ... --on you`.
@@ -936,6 +1016,20 @@ max_web_mb_per_task = 200   # most a task may download
 min_schedule_minutes = 5    # schedules never fire more often
 max_log_mb = 10             # start the service log afresh past this size
 keep_worktrees_days = 7     # remove finished tasks' worktree folders after this (branches stay)
+
+[cloud]                     # paid models: off until you name a backend
+# backend = "claude"        # where tasks go after repeated hand-backs, or with `forge escalate`
+# model = "claude-opus-5-5" # the default on a Claude backend
+escalate_after_handbacks = 2  # 0: only when you ask
+monthly_usd = 20            # no cloud run starts, and running ones stop, past this each month
+task_usd = 2                # or past this for one task
+# [[cloud.prices]]          # for models Forge does not know, per million tokens
+# model = "gemini-x"
+# input_per_mtok = 1.25
+# output_per_mtok = 10
+
+[report]
+cron = "0 7 * * *"          # the morning report, local time; "" turns it off
 
 [update]
 check = true                # the service looks once a day and tells you; it never installs by itself

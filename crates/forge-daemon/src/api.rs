@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::auth::{hash_token, new_token};
-use crate::{gui_api, Shared};
+use crate::{gui_api, plan_api, Shared};
 
 pub struct ApiError(pub(crate) StatusCode, pub(crate) String);
 
@@ -65,6 +65,17 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/shutdown", post(shutdown))
         .route("/api/projects", get(gui_api::projects))
         .route("/api/resources", get(gui_api::resources))
+        .route(
+            "/api/epics",
+            get(plan_api::list_epics).post(plan_api::add_epic),
+        )
+        .route("/api/epics/:id", get(plan_api::get_epic))
+        .route("/api/prompts", get(plan_api::prompts))
+        .route("/api/prompts/:name", post(plan_api::save_prompt))
+        .route("/api/prompts/:name/restore", post(plan_api::restore_prompt))
+        .route("/api/tasks/:id/escalate", post(plan_api::escalate))
+        .route("/api/spend", get(plan_api::spend))
+        .route("/api/report", get(plan_api::report))
         .route("/api/scores", get(gui_api::scores))
         .route("/api/models", get(gui_api::models))
         .route("/api/roles", get(gui_api::roles))

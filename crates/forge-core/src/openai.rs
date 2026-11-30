@@ -257,9 +257,16 @@ impl OpenAiClient {
     }
 
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        // Gemini's OpenAI-compatible endpoint has its own version in the
+        // path (`.../v1beta/openai`), so `/v1` is not added there.
+        let version = if self.base.ends_with("/openai") {
+            ""
+        } else {
+            "/v1"
+        };
         let req = self
             .http
-            .request(method, format!("{}/v1{}", self.base, path));
+            .request(method, format!("{}{version}{}", self.base, path));
         match &self.api_key {
             Some(k) => req.bearer_auth(k),
             None => req,
