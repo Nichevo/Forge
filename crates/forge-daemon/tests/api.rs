@@ -2714,10 +2714,19 @@ async fn a_task_uses_an_mcp_server_and_risky_tools_get_a_second_opinion() {
             .contains("delete_all"),
         "{pending}"
     );
-    let reason = pending["reason"].as_str().unwrap_or("");
+    // The second opinion and what the action does are on the card.
+    let opinion = pending["details"]["opinion"].as_str().unwrap_or("");
     assert!(
-        reason.contains("⚠ Second opinion (judge): looks risky or off-task. The task never asked"),
-        "{reason}"
+        opinion
+            .starts_with("⚠ Second opinion (judge): looks risky or off-task. The task never asked"),
+        "{pending}"
+    );
+    assert!(
+        pending["details"]["what"]
+            .as_str()
+            .unwrap_or("")
+            .contains("which can change things there"),
+        "{pending}"
     );
     c.post(
         &format!("/api/approvals/{}", pending["id"]),
