@@ -75,6 +75,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
             post(crate::schedule_api::set_enabled),
         )
         .route(
+            "/api/schedules/:name/run",
+            post(crate::schedule_api::run_now),
+        )
+        .route(
             "/api/quiet-hours",
             post(crate::schedule_api::set_quiet_hours),
         )

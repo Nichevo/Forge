@@ -921,6 +921,19 @@ async fn schedules_from_words_run_later_and_quiet_hours() {
         .post("/api/schedules", json!({"ask": "x", "when": "sometimes"}))
         .await;
     assert_eq!(code, 400);
+    // Run now: one task from it at once; its regular time stays.
+    let (code, r) = c
+        .post(&format!("/api/schedules/{name}/run"), json!({}))
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let (_, t) = c.get(&format!("/api/tasks/{}", r["task"])).await;
+    assert_eq!(t["task"]["spec"], "Summarise the news", "{t}");
+    assert_eq!(
+        c.get("/api/schedules").await.1[0]["next_local"],
+        list[0]["next_local"]
+    );
+    let (code, _) = c.post("/api/schedules/nope/run", json!({})).await;
+    assert_ne!(code, 200);
     c.post(
         &format!("/api/schedules/{name}/enabled"),
         json!({"on": false}),

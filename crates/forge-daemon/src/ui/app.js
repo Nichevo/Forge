@@ -818,6 +818,7 @@ async function schedules() {
       h("div", { class: "row spread" },
         h("h3", {}, sc.template.title),
         h("span", { class: "row" },
+          h("button", { class: "small primary", title: "Run it once now; its next regular run stays as it is", onclick: act(() => api("POST", `/api/schedules/${encodeURIComponent(sc.name)}/run`, {}), (r) => "Started task #" + r.task) }, "Run now"),
           h("button", { class: "small", onclick: act(() => api("POST", `/api/schedules/${encodeURIComponent(sc.name)}/enabled`, { on: !sc.enabled }), sc.enabled ? "Paused" : "Resumed") }, sc.enabled ? "Pause" : "Resume"),
           h("button", { class: "small danger", onclick: act(() => api("DELETE", `/api/schedules/${encodeURIComponent(sc.name)}`), "Deleted") }, "Delete"))),
       h("div", { class: "small" }, "Runs " + sc.when + (sc.enabled ? (sc.next_local ? " · next " + sc.next_local : "") : " · paused")),
