@@ -109,6 +109,10 @@ pub struct PlannedTask {
     /// first task of its milestone, in its own lane.
     #[serde(default)]
     pub after: Option<Vec<usize>>,
+    /// The permission profile you picked for it before approving; left
+    /// out, it uses its role's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -160,6 +164,12 @@ pub struct Epic {
     pub milestones: Vec<String>,
     /// The planner's questions and the answers the work goes ahead on.
     pub assumptions: Vec<Question>,
+    /// Where it works: empty for its project's folder, `own` for a folder
+    /// of its own that every step shares, or a folder on this PC.
+    pub space: String,
+    /// The container profile its steps share: empty for the default,
+    /// `off` for no Python.
+    pub python: String,
 }
 
 /// Read the planner's JSON answer.
@@ -717,6 +727,11 @@ fn create_tasks(
                 role.clone().unwrap_or_else(|| "general".into())
             }),
             backend: if human { Some("you".into()) } else { None },
+            profile: if human {
+                None
+            } else {
+                p.profile.clone().filter(|x| !x.trim().is_empty())
+            },
             role: if human { None } else { role },
             after_task: deps.first().copied(),
             wait_for: deps.iter().skip(1).copied().collect(),
@@ -996,6 +1011,12 @@ mod tests {
         assert_eq!(opts.len(), 2, "{opts:?}");
         assert_eq!(opts[0].leads_to, "Matches the logo");
         assert_eq!(opts[1].answer, "Dark grey");
+        // A project with no folder: the epic gets one of its own.
+        assert_eq!(store.get_epic(epic.id).unwrap().unwrap().space, "own");
+        // You pick a freedom for the second step before approving.
+        let mut p2 = p.clone();
+        p2.plan.tasks[1].profile = Some("read-only".into());
+        store.set_epic_proposal(epic.id, Some(&p2)).unwrap();
 
         let tasks = crate::epics::approve(
             &store,
@@ -1009,6 +1030,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tasks.len(), 5);
+        assert_eq!(tasks[1].profile.as_deref(), Some("read-only"));
+        assert_eq!(tasks[0].profile, None, "the rest keep their role's");
         let e = store.get_epic(epic.id).unwrap().unwrap();
         assert_eq!((e.stage.as_str(), e.milestones.len()), ("running", 2));
         assert_eq!(e.requirements[0].text, "A settings page");

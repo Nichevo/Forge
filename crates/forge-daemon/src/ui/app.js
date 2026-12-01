@@ -1459,7 +1459,7 @@ async function task(id, fresh) {
     // list; changes apply from its next run.
     !running && h("div", { class: "chip-row", role: "group", "aria-label": "Task settings" },
       moveSelect(t),
-      pythonPicker(id, t.sandbox, await pythonOptions()),
+      pythonPicker(id, t.sandbox, await pythonOptions(!!t.epic_id), !!t.epic_id),
       t.backend !== "you" && modelPicker(id, t.model, await modelOptions("Model: best for the task")),
       taskTotals(d.costs)),
     isLive(id) && status.running.find((r) => String(r.task_id) === String(id)).paused && h("div", { class: "banner aside", style: "margin-top:14px" },
@@ -1969,11 +1969,15 @@ function squashPref(set) {
 // ---------- Containers: Python in Docker ----------
 
 let sandboxCache = null;
-async function pythonOptions() {
+// The choices for a task's Python. A step of an epic defaults to the
+// epic's container, shared by the steps that share its folder.
+async function pythonOptions(inEpic) {
+  const first = inEpic ? "Python: the epic's container" : "Python: shared";
   try {
     if (!sandboxCache) sandboxCache = await api("GET", "/api/sandbox");
-  } catch (e) { if (e instanceof NeedToken) throw e; return [["", "Python: shared"]]; }
-  const opts = [["", "Python: shared"]];
+  } catch (e) { if (e instanceof NeedToken) throw e; return [["", first]]; }
+  const opts = [["", first]];
+  if (inEpic) opts.push(["shared", "Python: shared"]);
   for (const p of sandboxCache.profiles) {
     if (p.name !== sandboxCache.default_profile) opts.push(["shared:" + p.name, "Python: shared " + p.name]);
   }
@@ -1996,9 +2000,10 @@ function modelPicker(id, current, options) {
   return sel;
 }
 
-function pythonPicker(id, current, options) {
+function pythonPicker(id, current, options, inEpic) {
   let value = current || "";
-  if (value === "shared" || value === "shared:" + (sandboxCache && sandboxCache.default_profile)) value = "";
+  if (!inEpic && (value === "shared" || value === "shared:" + (sandboxCache && sandboxCache.default_profile))) value = "";
+  if (value === "epic") value = "";
   if (value === "own" && sandboxCache) value = "own:" + sandboxCache.default_profile;
   const sel = select(options, value, { title: "Where this task's Python runs, from its next run" });
   sel.addEventListener("change", act(() => {
@@ -2010,8 +2015,8 @@ function pythonPicker(id, current, options) {
 function describeSandbox(choice, inEpic) {
   if (choice === "off") return "no Python";
   const [mode, profile] = (choice || "").split(":");
-  const m = mode || (inEpic ? "own" : "shared");
-  return (m === "own" ? "own container" : "shared container") + (profile ? " (" + profile + ")" : "");
+  const m = mode || (inEpic ? "epic" : "shared");
+  return ({ own: "own container", epic: "the epic's container", shared: "shared container" }[m] || m + " container") + (profile ? " (" + profile + ")" : "");
 }
 
 async function containers() {
@@ -2785,17 +2790,19 @@ async function epics() {
   const notes = h("textarea", { "data-keep": "epic-notes", placeholder: "Notes (optional): constraints, what done looks like" });
   const project = h("input", { "data-keep": "epic-project", placeholder: "Project", value: currentProject || "inbox" });
   const review = h("input", { type: "checkbox", checked: "checked" });
+  const where = await spaceChooser("own");
   return h("div", {},
     h("h1", {}, "Epics"),
     h("p", { class: "muted" }, "Forge plans a big goal as requirements and small tasks that together meet every one. Once you approve the plan it runs on its own: steps that do not need each other run side by side, a failed step is tried again and then re-planned, and at the end the results are checked against every requirement."),
     h("div", { class: "card" },
       goal, h("div", { style: "margin-top:8px" }, notes),
+      where.el,
       h("div", { class: "row", style: "margin-top:8px;flex-wrap:wrap" },
         h("div", { class: "grow" }, project),
         h("label", { class: "row small", style: "gap:6px;margin:0" }, review, "Let me approve the plan first"),
         h("button", { class: "primary", onclick: act(async () => {
           if (!goal.value.trim()) throw new Error("Say what the goal is first.");
-          const r = await api("POST", "/api/epics", { goal: goal.value, spec: notes.value, project: project.value.trim() || "inbox", review: review.checked });
+          const r = await api("POST", "/api/epics", Object.assign({ goal: goal.value, spec: notes.value, project: project.value.trim() || "inbox", review: review.checked }, where.value()));
           goal.value = ""; notes.value = "";
           location.hash = "#/epics/" + r.epic.id;
           return r;
@@ -2806,11 +2813,57 @@ async function epics() {
       h("tr", {}, h("th", {}, "Goal"), h("th", {}, "Status"), h("th", { class: "num" }, "Tasks done"), h("th", { class: "num" }, "Requirements met"), h("th", {}, "Started")),
       list.map((e) => h("tr", { class: "clickable", onclick: () => (location.hash = "#/epics/" + e.id) },
         h("td", {}, "#" + e.id + " " + e.goal, h("div", { class: "muted small" }, e.project)),
-        h("td", {}, pill(e.status)),
+        h("td", {}, pill(e.status), waitsIn(e.id) ? h("span", { class: "pill attention", style: "margin-left:6px" }, waitsIn(e.id) + " for you") : ""),
         h("td", { class: "num" }, e.done + " / " + e.total),
         h("td", { class: "num" }, e.requirements_met + " / " + e.requirements),
         h("td", { class: "muted" }, ago(e.created_at))))))
       : empty("No epics yet."));
+}
+
+// Where an epic works: a folder of its own that every step shares, a
+// folder on this PC, or its project's folder; and the Python container its
+// steps share. value() gives { space, python } for the API.
+async function spaceChooser(now, folderNow, pythonNow, projectFolder) {
+  const name = "space-" + Math.random().toString(36).slice(2);
+  const folder = h("input", { placeholder: "Full path, e.g. D:\\Code\\recipes", value: folderNow || "" });
+  const opt = (value, title, sub, extra) => {
+    const r = h("input", { type: "radio", name, value, checked: value === now ? "checked" : null, style: "width:auto;margin-top:4px" });
+    return { r, el: h("label", { class: "space-opt" }, r, h("span", {}, h("strong", {}, title), h("br"), h("span", { class: "muted small" }, sub), extra || "")) };
+  };
+  const own = opt("own", "A folder of its own", "Forge makes one in its data folder. Every step shares it, so later steps see what earlier ones wrote.");
+  const pick = opt("folder", "A folder on this PC", "A git repository gets a branch per step; any other folder is changed in place, with copies kept to undo.", h("div", { style: "margin-top:6px" }, folder));
+  const proj = opt("project", "The project's folder", projectFolder ? projectFolder : "Set under Projects. With none, each step gets a scratch folder only it sees.");
+  folder.addEventListener("focus", () => { pick.r.checked = true; });
+  let profiles = [];
+  try {
+    if (!sandboxCache) sandboxCache = await api("GET", "/api/sandbox");
+    profiles = sandboxCache.profiles.map((p) => p.name);
+  } catch (e) { if (e instanceof NeedToken) throw e; }
+  const usePy = h("input", { type: "checkbox", checked: pythonNow === "off" ? null : "checked", style: "width:auto" });
+  const pyProfile = h("select", { style: "width:auto" }, h("option", { value: "" }, "default profile"),
+    profiles.map((p) => h("option", { value: p, selected: p === pythonNow ? "selected" : null }, p + " profile")));
+  const el = h("div", { class: "space-choose" },
+    h("h3", {}, "Where it works"),
+    own.el, pick.el, proj.el,
+    h("div", { class: "row small", style: "margin-top:8px;flex-wrap:wrap" },
+      h("label", { class: "row", style: "gap:6px;margin:0" }, usePy, "One Python container for the whole epic"),
+      pyProfile));
+  const value = () => {
+    const chosen = [own, pick, proj].find((o) => o.r.checked);
+    const v = chosen ? chosen.r.value : "own";
+    if (v === "folder" && !folder.value.trim()) throw new Error("Type the folder's full path, or pick another choice.");
+    return { space: v === "folder" ? folder.value.trim() : v, python: usePy.checked ? pyProfile.value : "off" };
+  };
+  return { el, value };
+}
+
+// How many of an epic's steps wait for your answer or OK.
+function waitsIn(epicId) {
+  if (!status) return 0;
+  const steps = new Set((status.waiting || []).filter((t) => t.epic_id === epicId).map((t) => t.id));
+  const tp = status.task_epics || {};
+  const asks = (status.pending_approvals || []).filter((a) => steps.has(a.task_id) || tp[String(a.task_id)] === epicId).length;
+  return steps.size + asks;
 }
 
 // Bring in a plan written elsewhere (by you, Claude or another tool) as a
@@ -2882,6 +2935,14 @@ async function epic(id) {
   const pct = c.total ? Math.round((100 * c.done) / c.total) : 0;
   const lastStuck = [...c.log].reverse().find((l) => l.kind === "stuck");
   const live = !["done", "stopped"].includes(e.stage);
+  // The freedom picked for each planned step, read when you approve.
+  const picks = [];
+  // Its steps' questions, approvals and splits, answered right here.
+  const mine = new Set(c.tasks.map((t) => t.id));
+  const te = (status && status.task_epics) || {};
+  const approvals = ((status && status.pending_approvals) || []).filter((a) => mine.has(a.task_id) || te[String(a.task_id)] === e.id);
+  const waiting = ((status && status.waiting) || []).filter((t) => t.epic_id === e.id || mine.has(t.id));
+  const splitOpts = waiting.some((t) => t.proposal) ? { roles: await roleOptions(), models: await modelOptions() } : null;
   const note = h("textarea", { "data-keep": "epic-note-" + id, placeholder: "What to change (optional)" });
   const replanBox = h("div", { class: "card" },
     h("h3", {}, "Re-plan the rest"),
@@ -2895,8 +2956,13 @@ async function epic(id) {
     h("div", { class: "banner" + (c.status === "stuck" ? " warn" : "") },
       e.proposal && e.proposal.kind === "replan" ? "A step could not be done, so the rest was re-planned. Approve the new steps to go on." : EPIC_STATUS[c.status] || c.status,
       c.status === "stuck" && lastStuck ? " " + lastStuck.text : ""),
+    approvals.length + waiting.length > 0 && h("div", { class: "epic-waiting" },
+      h("h2", {}, "Waiting for you", h("span", { class: "h2-note" }, "answer here, or open the step")),
+      approvals.map(approvalCard),
+      waiting.map((t) => homeWaiting(t, splitOpts))),
     e.spec && h("div", { class: "card" }, h("pre", {}, e.spec)),
-    e.proposal && (e.proposal.kind === "replan" ? replanReview(c) : planReview(c)),
+    c.setup && e.proposal && e.proposal.kind !== "replan" && await epicSetup(c, byId, picks),
+    e.proposal && (e.proposal.kind === "replan" ? replanReview(c) : planReview(c, picks)),
     c.status === "stuck" && replanBox,
     c.total > 0 && h("div", { class: "card" },
       h("div", { class: "row spread small" }, h("span", {}, c.done + " of " + c.total + " steps done"),
@@ -2905,7 +2971,7 @@ async function epic(id) {
     e.assumptions.length > 0 && !e.proposal && h("div", { class: "card" },
       h("h3", {}, "Decided for this epic"),
       h("ul", { class: "small" }, e.assumptions.map((q) => h("li", {}, q.q + " ", h("strong", {}, q.answer || q.assume), q.answer ? "" : h("span", { class: "muted" }, " (assumed)"))))),
-    c.setup && c.total > 0 && epicSetup(c.setup, byId),
+    c.setup && !(e.proposal && e.proposal.kind !== "replan") && (c.total > 0 || c.status === "planning") && await epicSetup(c, byId, picks),
     !e.proposal && h("h2", {}, "Requirements"),
     !e.proposal && (c.requirements.length ? h("div", { class: "table-wrap" }, h("table", {},
       h("tr", {}, h("th", {}, ""), h("th", {}, "Requirement"), h("th", {}, "Covered by")),
@@ -2954,7 +3020,7 @@ function planQuestion(q, input) {
 }
 
 // The plan waiting for approval: questions, requirements, steps.
-function planReview(c) {
+function planReview(c, picks) {
   const p = c.epic.proposal.plan;
   const answers = p.questions.map((q) => h("input", { value: q.answer || q.assume, "aria-label": q.q }));
   const reqs = p.requirements.map((r) => h("input", { value: r.text, "aria-label": r.id }));
@@ -2974,6 +3040,7 @@ function planReview(c) {
       h("button", { class: "primary", onclick: act(() => api("POST", "/api/epics/" + c.epic.id + "/approve", {
         answers: answers.map((a) => a.value),
         requirements: p.requirements.map((r, i) => ({ id: r.id, text: reqs[i].value })),
+        profiles: p.tasks.map((_, i) => (picks && picks[i] && picks[i].value) || null),
       }), "Approved; the steps are queued") }, "Approve and start")),
     h("details", { style: "margin-top:10px" }, h("summary", {}, "Ask for a different plan"),
       note,
@@ -3058,26 +3125,83 @@ function epicSteps(c, byId) {
     others.filter((t) => t.kind !== "plan").map(card));
 }
 
-// Where an epic's tasks work and what each one may do.
-function epicSetup(s, byId) {
+// Where an epic's tasks work and what each one may do: shown while you
+// look over the plan too, with a Freedom pick per step.
+async function epicSetup(c, byId, picks) {
+  const s = c.setup;
+  const id = c.epic.id;
+  const KIND = {
+    own: "a folder of its own, shared by every step",
+    folder: "a folder on this PC, shared by every step",
+    project: "the project's folder",
+    scratch: "",
+  };
   const folder = s.folder
-    ? [h("code", {}, s.folder), " ", s.git ? h("span", { class: "pill done" }, "git repo") : h("span", { class: "pill" }, "not a git repo")]
-    : [h("span", { class: "muted" }, "No folder set for project " + (s.project || "?") + ", so tasks work in their own scratch folder.")];
-  const note = s.git ? "Each task works on its own branch, in its own copy of the repo." : s.folder ? "Tasks change files in this folder directly; there are no branches." : "";
-  const rows = s.tasks.filter((r) => byId[r.task] && !["plan", "replan", "verify", "replaced"].includes(byId[r.task].kind));
+    ? [h("code", {}, s.folder), " ", s.git ? h("span", { class: "pill done" }, "git repo") : h("span", { class: "pill" }, KIND[s.kind] || "folder"),
+      " ", h("button", { class: "small", onclick: act(() => api("POST", "/api/epics/" + id + "/open", {}), (r) => "Opened " + r.folder) }, "Open folder")]
+    : [h("span", { class: "muted" }, "No folder: each step works in a scratch folder only it sees, so later steps can't open earlier files. Steps can ask you for space, or pick a folder below.")];
+  const note = s.git ? "Each step works on its own branch, in its own copy of the repo." : s.folder ? "Steps change files in this folder directly; later steps see what earlier ones wrote." : "";
+  const python = s.python === "off" ? "off for this epic"
+    : s.container ? s.container + (s.python ? " (" + s.python + " profile)" : "") + ", started when a step needs it and stopped when idle"
+    : s.git ? "a container per step, each on its own copy" : "a container per step";
+  // Change where it works (steps that already started keep their folder).
+  const change = h("details", { class: "space-change" }, h("summary", {}, "Change where it works"));
+  change.addEventListener("toggle", async () => {
+    if (!change.open || change.dataset.ready) return;
+    change.dataset.ready = "1";
+    const now = s.kind === "scratch" ? "project" : s.kind;
+    const ch = await spaceChooser(now, s.kind === "folder" ? s.folder : "", s.python, s.project_folder);
+    change.append(ch.el, h("p", { class: "muted small" }, "Steps that already started keep the folder they have."),
+      h("button", { class: "primary small", onclick: act(() => api("POST", "/api/epics/" + id + "/space", ch.value()), "Saved where it works") }, "Save"));
+  });
+  const profileSelect = (now, onchange) => h("select", { class: "small", onchange },
+    s.profiles.map((p) => h("option", { value: p, selected: p === now ? "selected" : null }, p)));
   const t = (r) => r.tools || {};
+  const toolCells = (tools) => ["files", "commands", "git", "web", "python"].map((k) => h("td", { class: tools[k] === "off" ? "muted" : "" }, tools[k] || "?"));
+  const head = (first) => h("tr", {}, [first, "Role", "Freedom", "Branch", "Files", "Commands", "Git", "Web", "Python"].map((x) => h("th", {}, x)));
+  let table;
+  if (c.epic.proposal && c.epic.proposal.kind !== "replan" && s.planned.length) {
+    // The plan waiting for approval: pick each step's freedom first.
+    table = h("table", { class: "small" }, head("Step"),
+      s.planned.map((r, i) => {
+        const tools = r.tools || {};
+        let pick = "";
+        if (!r.you) {
+          const sel = profileSelect(tools.profile, null);
+          picks[i] = { get value() { return sel.value === tools.profile ? null : sel.value; } };
+          pick = sel;
+        }
+        return h("tr", {},
+          h("td", {}, i + 1),
+          h("td", {}, r.you ? "you" : (r.role || "none")),
+          h("td", {}, pick || h("span", { class: "muted" }, "you")),
+          h("td", {}, s.git ? h("span", { class: "muted" }, "its own, when it starts") : h("span", { class: "muted" }, "none")),
+          r.you ? ["", "", "", "", ""].map(() => h("td", { class: "muted" }, "")) : toolCells(tools));
+      }));
+  } else {
+    const rows = s.tasks.filter((r) => byId[r.task] && !["plan", "replan", "verify", "replaced"].includes(byId[r.task].kind));
+    table = rows.length ? h("table", { class: "small" }, head("Task"),
+      rows.map((r) => {
+        const you = byId[r.task].backend === "you";
+        const freedom = you ? h("span", { class: "muted" }, "you")
+          : r.can_change ? profileSelect(t(r).profile, (ev) => act(() => api("POST", "/api/tasks/" + r.task + "/profile", { profile: ev.target.value }), "Saved; it uses " + ev.target.value + " when it starts")(ev))
+          : h("span", {}, t(r).profile || "?");
+        return h("tr", {},
+          h("td", {}, h("a", { href: "#/tasks/" + r.task }, "#" + r.task)),
+          h("td", {}, you ? "you" : (r.role || "none")),
+          h("td", {}, freedom),
+          h("td", {}, r.branch ? h("code", {}, r.branch) : h("span", { class: "muted" }, "none"), r.branch_planned && h("div", { class: "muted" }, "when it starts")),
+          toolCells(t(r)));
+      })) : null;
+  }
   return h("div", { class: "card setup" },
     h("div", { class: "row spread" }, h("h3", {}, "Setup"), h("span", { class: "muted small" }, "Project " + (s.project || "?"))),
     h("div", { class: "row small", style: "gap:6px;flex-wrap:wrap" }, h("span", {}, "Folder:"), ...folder),
     note && h("p", { class: "muted small" }, note),
-    rows.length ? h("div", { class: "table-wrap" }, h("table", { class: "small" },
-      h("tr", {}, ["Task", "Role", "Branch", "Files", "Commands", "Git", "Web", "Python"].map((x) => h("th", {}, x))),
-      rows.map((r) => h("tr", {},
-        h("td", {}, h("a", { href: "#/tasks/" + r.task }, "#" + r.task)),
-        h("td", {}, byId[r.task].backend === "you" ? "you" : (r.role || "none"), t(r).profile && h("div", { class: "muted" }, "profile " + t(r).profile)),
-        h("td", {}, r.branch ? h("code", {}, r.branch) : h("span", { class: "muted" }, "none"), r.branch_planned && h("div", { class: "muted" }, "when it starts")),
-        ["files", "commands", "git", "web", "python"].map((k) => h("td", { class: t(r)[k] === "off" ? "muted" : "" }, t(r)[k] || "?")))))
-    ) : h("p", { class: "muted small" }, "Tasks appear here once the plan is written."));
+    h("div", { class: "row small", style: "gap:6px;flex-wrap:wrap;margin-top:4px" }, h("span", {}, "Python:"), h("span", {}, python)),
+    change,
+    h("p", { class: "muted small" }, "Freedom is what a step may do: its permission profile, from its role unless you pick another. It can be changed until the step starts."),
+    table ? h("div", { class: "table-wrap" }, table) : h("p", { class: "muted small" }, "Steps appear here once the plan is written."));
 }
 
 // ---------- Morning report ----------

@@ -540,6 +540,14 @@ pre.request { white-space: pre-wrap; font-size: 12px; max-height: 14em; overflow
 .noticed-aside textarea { font-size: 13px; }
 .noticed-aside label.small:not(.row) { display: block; margin-top: 8px; }
 a.button { text-decoration: none; color: var(--text); display: inline-flex; align-items: center; }
+/* Where an epic works: a choice per line, the picked one marked. */
+.space-choose { margin-top: 12px; }
+.space-choose h3 { margin: 0 0 4px; font-size: 15px; }
+.space-opt { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; margin-top: 6px; cursor: pointer; font-weight: normal; }
+.space-opt:has(input:checked) { border-color: var(--accent); }
+.space-opt code, .setup code { overflow-wrap: anywhere; }
+.space-change { margin: 8px 0; }
+.space-change summary { cursor: pointer; font-size: 13px; }
 /* Settings: commands that don't ask. */
 .rule-toggle { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; color: var(--text); margin: 0 0 12px; }
 .rule-toggle input { margin-top: 3px; }

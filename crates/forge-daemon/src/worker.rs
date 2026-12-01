@@ -985,7 +985,15 @@ async fn tidy_containers(shared: &Shared) -> Result<()> {
     let store = shared.store()?;
     let (cfg, _) = forge_core::sandbox::effective(&store, &shared.env.config.sandbox)?;
     let running: Vec<i64> = shared.running.lock().unwrap().keys().copied().collect();
-    for done in forge_core::sandbox::tidy(&cfg, &shared.paths.data_dir, &running).await? {
+    // An epic's container stays while the epic can still run steps.
+    let live: Vec<i64> = store
+        .list_epics()?
+        .into_iter()
+        .filter(|e| !matches!(e.stage.as_str(), "done" | "stopped" | "failed"))
+        .map(|e| e.id)
+        .collect();
+    drop(store);
+    for done in forge_core::sandbox::tidy(&cfg, &shared.paths.data_dir, &running, &live).await? {
         println!("containers: {done}");
     }
     Ok(())
