@@ -1079,23 +1079,30 @@ pub async fn run_task<H: RunHooks>(
             let mut images: Vec<String> = Vec::new();
             let result: String = match toolbox.plan(&call) {
                 Err(e) => format!("Error: {e:#}"),
-                Ok(Plan::AskHuman(q)) => {
+                Ok(Plan::AskHuman(asked)) => {
+                    let q = asked.text();
                     if let Some(answer) = answer_after_question(&notes, &q) {
                         answer
                     } else if already_asked(&notes, &q) {
                         // You pressed Run without answering: carry on
                         // rather than stop again at once with nothing done.
-                        store.add_note(
-                            task.id,
-                            "forge",
-                            "message",
-                            "Run was pressed without an answer, so the model was told to make a sensible assumption, say what it assumed, and carry on.",
-                        )?;
-                        NO_ANSWER.to_string()
+                        let (note, told) = match asked.recommended_reply() {
+                            Some(r) => (
+                                format!("Run was pressed without an answer, so the model goes with its recommended answers:\n{r}"),
+                                format!("{NO_ANSWER_RECOMMENDED}\n{r}"),
+                            ),
+                            None => (
+                                "Run was pressed without an answer, so the model was told to make a sensible assumption, say what it assumed, and carry on.".to_string(),
+                                NO_ANSWER.to_string(),
+                            ),
+                        };
+                        store.add_note(task.id, "forge", "message", &note)?;
+                        told
                     } else {
                         store.add_note(task.id, &opts.model, "question", &q)?;
-                        store.add_event(run_id, "question", &json!({"question": q}))?;
-                        hooks.event("question", &json!({"question": q}));
+                        let data = json!({"question": q, "asked": asked});
+                        store.add_event(run_id, "question", &data)?;
+                        hooks.event("question", &data);
                         break 'run LoopEnd::Waiting(format!("asked: {q}"));
                     }
                 }
@@ -1717,6 +1724,11 @@ fn unanswered_calls(messages: &[ChatMessage]) -> Vec<ToolCall> {
 const NO_ANSWER: &str = "The person chose to carry on without answering. Make sensible assumptions, \
 list them at the start of your answer under \"Assumptions:\" (one per line starting with \"- \") so they can \
 correct them, and carry on. Do not ask again.";
+
+/// Carrying on without an answer when the question had recommended answers.
+const NO_ANSWER_RECOMMENDED: &str = "The person chose to carry on without answering, so go with the answers \
+you recommended, list them at the start of your answer under \"Assumptions:\" (one per line starting with \"- \") \
+so they can correct them, and carry on. Do not ask again. Your recommended answers:";
 
 /// True if the model asked this question on an earlier run.
 fn already_asked(notes: &[Note], question: &str) -> bool {

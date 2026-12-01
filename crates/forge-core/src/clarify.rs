@@ -104,10 +104,9 @@ pub async fn check(
                     .iter()
                     .find(|t| t.name == "ask_human")
                     .map(|t| {
-                        t.arguments["question"]
-                            .as_str()
+                        crate::question::Asked::from_args(&t.arguments)
+                            .map(|a| a.text())
                             .unwrap_or_default()
-                            .to_string()
                     });
                 let asked = question.is_some();
                 let said = question

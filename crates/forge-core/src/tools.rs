@@ -33,7 +33,7 @@ pub enum Plan {
     /// An action to check against the profile, then run.
     Act(Vec<Action>),
     /// The model needs an answer from you before it can go on.
-    AskHuman(String),
+    AskHuman(crate::question::Asked),
     /// The model cannot do the task as asked and hands it back: why, and
     /// what kind of reason (`too_hard`, `needs_you` or `not_possible`).
     HandBack(String, String),
@@ -280,8 +280,24 @@ pub fn schedule_spec() -> ToolSpec {
 pub fn ask_human_spec() -> ToolSpec {
     spec(
         "ask_human",
-        "Ask the person 1 to 3 short, numbered questions in one call, only when the right answer depends on something you cannot work out or reasonably assume, or a decision is theirs. The task waits for the answer.",
-        json!({"type":"object","properties":{"question":{"type":"string"}},"required":["question"]}),
+        "Ask the person 1 to 3 short questions in one call, only when the right answer depends on something \
+         you cannot work out or reasonably assume, or a decision is theirs. The task waits for the answer. \
+         For each question say why it matters and give 2 to 4 likely answers, each with what it leads to, \
+         and mark the one you recommend: the person can pick one with a click, and if they carry on \
+         without answering you go with the recommended ones. Leave options out only when the answer is \
+         something only they know (a name, a file, a password).",
+        json!({"type":"object","properties":{
+            "intro":{"type":"string","description":"Optional: one short line on what these questions decide."},
+            "questions":{"type":"array","maxItems":3,"items":{"type":"object","properties":{
+                "question":{"type":"string","description":"One short, specific question."},
+                "why":{"type":"string","description":"Why the answer matters, in a few words."},
+                "options":{"type":"array","maxItems":4,"items":{"type":"object","properties":{
+                    "answer":{"type":"string","description":"A short answer the person can pick."},
+                    "leads_to":{"type":"string","description":"What picking it leads to, in one sentence."}},
+                    "required":["answer"]}},
+                "recommended":{"type":"integer","description":"The option you recommend, counting from 0."}},
+                "required":["question"]}}},
+            "required":["questions"]}),
     )
 }
 
@@ -861,7 +877,7 @@ impl Toolbox {
                     ask: s("ask")?,
                 }])
             }
-            "ask_human" => Plan::AskHuman(s("question")?),
+            "ask_human" => Plan::AskHuman(crate::question::Asked::from_args(a)?),
             "hand_back" => {
                 let kind = a
                     .get("kind")
@@ -2707,7 +2723,7 @@ mod tests {
         assert_eq!(
             tb.plan(&call("ask_human", json!({"question": "which?"})))
                 .unwrap(),
-            Plan::AskHuman("which?".into())
+            Plan::AskHuman(crate::question::Asked::plain("which?"))
         );
         assert_eq!(
             tb.plan(&call("hand_back", json!({"reason": "no"})))

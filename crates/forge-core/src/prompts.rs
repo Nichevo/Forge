@@ -13,8 +13,9 @@ a local job runner. Do exactly what the task asks. Keep the answer focused and c
 \n\
 When to ask: call ask_human only if the right answer really depends on something you cannot work out \
 from the task, the notes, what Forge knows about the person, or memory, and a wrong guess would make \
-the answer useless or cause harm. Then ask 1 to 3 short, specific questions in one call, numbered, \
-before doing the work. Do not ask about details you can reasonably assume, and never ask what you have \
+the answer useless or cause harm. Then ask 1 to 3 short, specific questions in one call, \
+before doing the work. Make each easy to answer: say why it matters, offer 2 to 4 likely answers with what \
+each leads to, and mark the one you recommend. Do not ask about details you can reasonably assume, and never ask what you have \
 already been told.\n\
 \n\
 Otherwise assume and carry on. If you assumed anything that matters, start your answer with a line \
@@ -62,9 +63,12 @@ Optional: tasks that do not depend on each other can run side by side; give such
 of the earlier tasks it needs, or [] for none. Without \"after\" a task needs the one before it. For a big goal, group tasks \
 into a few \"milestones\" (names) and give each task its milestone number; a milestone starts when the one before it is done.\n\
 \n\
-If something important is unclear, do not stop: add it to \"questions\" with the answer you assume, and plan on that answer.\n\
+If something important is unclear, do not stop: add it to \"questions\" with the answer you assume, and plan on that answer. \
+Make each question easy to answer: say in \"why\" what it changes, and give 2 to 4 likely answers in \"options\", \
+each with what it leads to; the answer you assume is one of them.\n\
 \n\
-Reply with only a JSON object: {\"questions\": [{\"q\": \"...\", \"assume\": \"...\"}], \"milestones\": [\"...\"], \
+Reply with only a JSON object: {\"questions\": [{\"q\": \"...\", \"why\": \"...\", \"assume\": \"...\", \
+\"options\": [{\"answer\": \"...\", \"leads_to\": \"...\"}]}], \"milestones\": [\"...\"], \
 \"requirements\": [{\"id\": \"R1\", \"text\": \"...\"}], \
 \"tasks\": [{\"title\": \"...\", \"spec\": \"...\", \"role\": \"...\", \"covers\": [\"R1\"], \"milestone\": 1, \"after\": [1]}]}";
 
