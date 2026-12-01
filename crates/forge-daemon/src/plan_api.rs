@@ -625,12 +625,13 @@ pub async fn save_cost_settings(
 
 #[derive(Deserialize)]
 pub struct SplitIn {
-    /// Each step's title, or {title, spec}.
+    /// Each step's title, or {title, spec, after, role, model}.
     steps: Vec<Value>,
 }
 
-/// Split a step into child steps yourself. They run in order in its folder,
-/// and it runs again once they are done.
+/// Split a step into child steps yourself. They run in its folder, in order
+/// unless a part says which parts it waits for, and it runs again once they
+/// are done.
 pub async fn split_task(
     State(shared): State<Arc<Shared>>,
     Extension(device): Extension<Device>,
@@ -653,16 +654,10 @@ pub async fn split_task(
             "this task is done; add a new one instead".into(),
         ));
     }
-    let steps: Vec<(String, String)> = b
+    let steps: Vec<forge_core::steps::Part> = b
         .steps
         .iter()
-        .map(|v| match v {
-            Value::String(t) => (t.clone(), String::new()),
-            _ => (
-                v["title"].as_str().unwrap_or("").to_string(),
-                v["spec"].as_str().unwrap_or("").to_string(),
-            ),
-        })
+        .map(forge_core::steps::Part::from_value)
         .collect();
     let made = forge_core::steps::split(&store, &task, &steps, &device.name)
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
@@ -675,4 +670,84 @@ pub async fn split_task(
     shared.set_waiting_reason(id, None);
     shared.wake.notify_one();
     Ok(Json(json!({"children": made})))
+}
+
+#[derive(Deserialize)]
+pub struct SplitDecision {
+    /// "split", "epic" or "one".
+    choice: forge_core::steps::Choice,
+    /// For "split": the parts, if you edited the proposed ones.
+    #[serde(default)]
+    parts: Vec<Value>,
+}
+
+/// Decide on a task's split: split it (into the proposed parts or yours),
+/// make it an epic, or keep going as one step.
+pub async fn split_decision(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<SplitDecision>,
+) -> ApiResult {
+    if shared.running.lock().unwrap().contains_key(&id) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "the task is running; stop it first, or let it finish".into(),
+        ));
+    }
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    if task.status.is_finished() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "this task has ended; add a new one instead".into(),
+        ));
+    }
+    let parts: Vec<forge_core::steps::Part> = b
+        .parts
+        .iter()
+        .map(forge_core::steps::Part::from_value)
+        .collect();
+    let out = forge_core::steps::decide(
+        &store,
+        &shared.env.config.roles,
+        &task,
+        b.choice,
+        Some(parts),
+        "you",
+    )
+    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    shared.set_waiting_reason(id, None);
+    shared.wake.notify_one();
+    Ok(Json(match out {
+        forge_core::steps::Decided::Split(kids) => json!({"children": kids}),
+        forge_core::steps::Decided::Epic(epic) => json!({"epic": epic}),
+        forge_core::steps::Decided::One => json!({"queued": id}),
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct SplitSetting {
+    mode: String,
+}
+
+/// What happens when a model wants to split a step: ask, auto or never.
+pub async fn get_split_mode(State(shared): State<Arc<Shared>>) -> ApiResult {
+    let store = shared.store()?;
+    Ok(Json(json!({"mode": forge_core::steps::mode(&store)})))
+}
+
+pub async fn set_split_mode(
+    State(shared): State<Arc<Shared>>,
+    Json(b): Json<SplitSetting>,
+) -> ApiResult {
+    let mode = forge_core::steps::SplitMode::parse(&b.mode).ok_or_else(|| {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            "the split setting is ask, auto or never".into(),
+        )
+    })?;
+    forge_core::steps::set_mode(&shared.store()?, mode)?;
+    Ok(Json(json!({"mode": mode})))
 }

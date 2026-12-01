@@ -474,3 +474,34 @@ a.sibling.this { background: var(--panel-2); }
 .set-row > select { width: auto; max-width: 100%; }
 .read-try { max-height: 320px; overflow: auto; white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-size: 12.5px; }
 .ok-text { color: var(--ok); }
+
+/* Split proposals, the Working now panel and the task settings chips. */
+.proposal { margin-top: 6px; }
+.proposal-head { font-weight: 600; margin-bottom: 4px; }
+.split-parts { margin-top: 8px; }
+.split-part { display: flex; gap: 8px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.split-part:last-child { border-bottom: 0; }
+.split-edit { margin-top: 8px; display: grid; gap: 6px; }
+.split-row { display: grid; grid-template-columns: 2.4em minmax(0, 3fr) minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 1.3fr) auto; gap: 6px; align-items: center; }
+.split-row.head { font-size: 12px; }
+.row.wrap { flex-wrap: wrap; }
+.h2-note { text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 13px; margin-left: 10px; }
+.chip-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+.chip-row select { width: auto; max-width: 100%; border-radius: 16px; padding: 4px 12px; font-size: 13px; }
+.chip-note { margin-left: 4px; }
+.task-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 20px; align-items: start; }
+.task-side { position: sticky; top: 16px; margin-top: 24px; }
+.working-now .wn-label { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.working-now .wn-step { margin: 6px 0 2px; font-size: 14px; overflow-wrap: anywhere; }
+.wn-item { display: flex; gap: 8px; font-size: 14px; padding: 2px 0; }
+.wn-item.todo { color: var(--muted); }
+.wn-item.doing { font-weight: 600; }
+.wn-mark { width: 1em; flex: none; }
+.wn-bar { height: 6px; background: var(--panel-2); border-radius: 3px; }
+.wn-bar > div { height: 100%; background: var(--accent); border-radius: 3px; }
+@media (max-width: 900px) {
+  .task-grid { grid-template-columns: 1fr; }
+  .task-side { position: static; margin-top: 0; order: -1; }
+  .split-row { grid-template-columns: 2em minmax(0, 1fr); }
+  .split-row.head { display: none; }
+}

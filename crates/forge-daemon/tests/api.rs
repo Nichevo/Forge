@@ -2191,6 +2191,9 @@ async fn a_step_splits_into_children_that_run_then_it_finishes_up() {
         token: read_local_token(&data).unwrap(),
         http: reqwest::Client::new(),
     };
+    // Split on its own, without asking first.
+    let (code, r) = c.post("/api/settings/split", json!({"mode": "auto"})).await;
+    assert_eq!(code, 200, "{r}");
     let (_, task) = c
         .post(
             "/api/tasks",
@@ -2261,6 +2264,102 @@ async fn a_step_splits_into_children_that_run_then_it_finishes_up() {
         )
         .await;
     assert_ne!(code, 200);
+}
+
+#[tokio::test]
+async fn a_split_waits_for_you_and_home_can_decide_it() {
+    let ollama = fake_ollama(vec![
+        call_tool(
+            "queue_task",
+            json!({"title": "Tidy the old reports", "spec": "Move them to an archive folder."}),
+        ),
+        call_tool(
+            "split_task",
+            json!({"steps": ["Read", {"title": "Chart", "after": [1]}, {"title": "Write", "after": [1]}], "reason": "three outputs"}),
+        ),
+        say("Read done."),
+        say("Chart done."),
+        say("Write done."),
+        say("All put together."),
+    ])
+    .await;
+    let paths = temp_paths("split-ask");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (_, m) = c.get("/api/settings/split").await;
+    assert_eq!(m["mode"], "ask");
+    let (code, _) = c
+        .post("/api/settings/split", json!({"mode": "sometimes"}))
+        .await;
+    assert_eq!(code, 400);
+    let (_, task) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Budget report"}),
+        )
+        .await;
+    let id = task["id"].as_i64().unwrap();
+    let t = wait_for_status(&c, id, "waiting").await;
+    assert_eq!(t["proposal"]["parts"].as_array().unwrap().len(), 3, "{t}");
+    assert_eq!(t["waiting"]["kind"], "split");
+    assert!(t["children"].as_array().unwrap().is_empty());
+    // The proposal does not show as a message in the conversation.
+    assert!(!t["conversation"].to_string().contains("\"parts\""), "{t}");
+
+    // Home sees the proposal and the suggested follow-up.
+    let (_, s) = c.get("/api/status").await;
+    let w = s["waiting"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == id)
+        .unwrap()
+        .clone();
+    assert_eq!(w["proposal"]["kind"], "split", "{w}");
+    let sug = s["suggested"].as_array().unwrap();
+    assert_eq!(sug.len(), 1, "{s}");
+    assert_eq!(sug[0]["title"], "Tidy the old reports");
+    let follow = sug[0]["id"].as_i64().unwrap();
+    let (code, _) = c
+        .post(&format!("/api/tasks/{follow}/drop"), json!({}))
+        .await;
+    assert_eq!(code, 200);
+    let (_, s) = c.get("/api/status").await;
+    assert!(s["suggested"].as_array().unwrap().is_empty());
+
+    // Split it, with the parts edited: two parts, the second a writer's.
+    let (code, r) = c
+        .post(
+            &format!("/api/tasks/{id}/split-decision"),
+            json!({"choice": "split", "parts": [{"title": "Read"}, {"title": "Write", "after": [1], "role": "writer"}]}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let kids = r["children"].as_array().unwrap();
+    assert_eq!(kids.len(), 2);
+    assert_eq!(kids[1]["role"], "writer");
+    let t = wait_for_status(&c, id, "done").await;
+    assert!(t["proposal"].is_null());
+    assert!(t["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|k| k["status"] == "done"));
+    // Deciding again on an ended task is refused.
+    let (code, _) = c
+        .post(
+            &format!("/api/tasks/{id}/split-decision"),
+            json!({"choice": "one"}),
+        )
+        .await;
+    assert_eq!(code, 400);
 }
 
 #[tokio::test]

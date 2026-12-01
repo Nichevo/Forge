@@ -48,8 +48,17 @@ impl RunHooks for DaemonHooks {
                 t.context = data["used"].as_u64().zip(data["window"].as_u64());
             }
         }
+        if kind == "decision" {
+            if let Some((t, _)) = self.shared.running.lock().unwrap().get_mut(&self.task_id) {
+                let action = data["action"].as_str().unwrap_or("").trim();
+                if !action.is_empty() {
+                    t.step = Some(forge_core::tools::truncate_middle(action, 160));
+                }
+            }
+        }
         if kind == "tool-call" {
             if let Some((t, _)) = self.shared.running.lock().unwrap().get_mut(&self.task_id) {
+                t.steps += 1;
                 t.live.push_str(&format!(
                     "\n[tool] {}\n",
                     data["name"].as_str().unwrap_or("")
@@ -549,6 +558,8 @@ fn start(
         started_at: Utc::now(),
         live: String::new(),
         context: None,
+        step: None,
+        steps: 0,
         net_bytes,
         web_mb: 0.0,
         clock: Arc::new(crate::RunClock::default()),
