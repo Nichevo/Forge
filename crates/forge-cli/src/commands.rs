@@ -520,16 +520,22 @@ pub fn approvals(store: &Store, all: bool) -> Result<()> {
     }
     for a in list {
         println!(
-            "#{:<4} task {:<4} {:<8} {}\n       why: {}{}",
+            "#{:<4} task {:<4} {:<8} {}{}",
             a.id,
             a.task_id,
             a.status.as_str(),
             a.action,
-            a.reason,
             a.decided_by
+                .as_ref()
                 .map(|b| format!("   (by {b})"))
                 .unwrap_or_default()
         );
+        if let Some(d) = &a.details {
+            for l in d.lines().lines() {
+                println!("       {l}");
+            }
+        }
+        println!("       asking because {}", a.reason);
     }
     println!("\nAnswer with `forge approve <#>` or `forge deny <#> --note \"why\"`.");
     Ok(())
