@@ -148,12 +148,14 @@ pub trait RunHooks: Send {
     /// The run paused to step aside for another program (`Some(why)`),
     /// or carried on (`None`).
     fn paused(&mut self, _why: Option<&str>) {}
-    /// An action needs approval. `id` is the approval's number.
+    /// An action needs approval. `id` is the approval's number; `details`
+    /// says why the model wants it and what it will do.
     fn approve(
         &mut self,
         id: i64,
         action: &str,
         reason: &str,
+        details: &crate::explain::Details,
     ) -> impl Future<Output = Answer> + Send;
 }
 
@@ -170,6 +172,7 @@ impl<F: FnMut(&str) + Send> RunHooks for Unattended<F> {
         _id: i64,
         _action: &str,
         _reason: &str,
+        _details: &crate::explain::Details,
     ) -> impl Future<Output = Answer> + Send {
         std::future::ready(Answer::Later)
     }
@@ -1075,22 +1078,39 @@ pub async fn run_task<H: RunHooks>(
                                 let (_, allow, who) = decided.remove(i);
                                 if allow { Answer::Allow { by: who } } else { Answer::Deny { by: "you".into(), note: Some(who).filter(|s| !s.is_empty()) } }
                             } else {
+                                // Why the model wants it, what it does and
+                                // what happens next, for the card.
+                                let said_before = messages
+                                    .iter()
+                                    .rev()
+                                    .find(|m| m.role == "assistant")
+                                    .map(|m| visible(&m.content))
+                                    .unwrap_or_default();
+                                let mut details = crate::explain::details(
+                                    &actions,
+                                    toolbox.guard.workspace(),
+                                    toolbox.undo(),
+                                );
+                                details.why = crate::explain::reason(&call.arguments, &said_before);
+                                if !details.why.is_empty() {
+                                    details.why_by = opts.model.clone();
+                                }
                                 // A local model's second opinion, shown on the card.
-                                let why = match crate::screen::second_opinion(
+                                if let Some(o) = crate::screen::second_opinion(
                                     &env.config,
                                     &env.secrets,
                                     &format!("{}\n{}", task.title, task.spec),
                                     &desc,
                                     &why,
+                                    &details.why,
                                 )
                                 .await
                                 {
-                                    Some(o) => format!("{why}\n{o}"),
-                                    None => why,
-                                };
-                                let id = store.create_approval(task.id, Some(run_id), &desc, &why)?;
-                                store.add_event(run_id, "approval", &json!({"id": id, "action": desc, "reason": why, "status": "pending"}))?;
-                                let answer = hooks.approve(id, &desc, &why).await;
+                                    details.opinion = o;
+                                }
+                                let id = store.create_approval(task.id, Some(run_id), &desc, &why, Some(&details))?;
+                                store.add_event(run_id, "approval", &json!({"id": id, "action": desc, "reason": why, "details": details, "status": "pending"}))?;
+                                let answer = hooks.approve(id, &desc, &why, &details).await;
                                 let pending_still = store.get_approval(id)?.map(|a| a.status == ApprovalStatus::Pending).unwrap_or(false);
                                 match &answer {
                                     Answer::Allow { by } if pending_still => { store.decide_approval(id, true, by, None)?; }

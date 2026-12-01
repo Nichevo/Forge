@@ -22,6 +22,9 @@ pub struct Waiting {
     pub todo: String,
     /// The approval it needs, if that is why.
     pub approval: Option<i64>,
+    /// Why the model wants it, what it does and what happens next.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<crate::explain::Details>,
 }
 
 fn w(kind: &'static str, why: String, todo: &str) -> Waiting {
@@ -30,6 +33,7 @@ fn w(kind: &'static str, why: String, todo: &str) -> Waiting {
         why,
         todo: todo.to_string(),
         approval: None,
+        details: None,
     }
 }
 
@@ -113,6 +117,7 @@ pub fn for_task(store: &Store, task: &Task) -> Result<Option<Waiting>> {
     {
         let mut out = explain(&format!("waiting for approval #{}: {}", a.id, a.action));
         out.approval = Some(a.id);
+        out.details = a.details;
         return Ok(Some(out));
     }
     let last = store.list_notes(task.id)?.into_iter().rev().find(|n| {

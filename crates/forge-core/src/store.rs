@@ -12,7 +12,7 @@ use crate::monitor::Sample;
 use crate::ollama::ChatStats;
 
 /// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 16;
+const SCHEMA_VERSION: i64 = 17;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -272,6 +272,13 @@ CREATE TABLE mockup_comments (
     sent        INTEGER NOT NULL DEFAULT 0,
     created_at  TEXT NOT NULL
 );
+"#;
+
+/// Schema 17: what an approval card explains: why the model wants the
+/// action, what it does and where, and what happens next (JSON, see
+/// `explain.rs`).
+const MIGRATION_17: &str = r#"
+ALTER TABLE approvals ADD COLUMN details TEXT NOT NULL DEFAULT '';
 "#;
 
 /// Version 10: epics that finish on their own. An epic has a stage, may
@@ -726,6 +733,9 @@ impl Store {
         }
         if version < 16 {
             self.conn.execute_batch(MIGRATION_16)?;
+        }
+        if version < 17 {
+            self.conn.execute_batch(MIGRATION_17)?;
         }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -1200,6 +1210,8 @@ pub struct Approval {
     pub decided_at: Option<DateTime<Utc>>,
     pub decided_by: Option<String>,
     pub note: Option<String>,
+    /// Why, what it does and what happens next, for the card.
+    pub details: Option<crate::explain::Details>,
 }
 
 /// What a schedule creates each time it fires.
@@ -1945,10 +1957,15 @@ impl Store {
         run_id: Option<i64>,
         action: &str,
         reason: &str,
+        details: Option<&crate::explain::Details>,
     ) -> Result<i64> {
+        let details = match details {
+            Some(d) => serde_json::to_string(d)?,
+            None => String::new(),
+        };
         self.conn.execute(
-            "INSERT INTO approvals (task_id, run_id, created_at, action, reason) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![task_id, run_id, now(), action, reason],
+            "INSERT INTO approvals (task_id, run_id, created_at, action, reason, details) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![task_id, run_id, now(), action, reason, details],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -1996,7 +2013,7 @@ impl Store {
     /// Approvals, newest first, optionally only one status.
     pub fn list_approvals(&self, status: Option<ApprovalStatus>) -> Result<Vec<Approval>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, task_id, run_id, created_at, action, reason, status, decided_at, decided_by, note
+            "SELECT id, task_id, run_id, created_at, action, reason, status, decided_at, decided_by, note, details
              FROM approvals WHERE (?1 IS NULL OR status = ?1) ORDER BY id DESC",
         )?;
         let rows = stmt.query_map(params![status.map(|s| s.as_str())], |r| {
@@ -2013,6 +2030,7 @@ impl Store {
                 decided_at: opt_time(r.get(7)?)?,
                 decided_by: r.get(8)?,
                 note: r.get(9)?,
+                details: serde_json::from_str(&r.get::<_, String>(10)?).ok(),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -3186,6 +3204,34 @@ mod tests {
     }
 
     #[test]
+    fn approvals_keep_their_details() {
+        let store = Store::open_in_memory().unwrap();
+        let t = store
+            .add_task(&NewTask {
+                project: "p".into(),
+                title: "t".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut d = crate::explain::details(
+            &[crate::permissions::Action::Run("dir /b *.py".into())],
+            std::path::Path::new("/w"),
+            crate::explain::Undo::None,
+        );
+        d.why = "To find the scripts.".into();
+        let a = store
+            .create_approval(
+                t.id,
+                None,
+                "run `dir /b *.py`",
+                "commands ask first",
+                Some(&d),
+            )
+            .unwrap();
+        assert_eq!(store.get_approval(a).unwrap().unwrap().details, Some(d));
+    }
+
+    #[test]
     fn notes_approvals_schedules_and_devices() {
         let store = Store::open_in_memory().unwrap();
         let t = store
@@ -3210,8 +3256,9 @@ mod tests {
         assert_eq!(store.add_handback(t.id).unwrap(), 1);
 
         let a = store
-            .create_approval(t.id, None, "run `rm -rf x`", "destructive")
+            .create_approval(t.id, None, "run `rm -rf x`", "destructive", None)
             .unwrap();
+        assert!(store.get_approval(a).unwrap().unwrap().details.is_none());
         assert_eq!(
             store
                 .list_approvals(Some(ApprovalStatus::Pending))
