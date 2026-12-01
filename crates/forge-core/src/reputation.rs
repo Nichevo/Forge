@@ -461,6 +461,8 @@ fn add(o: &mut Score, s: &Score) {
     o.checks_run += s.checks_run;
     o.reviews_passed += s.reviews_passed;
     o.reviews_failed += s.reviews_failed;
+    o.graded += s.graded;
+    o.grade_total += s.grade_total;
     o.tokens_per_second = tps;
 }
 
@@ -659,6 +661,8 @@ mod tests {
             checks_run: 0,
             reviews_passed: 0,
             reviews_failed: 0,
+            graded: 0,
+            grade_total: 0.0,
         };
         let mut settings = AvoidSettings {
             avoid: vec![AvoidEntry {
@@ -700,6 +704,8 @@ mod tests {
             checks_run: 0,
             reviews_passed: 0,
             reviews_failed: 0,
+            graded: 0,
+            grade_total: 0.0,
         };
         let merged = scores_for_skill(
             &[s("coder", 2, 2), s("coding", 3, 1), s("writer", 4, 4)],

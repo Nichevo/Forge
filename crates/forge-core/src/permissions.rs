@@ -364,6 +364,11 @@ pub enum Action {
         /// A short view of the arguments, for the approval card.
         args: String,
     },
+    /// Ask a cloud model one question (ask_stronger_model). It costs money.
+    AskCloud {
+        model: String,
+        question: String,
+    },
 }
 
 /// `[screen]`: a local model reads each action that needs your OK and says
@@ -403,6 +408,10 @@ impl Action {
                 crate::tools::truncate_middle(ask, 120)
             ),
             Self::ListSchedules => "list Forge's schedules".into(),
+            Self::AskCloud { model, question } => format!(
+                "ask {model}: \"{}\"",
+                crate::tools::truncate_middle(question, 120)
+            ),
             Self::ChangeSchedule { name, change } => {
                 format!("change schedule '{name}': {change}")
             }
@@ -614,6 +623,12 @@ impl Guard {
                 Decision::Ask("a new schedule needs your OK before it is added".into())
             }
             Action::ListSchedules => Decision::Allow,
+            // One paid question: runs without asking only where the
+            // profile allows cloud models.
+            Action::AskCloud { .. } => match p.cloud {
+                Mode::Allow => Decision::Allow,
+                _ => Decision::Ask("asking a cloud model costs money".into()),
+            },
             Action::ChangeSchedule { .. } => {
                 Decision::Ask("changing a schedule needs your OK".into())
             }
