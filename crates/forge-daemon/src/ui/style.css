@@ -521,6 +521,14 @@ a.sibling.this { background: var(--panel-2); }
   .split-row.head { display: none; }
 }
 
+/* Forge noticed */
+.label-caps { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
+.noticed-detail { white-space: pre-line; margin-top: 2px; }
+.noticed-aside { display: flex; flex-direction: column; gap: 12px; }
+.noticed-aside .card { margin: 0; }
+.noticed-aside textarea { font-size: 13px; }
+.noticed-aside label.small:not(.row) { display: block; margin-top: 8px; }
+a.button { text-decoration: none; color: var(--text); display: inline-flex; align-items: center; }
 /* Settings: commands that don't ask. */
 .rule-toggle { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; color: var(--text); margin: 0 0 12px; }
 .rule-toggle input { margin-top: 3px; }

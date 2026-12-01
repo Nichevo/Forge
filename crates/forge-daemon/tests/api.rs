@@ -3102,3 +3102,154 @@ async fn prompts_are_ab_tested_and_numbers_go_to_prometheus() {
         .unwrap();
     assert_eq!(r.status().as_u16(), 403);
 }
+
+/// A web server that answers every request with this Atom feed.
+async fn fake_feed(body: String) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let body = body.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/atom+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn forge_noticed_finds_repeat_failures_and_news_and_learns() {
+    let now = chrono::Utc::now().to_rfc3339();
+    let feed = fake_feed(format!(
+        r#"<feed><entry><updated>{now}</updated><link href="https://example.com/releases/v9.9.0"/><title>v9.9.0</title><content>Faster model loading</content></entry></feed>"#
+    ))
+    .await;
+    std::env::set_var("FORGE_NOTICED_GITHUB_URL", &feed);
+    let paths = temp_paths("noticed");
+    let data = paths.data_dir.clone();
+    let (base, shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    // Two tasks that stopped at the same error.
+    {
+        let store = shared.store().unwrap();
+        for n in 0..2 {
+            let t = store
+                .add_task(&forge_core::store::NewTask {
+                    project: "inbox".into(),
+                    title: format!("Sheet {n}"),
+                    spec: "x".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            let mut p = forge_core::problems::NewProblem::new(
+                forge_core::problems::Level::Error,
+                "task",
+                "ModuleNotFoundError: No module named 'openpyxl'",
+            );
+            p.task_id = Some(t.id);
+            forge_core::problems::record(&store, &shared.env.secrets, p).unwrap();
+        }
+    }
+    let (code, n) = c.get("/api/noticed").await;
+    assert_eq!(code, 200, "{n}");
+    assert_eq!(n["settings"]["sources"]["news"], false);
+    assert_eq!(n["settings"]["max_per_day"], 5);
+    // Turn news on, with only the fake release feed.
+    let mut s = n["settings"].clone();
+    s["sources"]["news"] = json!(true);
+    s["sources"]["apps"] = json!(false);
+    s["sources"]["pc"] = json!(false);
+    s["news"]["releases"] = json!(["example/tool"]);
+    let (code, saved) = c.post("/api/noticed/settings", s.clone()).await;
+    assert_eq!(code, 200, "{saved}");
+    s["news"]["releases"] = json!(["not a repo"]);
+    let (code, _) = c.post("/api/noticed/settings", s).await;
+    assert_eq!(code, 400);
+
+    let (_, r) = c.post("/api/noticed/look", json!({})).await;
+    assert_eq!(r["started"], true);
+    let mut page = Value::Null;
+    for _ in 0..100 {
+        let (_, p) = c.get("/api/noticed").await;
+        if !p["last"]["at"].is_null() && p["looking"] == false {
+            page = p;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!page.is_null(), "the look did not finish");
+    assert_eq!(page["last"]["by_hand"], true);
+    let findings = page["findings"].as_array().unwrap().clone();
+    let repeat = findings
+        .iter()
+        .find(|f| f["kind"] == "repeat-failure")
+        .unwrap_or_else(|| panic!("{page}"));
+    assert_eq!(repeat["title"], "2 tasks failed the same way this week");
+    let release = findings
+        .iter()
+        .find(|f| f["kind"] == "release")
+        .unwrap_or_else(|| panic!("{page}"));
+    assert_eq!(release["title"], "example/tool v9.9.0");
+    assert_eq!(release["link"], "https://example.com/releases/v9.9.0");
+    let (_, st) = c.get("/api/status").await;
+    assert_eq!(st["noticed"]["count"], findings.len());
+
+    // Do it starts a task with the fix as you edited it.
+    let (code, done) = c
+        .post(
+            &format!("/api/noticed/{}", repeat["id"]),
+            json!({"action": "do", "fix": "Add openpyxl to the shared container."}),
+        )
+        .await;
+    assert_eq!(code, 200, "{done}");
+    let task = done["task_id"].as_i64().unwrap();
+    let (_, t) = c.get(&format!("/api/tasks/{task}")).await;
+    assert_eq!(
+        t["task"]["spec"], "Add openpyxl to the shared container.",
+        "{t}"
+    );
+    // Not interested hides it and is remembered.
+    let (code, _) = c
+        .post(
+            &format!("/api/noticed/{}", release["id"]),
+            json!({"action": "drop"}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    let (_, p) = c.get("/api/noticed").await;
+    assert!(p["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|f| f["id"] != release["id"]));
+    assert_eq!(p["learned"]["release"]["dropped"], 1);
+    assert_eq!(p["learned"]["repeat-failure"]["done"], 1);
+    let (code, _) = c
+        .post(
+            &format!("/api/noticed/{}", release["id"]),
+            json!({"action": "sometime"}),
+        )
+        .await;
+    assert_eq!(code, 400);
+    // Watch my day: pause and forget work even with nothing written.
+    let (_, r) = c
+        .post("/api/noticed/day/pause", json!({"minutes": 60}))
+        .await;
+    assert!(!r["paused_until"].is_null());
+    let (code, _) = c.post("/api/noticed/day/forget", json!({})).await;
+    assert_eq!(code, 200);
+}

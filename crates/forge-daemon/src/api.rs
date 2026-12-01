@@ -208,6 +208,21 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tray/report", post(gui_api::tray_report))
         .route("/api/costs", get(plan_api::costs))
         .route("/api/costs/settings", post(plan_api::save_cost_settings))
+        .route("/api/noticed", get(crate::noticed_api::page))
+        .route("/api/noticed/look", post(crate::noticed_api::look_now))
+        .route(
+            "/api/noticed/settings",
+            post(crate::noticed_api::save_settings),
+        )
+        .route(
+            "/api/noticed/day/pause",
+            post(crate::noticed_api::pause_day),
+        )
+        .route(
+            "/api/noticed/day/forget",
+            post(crate::noticed_api::forget_today),
+        )
+        .route("/api/noticed/:id", post(crate::noticed_api::act))
         .route("/api/problems", get(plan_api::problems))
         .route("/api/problems/seen", post(plan_api::problems_seen))
         .route("/api/diagnostics", get(plan_api::diagnostics))
@@ -457,6 +472,7 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "cloud_ready": shared.env.config.cloud.backend.is_some(),
         "stepping_aside": *shared.stepping_aside.lock().unwrap(),
         "problems_unseen": store.unseen_problems()?,
+        "noticed": crate::noticed_api::showing(&store, 2),
         "currency": forge_core::costs::effective(&store, &shared.env.config.costs)?.currency,
         "cloud_backend": shared.env.config.cloud.backend,
         "cloud_backends": shared

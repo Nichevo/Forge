@@ -25,6 +25,7 @@ pub mod memory_sync;
 pub mod mockups;
 pub mod models;
 pub mod monitor;
+pub mod noticed;
 pub mod ocr;
 pub mod ollama;
 pub mod openai;
