@@ -37,7 +37,7 @@ The window is a page served by the background service, shown in an Edge or Chrom
 - **Memory:** search, add, approve and forget facts. Memory is only shown on the main PC.
 - **This PC:** what the PC and Forge are using right now and over the last ten minutes (CPU, RAM, VRAM, network, free disk), what each running task holds, why a queued task is waiting, and the limits. CPU, RAM and network are also always shown at the bottom of the sidebar.
 - **Problems:** every failure, with its cause and what was going on at the time, and **Copy diagnostics**.
-- **Settings:** notifications, install an update, pair a phone or iPad, rules for every project, your electricity rate and currency, and the prompts Forge gives models.
+- **Settings:** notifications, check for and install updates, pair a phone or iPad, rules for every project, your electricity rate and currency, and the prompts Forge gives models.
 
 **Quick capture.** Press **Ctrl+Alt+F** anywhere on the PC (while the tray icon runs), or **N** in the window, for a box to jot down a task: Enter starts it, **Save for later** keeps it in the project without starting.
 
@@ -606,6 +606,10 @@ See them on the Problems page or with `forge problems -v`. **Copy diagnostics** 
 `forge top` shows the GPUs on this PC and agents, the running tasks with their latest output, and what is waiting for you. Press `a` or `d` to approve or deny, `s` for scores and `q` to quit.
 
 ### Updating
+
+From the window: when a new version is out, Home shows a note with **Update now**, and Settings → Updates has **Update now** and **Check for updates** (to look right away instead of waiting for the daily check). Update now downloads the new version, stops Forge, swaps the programs, starts Forge and the tray icon again, and the window reloads by itself on the new version. A panel shows each step; if anything goes wrong it says what, shows the end of `update.log`, and Forge carries on with the old version. Running tasks are stopped and run again afterwards (the window asks first).
+
+From PowerShell:
 
 ```powershell
 forge update --check     # is there a newer version?
