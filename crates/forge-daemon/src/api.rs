@@ -547,9 +547,16 @@ pub(crate) fn conversation(
         chrono::DateTime::<chrono::Utc>::MIN_UTC,
         Some(task.id),
     )?;
+    // Questions with answers to pick from, by their text.
+    let mut asked: std::collections::HashMap<String, Value> = Default::default();
     for r in store.list_runs(Some(task.id))? {
-        let why = store
-            .list_events(r.id)?
+        let events = store.list_events(r.id)?;
+        for e in events.iter().filter(|e| e.kind == "question") {
+            if let (Some(q), Some(a)) = (e.data["question"].as_str(), e.data.get("asked")) {
+                asked.insert(q.trim().to_string(), a.clone());
+            }
+        }
+        let why = events
             .into_iter()
             .find(|e| e.kind == "route")
             .map(|e| e.data["why"].clone());
@@ -581,6 +588,13 @@ pub(crate) fn conversation(
                 at,
                 json!({"who": "error", "kind": "error", "body": e.trim(), "run": stats}),
             ));
+        }
+    }
+    for (_, v) in out.iter_mut() {
+        if v["who"] == "ask" {
+            if let Some(a) = v["body"].as_str().and_then(|b| asked.get(b.trim())) {
+                v["asked"] = a.clone();
+            }
         }
     }
     out.sort_by_key(|(at, _)| *at);
