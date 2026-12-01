@@ -757,6 +757,11 @@ pub struct RuleSwitches {
     read_only: Option<bool>,
     in_folder: Option<bool>,
     in_container: Option<bool>,
+    ask_model: Option<bool>,
+    safe_words: Option<Vec<String>>,
+    danger_words: Option<Vec<String>>,
+    /// Put both word lists back to how they began.
+    reset_words: Option<bool>,
 }
 
 /// Turn the rules on or off. Tasks that start after this use them.
@@ -774,6 +779,30 @@ pub async fn set_command_rules(
     }
     if let Some(v) = b.in_container {
         r.in_container = v;
+    }
+    if let Some(v) = b.ask_model {
+        r.ask_model = v;
+    }
+    let tidy = |ws: Vec<String>| {
+        let mut out: Vec<String> = Vec::new();
+        for w in ws.iter().flat_map(|w| w.split([',', '\n'])) {
+            let w = w.trim().to_string();
+            if !w.is_empty() && !out.contains(&w) {
+                out.push(w);
+            }
+        }
+        out
+    };
+    if let Some(v) = b.safe_words {
+        r.safe_words = tidy(v);
+    }
+    if let Some(v) = b.danger_words {
+        r.danger_words = tidy(v);
+    }
+    if b.reset_words == Some(true) {
+        let d = forge_core::allow::CommandRules::default();
+        r.safe_words = d.safe_words;
+        r.danger_words = d.danger_words;
     }
     r.save(&store)?;
     Ok(Json(json!(r)))
