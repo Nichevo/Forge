@@ -145,6 +145,17 @@ pre { background: var(--panel-2); border-radius: 8px; padding: 10px 12px; overfl
 }
 #toast.error { background: var(--bad); color: #fff; }
 
+#update-panel {
+  position: fixed; right: 20px; top: 20px; width: min(420px, calc(100vw - 32px)); z-index: 9;
+  box-shadow: 0 6px 24px #0003; margin: 0;
+}
+#update-panel h3 { margin: 0 0 6px; }
+#update-panel pre { max-height: 180px; overflow: auto; white-space: pre-wrap; }
+.bar.busy { margin-top: 10px; overflow: hidden; }
+.bar.busy > div { width: 35%; animation: busy 1.4s ease-in-out infinite; }
+@keyframes busy { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+@media (prefers-reduced-motion: reduce) { .bar.busy > div { animation: none; width: 100%; opacity: .5; } }
+
 .tiles { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
 .tile .big { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; margin: 2px 0; }
 .charts { grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); }
