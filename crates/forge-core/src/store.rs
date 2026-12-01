@@ -12,7 +12,7 @@ use crate::monitor::Sample;
 use crate::ollama::ChatStats;
 
 /// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 18;
+const SCHEMA_VERSION: i64 = 19;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -274,6 +274,29 @@ CREATE TABLE mockup_comments (
 );
 "#;
 
+/// Schema 18: what Forge noticed on its nightly look (see `noticed.rs`).
+const MIGRATION_18: &str = r#"
+CREATE TABLE noticed (
+    id        INTEGER PRIMARY KEY,
+    key       TEXT NOT NULL,
+    source    TEXT NOT NULL,
+    kind      TEXT NOT NULL,
+    title     TEXT NOT NULL,
+    detail    TEXT NOT NULL DEFAULT '',
+    fix       TEXT NOT NULL DEFAULT '',
+    project   TEXT,
+    link      TEXT,
+    estimate  TEXT NOT NULL DEFAULT '',
+    score     REAL NOT NULL DEFAULT 0,
+    status    TEXT NOT NULL DEFAULT 'new',
+    found_at  TEXT NOT NULL,
+    until     TEXT,
+    task_id   INTEGER
+);
+CREATE INDEX idx_noticed_key ON noticed(key);
+CREATE INDEX idx_noticed_found ON noticed(found_at);
+"#;
+
 /// Schema 17: what an approval card explains: why the model wants the
 /// action, what it does and where, and what happens next (JSON, see
 /// `explain.rs`).
@@ -281,10 +304,10 @@ const MIGRATION_17: &str = r#"
 ALTER TABLE approvals ADD COLUMN details TEXT NOT NULL DEFAULT '';
 "#;
 
-/// Schema 18: the feedback loop (see `feedback.rs` and `lookback.rs`):
+/// Schema 19: the feedback loop (see `feedback.rs` and `lookback.rs`):
 /// what the weekly look back found, and the tools models reached for and
 /// did not have.
-const MIGRATION_18: &str = r#"
+const MIGRATION_19: &str = r#"
 CREATE TABLE findings (
     id          INTEGER PRIMARY KEY,
     key         TEXT NOT NULL UNIQUE,
@@ -671,6 +694,34 @@ pub struct Store {
     conn: Connection,
 }
 
+const FINDING_COLS: &str = "id, key, source, kind, title, detail, fix, project, link, estimate, score, status, found_at, until, task_id";
+
+fn finding_row(r: &rusqlite::Row) -> rusqlite::Result<crate::noticed::Finding> {
+    let found: String = r.get(12)?;
+    let until: Option<String> = r.get(13)?;
+    Ok(crate::noticed::Finding {
+        id: r.get(0)?,
+        key: r.get(1)?,
+        source: r.get(2)?,
+        kind: r.get(3)?,
+        title: r.get(4)?,
+        detail: r.get(5)?,
+        fix: r.get(6)?,
+        project: r.get(7)?,
+        link: r.get(8)?,
+        estimate: r.get(9)?,
+        score: r.get(10)?,
+        status: r.get(11)?,
+        found_at: parse_time(&found).map_err(to_sql_err)?,
+        until: until
+            .as_deref()
+            .map(parse_time)
+            .transpose()
+            .map_err(to_sql_err)?,
+        task_id: r.get(14)?,
+    })
+}
+
 fn now() -> String {
     Utc::now().to_rfc3339()
 }
@@ -770,6 +821,9 @@ impl Store {
         }
         if version < 18 {
             self.conn.execute_batch(MIGRATION_18)?;
+        }
+        if version < 19 {
+            self.conn.execute_batch(MIGRATION_19)?;
         }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -1695,6 +1749,85 @@ impl Store {
     }
 
     /// The latest problems, newest first. `seen` includes those already seen.
+    /// Keep something Forge noticed. Returns it with its id.
+    pub fn add_finding(
+        &self,
+        f: &crate::noticed::Candidate,
+        score: f64,
+    ) -> Result<crate::noticed::Finding> {
+        self.conn.execute(
+            "INSERT INTO noticed (key, source, kind, title, detail, fix, project, link, estimate, score, status, found_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'new', ?11)",
+            params![
+                f.key, f.source, f.kind, f.title, f.detail, f.fix, f.project, f.link, f.estimate,
+                score,
+                now()
+            ],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        self.get_finding(id)?
+            .ok_or_else(|| anyhow::anyhow!("finding {id} was not saved"))
+    }
+
+    pub fn get_finding(&self, id: i64) -> Result<Option<crate::noticed::Finding>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("SELECT {FINDING_COLS} FROM noticed WHERE id = ?1"),
+                params![id],
+                finding_row,
+            )
+            .optional()?)
+    }
+
+    /// Findings found at or after `since`, newest first.
+    pub fn list_findings(&self, since: DateTime<Utc>) -> Result<Vec<crate::noticed::Finding>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {FINDING_COLS} FROM noticed WHERE found_at >= ?1 ORDER BY found_at DESC, id DESC"
+        ))?;
+        let rows = stmt.query_map(params![since.to_rfc3339()], finding_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Every finding with this key, newest first.
+    pub fn findings_with_key(&self, key: &str) -> Result<Vec<crate::noticed::Finding>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {FINDING_COLS} FROM noticed WHERE key = ?1 ORDER BY id DESC"
+        ))?;
+        let rows = stmt.query_map(params![key], finding_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// What you did with a finding: `new`, `later` (with when it comes
+    /// back), `done` (with the task it started) or `dropped`.
+    pub fn set_finding_status(
+        &self,
+        id: i64,
+        status: &str,
+        until: Option<DateTime<Utc>>,
+        task_id: Option<i64>,
+    ) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE noticed SET status = ?2, until = ?3, task_id = COALESCE(?4, task_id) WHERE id = ?1",
+            params![id, status, until.map(|t| t.to_rfc3339()), task_id],
+        )?;
+        if n == 0 {
+            bail!("no finding {id}");
+        }
+        Ok(())
+    }
+
+    /// Move a task's creation time; for tests of things that look at
+    /// when tasks were made.
+    #[doc(hidden)]
+    pub fn set_task_created_at(&self, id: i64, at: DateTime<Utc>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tasks SET created_at = ?2 WHERE id = ?1",
+            params![id, at.to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
     pub fn list_problems(&self, limit: usize, seen: bool) -> Result<Vec<crate::problems::Problem>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, first_at, last_at, count, level, source, task_id, run_id, summary, detail, context, seen
@@ -3197,7 +3330,7 @@ impl Store {
     /// Add a finding, or bring an open one with the same key up to date.
     /// One you dismissed or applied stays as it is. Returns its id, and
     /// whether it is new.
-    pub fn upsert_finding(&self, f: &NewFinding) -> Result<(i64, bool)> {
+    pub fn upsert_lookback_finding(&self, f: &NewFinding) -> Result<(i64, bool)> {
         let existing: Option<(i64, String)> = self
             .conn
             .query_row(
@@ -3230,7 +3363,7 @@ impl Store {
     }
 
     /// Findings, open ones first, then newest first.
-    pub fn list_findings(&self) -> Result<Vec<Finding>> {
+    pub fn list_lookback_findings(&self) -> Result<Vec<Finding>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {FINDING_COLUMNS} FROM findings ORDER BY status != 'open', id DESC"
         ))?;
@@ -3238,7 +3371,7 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    pub fn get_finding(&self, id: i64) -> Result<Option<Finding>> {
+    pub fn get_lookback_finding(&self, id: i64) -> Result<Option<Finding>> {
         Ok(self
             .conn
             .query_row(
@@ -3250,7 +3383,7 @@ impl Store {
     }
 
     /// Mark a finding `applied` or `dismissed`.
-    pub fn decide_finding(&self, id: i64, status: &str) -> Result<()> {
+    pub fn decide_lookback_finding(&self, id: i64, status: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE findings SET status = ?2, decided_at = ?3 WHERE id = ?1",
             params![id, status, now()],
@@ -3258,7 +3391,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn set_finding_replay(&self, id: i64, batch: &str) -> Result<()> {
+    pub fn set_lookback_finding_replay(&self, id: i64, batch: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE findings SET replay = ?2 WHERE id = ?1",
             params![id, batch],

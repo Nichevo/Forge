@@ -23,6 +23,7 @@ mod memory_api;
 mod metrics;
 mod mockups_api;
 mod models_api;
+mod noticed_api;
 mod pairing;
 mod plan_api;
 mod projects_api;
@@ -452,6 +453,7 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
         tokio::spawn(grading_api::run_scoring(shared.clone())),
         tokio::spawn(feedback_api::run_lookback(shared.clone())),
         tokio::spawn(memory_api::keep_in_sync(shared.clone())),
+        tokio::spawn(noticed_api::watch(shared.clone())),
         tokio::spawn(worker::check_updates(shared)),
     ]
 }

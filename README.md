@@ -674,6 +674,29 @@ A task handed back twice on this PC then goes to Claude (`claude-opus-5-5` unles
 
 Gemini works the same way and is also off until you add it: put your Google AI Studio key in the secret `gemini` and add the `gemini` backend from `forge backends --example`. Every cloud backend gets its own **Send to** button on a task (or `forge escalate <task> --to gemini`). Gemini uses `gemini-3.5-flash` unless the task names a model, and Forge knows the list prices of the current Gemini models, so the same spend caps apply. Cost comparisons now include Gemini 3.5 Flash.
 
+### Forge noticed: problems it could solve for you
+
+Once a night (after 3:00 by default), when the PC has been idle for 10 minutes and no task runs, Forge looks around for things it could fix or you would want to know. It only looks; it never changes anything. What it finds waits on the **Noticed** page, with the best two on Home, at most 5 new a day. Each one says where it came from and, when Forge can fix it, what a task would do and roughly how long it takes:
+
+- **Do it** starts a task with the fix. **Edit first** lets you change what the task should do before it starts.
+- **Later** brings it back in 3 days. **Got it** clears something with nothing to run.
+- **Not interested** hides it and is remembered: the same thing never comes back, and after three of a kind with none started, that kind stops. Starting one makes its kind show more.
+
+**Look now** runs the look straight away. **What it looked at** under Last look lists every source, what it read and anything it could not reach.
+
+Where it may look, each one on or off on the Noticed page:
+
+- **Forge's own history** (on): tasks that failed the same way this week, a problem in the service that keeps coming back, tasks waiting on you for days, and things you ask on 3 or more days that could be a schedule.
+- **Project folders** (on): changes left uncommitted for days, many TODO notes, and checks that failed on the project's last checked task. Fixes run on a new branch.
+- **This PC** (on): a drive 90% full or more, and models nobody has used for 30 days.
+- **Apps misbehaving** (on): programs that crashed or stopped responding more than once this week (from the Windows event log and the crash dump folder), and programs that kept a quarter of the CPU or 8 GB of RAM busy for hours on several days. The fix is a task that looks up causes and safe steps; it changes nothing on the PC.
+- **Watched folders** (off): folders such as Downloads where files pile up. A task suggests where things belong; it moves nothing.
+- **Memory** (off): facts that may be out of date, and facts that clash.
+- **News for you** (off): new releases of software you use (GitHub projects, Ollama and Open WebUI to start), RSS or Atom feeds you add, and, only if you also turn on web search, a Brave search for your topics that sends nothing but the topic words. A local model can pick topics from your memory once a week; the facts never leave the PC. The same local model ranks headlines against your topics and what you started or dropped before. At most 2 news items a day.
+- **Watch my day** (off, Windows): once a minute, the program in front and its window title, kept on this PC for 7 days. No screenshots and no keystrokes. Every 30 minutes a small local model reads that, the files that changed in your projects and watched folders, and your commits, writes a line about the half hour, and suggests a task only when something looks repetitive or stuck. The next night it becomes a short **Your day** note. Programs on the skip list (password managers to start) are never written down, window titles can be left out, folders can be skipped, it pauses during full-screen games, and **Pause 1 h**, **Pause today** and **Forget today** are on the Noticed page.
+
+Everything here uses models on this PC only (the smallest one unless you pick one); only news reaches the internet.
+
 ### Morning report
 
 Each morning at 7 (`[report] cron`), the service writes `reports/<date>.md` in the data folder: what finished and failed, what waits for you, how far each epic has got, the models used and the cloud spend. A one-line summary goes to your phone if ntfy is set. `forge report` or **Morning report** on Home shows it any time.
@@ -751,3 +774,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 26 Read anything (done) | Word, PowerPoint, Excel, CSV, OpenDocument, RTF, EPUB, email and ZIP files read directly, scanned PDFs and photos read with built-in OCR and a local vision model, pictures shown or described, audio and video transcribed with Whisper, a Read N files step on each answer, Settings › Reading files, a `files` container | Tasks can work from whatever files you have, on this PC |
 | Approvals that say why (0.31.0) | Every command and git call carries the model's one-line reason; the card adds what it does and where, in Forge's own words with tags such as Reads only or Deletes files, and what happens if you allow or refuse | You can answer an approval without opening the task |
 | 27 Smarter splitting and live view (done) | Splits that wait for your OK with parts you can edit, parts side by side with their own role and model, a reminder to split as the context fills, tasks that become epics, a live checklist and Working now panel, follow-up tasks suggested by tasks, answering questions and splits on Home, task settings as chips | Big tasks get broken down the way you want, and you see where each one is |
+| 28 Forge noticed (done) | A nightly look while the PC is idle at Forge's own history, project folders, this PC, apps that crash or hog the PC, watched folders, memory, news for you, and (if you turn it on) your day; at most 5 suggestions a day with Do it, Edit first, Later and Not interested, which it learns from | Forge finds problems it can solve before you have to ask |

@@ -106,7 +106,7 @@ pub async fn apply(
 }
 
 pub async fn dismiss(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
-    shared.store()?.decide_finding(id, "dismissed")?;
+    shared.store()?.decide_lookback_finding(id, "dismissed")?;
     Ok(Json(json!({"ok": true})))
 }
 

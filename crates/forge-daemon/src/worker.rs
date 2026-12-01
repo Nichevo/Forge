@@ -925,6 +925,10 @@ pub(crate) async fn run_schedules(shared: Arc<Shared>) {
                 shared.error("model trials", &e);
             }
         }
+        // Forge noticed: the nightly look, once you are away.
+        if let Err(e) = crate::noticed_api::look_if_due(&shared).await {
+            shared.error("noticed", &e);
+        }
         // Stop idle shared containers and remove finished tasks' own ones.
         if let Err(e) = tidy_containers(&shared).await {
             shared.error("containers", &e);

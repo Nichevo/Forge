@@ -384,8 +384,11 @@ fn lesson_candidates(
 ) -> Result<Vec<(Task, crate::store::Run, crate::store::Grade)>> {
     let since = Utc::now() - Duration::days(WINDOW_DAYS);
     let grades = store.latest_grades()?;
-    let known: std::collections::HashSet<String> =
-        store.list_findings()?.into_iter().map(|f| f.key).collect();
+    let known: std::collections::HashSet<String> = store
+        .list_lookback_findings()?
+        .into_iter()
+        .map(|f| f.key)
+        .collect();
     let mut out = Vec::new();
     for r in store.list_runs(None)? {
         if r.started_at < since
@@ -463,7 +466,7 @@ pub async fn run(
     {
         let store = Store::open(db)?;
         for p in &patterns {
-            let (_, new) = store.upsert_finding(p)?;
+            let (_, new) = store.upsert_lookback_finding(p)?;
             report.found += 1;
             if new {
                 report.new += 1;
@@ -492,7 +495,7 @@ pub async fn run(
                 continue;
             };
             let store = Store::open(db)?;
-            let (_, new) = store.upsert_finding(&NewFinding {
+            let (_, new) = store.upsert_lookback_finding(&NewFinding {
                 key: format!("lesson:{}", task.id),
                 kind: "lesson".into(),
                 title: format!("Lesson from #{}: {}", task.id, crate::tools::truncate_middle(&wrong, 120)),
@@ -526,7 +529,7 @@ pub async fn run(
 /// was done, in a sentence.
 pub fn apply(store: &Store, cfg: &ForgeConfig, id: i64, option: usize) -> Result<String> {
     let f = store
-        .get_finding(id)?
+        .get_lookback_finding(id)?
         .ok_or_else(|| anyhow!("there is no finding {id}"))?;
     let opt = f
         .fix
@@ -573,7 +576,7 @@ pub fn apply(store: &Store, cfg: &ForgeConfig, id: i64, option: usize) -> Result
         }
         "replay" => {
             let (batch, n) = queue_replay(store, cfg, &format!("f{id}"))?;
-            store.set_finding_replay(id, &batch)?;
+            store.set_lookback_finding_replay(id, &batch)?;
             return Ok(format!(
                 "Queued {n} past tasks to run again; their scores show under Look back › Replay set."
             ));
@@ -581,7 +584,7 @@ pub fn apply(store: &Store, cfg: &ForgeConfig, id: i64, option: usize) -> Result
         "tools" => return Ok("See the wished-for tools below.".into()),
         other => bail!("Forge does not know the fix '{other}'"),
     };
-    store.decide_finding(id, "applied")?;
+    store.decide_lookback_finding(id, "applied")?;
     Ok(said)
 }
 
@@ -653,7 +656,7 @@ pub fn queue_replay(store: &Store, cfg: &ForgeConfig, label: &str) -> Result<(St
 
 /// Findings grouped for the window.
 pub fn findings(store: &Store) -> Result<Vec<Finding>> {
-    store.list_findings()
+    store.list_lookback_findings()
 }
 
 #[cfg(test)]
@@ -731,18 +734,21 @@ mod tests {
         assert_eq!(opts[0]["kind"], "avoid");
         assert!(found.iter().any(|f| f.kind == "correction"));
         // A finding's fix applies, and it is marked applied.
-        let (id, new) = store.upsert_finding(weak).unwrap();
+        let (id, new) = store.upsert_lookback_finding(weak).unwrap();
         assert!(new);
         let said = apply(&store, &cfg, id, 0).unwrap();
         assert!(said.contains("avoid list"), "{said}");
-        assert_eq!(store.get_finding(id).unwrap().unwrap().status, "applied");
+        assert_eq!(
+            store.get_lookback_finding(id).unwrap().unwrap().status,
+            "applied"
+        );
         assert!(crate::reputation::load_avoid(&store)
             .unwrap()
             .avoid
             .iter()
             .any(|a| a.model == "tiny:1b"));
         // Found again later, an applied finding stays as it was.
-        let (again, new) = store.upsert_finding(weak).unwrap();
+        let (again, new) = store.upsert_lookback_finding(weak).unwrap();
         assert_eq!(again, id);
         assert!(!new);
     }

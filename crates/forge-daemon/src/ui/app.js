@@ -148,6 +148,7 @@ async function start() {
     try {
       await refreshStatus();
       if (view.name === "home" || view.name === "activity" || view.name === "system" || (view.name === "task" && isLive(view.arg))) render();
+      else if (view.name === "noticed" && noticedLooking) render();
       else if (view.name === "epic" && (status.running || []).length) render();
     } catch (e) {
       if (e instanceof NeedToken) handleError(e);
@@ -320,6 +321,9 @@ function drawSidebar() {
   const problems = document.querySelector('#nav a[data-view="problems"]');
   const unseen = status.problems_unseen || 0;
   problems.replaceChildren("Problems", unseen ? h("span", { class: "count" }, unseen) : "");
+  const noticedLink = document.querySelector('#nav a[data-view="noticed"]');
+  const found = (status.noticed && status.noticed.count) || 0;
+  if (noticedLink) noticedLink.replaceChildren("Noticed", found ? h("span", { class: "count" }, found) : "");
 }
 
 // ---------- routing ----------
@@ -341,7 +345,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { home, activity, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, system, problems, settings, schedules, lookback, projectSettings, mockups, studio, capture };
+  const views = { home, activity, noticed: noticedPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, system, problems, settings, schedules, lookback, projectSettings, mockups, studio, capture };
   const fn = views[view.name] || home;
   try {
     const node = await fn(view.arg, fresh);
@@ -359,6 +363,153 @@ async function render(fresh) {
   } catch (e) {
     handleError(e);
   }
+}
+
+// ---------- Forge noticed ----------
+
+// Things Forge found on its nightly look that it could fix for you, and
+// where it may look. Nothing runs until you press Do it.
+let noticedLooking = false;
+const noticedEditing = new Set();
+const NOTICED_FROM = { forge: "Forge's own history", projects: "project folder", pc: "This PC", apps: "apps on this PC", folders: "watched folder", memory: "memory", news: "news for you", day: "your day" };
+
+function noticedCard(f, opts) {
+  opts = opts || {};
+  const editing = noticedEditing.has(f.id);
+  const fix = h("textarea", { rows: 5, "data-keep": "noticed-fix-" + f.id, "aria-label": "What the task should do" });
+  fix.value = f.fix;
+  const go = (action, extra) => api("POST", "/api/noticed/" + f.id, Object.assign({ action }, extra || {}));
+  const web = f.link && /^https?:/.test(f.link);
+  const from = NOTICED_FROM[f.source] || f.source;
+  return h("div", { class: "card noticed" },
+    h("div", { class: "row spread" },
+      h("h3", {}, f.title),
+      h("span", { class: "muted small" }, "from: " + (f.project && f.source === "projects" ? f.project : from))),
+    f.detail && h("div", { class: "small noticed-detail" }, f.detail),
+    f.estimate && h("div", { class: "muted small" }, f.estimate),
+    editing && h("div", { style: "margin-top:8px" }, h("label", { class: "small" }, "The task will do this. Change it as you like."), fix),
+    h("div", { class: "row", style: "margin-top:8px;flex-wrap:wrap;gap:8px" },
+      f.fix && h("button", { class: "primary", onclick: act(async () => {
+        const r = await go("do", editing ? { fix: fix.value } : {});
+        noticedEditing.delete(f.id);
+        return r;
+      }, (r) => "Started task #" + r.task_id) }, editing ? "Start" : (f.kind === "habit" ? "Make the schedule" : "Do it")),
+      f.fix && !editing && !opts.compact && h("button", { onclick: () => { noticedEditing.add(f.id); render(); } }, "Edit first"),
+      editing && h("button", { onclick: () => { noticedEditing.delete(f.id); render(); } }, "Cancel"),
+      f.link && h("a", Object.assign({ href: f.link, class: "button" }, web ? { target: "_blank", rel: "noopener" } : {}), web ? "Open" : "Show me"),
+      !f.fix && h("button", { onclick: act(() => go("done"), "Marked as seen") }, "Got it"),
+      h("button", { onclick: act(() => go("later"), "Back in a few days") }, "Later"),
+      h("button", { class: "link", title: "Hide it and show fewer like it", onclick: act(() => go("drop"), "Noted: fewer like this") }, "Not interested")));
+}
+
+async function noticedPage() {
+  const n = await api("GET", "/api/noticed");
+  noticedLooking = n.looking;
+  const s = n.settings;
+  const save = (change, done) => act(async () => {
+    const next = JSON.parse(JSON.stringify(s));
+    change(next);
+    return api("POST", "/api/noticed/settings", next);
+  }, done || "Saved");
+  const last = n.last || {};
+  const lines = (list) => (list || []).join("\n");
+  const unlines = (text) => text.split("\n").map((x) => x.trim()).filter(Boolean);
+  const listBox = (key, value, placeholder) => {
+    const box = h("textarea", { rows: 3, "data-keep": "noticed-" + key, placeholder });
+    box.value = lines(value);
+    return box;
+  };
+  const folders = listBox("folders", s.watched_folders, "D:\\Inbox\nC:\\Users\\you\\Downloads");
+  const topics = listBox("topics", s.news.topics, "local LLMs\nRust\nhome solar");
+  const feeds = listBox("feeds", s.news.feeds, "https://example.com/feed.xml");
+  const releases = listBox("releases", s.news.releases, "ollama/ollama");
+  const skipApps = listBox("skip-apps", s.day.skip_apps, "KeePass.exe");
+  const skipFolders = listBox("skip-folders", s.day.skip_folders, "D:\\Private");
+  const models = [["", "Smallest on this PC"], ...n.models.map((m) => [m, m])];
+  const check = (label, on, change, hint) => h("label", { class: "row small", style: "gap:8px;align-items:flex-start;flex-wrap:nowrap;margin:5px 0;color:var(--text)" },
+    h("input", { type: "checkbox", style: "flex:none;margin-top:3px", checked: on || null, onchange: save(change) }),
+    h("span", {}, label, hint ? h("span", { class: "muted" }, " · " + hint) : ""));
+  const d = n.day || {};
+  const learnedKinds = Object.entries(n.learned || {}).filter(([, t]) => t.dropped >= 3 && t.done === 0).map(([k]) => k);
+
+  const aside = h("div", { class: "noticed-aside" },
+    h("div", { class: "card" },
+      h("div", { class: "label-caps" }, "What it may look at"),
+      n.sources.map(([key, label]) => check(label, s.sources[key], (x) => { x.sources[key] = !s.sources[key]; },
+        key === "news" ? "the only one that uses the internet" : key === "day" ? (n.windows ? "off until you turn it on" : "Windows only") : ""))),
+    s.sources.folders && h("div", { class: "card" },
+      h("div", { class: "label-caps" }, "Watched folders"),
+      folders,
+      h("button", { class: "small", style: "margin-top:6px", onclick: save((x) => { x.watched_folders = unlines(folders.value); }) }, "Save folders")),
+    s.sources.news && h("div", { class: "card" },
+      h("div", { class: "label-caps" }, "News for you"),
+      h("label", { class: "small" }, "Your topics, one a line"), topics,
+      check("Also pick topics from my memory", s.news.topics_from_memory, (x) => { x.news.topics_from_memory = !s.news.topics_from_memory; }, "a local model reads it; facts never leave this PC"),
+      (s.news.memory_topics || []).length ? h("div", { class: "muted small" }, "Picked from memory: " + s.news.memory_topics.join(", ")) : "",
+      h("label", { class: "small" }, "Releases of software you use (owner/name on GitHub)"), releases,
+      h("label", { class: "small" }, "Feeds (RSS or Atom)"), feeds,
+      check("Search the web for my topics", s.news.search, (x) => { x.news.search = !s.news.search; },
+        n.search_key ? "sends only the topic words to Brave" : "needs a Brave key (secret 'brave')"),
+      h("button", { class: "small", style: "margin-top:6px", onclick: save((x) => {
+        x.news.topics = unlines(topics.value); x.news.feeds = unlines(feeds.value); x.news.releases = unlines(releases.value);
+      }) }, "Save news settings")),
+    s.sources.day && h("div", { class: "card" },
+      h("div", { class: "label-caps" }, "Watch my day"),
+      !d.supported && h("div", { class: "muted small" }, "Works on Windows; nothing is recorded on this system."),
+      h("div", { class: "small" }, d.paused_until ? "Paused until " + localTime(d.paused_until) + "." : (d.samples ? d.samples + " minutes noted today." : "Nothing noted yet today.")),
+      (d.apps || []).length ? h("div", { class: "muted small" }, d.apps.map((a) => a.app.replace(/\.exe$/i, "") + " " + a.minutes + " min").join(" · ")) : "",
+      (d.notes || []).filter((x) => x.note).slice(0, 3).map((x) => h("div", { class: "small", style: "margin-top:4px" }, localTime(x.at) + ": " + x.note)),
+      h("div", { class: "row", style: "gap:6px;flex-wrap:wrap;margin-top:8px" },
+        d.paused_until ? h("button", { class: "small", onclick: act(() => api("POST", "/api/noticed/day/pause", { minutes: 0 }), "Watching again") }, "Resume")
+          : [h("button", { class: "small", onclick: act(() => api("POST", "/api/noticed/day/pause", { minutes: 60 }), "Paused for an hour") }, "Pause 1 h"),
+             h("button", { class: "small", onclick: act(() => api("POST", "/api/noticed/day/pause", { minutes: 60 * 24 }), "Paused for a day") }, "Pause today")],
+        h("button", { class: "small", onclick: act(() => api("POST", "/api/noticed/day/forget"), "Today's log is gone") }, "Forget today")),
+      check("Keep window titles", s.day.titles, (x) => { x.day.titles = !s.day.titles; }, "off: only the program's name"),
+      h("label", { class: "small" }, "Never note these programs"), skipApps,
+      h("label", { class: "small" }, "Never look in these folders"), skipFolders,
+      field("Sum up every", select([["15", "15 minutes"], ["30", "30 minutes"], ["60", "hour"]], String(s.day.every_minutes), { id: "noticed-every" })),
+      field("Small model for it", select(models, s.day.model || "", { id: "noticed-day-model" })),
+      h("button", { class: "small", style: "margin-top:6px", onclick: save((x) => {
+        x.day.skip_apps = unlines(skipApps.value); x.day.skip_folders = unlines(skipFolders.value);
+        x.day.every_minutes = Number(document.getElementById("noticed-every").value);
+        x.day.model = document.getElementById("noticed-day-model").value || null;
+      }) }, "Save"),
+      h("div", { class: "muted small", style: "margin-top:6px" }, "Once a minute: the program in front and its title. No screenshots, no keystrokes. Kept on this PC for " + s.day.keep_days + " days. Pauses for full-screen games.")),
+    h("div", { class: "card" },
+      h("div", { class: "label-caps" }, "Limits"),
+      check("Look every night", s.enabled, (x) => { x.enabled = !s.enabled; }),
+      field("After", select([...Array(24).keys()].map((i) => [String(i), String(i).padStart(2, "0") + ":00"]), String(s.hour), { onchange: (e) => save((x) => { x.hour = Number(e.target.value); })() })),
+      field("At most a day", select([["3", "3 suggestions"], ["5", "5 suggestions"], ["8", "8 suggestions"]], String(s.max_per_day), { onchange: (e) => save((x) => { x.max_per_day = Number(e.target.value); })() })),
+      field("Model for news", select(models, s.model || "", { onchange: (e) => save((x) => { x.model = e.target.value || null; })() })),
+      h("ul", { class: "small muted", style: "margin:8px 0 0 16px;padding:0" },
+        h("li", {}, "Only when the PC has been idle " + s.idle_minutes + " minutes and no task runs"),
+        h("li", {}, "Looks only, never changes anything"),
+        h("li", {}, "Local models only; only news uses the internet"),
+        h("li", {}, "\u201cNot interested\u201d teaches it to stop")),
+      learnedKinds.length ? h("div", { class: "muted small", style: "margin-top:6px" }, "No longer shown: " + learnedKinds.join(", ")) : ""),
+    h("div", { class: "card small" },
+      h("div", { class: "label-caps" }, "Last look"),
+      last.at ? h("div", {}, (last.by_hand ? "By hand " : "") + localTime(last.at) + " · " + last.checked.length + " sources in " + Math.max(1, Math.round(last.seconds / 60)) + " min · " + last.found + " findings, kept " + last.kept)
+        : h("div", { class: "muted" }, "Not yet. The first look is tonight, or press Look now."),
+      last.at && h("details", { style: "margin-top:6px" }, h("summary", {}, "What it looked at"),
+        last.checked.map((c) => h("div", { style: "margin-top:6px" },
+          h("b", {}, NOTICED_FROM[c.source] || c.source), ": " + c.found + " found",
+          c.looked_at.map((l) => h("div", { class: "muted" }, "\u2022 " + l)),
+          c.note && h("div", { class: "muted" }, "Note: " + c.note))))));
+
+  return h("div", {},
+    h("div", { class: "row spread" },
+      h("h1", {}, "Forge noticed"),
+      h("button", { disabled: n.looking || null, onclick: act(async () => { noticedLooking = true; return api("POST", "/api/noticed/look"); }, "Looking now; this takes a minute or two") }, n.looking ? "Looking\u2026" : "Look now")),
+    h("p", { class: "muted", style: "margin-top:-6px" }, "Things it found that it thinks it can fix or you would want to know. Nothing runs until you say so."),
+    h("div", { class: "task-grid" },
+      h("div", {},
+        n.findings.length ? n.findings.map((f) => noticedCard(f)) : empty(s.enabled ? "Nothing new. It looks again tonight while the PC is idle." : "The nightly look is off. Turn it on under Limits."),
+        n.recent.length ? h("details", { style: "margin-top:16px" }, h("summary", { class: "small muted" }, "Dealt with lately (" + n.recent.length + ")"),
+          n.recent.map((f) => h("div", { class: "small row spread", style: "margin:4px 0" },
+            h("span", {}, f.title),
+            h("span", { class: "muted" }, f.status === "dropped" ? "not interested" : f.task_id ? h("a", { href: "#/tasks/" + f.task_id }, "task #" + f.task_id) : f.status)))) : ""),
+      aside));
 }
 
 // ---------- Quick capture ----------
@@ -561,6 +712,9 @@ async function home() {
       approvals.map(approvalCard),
       waiting.map((t) => homeWaiting(t, splitOpts))
     ) : empty("Nothing needs you right now."),
+    s.noticed && s.noticed.count && !currentProject ? h("div", {},
+      h("h2", {}, "Forge noticed", h("span", { class: "h2-note" }, s.noticed.count > s.noticed.top.length ? h("a", { href: "#/noticed" }, "all " + s.noticed.count) : "nothing runs until you say so")),
+      s.noticed.top.map((f) => noticedCard(f, { compact: true }))) : "",
     suggested.length ? h("div", {},
       h("h2", {}, "Suggested by your tasks", h("span", { class: "h2-note" }, "follow-ups they noticed; nothing runs until you start it")),
       suggestedCards(suggested)) : "",
