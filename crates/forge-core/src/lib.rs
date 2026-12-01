@@ -29,6 +29,7 @@ pub mod permissions;
 pub mod planner;
 pub mod problems;
 pub mod prompts;
+pub mod question;
 pub mod queue;
 pub mod repomap;
 pub mod report;
