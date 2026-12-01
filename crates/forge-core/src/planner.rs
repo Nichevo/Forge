@@ -39,6 +39,46 @@ pub struct Question {
     /// Your answer, once you give one.
     #[serde(default)]
     pub answer: Option<String>,
+    /// What the answer changes.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    /// Likely answers to pick from, with what each leads to.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "choices"
+    )]
+    pub options: Vec<crate::question::Choice>,
+}
+
+/// Options as `{"answer", "leads_to"}` objects or plain strings; anything
+/// else is dropped rather than failing the whole plan.
+fn choices<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<crate::question::Choice>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    let mut out = Vec::new();
+    for o in v.as_array().into_iter().flatten() {
+        let (answer, leads_to) = match o {
+            serde_json::Value::String(t) => (t.trim().to_string(), String::new()),
+            _ => (
+                o.get("answer")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
+                o.get("leads_to")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
+            ),
+        };
+        if !answer.is_empty() && out.len() < crate::question::MAX_OPTIONS {
+            out.push(crate::question::Choice { answer, leads_to });
+        }
+    }
+    Ok(out)
 }
 
 impl Question {
@@ -216,6 +256,8 @@ pub fn fold_decision_steps(plan: &mut Plan) -> usize {
             q,
             assume: "Go ahead with the defaults stated in the plan.".into(),
             answer: None,
+            why: String::new(),
+            options: Vec::new(),
         });
         folded += 1;
     }
@@ -923,7 +965,8 @@ mod tests {
         assert_eq!(coverage(&store, epic.id).unwrap().status, "done");
     }
 
-    const LANES: &str = r#"{"questions": [{"q": "Which colours?", "assume": "The brand orange"}],
+    const LANES: &str = r#"{"questions": [{"q": "Which colours?", "assume": "The brand orange", "why": "Sets the look",
+   "options": [{"answer": "The brand orange", "leads_to": "Matches the logo"}, "Dark grey", {"bad": 1}]}],
  "milestones": ["Design", "Build"],
  "requirements": [{"id": "R1", "text": "A page"}, {"id": "R2", "text": "A switch"}],
  "tasks": [
@@ -948,6 +991,11 @@ mod tests {
         assert_eq!(c.total, 0, "nothing runs before you approve");
         let p = c.epic.proposal.unwrap();
         assert_eq!(p.plan.questions[0].assume, "The brand orange");
+        assert_eq!(p.plan.questions[0].why, "Sets the look");
+        let opts = &p.plan.questions[0].options;
+        assert_eq!(opts.len(), 2, "{opts:?}");
+        assert_eq!(opts[0].leads_to, "Matches the logo");
+        assert_eq!(opts[1].answer, "Dark grey");
 
         let tasks = crate::epics::approve(
             &store,
