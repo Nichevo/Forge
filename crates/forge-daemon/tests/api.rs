@@ -434,8 +434,9 @@ async fn questions_come_with_answers_to_pick_and_a_recommended_one() {
                 {"question": "Remove deleted photos from the backup?", "why": "Mirror or safety net.",
                  "options": [{"answer": "Keep them 30 days", "leads_to": "Mistakes can be undone for a month."},
                              {"answer": "Remove them", "leads_to": "An exact mirror."}],
-                 "recommended": 0},
-                {"question": "When should it run?", "options": ["2am", "When the PC is idle"], "recommended": 1}]}),
+                 "recommended": 0, "recommended_why": "mistakes can be undone"},
+                {"question": "When should it run?", "options": ["2am", "When the PC is idle"], "recommended": 1,
+                 "recommended_why": "it won't slow you down"}]}),
         ),
         say("Done, keeping 30 days and running when idle."),
     ])
@@ -469,10 +470,15 @@ async fn questions_come_with_answers_to_pick_and_a_recommended_one() {
         .unwrap()
         .to_string();
     assert!(
-        q.contains("a) Keep them 30 days (recommended): Mistakes can be undone"),
+        q.contains(
+            "a) Keep them 30 days (recommended, mistakes can be undone): Mistakes can be undone"
+        ),
         "{q}"
     );
-    assert!(q.contains("b) When the PC is idle (recommended)"), "{q}");
+    assert!(
+        q.contains("b) When the PC is idle (recommended, it won't slow you down)"),
+        "{q}"
+    );
     // The conversation carries the options for the window to show.
     let ask = t["conversation"]
         .as_array()

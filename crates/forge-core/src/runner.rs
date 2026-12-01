@@ -2439,7 +2439,7 @@ correct them, and carry on. Do not ask again.";
 
 /// Carrying on without an answer when the question had recommended answers.
 const NO_ANSWER_RECOMMENDED: &str = "The person chose to carry on without answering, so go with the answers \
-you recommended, list them at the start of your answer under \"Assumptions:\" (one per line starting with \"- \") \
+you recommended (and where you recommended none, make a sensible assumption), list them at the start of your answer under \"Assumptions:\" (one per line starting with \"- \") \
 so they can correct them, and carry on. Do not ask again. Your recommended answers:";
 
 /// True if the model asked this question on an earlier run.

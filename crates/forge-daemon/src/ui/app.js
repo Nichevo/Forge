@@ -1306,12 +1306,14 @@ const questionPicks = {};
 function questionCard(t, m, open) {
   const qs = m.asked.questions;
   const key = t.id + "|" + m.at;
-  const picks = questionPicks[key] || (questionPicks[key] = qs.map((q) => ({ pick: (q.options || []).length ? (q.recommended ?? 0) : -1, other: "" })));
+  // A recommended answer starts picked; a question with none starts blank.
+  const hasRec = (q) => q.recommended !== undefined && q.recommended !== null && !!(q.options || [])[q.recommended];
+  const picks = questionPicks[key] || (questionPicks[key] = qs.map((q) => ({ pick: hasRec(q) ? q.recommended : (q.options || []).length ? null : -1, other: "" })));
   const reply = (useRecommended) => {
     const answers = qs.map((q, i) => {
       const p = picks[i];
-      const pick = useRecommended && (q.options || []).length ? (q.recommended ?? 0) : p.pick;
-      const a = pick >= 0 ? q.options[pick].answer : p.other.trim();
+      const pick = useRecommended && hasRec(q) ? q.recommended : p.pick;
+      const a = pick === null ? "" : pick >= 0 ? q.options[pick].answer : p.other.trim();
       if (!a) throw new Error(qs.length > 1 ? `Answer question ${i + 1}, or pick one of its answers.` : "Pick an answer or write your own.");
       return a;
     });
@@ -1329,7 +1331,8 @@ function questionCard(t, m, open) {
     delete questionPicks[key];
     return r;
   }, (r) => r.remembered && r.remembered.error ? "Sent, but not remembered: " + r.remembered.error : r.remembered && r.remembered.id ? "Sent and remembered" : "Sent; the task carries on");
-  const recommended = qs.every((q) => (q.options || []).length);
+  // Only when every question has a recommended answer.
+  const recommended = qs.every(hasRec);
   const body = h("div", { class: "qcard" + (open ? " open" : "") },
     m.asked.intro && h("p", { class: "q-intro" }, m.asked.intro),
     qs.map((q, i) => {
@@ -1347,7 +1350,8 @@ function questionCard(t, m, open) {
         const other = j === -1 && open && freeAnswer(p, !chosen);
         return h(open ? "label" : "div", { class: "q-opt" + (chosen ? " chosen" : "") + (j === q.recommended ? " rec" : "") },
           radio || h("span", { class: "q-letter" }, String.fromCharCode(97 + j) + ")"),
-          h("span", { class: "q-answer" }, label, j === q.recommended && h("span", { class: "q-rec" }, "Recommended")),
+          h("span", { class: "q-answer" }, label, j === q.recommended && h("span", { class: "q-rec", title: q.recommended_why || null }, "Recommended")),
+          j === q.recommended && q.recommended_why && h("span", { class: "q-leads" }, h("b", {}, "Why recommended: "), q.recommended_why),
           leads && h("span", { class: "q-leads" }, h("b", {}, "Leads to: "), leads),
           other);
       };
@@ -1357,8 +1361,9 @@ function questionCard(t, m, open) {
         h("div", { class: "q-opts" },
           opts.map((o, j) => option(j, o.answer, o.leads_to)),
           open && (opts.length ? option(-1, "Something else…", "") : freeAnswer(p, false))),
-        open && opts.length > 0 && q.recommended !== undefined && q.recommended !== null && q.options[q.recommended] &&
-          h("div", { class: "q-skip" }, "If you carry on without answering, it goes with \u201c" + q.options[q.recommended].answer + "\u201d."));
+        open && opts.length > 0 && (hasRec(q)
+          ? h("div", { class: "q-skip" }, "If you carry on without answering, it goes with \u201c" + q.options[q.recommended].answer + "\u201d.")
+          : h("div", { class: "q-skip" }, "No recommended answer: this one is up to you. If you carry on without answering, it makes an assumption and says what it was.")));
     }),
     open && h("div", { class: "q-foot" },
       note,
