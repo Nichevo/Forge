@@ -125,7 +125,7 @@ Models can run Python (`run_python`) in Docker containers, so they can calculate
 - has no internet, a read-only system, no extra privileges, and capped CPU, memory, processes and time (2 CPUs, 4 GB and 2 minutes a run by default, under `[sandbox]` in `forge.toml`)
 - sees only the task's own folder, at `/work`, and only read-only if the task may not write files
 
-Ordinary tasks share one container per profile, kept running while it is used and stopped after 10 idle minutes (change it on the page). Tasks in an epic, and tasks you choose, get a container of their own, removed when they finish. Pick a task's container on Home or on its page: shared, its own, off, and which profile.
+Ordinary tasks share one container per profile, kept running while it is used and stopped after 10 idle minutes (change it on the page). The steps of an epic that share a folder share one container, `forge-epic-<n>`, stopped when idle and removed when the epic is over; steps that each work in their own copy of a git repository, and tasks you choose, get a container of their own, removed when they finish. Pick a task's container on Home or on its page: shared, its own, off, and which profile.
 
 Profiles say what is installed: `python` (the standard library), `data` (numpy, pandas, scipy, matplotlib, openpyxl) and `files` (PDF, Office, email, OCR and audio tools, with Tesseract, poppler and ffmpeg from apt) come built in; add your own on the page with PyPI packages, a different base image, or an existing image used as it is. Forge builds images itself the first time they are needed. Docker Desktop needs to be installed; Forge starts it if it is not running. Python is allowed in every built-in profile; for your own profiles set `python = "allow"` or `"ask"`.
 
@@ -594,6 +594,18 @@ A planning task has a model write the goal's requirements and split it into up t
 
 **You approve the plan first** (untick **Let me approve the plan first**, or leave out `--review` on the command line, to skip this). The epic's page shows the planner's questions with the answer it assumed, the requirements (you can change their wording) and the steps by milestone. Change any answer that is wrong and press **Approve and start**: every step is told the answers. **Ask for a different plan** has it written again with your note. From the command line: `forge epic approve 1 --answer "…"` or `forge epic replan 1 "what to change"`.
 
+**Where it works.** Plan an epic asks where its steps keep their files:
+
+- **A folder of its own** (the default when the project has no folder): Forge makes `epics\epic-<n>` in its data folder, and every step shares it, so later steps see what earlier ones wrote.
+- **A folder on this PC**, by its full path. A git repository gets a branch per step, in its own copy; any other folder is changed in place, with copies kept to undo.
+- **The project's folder**, set under Projects.
+
+Steps that share a folder also share one Python container, `forge-epic-<n>` (pick its profile, or turn Python off for the epic), started when a step needs it, stopped when idle, and removed when the epic is done or stopped. Every step is told what kind of folder it is in. A step left in a scratch folder (an epic made before 0.36, or a task of its own with no project folder) has an `ask_for_space` tool: when it is about to make files that later steps or you need, it asks, and you pick **Give it a folder of its own**, **Use this folder:** followed by a path, or **No, keep it in scratch**. What it already wrote is copied over and it carries on there; for an epic, every later step works there too.
+
+**See and change what each step may do.** The epic's **Setup** card shows the folder (with **Open folder**), the container, and a row per step: its role, its **Freedom** (the permission profile, from its role unless you pick another), its branch, and what it may do with files, commands, git, the web and Python. It shows while you look over the plan, so you can pick a step's freedom before you approve; after that it can be changed until the step starts. **Change where it works** switches the folder or container for steps that have not started yet.
+
+**Stay in the epic.** Anything its steps need from you (a question, an approval for a command, a split to OK, a request for space, a step that is yours) shows at the top of the epic's page under **Waiting for you**, to answer right there, and the Epics list marks each epic with how many wait for you.
+
 Then it **finishes on its own**:
 
 - **Lanes and milestones.** Steps that do not need each other run side by side; a step can wait for several others. A big goal is split into milestones, and each starts when the one before it is done. You get a notice at each milestone.
@@ -775,3 +787,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | Approvals that say why (0.31.0) | Every command and git call carries the model's one-line reason; the card adds what it does and where, in Forge's own words with tags such as Reads only or Deletes files, and what happens if you allow or refuse | You can answer an approval without opening the task |
 | 27 Smarter splitting and live view (done) | Splits that wait for your OK with parts you can edit, parts side by side with their own role and model, a reminder to split as the context fills, tasks that become epics, a live checklist and Working now panel, follow-up tasks suggested by tasks, answering questions and splits on Home, task settings as chips | Big tasks get broken down the way you want, and you see where each one is |
 | 28 Forge noticed (done) | A nightly look while the PC is idle at Forge's own history, project folders, this PC, apps that crash or hog the PC, watched folders, memory, news for you, and (if you turn it on) your day; at most 5 suggestions a day with Do it, Edit first, Later and Not interested, which it learns from | Forge finds problems it can solve before you have to ask |
+| Epic space (0.36.0) | Pick where an epic works (a folder of its own, a folder on this PC, the project's folder), one container for its steps, steps told what folder they are in and able to ask for space, each step's freedom shown and picked before you approve, Open folder, and everything its steps need from you answered on the epic's page | Epic steps build on each other's files, and you can see and set what each may do |

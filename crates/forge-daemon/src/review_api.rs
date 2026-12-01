@@ -20,10 +20,8 @@ fn locate(shared: &Shared, id: i64) -> Result<(Task, Option<(PathBuf, String)>),
     let task = store
         .get_task(id)?
         .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
-    let root = store
-        .get_project(&task.project)?
-        .and_then(|p| p.root)
-        .map(PathBuf::from);
+    // Its epic's space, else its project's folder.
+    let root = forge_core::space::root_for(&store, &shared.paths.data_dir, &task)?;
     let found = match (root, task.branch.clone()) {
         (Some(root), Some(branch)) => Some((root, branch)),
         _ => None,

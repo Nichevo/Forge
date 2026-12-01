@@ -21,7 +21,7 @@ async fn code_runs_locked_down_and_containers_are_tidied() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let task = 900_000 + (std::process::id() as i64 % 10_000);
-    let p = sandbox::plan(&cfg, &[], &dir, task, Some("own"), false, None, false)
+    let p = sandbox::plan(&cfg, &[], &dir, task, Some("own"), None, None, false)
         .unwrap()
         .unwrap();
 
@@ -63,7 +63,7 @@ async fn code_runs_locked_down_and_containers_are_tidied() {
     assert!(list
         .iter()
         .any(|c| c.name == p.container && c.task_id == Some(task)));
-    let done = sandbox::tidy(&cfg, &dir, &[]).await.unwrap();
+    let done = sandbox::tidy(&cfg, &dir, &[], &[]).await.unwrap();
     assert!(done.iter().any(|d| d.contains(&p.container)), "{done:?}");
     let list = sandbox::containers(&cfg.docker, &dir).await.unwrap();
     assert!(!list.iter().any(|c| c.name == p.container));

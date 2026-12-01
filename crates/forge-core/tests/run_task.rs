@@ -850,3 +850,115 @@ async fn a_hand_back_tells_the_next_try_what_the_last_one_did() {
     assert!(note.body.contains("list_dir"), "{}", note.body);
     assert!(note.body.contains("different approach"));
 }
+
+#[tokio::test]
+async fn an_epic_step_in_scratch_asks_for_space_and_gets_the_epics_folder() {
+    let (url, seen) = scripted_server(vec![
+        (
+            "application/x-ndjson",
+            tool_chunk(
+                "write_file",
+                serde_json::json!({"path":"recipes.json","content":"[]"}),
+            ),
+        ),
+        (
+            "application/x-ndjson",
+            tool_chunk(
+                "ask_for_space",
+                serde_json::json!({"reason":"The search step needs the recipe files."}),
+            ),
+        ),
+        (
+            "application/x-ndjson",
+            tool_chunk(
+                "write_file",
+                serde_json::json!({"path":"more.json","content":"[1]"}),
+            ),
+        ),
+        ("application/x-ndjson", final_chunk("Saved the recipes")),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("space");
+    let mut store = Store::open_in_memory().unwrap();
+    let epic = store
+        .add_epic("recipes", "A recipe app", "", false)
+        .unwrap();
+    // Made before epics got a folder of their own: the project's folder,
+    // and the project has none.
+    store.set_epic_space(epic, "").unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "recipes".into(),
+            title: "Collect recipes".into(),
+            profile: Some("coder".into()),
+            epic_id: Some(epic),
+            ..Default::default()
+        })
+        .unwrap();
+
+    // No project folder and no space: a scratch folder, and it is told so.
+    let first = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(first.outcome, Outcome::Waiting(_)), "{first:?}");
+    let requests = seen.lock().unwrap().clone();
+    assert!(requests[0].contains("ask_for_space"));
+    assert!(requests[0].contains("scratch folder only this step can see"));
+    let notes = store.list_notes(task.id).unwrap();
+    let q = notes.iter().find(|n| n.kind == "question").unwrap();
+    assert!(
+        q.body.starts_with(forge_core::space::ASK_INTRO),
+        "{}",
+        q.body
+    );
+
+    // You pick a folder of its own: the epic gets one that every step
+    // shares, and what the step wrote is copied there.
+    store
+        .add_note(task.id, "you", "answer", forge_core::space::ANSWER_OWN)
+        .unwrap();
+    let mut opts = RunOptions::new("m");
+    opts.resume_from = Some((first.run_id, None));
+    let second = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &opts,
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(second.outcome, Outcome::Done, "{second:?}");
+    assert_eq!(store.get_epic(epic).unwrap().unwrap().space, "own");
+    let folder = forge_core::space::epic_folder(&env.data_dir, epic);
+    assert_eq!(std::path::PathBuf::from(second.workspace.unwrap()), folder);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("recipes.json")).unwrap(),
+        "[]"
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join("more.json")).unwrap(),
+        "[1]"
+    );
+    let notes = store.list_notes(task.id).unwrap();
+    assert!(notes
+        .iter()
+        .any(|n| n.kind == "space" && n.body.contains("1 file(s)")));
+    // The model was told where it works now.
+    let msgs = store.messages_until(second.run_id, None).unwrap();
+    assert!(
+        msgs.iter()
+            .any(|m| m.role == "tool" && m.content.contains("shared by every step of epic")),
+        "{msgs:#?}"
+    );
+}

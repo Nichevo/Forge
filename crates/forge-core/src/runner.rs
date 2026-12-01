@@ -555,6 +555,20 @@ pub async fn run_task<H: RunHooks>(
     let task = store
         .get_task(task_id)?
         .ok_or_else(|| anyhow!("no task with id {task_id}"))?;
+    // You answered its ask for space: give it the folder before it starts.
+    let task = match crate::space::settle(store, &env.data_dir, &task) {
+        Ok(Some(_)) => store.get_task(task_id)?.unwrap_or(task),
+        Ok(None) => task,
+        Err(e) => {
+            store.add_note(
+                task.id,
+                "forge",
+                "message",
+                &format!("Could not give it the folder you picked: {e:#}"),
+            )?;
+            task
+        }
+    };
     // Earlier answers go into the conversation when you followed one up.
     let notes = with_earlier_answers(store, task.id, store.list_notes(task.id)?)?;
     let role = env.role_for(&task)?;
@@ -592,11 +606,8 @@ pub async fn run_task<H: RunHooks>(
     // The workspace: a worktree for git projects, a folder otherwise.
     let mut ws: Option<Workspace> = None;
     if uses_tools {
-        let project = store.get_project(&task.project)?;
-        let root = project
-            .as_ref()
-            .and_then(|p| p.root.as_deref())
-            .map(PathBuf::from);
+        // Its epic's space, else its project's folder, else scratch.
+        let root = crate::space::root_for(store, &env.data_dir, &task)?;
         match workspace::prepare(
             &env.data_dir,
             &task.project,
@@ -643,6 +654,14 @@ pub async fn run_task<H: RunHooks>(
         toolbox.brave_url = url;
     }
     toolbox.task_id = Some(task.id);
+    toolbox.epic_id = task.epic_id;
+    // What kind of folder it is in, and whether it may ask for a real one.
+    let space_kind = ws
+        .as_ref()
+        .map(|w| crate::space::kind_of(&env.data_dir, &task, &w.path, w.branch.as_deref()));
+    toolbox.may_ask_space = space_kind == Some(crate::space::Kind::Scratch)
+        && profile.write_files != crate::permissions::Mode::Off
+        && !PLANNING_KINDS.contains(&task.kind.as_str());
     toolbox.timezone = crate::everyday::local_zone(env.config.timezone.as_deref());
     toolbox.can_split = crate::steps::model_may_split(store, &task);
     toolbox.can_make_epic = crate::steps::model_may_make_epic(store, &task);
@@ -666,13 +685,30 @@ pub async fn run_task<H: RunHooks>(
     if profile.python != crate::permissions::Mode::Off {
         let (sb, extra) = crate::sandbox::effective(store, &env.config.sandbox)?;
         if sb.enabled && crate::sandbox::status(&sb.docker).await.installed {
+            // An epic's steps use the container profile set for the epic,
+            // unless the step was given its own.
+            let epic_python = task
+                .epic_id
+                .and_then(|e| store.get_epic(e).ok().flatten())
+                .map(|e| e.python.trim().to_string())
+                .filter(|p| !p.is_empty())
+                .map(|p| if p == "off" { p } else { format!("epic:{p}") });
+            let choice = task
+                .sandbox
+                .clone()
+                .filter(|c| !c.trim().is_empty())
+                .or(epic_python);
+            let in_epic = task.epic_id.map(|id| crate::sandbox::InEpic {
+                id,
+                shared_folder: space_kind == Some(crate::space::Kind::Epic),
+            });
             match crate::sandbox::plan(
                 &sb,
                 &extra,
                 &env.data_dir,
                 task.id,
-                task.sandbox.as_deref(),
-                task.epic_id.is_some(),
+                choice.as_deref(),
+                in_epic,
                 ws.as_ref().map(|w| w.path.as_path()),
                 profile.write_files != crate::permissions::Mode::Off,
             ) {
@@ -855,6 +891,17 @@ pub async fn run_task<H: RunHooks>(
     };
     // The date and time now, in the person's time zone.
     let mut about = about_person(env, store, toolbox.timezone, backend.config().cloud);
+    // Where its files are: whether later steps and the person see them.
+    let space_note = match (&space_kind, &ws) {
+        (Some(k), Some(w)) => {
+            crate::space::note(k, &task, w.branch.as_deref(), toolbox.may_ask_space)
+        }
+        _ => String::new(),
+    };
+    if !space_note.is_empty() {
+        about.push_str("\n\n");
+        about.push_str(&space_note);
+    }
     // Rules you saved for this project, or for all of them.
     if let Some(rules) = crate::rules::paragraph(store, &task.project) {
         about.push_str("\n\n");
@@ -1181,13 +1228,46 @@ pub async fn run_task<H: RunHooks>(
             let result: String = match toolbox.plan(&call) {
                 Err(e) => format!("Error: {e:#}"),
                 Ok(Plan::AskHuman(asked)) => {
-                    let q = asked.text();
-                    if let Some(answer) = answer_after_question(&notes, &q) {
-                        answer
+                    let mut q = asked.text();
+                    // Asked for space before, in other words: the same ask.
+                    let asked_space = call.name == "ask_for_space";
+                    let mut asked_before = false;
+                    if asked_space {
+                        if let Some(n) = notes.iter().rev().find(|n| {
+                            n.kind == "question" && n.body.starts_with(crate::space::ASK_INTRO)
+                        }) {
+                            q = n.body.clone();
+                            asked_before = true;
+                        }
+                    }
+                    if asked_space && !asked_before && !toolbox.may_ask_space {
+                        format!("You already work in a real folder, so there is nothing to ask. {space_note}")
+                    } else if let Some(answer) = answer_after_question(&notes, &q) {
+                        // Its ask for space was settled before this run.
+                        if call.name == "ask_for_space" {
+                            format!(
+                                "{answer}\n{}",
+                                if space_note.is_empty() {
+                                    "It has no folder now.".to_string()
+                                } else {
+                                    space_note.clone()
+                                }
+                            )
+                        } else {
+                            answer
+                        }
                     } else if already_asked(&notes, &q) {
                         // You pressed Run without answering: carry on
                         // rather than stop again at once with nothing done.
-                        let (note, told) = match asked.recommended_reply() {
+                        let (note, told) = if asked_space {
+                            (
+                                "Run was pressed without an answer, so the step went with a folder of its own.".to_string(),
+                                format!(
+                                    "The person carried on without answering, so you got the recommended answer. {space_note}"
+                                ),
+                            )
+                        } else {
+                            match asked.recommended_reply() {
                             Some(r) => (
                                 format!("Run was pressed without an answer, so the model goes with its recommended answers:\n{r}"),
                                 format!("{NO_ANSWER_RECOMMENDED}\n{r}"),
@@ -1196,6 +1276,7 @@ pub async fn run_task<H: RunHooks>(
                                 "Run was pressed without an answer, so the model was told to make a sensible assumption, say what it assumed, and carry on.".to_string(),
                                 NO_ANSWER.to_string(),
                             ),
+                        }
                         };
                         store.add_note(task.id, "forge", "message", &note)?;
                         told

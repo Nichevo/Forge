@@ -12,7 +12,7 @@ use crate::monitor::Sample;
 use crate::ollama::ChatStats;
 
 /// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 19;
+const SCHEMA_VERSION: i64 = 20;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -333,6 +333,15 @@ CREATE TABLE tool_gaps (
     detail   TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX tool_gaps_name ON tool_gaps(name);
+"#;
+
+/// Schema 20: where an epic works. `space` is empty for the project's
+/// folder, `own` for a folder of its own that every step shares, or a
+/// folder on this PC. `python` is the container profile its steps share
+/// (empty for the default, `off` for none).
+const MIGRATION_20: &str = r#"
+ALTER TABLE epics ADD COLUMN space TEXT NOT NULL DEFAULT '';
+ALTER TABLE epics ADD COLUMN python TEXT NOT NULL DEFAULT '';
 "#;
 
 /// Version 10: epics that finish on their own. An epic has a stage, may
@@ -824,6 +833,9 @@ impl Store {
         }
         if version < 19 {
             self.conn.execute_batch(MIGRATION_19)?;
+        }
+        if version < 20 {
+            self.conn.execute_batch(MIGRATION_20)?;
         }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -1610,6 +1622,15 @@ impl Store {
         self.conn.execute(
             "UPDATE tasks SET workspace = ?2, branch = ?3, updated_at = ?4 WHERE id = ?1",
             params![id, workspace, branch, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Forget a task's folder, so its next run gets a fresh one.
+    pub fn clear_task_workspace(&self, id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tasks SET workspace = NULL, branch = NULL, updated_at = ?2 WHERE id = ?1",
+            params![id, now()],
         )?;
         Ok(())
     }
@@ -2795,16 +2816,50 @@ impl Store {
         Ok(())
     }
 
-    /// Tasks in a playbook run or bake-off, in order.
     /// Create an epic with no requirements yet (the planner adds them).
     /// With `review`, its plan waits for you to approve it.
+    /// An epic in a project with no folder gets a folder of its own, so
+    /// its steps share their files.
     pub fn add_epic(&self, project: &str, goal: &str, spec: &str, review: bool) -> Result<i64> {
         let project_id = self.ensure_project(project)?;
+        let has_folder = self
+            .get_project(project)?
+            .is_some_and(|p| p.root.is_some_and(|r| !r.trim().is_empty()));
+        let space = if has_folder { "" } else { crate::space::OWN };
         self.conn.execute(
-            "INSERT INTO epics (project_id, goal, spec, requirements, created_at, review) VALUES (?1, ?2, ?3, '[]', ?4, ?5)",
-            params![project_id, goal, spec, now(), review as i64],
+            "INSERT INTO epics (project_id, goal, spec, requirements, created_at, review, space) VALUES (?1, ?2, ?3, '[]', ?4, ?5, ?6)",
+            params![project_id, goal, spec, now(), review as i64, space],
         )?;
         Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Where an epic works: empty for its project's folder, `own` for a
+    /// folder of its own, or a folder on this PC.
+    pub fn set_epic_space(&self, id: i64, space: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE epics SET space = ?2 WHERE id = ?1",
+            params![id, space.trim()],
+        )?;
+        Ok(())
+    }
+
+    /// The container profile an epic's steps share: empty for the
+    /// default, `off` for no Python.
+    pub fn set_epic_python(&self, id: i64, python: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE epics SET python = ?2 WHERE id = ?1",
+            params![id, python.trim()],
+        )?;
+        Ok(())
+    }
+
+    /// A task's permission profile (how free it is); `None` for its role's.
+    pub fn set_task_profile(&self, id: i64, profile: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tasks SET profile = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, profile, now()],
+        )?;
+        Ok(())
     }
 
     /// Where an epic has got: `planning`, `review`, `running`, `checking`,
@@ -2943,7 +2998,8 @@ impl Store {
     const EPIC_SELECT: &'static str =
         "SELECT e.id, p.name, e.goal, e.spec, e.requirements, e.created_at,
          (SELECT MIN(t.id) FROM tasks t WHERE t.epic_id = e.id AND t.kind = 'plan'),
-         e.stage, e.review, e.proposal, e.rounds, e.milestones, e.assumptions
+         e.stage, e.review, e.proposal, e.rounds, e.milestones, e.assumptions,
+         e.space, e.python
          FROM epics e JOIN projects p ON p.id = e.project_id";
 
     fn epic_from_row(r: &Row<'_>) -> rusqlite::Result<crate::planner::Epic> {
@@ -2964,6 +3020,8 @@ impl Store {
             rounds: r.get(10)?,
             milestones: serde_json::from_str(&r.get::<_, String>(11)?).unwrap_or_default(),
             assumptions: serde_json::from_str(&r.get::<_, String>(12)?).unwrap_or_default(),
+            space: r.get(13)?,
+            python: r.get(14)?,
         })
     }
 

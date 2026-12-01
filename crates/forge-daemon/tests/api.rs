@@ -1228,6 +1228,14 @@ async fn a_goal_is_planned_into_an_epic_and_every_requirement_is_met() {
     let setup = &e["setup"];
     assert_eq!(setup["project"], "inbox", "{setup}");
     assert_eq!(setup["git"], false);
+    // The inbox has no folder, so the epic got one of its own that every
+    // step shares, with one container.
+    assert_eq!(setup["kind"], "own", "{setup}");
+    assert!(setup["folder"]
+        .as_str()
+        .unwrap()
+        .ends_with(&format!("epic-{epic}")));
+    assert_eq!(setup["container"], format!("forge-epic-{epic}"));
     let rows = setup["tasks"].as_array().unwrap();
     assert_eq!(rows.len(), 4, "{setup}");
     assert!(
@@ -1257,15 +1265,51 @@ async fn a_goal_is_planned_into_an_epic_and_every_requirement_is_met() {
         e["epic"]["proposal"]["plan"]["questions"][0]["assume"],
         "The nearest one"
     );
+    // While you look over the plan, the setup shows what each step would get.
+    let planned = e["setup"]["planned"].as_array().unwrap();
+    assert!(!planned.is_empty(), "{e}");
+    assert!(planned[0]["tools"]["files"].is_string(), "{e}");
+    // A folder that is not there is refused; the project's folder is fine.
+    let (code, r) = c
+        .post(
+            &format!("/api/epics/{second}/space"),
+            json!({"space": "/no/such/folder/here"}),
+        )
+        .await;
+    assert_eq!(code, 400, "{r}");
+    let (code, r) = c
+        .post(
+            &format!("/api/epics/{second}/space"),
+            json!({"space": "own", "python": "data"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["epic"]["python"], "data");
     let (code, r) = c
         .post(
             &format!("/api/epics/{second}/approve"),
-            json!({"answers": ["The market"]}),
+            json!({"answers": ["The market"], "profiles": ["read-only"]}),
         )
         .await;
     assert_eq!(code, 200, "{r}");
     let step = r["tasks"][0].as_i64().unwrap();
     let (_, t) = c.get(&format!("/api/tasks/{step}")).await;
+    let profile = t["task"]["profile"].clone();
+    let profile = if profile.is_null() {
+        t["profile"].clone()
+    } else {
+        profile
+    };
+    // A step that is yours to do keeps no freedom of its own.
+    assert!(profile.is_null(), "{t}");
+    // Before it starts, its freedom can be changed again.
+    let (code, r) = c
+        .post(
+            &format!("/api/tasks/{step}/profile"),
+            json!({"profile": "nope"}),
+        )
+        .await;
+    assert_eq!(code, 400, "{r}");
     assert!(
         t["task"]["spec"]
             .as_str()

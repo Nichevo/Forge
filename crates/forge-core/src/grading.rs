@@ -551,10 +551,10 @@ pub async fn score_run(
             pick_judge(cfg, &settings, &store, &run.model, wanted).map_err(|e| anyhow!(e))?;
         let notes = store.list_notes(task.id)?;
         let prompt = crate::prompts::current(&store, "score")?.text;
-        let root = store
-            .get_project(&task.project)?
-            .and_then(|p| p.root)
-            .map(std::path::PathBuf::from);
+        // Its epic's space, else its project's folder. The data folder
+        // holds the database.
+        let data_dir = db.parent().unwrap_or(std::path::Path::new("."));
+        let root = crate::space::root_for(&store, data_dir, &task)?;
         let checks = store.run_checks(run_id)?;
         (task, run, notes, settings, judge, prompt, root, checks)
     };
