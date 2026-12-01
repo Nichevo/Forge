@@ -274,14 +274,22 @@ pub fn settle(store: &Store, data_dir: &Path, task: &Task) -> Result<Option<Stri
         })
         .map(|n| n.body.trim())
         .collect();
-    if answer.is_empty() {
-        return Ok(None);
-    }
+    // It only runs again before you answer when you press Run without
+    // answering: that goes with the recommended answer, as the card says.
+    let (wanted, before) = if answer.is_empty() {
+        (
+            Wanted::Own,
+            "You carried on without answering, so it went with a folder of its own. ",
+        )
+    } else {
+        (parse_answer(&answer.join("\n")), "")
+    };
     let said = |text: String| -> Result<Option<String>> {
+        let text = format!("{before}{text}");
         store.add_note(task.id, "forge", "space", &text)?;
         Ok(Some(text))
     };
-    let target = match parse_answer(&answer.join("\n")) {
+    let target = match wanted {
         Wanted::Keep => return said("Kept in its scratch folder, as you said.".into()),
         Wanted::NoFolder => {
             return said(
@@ -393,6 +401,36 @@ mod tests {
             parse_answer("Use this folder: /home/me/work"),
             Wanted::Folder(PathBuf::from("/home/me/work"))
         );
+    }
+
+    #[test]
+    fn carrying_on_without_an_answer_goes_with_a_folder_of_its_own() {
+        let store = Store::open_in_memory().unwrap();
+        let data = std::env::temp_dir().join(format!("forge-space-{}", std::process::id()));
+        let epic = store.add_epic("p", "Goal", "", false).unwrap();
+        store.set_epic_space(epic, "").unwrap();
+        let t = store
+            .add_task(&crate::store::NewTask {
+                project: "p".into(),
+                title: "Step".into(),
+                epic_id: Some(epic),
+                ..Default::default()
+            })
+            .unwrap();
+        // Nothing asked yet: nothing to settle.
+        assert_eq!(settle(&store, &data, &t).unwrap(), None);
+        let q = question("files for later", Some(epic)).text();
+        store.add_note(t.id, "m", "question", &q).unwrap();
+        let done = settle(&store, &data, &t).unwrap().unwrap();
+        assert!(
+            done.starts_with("You carried on without answering"),
+            "{done}"
+        );
+        assert_eq!(store.get_epic(epic).unwrap().unwrap().space, OWN);
+        assert!(epic_folder(&data, epic).is_dir());
+        // Settled once only.
+        assert_eq!(settle(&store, &data, &t).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]

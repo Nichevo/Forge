@@ -1210,10 +1210,10 @@ pub async fn run_task<H: RunHooks>(
                         // rather than stop again at once with nothing done.
                         let (note, told) = if asked_space {
                             (
-                                "Run was pressed without an answer, so the step stays in its scratch folder.".to_string(),
-                                "The person carried on without answering, so you stay in your scratch folder. \
-                                 Hand on what later steps need in your answer."
-                                    .to_string(),
+                                "Run was pressed without an answer, so the step went with a folder of its own.".to_string(),
+                                format!(
+                                    "The person carried on without answering, so you got the recommended answer. {space_note}"
+                                ),
                             )
                         } else {
                             match asked.recommended_reply() {
