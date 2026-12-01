@@ -340,6 +340,49 @@ const PLANNING_KINDS: &[&str] = &["plan", "replan", "verify"];
 /// them: a plan that wants a schedule says so in a step.
 const ACTING_TOOLS: &[&str] = &["create_schedule", "update_schedule", "remember"];
 
+/// The first word on your dangerous list that any command uses.
+fn dangerous_word(
+    rules: &crate::allow::CommandRules,
+    actions: &[crate::permissions::Action],
+) -> Option<String> {
+    actions.iter().find_map(|a| match a {
+        crate::permissions::Action::Run(c) => rules.dangerous(c),
+        _ => None,
+    })
+}
+
+/// What the task has to work with, said up front so a model doesn't go
+/// looking around the PC to find out (where Python is, which version).
+pub fn environment(tools: &[&str]) -> Option<String> {
+    if !tools.contains(&"run_command") && !tools.contains(&"run_python") {
+        return None;
+    }
+    let os = if cfg!(windows) {
+        "Windows, and run_command uses cmd.exe"
+    } else if cfg!(target_os = "macos") {
+        "macOS, and run_command uses sh"
+    } else {
+        "Linux, and run_command uses sh"
+    };
+    let mut s = format!(
+        "Where you are working: this PC runs {os}. Stay inside your workspace. Do not look at or run things \
+         elsewhere on the PC (other folders, installed programs, system settings) unless the task needs it, \
+         and never just to see what is there."
+    );
+    if tools.contains(&"run_python") {
+        s.push_str(
+            " For Python, use run_python: Python 3 in a sandbox with no internet, working in this task's folder. \
+             Do not look for Python on the PC or check its version.",
+        );
+    } else if tools.contains(&"run_command") {
+        s.push_str(" To run Python, call it as python; no need to check first that it is there or which version it is.");
+    }
+    if tools.contains(&"run_command") {
+        s.push_str(" Run programs by name (python, git, npm), never by their full path.");
+    }
+    Some(s)
+}
+
 pub fn build_messages(
     task: &Task,
     notes: &[Note],
@@ -886,6 +929,13 @@ pub async fn run_task<H: RunHooks>(
                 &earlier,
                 &prompts,
             );
+            let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+            if let Some(brief) = environment(&names) {
+                if let Some(sys) = m.iter_mut().find(|x| x.role == "system") {
+                    sys.content.push_str("\n\n");
+                    sys.content.push_str(&brief);
+                }
+            }
             for r in attach_readings(&toolbox, &notes, uses_tools, &mut m).await {
                 store.add_event(run_id, "read", &r)?;
             }
@@ -1334,9 +1384,8 @@ pub async fn run_task<H: RunHooks>(
                     }
                     // Your rules as they are now: an "Always allow" pressed
                     // during this run counts at once.
-                    toolbox
-                        .guard
-                        .set_rules(crate::allow::CommandRules::load(store));
+                    let rules = crate::allow::CommandRules::load(store);
+                    toolbox.guard.set_rules(rules.clone());
                     let mut decision = toolbox.decide(&actions);
                     // What the model wrote before the call, for its reason.
                     let said_before = messages
@@ -1381,6 +1430,42 @@ pub async fn run_task<H: RunHooks>(
                             }
                         }
                     }
+                    // The grey middle: commands Forge can't read that stay
+                    // in the folder. Your check model may let them through.
+                    let only_profile = matches!(&decision, Decision::Ask(r)
+                        if r.split("; ").all(|p| p == crate::permissions::ASK_FIRST));
+                    let grey: Vec<&str> = actions
+                        .iter()
+                        .filter_map(|a| match a {
+                            crate::permissions::Action::Run(c) => Some(c.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    if only_profile
+                        && grey.len() == actions.len()
+                        && grey
+                            .iter()
+                            .all(|c| rules.for_model(c, toolbox.guard.workspace()))
+                    {
+                        let model_why = crate::explain::reason(&call.arguments, &said_before);
+                        if let Some((o, model)) = crate::screen::opinion(
+                            &env.config,
+                            &env.secrets,
+                            &format!("{}\n{}", task.title, task.spec),
+                            &desc,
+                            "Forge can't tell what this command does, so your rules let the check model decide",
+                            &model_why,
+                        )
+                        .await
+                        {
+                            if o.verdict == "fits" {
+                                decision = Decision::Allow;
+                                auto = Some((crate::allow::Rule::Checked, o.line(&model)));
+                            } else {
+                                flagged = Some(o.line(&model));
+                            }
+                        }
+                    }
                     store.add_event(run_id, "decision", &json!({
                         "tool": call.name, "action": desc,
                         "decision": match &decision { Decision::Allow => "allow", Decision::Ask(_) => "ask", Decision::Deny(_) => "deny" },
@@ -1416,6 +1501,13 @@ pub async fn run_task<H: RunHooks>(
                                     toolbox.undo(),
                                 );
                                 details.why = crate::explain::reason(&call.arguments, &said_before);
+                                // A word on your dangerous list: say so, and
+                                // never offer Always allow.
+                                if let Some(w) = dangerous_word(&rules, &actions) {
+                                    details.always.clear();
+                                    details.always_why_not = format!("Can't be always allowed: it uses \"{w}\", which is on your dangerous list.");
+                                    details.tags.insert(0, crate::explain::Tag { kind: crate::explain::Effect::System, label: format!("On your dangerous list: {w}") });
+                                }
                                 if !details.why.is_empty() {
                                     details.why_by = opts.model.clone();
                                 }
@@ -2753,6 +2845,17 @@ fn quiet_step(tool: &str, args: &serde_json::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tasks_are_told_where_they_are_working() {
+        assert_eq!(environment(&["read_file"]), None);
+        let with_python = environment(&["run_command", "run_python"]).unwrap();
+        assert!(with_python.contains("use run_python"), "{with_python}");
+        assert!(with_python.contains("Do not look for Python on the PC"));
+        assert!(with_python.contains("never by their full path"));
+        let no_python = environment(&["run_command"]).unwrap();
+        assert!(no_python.contains("call it as python"), "{no_python}");
+    }
 
     #[test]
     fn older_steps_are_folded_but_tool_results_stay_with_their_calls() {

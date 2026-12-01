@@ -13,6 +13,15 @@
 //!   container has no network and sees only the task's folder.
 //! - **Kinds you said to always allow** from an approval card
 //!   ("Always allow `pytest`").
+//! - **Your harmless words**: a program Forge doesn't know goes ahead when
+//!   it is only asked for things on your safe list (`poetry show`,
+//!   `node --version`), unless the program is a file in the task folder.
+//! - **The check model decides the grey middle** (on, when a second-opinion
+//!   model is set): a command Forge can't read that stays in the folder
+//!   goes ahead only if the model says it fits the task.
+//!
+//! Anything using a word on your dangerous list always asks, and is never
+//! offered Always allow.
 //!
 //! Every rule is strict: a command naming anything that might be outside
 //! the task folder (an absolute path, a drive, `..`, `~`, an environment
@@ -47,7 +56,86 @@ pub struct CommandRules {
     pub in_container: bool,
     /// Kinds of command you said to always allow.
     pub always: Vec<Always>,
+    /// Words that mark a command harmless: `--version`, `list`, `where`.
+    pub safe_words: Vec<String>,
+    /// Words that mark a command harmful: `del`, `reg`, `| iex`.
+    pub danger_words: Vec<String>,
+    /// Commands Forge can't read go to the check model, which can let
+    /// them through.
+    pub ask_model: bool,
 }
+
+/// Harmless to begin with: probes for a version or help, and subcommands
+/// that only show things.
+pub const SAFE_WORDS: &[&str] = &[
+    "--version",
+    "-version",
+    "-v",
+    "--help",
+    "-h",
+    "/?",
+    "help",
+    "version",
+    "list",
+    "ls",
+    "show",
+    "status",
+    "info",
+    "get",
+    "where",
+    "which",
+    "whoami",
+    "hostname",
+    "ver",
+    "--json",
+    "--all",
+];
+
+/// Harmful to begin with: deleting, the registry, disks, users, services,
+/// power, permissions and running downloaded or hidden code.
+pub const DANGER_WORDS: &[&str] = &[
+    "del",
+    "erase",
+    "rm",
+    "rmdir",
+    "rd",
+    "remove-item",
+    "format",
+    "diskpart",
+    "reg",
+    "regedit",
+    "bcdedit",
+    "shutdown",
+    "restart-computer",
+    "taskkill",
+    "stop-process",
+    "schtasks",
+    "sc",
+    "net",
+    "netsh",
+    "icacls",
+    "takeown",
+    "cipher",
+    "vssadmin",
+    "wmic",
+    "set-executionpolicy",
+    "invoke-expression",
+    "iex",
+    "-encodedcommand",
+    "-enc",
+    "| iex",
+    "| sh",
+    "| bash",
+    "certutil",
+    "bitsadmin",
+    "mshta",
+    "rundll32",
+    "regsvr32",
+    "runas",
+    "sudo",
+    "chmod",
+    "chown",
+];
 
 impl Default for CommandRules {
     fn default() -> Self {
@@ -56,6 +144,9 @@ impl Default for CommandRules {
             in_folder: false,
             in_container: false,
             always: Vec::new(),
+            safe_words: SAFE_WORDS.iter().map(|w| w.to_string()).collect(),
+            danger_words: DANGER_WORDS.iter().map(|w| w.to_string()).collect(),
+            ask_model: true,
         }
     }
 }
@@ -80,6 +171,8 @@ pub enum Rule {
     InFolder,
     InContainer,
     Always,
+    SafeWords,
+    Checked,
 }
 
 impl Rule {
@@ -89,6 +182,8 @@ impl Rule {
             Self::InFolder => "only changes files in the task folder",
             Self::InContainer => "Python in the task's container",
             Self::Always => "a kind you always allow",
+            Self::SafeWords => "only asks for things on your harmless list",
+            Self::Checked => "the check model said it fits the task",
         }
     }
 }
@@ -109,6 +204,9 @@ impl CommandRules {
 
     /// The rule that lets this command run without asking, if any.
     pub fn command(&self, cmd: &str) -> Option<Rule> {
+        if self.dangerous(cmd).is_some() {
+            return None;
+        }
         if self.read_only && explain::read_only(cmd) {
             return Some(Rule::ReadOnly);
         }
@@ -120,6 +218,35 @@ impl CommandRules {
             return Some(Rule::Always);
         }
         None
+    }
+
+    /// As `command`, and also your harmless words, which need the task's
+    /// folder: a program that is a file there was written by the task.
+    pub fn command_in(&self, cmd: &str, workspace: &std::path::Path) -> Option<Rule> {
+        if let Some(r) = self.command(cmd) {
+            return Some(r);
+        }
+        if self.dangerous(cmd).is_none()
+            && crate::explain::safe_by_words(cmd, &self.safe_words, self.read_only)
+            && !written_here(cmd, workspace)
+        {
+            return Some(Rule::SafeWords);
+        }
+        None
+    }
+
+    /// A command your check model may decide: Forge can't read it, it
+    /// stays in the folder, and nothing on your dangerous list.
+    pub fn for_model(&self, cmd: &str, workspace: &std::path::Path) -> bool {
+        self.ask_model
+            && self.dangerous(cmd).is_none()
+            && crate::explain::grey(cmd)
+            && !written_here(cmd, workspace)
+    }
+
+    /// The word on your dangerous list this command uses.
+    pub fn dangerous(&self, cmd: &str) -> Option<String> {
+        crate::explain::danger_word(cmd, &self.danger_words)
     }
 
     pub fn allows_kind(&self, kind: &str) -> bool {
@@ -150,6 +277,16 @@ impl CommandRules {
         self.always.retain(|a| a.kind != kind);
         self.always.len() != before
     }
+}
+
+/// Whether a program the command runs is a file in the task folder, which
+/// cmd.exe would run ahead of anything installed.
+fn written_here(cmd: &str, workspace: &std::path::Path) -> bool {
+    crate::explain::programs(cmd).iter().any(|p| {
+        ["", ".exe", ".bat", ".cmd", ".ps1", ".com", ".py", ".sh"]
+            .iter()
+            .any(|ext| workspace.join(format!("{p}{ext}")).exists())
+    })
 }
 
 /// One thing that ran without asking.
@@ -303,6 +440,102 @@ mod tests {
         assert_eq!(r.command("python -m pytest /etc"), None);
         assert!(r.remove("python -m pytest"));
         assert_eq!(r.command("python -m pytest"), None);
+    }
+
+    #[test]
+    fn version_and_help_probes_go_ahead_even_by_full_path() {
+        let r = CommandRules::default();
+        for c in [
+            "C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe --version",
+            "python --version",
+            "git --version",
+            "node --version",
+            "pip --help",
+        ] {
+            assert_eq!(r.command(c), Some(Rule::ReadOnly), "{c}");
+        }
+        // The full path to a known program can still be always allowed.
+        assert_eq!(
+            explain::always_offer("C:\\Python312\\python.exe -m pytest"),
+            vec!["python -m pytest"]
+        );
+        // Not with .. or environment values, nor for unknown programs.
+        for c in [
+            "..\\tools\\python.exe --version",
+            "%APPDATA%\\python.exe --version",
+            "C:\\tools\\frob.exe --version",
+            "python --version > C:\\out.txt",
+        ] {
+            assert_eq!(r.command(c), None, "{c}");
+        }
+        assert_eq!(
+            explain::always_why_not("del x").as_deref(),
+            Some("Can't be always allowed: it deletes files.")
+        );
+        assert_eq!(
+            explain::always_why_not("frobnicate").as_deref(),
+            Some("Can't be always allowed: Forge can't tell what it does.")
+        );
+        assert_eq!(explain::always_why_not("python -m pytest"), None);
+    }
+
+    struct Ws(std::path::PathBuf);
+    impl Ws {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+    impl Drop for Ws {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn harmless_and_harmful_words() {
+        let dir = std::env::temp_dir().join(format!("forge-words-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws = Ws(dir);
+        let r = CommandRules::default();
+        for c in ["frob show", "frob --version", "frob list --json"] {
+            assert_eq!(r.command_in(c, ws.path()), Some(Rule::SafeWords), "{c}");
+        }
+        for c in [
+            "frob run",
+            "frob show --force",
+            "frob show > out.txt",
+            "frob show ..\\x",
+            "frob",
+        ] {
+            assert_eq!(r.command_in(c, ws.path()), None, "{c}");
+        }
+        // A program the task wrote into its folder is never "harmless".
+        std::fs::write(ws.path().join("frob.bat"), "del *").unwrap();
+        assert_eq!(r.command_in("frob --version", ws.path()), None);
+        // Harmful words win over every other rule, and over Always allow.
+        let mut r = CommandRules::default();
+        r.add(&["findstr".into()], "findstr x", "this PC");
+        assert_eq!(r.command("findstr del notes.txt"), None);
+        assert_eq!(r.dangerous("Get-Content x | iex").as_deref(), Some("iex"));
+        assert_eq!(
+            r.dangerous("powershell -EncodedCommand abc").as_deref(),
+            Some("-encodedcommand")
+        );
+        assert_eq!(
+            r.dangerous("C:\\Windows\\reg.exe query HKLM").as_deref(),
+            Some("reg")
+        );
+        assert_eq!(r.dangerous("dotnet build"), None);
+        r.danger_words.push("findstr".into());
+        assert_eq!(r.command("findstr TODO a.py"), None);
+        // The grey middle goes to the check model; harmful or outside never.
+        assert!(r.for_model("frob build", ws.path().join("sub").as_path()));
+        assert!(!r.for_model("frob build", ws.path()));
+        assert!(!r.for_model("frob C:\\x", ws.path().join("sub").as_path()));
+        assert!(!r.for_model("sc stop x", ws.path().join("sub").as_path()));
+        assert!(!r.for_model("dir", ws.path().join("sub").as_path()));
+        r.ask_model = false;
+        assert!(!r.for_model("frob build", ws.path().join("sub").as_path()));
     }
 
     #[test]

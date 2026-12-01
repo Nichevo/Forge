@@ -88,6 +88,8 @@ pub struct Details {
     /// What "Always allow" would cover, e.g. `["dir"]`; empty when the
     /// command is not safe enough to offer it.
     pub always: Vec<String>,
+    /// Why "Always allow" isn't offered, when it isn't.
+    pub always_why_not: String,
 }
 
 impl Details {
@@ -147,6 +149,7 @@ pub fn details(actions: &[Action], workspace: &Path, undo: Undo) -> Details {
             Action::Run(c) => {
                 d.command = c.clone();
                 d.always = always_offer(c);
+                d.always_why_not = always_why_not(c).unwrap_or_default();
                 runs = true;
             }
             Action::Git(args) => d.command = format!("git {}", args.join(" ")),
@@ -160,6 +163,7 @@ pub fn details(actions: &[Action], workspace: &Path, undo: Undo) -> Details {
     }
     if actions.iter().any(|a| matches!(a, Action::UseSecret(_))) {
         d.always.clear();
+        d.always_why_not = "Can't be always allowed: it uses one of your saved keys.".into();
     }
     // "Reads only" means nothing else happens.
     if effects.iter().any(|e| *e != Effect::Reads) {
@@ -558,6 +562,9 @@ fn or_here(xs: &[&str], here: &str) -> String {
     }
 }
 
+/// Arguments that only ask a program for its version or help.
+const PROBES: &[&str] = &["--version", "-version", "--help", "/?", "version"];
+
 /// One program and its arguments.
 fn program(words: &[String]) -> (String, Vec<Effect>) {
     use Effect::*;
@@ -573,6 +580,30 @@ fn program(words: &[String]) -> (String, Vec<Effect>) {
         .unwrap_or(&name)
         .to_string();
     let args = &words[1..];
+    // `python --version`, `git --help`, `dir /?`: a known program only
+    // says what it is.
+    if !args.is_empty()
+        && args
+            .iter()
+            .all(|a| PROBES.contains(&a.to_ascii_lowercase().as_str()))
+    {
+        let (_, base) = program(&words[..1]);
+        let unknown = base.contains(&Unknown) && base.contains(&RunsCode);
+        if !unknown && !base.contains(&System) {
+            let what = if args
+                .iter()
+                .any(|a| a.to_ascii_lowercase().contains("version"))
+            {
+                "version"
+            } else {
+                "help"
+            };
+            return (
+                format!("Shows the {what} of {name}; changes nothing."),
+                vec![Reads],
+            );
+        }
+    }
     let p = plain(args);
     let sub = p
         .first()
@@ -1217,8 +1248,29 @@ pub fn stays_inside(cmd: &str) -> bool {
             Some(f) if f.eq_ignore_ascii_case("nul") || f == "/dev/null" => true,
             Some(f) => !value_escapes(f),
         };
-        target_ok && ws.iter().all(|w| !escapes(w))
+        let program_ok = ws
+            .first()
+            .map_or(true, |w| !escapes(w) || program_path_ok(w));
+        target_ok && program_ok && ws.iter().skip(1).all(|w| !escapes(w))
     })
+}
+
+/// The program itself may be named by its full path, such as
+/// `C:\...\WindowsApps\python.exe`: running a program Forge knows by
+/// name is not reaching into another folder. Never with `..`, `~`,
+/// environment values or a web address, and never a program Forge doesn't
+/// know.
+fn program_path_ok(w: &str) -> bool {
+    if w.contains("..")
+        || w.contains('%')
+        || w.contains('$')
+        || w.contains('~')
+        || w.contains("://")
+    {
+        return false;
+    }
+    let (_, fx) = program(&[w.to_string()]);
+    !fx.contains(&Effect::Unknown)
 }
 
 /// A command that only reads, inside the task's folder.
@@ -1252,12 +1304,7 @@ pub fn kinds(cmd: &str) -> Vec<String> {
         let (body, _) = redirect(&piece);
         let ws = words(&body);
         let Some(first) = ws.first() else { continue };
-        let name = first
-            .rsplit(['\\', '/'])
-            .next()
-            .unwrap_or(first)
-            .to_ascii_lowercase();
-        let name = name.strip_suffix(".exe").unwrap_or(&name).to_string();
+        let name = name_of(first);
         let args: Vec<&str> = ws[1..].iter().map(String::as_str).collect();
         let first_plain = args
             .iter()
@@ -1292,16 +1339,135 @@ pub fn kinds(cmd: &str) -> Vec<String> {
 /// when it deletes, installs, uses the internet or a key, changes the PC,
 /// can't be read, or names anything outside the task's folder.
 pub fn always_offer(cmd: &str) -> Vec<String> {
-    let (_, fx) = command(cmd);
-    if fx.is_empty()
-        || !fx
-            .iter()
-            .all(|e| matches!(e, Effect::Reads | Effect::Changes | Effect::RunsCode))
-        || !stays_inside(cmd)
-    {
+    if always_why_not(cmd).is_some() {
         return Vec::new();
     }
     kinds(cmd)
+}
+
+/// Why a command can't be always allowed, in a sentence for the card, or
+/// None when it can.
+pub fn always_why_not(cmd: &str) -> Option<String> {
+    let (_, fx) = command(cmd);
+    let why = if fx.contains(&Effect::Unknown) || fx.is_empty() {
+        "Forge can't tell what it does"
+    } else if fx.contains(&Effect::Deletes) {
+        "it deletes files"
+    } else if fx.contains(&Effect::System) {
+        "it changes this PC's settings"
+    } else if fx.contains(&Effect::Installs) {
+        "it installs software"
+    } else if fx.contains(&Effect::Network) {
+        "it uses the internet"
+    } else if !stays_inside(cmd) {
+        "it names a place outside the task folder"
+    } else {
+        return None;
+    };
+    Some(format!("Can't be always allowed: {why}."))
+}
+
+/// A program's plain name: `C:\...\python.exe` is `python`.
+fn name_of(w: &str) -> String {
+    let n = w
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(w)
+        .to_ascii_lowercase();
+    n.strip_suffix(".exe").unwrap_or(&n).to_string()
+}
+
+/// The programs a command runs, by plain name.
+pub fn programs(cmd: &str) -> Vec<String> {
+    split(cmd)
+        .iter()
+        .filter_map(|(piece, _)| words(&redirect(piece).0).first().map(|w| name_of(w)))
+        .collect()
+}
+
+/// The first entry of your dangerous list that the command uses. A single
+/// word matches a program or argument (`del`, `reg`, `-EncodedCommand`);
+/// an entry with a space or `|` matches anywhere in the command (`| iex`).
+pub fn danger_word(cmd: &str, danger: &[String]) -> Option<String> {
+    let low = cmd.to_ascii_lowercase();
+    let tokens: Vec<String> = split(&low)
+        .iter()
+        .flat_map(|(p, _)| words(p))
+        .flat_map(|w| [name_of(&w), w])
+        .collect();
+    danger
+        .iter()
+        .map(|d| d.trim())
+        .filter(|d| !d.is_empty())
+        .find(|d| {
+            let d = d.to_ascii_lowercase();
+            if d.contains(char::is_whitespace) || d.contains('|') {
+                low.contains(&d)
+            } else {
+                tokens.contains(&d)
+            }
+        })
+        .map(str::to_string)
+}
+
+/// A command Forge doesn't know, made harmless by your safe list: each
+/// part is a program on the list (`where`), or asks one only for things on
+/// it (`poetry show`, `node --version`). Switches must be on the list too.
+/// Nothing written, nothing named outside the folder. The caller checks
+/// the programs aren't files the task wrote. Parts Forge knows only read
+/// count when `reads_ok` (your read-only rule is on).
+pub fn safe_by_words(cmd: &str, safe: &[String], reads_ok: bool) -> bool {
+    let safe: Vec<String> = safe.iter().map(|w| w.trim().to_ascii_lowercase()).collect();
+    let on = |w: &str| safe.iter().any(|s| *s == w.to_ascii_lowercase());
+    if has_substitution(cmd) || !stays_inside(cmd) {
+        return false;
+    }
+    let pieces = split(cmd);
+    !pieces.is_empty()
+        && pieces.iter().all(|(piece, _)| {
+            let (body, out) = redirect(piece);
+            if out.is_some_and(|f| !f.eq_ignore_ascii_case("nul") && f != "/dev/null") {
+                return false;
+            }
+            let ws = words(&body);
+            let Some(first) = ws.first() else { return true };
+            let (_, fx) = program(&ws);
+            if fx == [Effect::Reads] {
+                return reads_ok;
+            }
+            if !fx.contains(&Effect::Unknown)
+                || fx
+                    .iter()
+                    .any(|e| !matches!(e, Effect::Unknown | Effect::RunsCode))
+            {
+                return false;
+            }
+            let args = &ws[1..];
+            let switches_ok = args
+                .iter()
+                .filter(|a| a.starts_with('-') || a.starts_with('/'))
+                .all(|a| on(a));
+            let sub = args
+                .iter()
+                .find(|a| !a.starts_with('-') && !a.starts_with('/'));
+            switches_ok
+                && (on(&name_of(first))
+                    || sub.is_some_and(|a| on(a))
+                    || (!args.is_empty() && args.iter().all(|a| on(a))))
+        })
+}
+
+/// A command in the grey middle: Forge can't tell what it does, but it
+/// stays in the folder and nothing known about it is risky. Your check
+/// model may decide these.
+pub fn grey(cmd: &str) -> bool {
+    let (_, fx) = command(cmd);
+    fx.contains(&Effect::Unknown)
+        && fx
+            .iter()
+            .all(|e| matches!(e, Effect::Reads | Effect::Unknown | Effect::RunsCode))
+        && !has_substitution(cmd)
+        && stays_inside(cmd)
 }
 
 /// The model's reason for a call: its `why` argument, or else what it

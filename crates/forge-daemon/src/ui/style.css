@@ -552,6 +552,10 @@ a.button { text-decoration: none; color: var(--text); display: inline-flex; alig
 .rule-toggle { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; color: var(--text); margin: 0 0 12px; }
 .rule-toggle input { margin-top: 3px; }
 
+.word-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(14em, 1fr)); gap: 12px; margin-bottom: 8px; }
+.word-lists label { display: flex; flex-direction: column; gap: 6px; }
+.word-lists textarea { width: 100%; }
+.word-lists button { align-self: flex-start; }
 /* "New output" under a box (or the page) you scrolled up in. */
 .new-output { display: block; margin: 4px auto 0; border-radius: 999px; padding: 3px 12px; font-size: 12px; background: var(--text); color: var(--bg); border: 0; box-shadow: 0 2px 8px #0003; cursor: pointer; }
 .new-output.page { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 8; margin: 0; padding: 6px 14px; }
