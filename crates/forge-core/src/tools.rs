@@ -568,7 +568,7 @@ impl Toolbox {
             };
             out.push(spec(
                 "run_command",
-                &format!("Run a command in the workspace and return its output. Windows uses cmd.exe.{secrets}"),
+                &format!("Run a command in the workspace and return its output. Windows uses cmd.exe. Run programs by name (python, git, npm), not by their full path.{secrets}"),
                 json!({"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}),
             ));
         }

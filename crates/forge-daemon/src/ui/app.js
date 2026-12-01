@@ -1182,11 +1182,11 @@ function approvalCard(a) {
       h("a", { href: "#/tasks/" + a.task_id, class: "small" }, "Open task")));
 }
 
-// "Always allow dir": only offered for commands that stay in the task
-// folder and don't delete, install or use the internet.
+// "Always allow dir": offered for commands Forge can read that stay in the
+// task folder and don't delete or change the PC; otherwise it says why not.
 function alwaysButton(id, d) {
   const kinds = (d && d.always) || [];
-  if (!kinds.length) return "";
+  if (!kinds.length) return d && d.always_why_not ? h("span", { class: "muted small" }, d.always_why_not) : "";
   return h("button", {
     title: "Allow this now, and from now on run " + kinds.join(", ") + " without asking, as long as it stays in the task folder. Remove it any time under Settings, Commands that don't ask.",
     onclick: act(() => api("POST", "/api/approvals/" + id, { allow: true, always: true }),
@@ -4087,6 +4087,14 @@ async function feedbackSettings() {
 
 // Settings: which safe commands go ahead without asking, the kinds you
 // always allow, and the latest that ran without asking.
+// One editable word list for "Commands that don't ask".
+function wordList(label, key, words) {
+  const box = h("textarea", { rows: 8, "data-keep": "words-" + key, spellcheck: "false", class: "mono small" });
+  box.value = (words || []).join("\n");
+  return h("label", {}, h("strong", {}, label), box,
+    h("button", { onclick: act(() => api("POST", "/api/command-rules", { [key]: box.value.split("\n") }), "Saved") }, "Save " + label.toLowerCase() + " list"));
+}
+
 async function commandRulesCard() {
   let c;
   try { c = await api("GET", "/api/command-rules"); } catch (e) { if (e instanceof NeedToken) throw e; return empty(e.message); }
@@ -4111,6 +4119,14 @@ async function commandRulesCard() {
             h("td", { class: "muted small" }, ago(a.added_at) + (a.by ? " · " + a.by : "")),
             h("td", {}, h("button", { class: "danger", onclick: act(() => api("POST", "/api/command-rules/remove", { kind: a.kind }), "Removed") }, "Remove"))))))
       : h("p", { class: "muted small" }, "None yet. Press Always allow on an approval card to add a kind of command here."),
+    h("h3", {}, "Harmless and harmful words"),
+    h("p", { class: "muted small" }, "A program Forge doesn't know goes ahead when it is only asked for things on the harmless list, such as poetry show or node --version, as long as it stays in the task folder. A command using anything on the harmful list always asks and is never offered Always allow. One word or phrase per line; a phrase with a space or | matches anywhere in the command."),
+    h("div", { class: "word-lists" },
+      wordList("Harmless", "safe_words", r.safe_words),
+      wordList("Harmful", "danger_words", r.danger_words)),
+    h("div", { class: "row" },
+      h("button", { onclick: act(() => api("POST", "/api/command-rules", { reset_words: true }), "Both lists put back") }, "Put both lists back to how they began")),
+    toggle("ask_model", "Let the check model decide the rest", "A command Forge can't read that stays in the task folder and uses nothing harmful goes to the check model below. If it says the command fits the task, it runs; otherwise you are asked as usual. Needs a check model."),
     h("h3", {}, "Safety check"),
     h("p", { class: "small" }, c.screen_model
       ? ["Each command let through is also shown to ", h("strong", {}, c.screen_model), " first. If it looks risky or off-task, it comes back to you as an approval card instead."]
@@ -4141,7 +4157,7 @@ async function settings() {
     h("h2", {}, "Tasks"),
     await splitSettings(),
     h("h2", {}, "Commands that don't ask"),
-    h("p", { class: "muted small" }, "Profiles where commands ask first still let these through, so you are not asked about every safe one. Anything naming a place outside the task's folder, anything Forge can't read, and anything that deletes always asks."),
+    h("p", { class: "muted small" }, "Profiles where commands ask first still let these through, so you are not asked about every safe one. Anything naming a place outside the task's folder, anything that deletes or changes the PC, and anything using a word on your harmful list always asks."),
     await commandRulesCard(),
     h("h2", {}, "Notifications"),
     notificationSettings(),

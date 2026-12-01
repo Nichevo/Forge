@@ -551,3 +551,8 @@ a.button { text-decoration: none; color: var(--text); display: inline-flex; alig
 /* Settings: commands that don't ask. */
 .rule-toggle { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; color: var(--text); margin: 0 0 12px; }
 .rule-toggle input { margin-top: 3px; }
+
+.word-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(14em, 1fr)); gap: 12px; margin-bottom: 8px; }
+.word-lists label { display: flex; flex-direction: column; gap: 6px; }
+.word-lists textarea { width: 100%; }
+.word-lists button { align-self: flex-start; }

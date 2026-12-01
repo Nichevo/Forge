@@ -484,7 +484,7 @@ impl Guard {
         for a in actions {
             if matches!(base.check(a), Decision::Ask(_)) && self.check(a) == Decision::Allow {
                 found = Some(match a {
-                    Action::Run(c) => rules.command(c)?,
+                    Action::Run(c) => rules.command_in(c, &self.workspace)?,
                     Action::Python(_) => crate::allow::Rule::InContainer,
                     _ => crate::allow::Rule::InFolder,
                 });
@@ -614,12 +614,12 @@ impl Guard {
                     || self
                         .rules
                         .as_ref()
-                        .and_then(|r| r.command(command))
+                        .and_then(|r| r.command_in(command, &self.workspace))
                         .is_some()
                 {
                     Decision::Allow
                 } else {
-                    Decision::Ask("commands ask first in this profile".into())
+                    Decision::Ask(ASK_FIRST.into())
                 }
             }
             Action::Git(args) => self.check_git(args),
@@ -1028,6 +1028,9 @@ pub struct Warning {
     pub blocking: bool,
     pub message: String,
 }
+
+/// Why a command asks when the profile alone says so.
+pub const ASK_FIRST: &str = "commands ask first in this profile";
 
 /// Check a profile for rules that are wider than they look.
 pub fn lint(p: &Profile) -> Vec<Warning> {
