@@ -19,7 +19,11 @@ fn temp_paths(name: &str) -> Paths {
 }
 
 async fn start(paths: Paths) -> (String, Arc<Shared>) {
-    let shared = Arc::new(Shared::new(paths, ForgeConfig::parse("").unwrap()));
+    start_with(paths, "").await
+}
+
+async fn start_with(paths: Paths, config: &str) -> (String, Arc<Shared>) {
+    let shared = Arc::new(Shared::new(paths, ForgeConfig::parse(config).unwrap()));
     prepare(&shared).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -356,4 +360,139 @@ async fn only_a_runs_own_pictures_are_served() {
     ] {
         assert_eq!(get(bad.clone()).await.status().as_u16(), 404, "{bad}");
     }
+}
+
+/// A fake GitHub with one release, built for this PC or not yet.
+async fn fake_releases(version: &str, built: bool) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let assets = if built {
+        json!([{"name": forge_core::update::asset_name(), "browser_download_url": format!("{base}/zip"), "size": 1}])
+    } else {
+        json!([])
+    };
+    let release = json!({
+        "tag_name": format!("v{version}"),
+        "body": "Nicer things.",
+        "html_url": format!("{base}/release"),
+        "published_at": chrono::Utc::now().to_rfc3339(),
+        "assets": assets,
+    });
+    let app = axum::Router::new().route(
+        "/repos/someone/forge/releases/latest",
+        axum::routing::get(move || async move { axum::Json(release) }),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    base
+}
+
+async fn local_client(base: String, paths: &Paths) -> Client {
+    Client {
+        base,
+        token: read_local_token(&paths.data_dir).unwrap(),
+        http: reqwest::Client::new(),
+    }
+}
+
+#[tokio::test]
+async fn check_for_updates_finds_a_new_version_right_away() {
+    let github = fake_releases("999.0.0", true).await;
+    let paths = temp_paths("update-check");
+    let config = format!("[update]\ncheck = false\nrepo = \"someone/forge\"\napi = \"{github}\"\n");
+    let (base, _s) = start_with(paths.clone(), &config).await;
+    let c = local_client(base, &paths).await;
+
+    let (_, s) = c.get("/api/status").await;
+    assert!(s["update_available"].is_null());
+    assert!(s["update_checked"].is_null(), "nothing checked yet");
+
+    let (code, r) = c.post("/api/update/check", json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["found"], "available");
+    assert_eq!(r["update_available"]["version"], "999.0.0");
+    let (_, s) = c.get("/api/status").await;
+    assert_eq!(s["update_available"]["version"], "999.0.0");
+    assert!(s["update_checked"]["at"].is_string());
+    assert!(s["update_checked"]["error"].is_null());
+    let (_, n) = c.get("/api/notices?after=0").await;
+    assert!(
+        n["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["title"] == "Forge 999.0.0 is available"),
+        "{n}"
+    );
+}
+
+#[tokio::test]
+async fn check_for_updates_says_when_the_download_is_still_building() {
+    let github = fake_releases("999.0.0", false).await;
+    let paths = temp_paths("update-building");
+    let config = format!("[update]\ncheck = false\nrepo = \"someone/forge\"\napi = \"{github}\"\n");
+    let (base, _s) = start_with(paths.clone(), &config).await;
+    let c = local_client(base, &paths).await;
+    let (code, r) = c.post("/api/update/check", json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["found"], "still_building");
+    assert!(r["update_available"].is_null());
+    assert_eq!(r["checked"]["building"], "999.0.0");
+}
+
+#[tokio::test]
+async fn check_for_updates_explains_when_github_cannot_be_reached() {
+    let paths = temp_paths("update-offline");
+    // Nothing listens on port 9 of this PC.
+    let config =
+        "[update]\ncheck = false\nrepo = \"someone/forge\"\napi = \"http://127.0.0.1:9\"\n";
+    let (base, _s) = start_with(paths.clone(), config).await;
+    let c = local_client(base, &paths).await;
+    let (code, r) = c.post("/api/update/check", json!({})).await;
+    assert_eq!(code, 502);
+    assert!(
+        r["error"]
+            .as_str()
+            .unwrap()
+            .contains("could not reach GitHub"),
+        "{r}"
+    );
+    let (_, s) = c.get("/api/status").await;
+    assert!(s["update_checked"]["error"].is_string());
+}
+
+#[tokio::test]
+async fn the_window_follows_an_update_through_its_progress_file() {
+    let paths = temp_paths("update-progress");
+    let (base, _s) = start(paths.clone()).await;
+    let c = local_client(base, &paths).await;
+    let (_, r) = c.get("/api/update/progress").await;
+    assert!(r["progress"].is_null());
+    assert_eq!(r["version"], forge_core::update::CURRENT_VERSION);
+
+    use forge_core::update::{write_progress, Stage};
+    write_progress(
+        &paths.data_dir,
+        Stage::Downloading,
+        Some("999.0.0"),
+        "Downloading Forge 999.0.0",
+    );
+    let (_, r) = c.get("/api/update/progress").await;
+    assert_eq!(r["progress"]["stage"], "downloading");
+    assert_eq!(r["progress"]["to"], "999.0.0");
+    assert!(r["log"].is_null());
+
+    std::fs::write(
+        paths.data_dir.join("update.log"),
+        "Looking...\nno room left on the disk\n",
+    )
+    .unwrap();
+    write_progress(
+        &paths.data_dir,
+        Stage::Failed,
+        Some("999.0.0"),
+        "no room left on the disk",
+    );
+    let (_, r) = c.get("/api/update/progress").await;
+    assert_eq!(r["progress"]["stage"], "failed");
+    assert!(r["log"].as_str().unwrap().contains("no room left"), "{r}");
 }

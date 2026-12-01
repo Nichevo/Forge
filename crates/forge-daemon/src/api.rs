@@ -239,6 +239,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
             get(gui_api::backups).post(gui_api::backup_now),
         )
         .route("/api/update/install", post(gui_api::install_update))
+        .route("/api/update/check", post(gui_api::check_update))
+        .route("/api/update/progress", get(gui_api::update_progress))
         .route(
             "/api/docs",
             get(crate::docs_api::list).post(crate::docs_api::add),
@@ -405,6 +407,7 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "agents": agents(&shared).await,
         "version": forge_core::update::CURRENT_VERSION,
         "update_available": *shared.update.lock().unwrap(),
+        "update_checked": *shared.update_checked.lock().unwrap(),
     })))
 }
 

@@ -11,7 +11,7 @@ use forge_core::store::{NewTask, RunStatus, Task, TaskStatus};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-use crate::{AvailableUpdate, Missed, RunningTask, Shared};
+use crate::{AvailableUpdate, Missed, RunningTask, Shared, UpdateCheck};
 
 /// How a running task reports back to the service.
 struct DaemonHooks {
@@ -1181,47 +1181,74 @@ pub(crate) async fn fire_due(shared: &Arc<Shared>) -> Result<Vec<i64>> {
 /// tell the user once per new version. Nothing is installed automatically.
 pub(crate) async fn check_updates(shared: Arc<Shared>) {
     let cfg = &shared.env.config.update;
-    let Some(repo) = cfg.source().filter(|_| cfg.check) else {
+    if !cfg.check || cfg.source().is_none() {
         return;
-    };
-    let Ok(updater) = forge_core::update::Updater::new(&repo) else {
-        return;
-    };
+    }
     tokio::time::sleep(Duration::from_secs(60)).await;
-    let mut told = None;
     loop {
-        let mut wait = Duration::from_secs(24 * 3600);
-        if let Ok(r) = updater.latest().await {
-            let built = r
-                .assets
-                .iter()
-                .any(|a| a.name == forge_core::update::asset_name());
-            if forge_core::update::is_newer(&r.version, forge_core::update::CURRENT_VERSION)
-                && !built
-            {
-                // Just published: its downloads are still being built.
-                wait = Duration::from_secs(30 * 60);
-            } else if forge_core::update::is_newer(&r.version, forge_core::update::CURRENT_VERSION)
-            {
-                *shared.update.lock().unwrap() = Some(AvailableUpdate {
-                    version: r.version.clone(),
-                    page: r.page.clone(),
-                    notes: r.notes.clone(),
-                });
-                if told.as_deref() != Some(r.version.as_str()) {
-                    shared
-                        .notify(
-                            &format!("Forge {} is available", r.version),
-                            "Run `forge update` on the main PC to install it.",
-                            "arrow_up",
-                        )
-                        .await;
-                    told = Some(r.version);
-                }
-            }
-        }
+        let wait = match check_for_update(&shared).await {
+            // Just published: look again once its downloads are built.
+            Ok(forge_core::update::Found::StillBuilding) => Duration::from_secs(30 * 60),
+            _ => Duration::from_secs(24 * 3600),
+        };
         tokio::time::sleep(wait).await;
     }
+}
+
+/// Look for a new release now: remember what was found, and tell the user
+/// once per new version.
+pub(crate) async fn check_for_update(shared: &Shared) -> Result<forge_core::update::Found> {
+    use forge_core::update::Found;
+    let found = async {
+        let release = shared.env.config.update.updater()?.latest().await?;
+        Ok::<_, anyhow::Error>((release.found(), release))
+    }
+    .await;
+    let at = chrono::Utc::now();
+    let (found, release) = match found {
+        Ok(f) => f,
+        Err(e) => {
+            *shared.update_checked.lock().unwrap() = Some(UpdateCheck {
+                at,
+                error: Some(format!("{e:#}")),
+                building: None,
+            });
+            return Err(e);
+        }
+    };
+    *shared.update_checked.lock().unwrap() = Some(UpdateCheck {
+        at,
+        error: None,
+        building: (found == Found::StillBuilding).then(|| release.version.clone()),
+    });
+    if found != Found::Available {
+        if found == Found::UpToDate {
+            *shared.update.lock().unwrap() = None;
+        }
+        return Ok(found);
+    }
+    let already_told = {
+        let mut current = shared.update.lock().unwrap();
+        let told = current
+            .as_ref()
+            .is_some_and(|u| u.version == release.version);
+        *current = Some(AvailableUpdate {
+            version: release.version.clone(),
+            page: release.page.clone(),
+            notes: release.notes.clone(),
+        });
+        told
+    };
+    if !already_told {
+        shared
+            .notify(
+                &format!("Forge {} is available", release.version),
+                "Open Forge and choose Update now. It restarts itself and the window reconnects.",
+                "arrow_up",
+            )
+            .await;
+    }
+    Ok(found)
 }
 
 /// Put running tasks back in the queue (used when Forge stops to update).

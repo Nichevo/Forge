@@ -170,6 +170,8 @@ pub struct Shared {
     pub(crate) shutdown: Notify,
     /// A newer release, if the daily check found one.
     pub(crate) update: Mutex<Option<AvailableUpdate>>,
+    /// When Forge last looked for a new release, and whether it reached GitHub.
+    pub(crate) update_checked: Mutex<Option<UpdateCheck>>,
     /// Container profiles whose image is being built.
     pub(crate) building: Mutex<std::collections::HashSet<String>>,
     /// The latest readings of this PC, newest last (10 minutes' worth).
@@ -255,6 +257,16 @@ pub struct AvailableUpdate {
     pub notes: String,
 }
 
+/// The last look for a new release.
+#[derive(Debug, Clone, Serialize)]
+pub struct UpdateCheck {
+    pub at: chrono::DateTime<chrono::Utc>,
+    /// Why the look failed, if it did.
+    pub error: Option<String>,
+    /// A newer release whose downloads are still being built.
+    pub building: Option<String>,
+}
+
 impl Shared {
     pub fn new(paths: Paths, config: ForgeConfig) -> Self {
         let secrets = Arc::new(Secrets::new(config.secrets.clone()));
@@ -273,6 +285,7 @@ impl Shared {
             wake: Notify::new(),
             shutdown: Notify::new(),
             update: Mutex::new(None),
+            update_checked: Mutex::new(None),
             readings: Mutex::new(std::collections::VecDeque::new()),
             building: Mutex::new(std::collections::HashSet::new()),
             waiting_reasons: Mutex::new(HashMap::new()),

@@ -488,8 +488,44 @@ pub struct InstallUpdate {
     now: bool,
 }
 
-/// Install the update the daily check found: starts `forge update`, which
-/// stops this service, swaps the programs and starts it again.
+/// Look for a new release now, instead of waiting for the daily check.
+pub async fn check_update(State(shared): State<Arc<Shared>>) -> ApiResult {
+    let found = crate::worker::check_for_update(&shared)
+        .await
+        .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    Ok(Json(json!({
+        "found": found,
+        "version": forge_core::update::CURRENT_VERSION,
+        "update_available": *shared.update.lock().unwrap(),
+        "checked": *shared.update_checked.lock().unwrap(),
+    })))
+}
+
+/// How an update started from the window is going. The window asks while
+/// the service restarts; once this answers again with a new `version`, the
+/// update is in.
+pub async fn update_progress(State(shared): State<Arc<Shared>>) -> ApiResult {
+    let data = &shared.paths.data_dir;
+    let progress = forge_core::update::read_progress(data);
+    // When it failed, the end of the log says more than the message.
+    let log = progress
+        .as_ref()
+        .filter(|p| p.stage == forge_core::update::Stage::Failed)
+        .and_then(|_| std::fs::read_to_string(data.join("update.log")).ok())
+        .map(|text| {
+            let lines: Vec<&str> = text.lines().collect();
+            lines[lines.len().saturating_sub(15)..].join("\n")
+        });
+    Ok(Json(json!({
+        "version": forge_core::update::CURRENT_VERSION,
+        "progress": progress,
+        "log": log.map(|l| shared.env.secrets.redact(&l)),
+    })))
+}
+
+/// Install the newest release: starts `forge update`, which downloads it,
+/// stops this service, swaps the programs and starts Forge again. The
+/// window follows along with `GET /api/update/progress`.
 pub async fn install_update(
     State(shared): State<Arc<Shared>>,
     Extension(device): Extension<Device>,
@@ -505,16 +541,40 @@ pub async fn install_update(
     }
     let dir = forge_core::update::install_dir()?;
     let [forge, _, _] = forge_core::update::program_names();
+    let to = shared
+        .update
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|u| u.version.clone());
+    // Written now so the window never sees the last update's result.
+    forge_core::update::write_progress(
+        &shared.paths.data_dir,
+        forge_core::update::Stage::Starting,
+        to.as_deref(),
+        "Starting the update",
+    );
+    // A fresh log, so a failure shows this attempt's steps only.
+    let _ = std::fs::write(shared.paths.data_dir.join("update.log"), "");
     let mut args = vec!["update"];
     if now {
         args.push("--now");
     }
-    forge_core::service::spawn_hidden(
+    if let Err(e) = forge_core::service::spawn_hidden(
         &dir.join(forge),
         &args,
         &shared.paths.data_dir.join("update.log"),
-    )?;
-    Ok(Json(json!({"updating": true})))
+    ) {
+        let msg = format!("{e:#}");
+        forge_core::update::write_progress(
+            &shared.paths.data_dir,
+            forge_core::update::Stage::Failed,
+            to.as_deref(),
+            &msg,
+        );
+        return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR, msg));
+    }
+    Ok(Json(json!({"updating": true, "to": to})))
 }
 
 /// What Forge is using of this PC, live: the latest reading, the last ten
