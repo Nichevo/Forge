@@ -1,8 +1,10 @@
 //! A model's questions for the person, with answers to pick from.
 //!
 //! A model asks with `ask_human`. A good question says why it matters and
-//! offers a few likely answers, each with what it leads to, and marks the
-//! one the model would go with. The window shows those as options to click;
+//! offers a few likely answers, each with what it leads to. When the model
+//! has a real reason to prefer one (a safer choice, what the project already
+//! does, what the person said before), it marks it recommended and says why.
+//! A question of taste or preference has no recommended answer. The window shows those as options to click;
 //! everywhere else (the conversation's text, notifications, the CLI) reads
 //! the plain text from [`Asked::text`]. A model that only sends a plain
 //! `question` string still works: it has no options to show.
@@ -34,9 +36,12 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<Choice>,
     /// Which option (from 0) the model recommends, and goes with if the
-    /// person carries on without answering.
+    /// person carries on without answering. Only set with a reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended: Option<usize>,
+    /// Why that option is recommended.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub recommended_why: String,
 }
 
 impl Item {
@@ -67,6 +72,7 @@ impl Asked {
                 why: String::new(),
                 options: Vec::new(),
                 recommended: None,
+                recommended_why: String::new(),
             }],
         }
     }
@@ -138,7 +144,11 @@ impl Asked {
                 let letter = (b'a' + j as u8) as char;
                 out.push_str(&format!("\n   {letter}) {}", c.answer));
                 if q.recommended == Some(j) {
-                    out.push_str(" (recommended)");
+                    if q.recommended_why.is_empty() {
+                        out.push_str(" (recommended)");
+                    } else {
+                        out.push_str(&format!(" (recommended, {})", q.recommended_why));
+                    }
                 }
                 if !c.leads_to.is_empty() {
                     out.push_str(&format!(": {}", c.leads_to));
@@ -148,13 +158,30 @@ impl Asked {
         out
     }
 
-    /// The recommended answers as one reply, if every question has one.
+    /// True if any question has a recommended answer.
+    pub fn has_recommended(&self) -> bool {
+        self.questions.iter().any(|q| q.default_answer().is_some())
+    }
+
+    /// The recommended answers as one reply, if any question has one. A
+    /// question with none is left to the model's own stated assumption.
     pub fn recommended_reply(&self) -> Option<String> {
-        let answers: Option<Vec<&str>> = self.questions.iter().map(Item::default_answer).collect();
-        let answers = answers?;
+        if !self.has_recommended() {
+            return None;
+        }
+        let answers: Vec<&str> = self
+            .questions
+            .iter()
+            .map(|q| q.default_answer().unwrap_or(NO_RECOMMENDATION))
+            .collect();
         Some(reply(self, &answers))
     }
 }
+
+/// What stands in for the answer to a question with no recommended answer
+/// when the person carries on without answering.
+pub const NO_RECOMMENDATION: &str =
+    "(no answer; make a sensible assumption and say what you assumed)";
 
 /// An answer for each question, as the text the model reads.
 pub fn reply(asked: &Asked, answers: &[&str]) -> String {
@@ -210,7 +237,15 @@ fn item(v: &Value) -> Option<Item> {
         })
         .unwrap_or_default();
     options.truncate(MAX_OPTIONS);
-    // The recommended answer by number (from 0 or 1) or by its text.
+    // The recommended answer by number (from 0) or by its text. It counts
+    // only with a reason: a question of taste has no right answer, and an
+    // unexplained pick is a guess the person can't weigh.
+    let because = v
+        .get("recommended_why")
+        .or_else(|| v.get("because"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
     let recommended = match v.get("recommended") {
         Some(Value::Number(n)) => n.as_u64().map(|n| n as usize),
         Some(Value::String(t)) => options
@@ -219,13 +254,17 @@ fn item(v: &Value) -> Option<Item> {
             .or_else(|| t.trim().parse().ok()),
         _ => None,
     }
-    .filter(|&i| i < options.len())
-    .or_else(|| (!options.is_empty()).then_some(0));
+    .filter(|&i| i < options.len() && !because.is_empty());
     Some(Item {
         question: question.into(),
         why: s("why").into(),
         options,
         recommended,
+        recommended_why: if recommended.is_some() {
+            because.into()
+        } else {
+            String::new()
+        },
     })
 }
 
@@ -250,16 +289,21 @@ mod tests {
             {"question": "Delete from the NAS too?", "why": "Mirror or safety net.",
              "options": [{"answer": "Keep 30 days", "leads_to": "Mistakes can be undone"},
                          {"answer": "Remove", "leads_to": "Exact mirror"}],
-             "recommended": 0},
-            {"question": "When?", "options": ["2am", "When idle"], "recommended": "When idle"}
+             "recommended": 0, "recommended_why": "the safer choice"},
+            {"question": "When?", "options": ["2am", "When idle"], "recommended": "When idle",
+             "because": "you asked it not to slow the PC"}
         ]}))
         .unwrap();
         assert_eq!(a.questions.len(), 2);
         assert_eq!(a.questions[1].recommended, Some(1));
         let t = a.text();
         assert!(t.starts_with("Two things decide how it works.\n\n1. Delete from the NAS too?"));
-        assert!(t.contains("a) Keep 30 days (recommended): Mistakes can be undone"));
-        assert!(t.contains("2. When?\n   a) 2am\n   b) When idle (recommended)"));
+        assert!(
+            t.contains("a) Keep 30 days (recommended, the safer choice): Mistakes can be undone")
+        );
+        assert!(t.contains(
+            "2. When?\n   a) 2am\n   b) When idle (recommended, you asked it not to slow the PC)"
+        ));
         assert_eq!(
             a.recommended_reply().unwrap(),
             "1. Delete from the NAS too? -> Keep 30 days\n2. When? -> When idle"
@@ -267,12 +311,36 @@ mod tests {
     }
 
     #[test]
-    fn bad_recommended_falls_back_to_the_first() {
+    fn no_recommendation_unless_the_model_gives_one_with_a_reason() {
+        // A question of taste: nothing is recommended.
         let a = Asked::from_args(&json!({"questions": [
-            {"question": "Which?", "options": ["A", "B"], "recommended": 7}]}))
+            {"question": "Tea or coffee?", "options": ["Tea", "Coffee"]}]}))
         .unwrap();
-        assert_eq!(a.questions[0].recommended, Some(0));
-        assert_eq!(a.recommended_reply().as_deref(), Some("A"));
+        assert_eq!(a.questions[0].recommended, None);
+        assert!(!a.text().contains("recommended"));
+        assert_eq!(a.recommended_reply(), None);
+        // A pick with no reason, or out of range, is dropped.
+        for bad in [
+            json!({"question": "Which?", "options": ["A", "B"], "recommended": 0}),
+            json!({"question": "Which?", "options": ["A", "B"], "recommended": 7, "because": "x"}),
+        ] {
+            let a = Asked::from_args(&json!({ "questions": [bad] })).unwrap();
+            assert_eq!(a.questions[0].recommended, None);
+        }
+    }
+
+    #[test]
+    fn carrying_on_uses_the_recommendations_there_are() {
+        let a = Asked::from_args(&json!({"questions": [
+            {"question": "Keep backups?", "options": ["Yes", "No"], "recommended": 0, "because": "safer"},
+            {"question": "Favourite colour?", "options": ["Red", "Blue"]}]}))
+        .unwrap();
+        let r = a.recommended_reply().unwrap();
+        assert!(r.contains("1. Keep backups? -> Yes"), "{r}");
+        assert!(
+            r.contains(&format!("2. Favourite colour? -> {NO_RECOMMENDATION}")),
+            "{r}"
+        );
     }
 
     #[test]

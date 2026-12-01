@@ -242,6 +242,7 @@ pub fn import(
             reason: String::new(),
             replaces: Vec::new(),
             from_task: None,
+            goal_change: false,
         }),
     )?;
     store.set_epic_stage(epic_id, "review")?;

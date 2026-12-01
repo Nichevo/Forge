@@ -434,8 +434,9 @@ async fn questions_come_with_answers_to_pick_and_a_recommended_one() {
                 {"question": "Remove deleted photos from the backup?", "why": "Mirror or safety net.",
                  "options": [{"answer": "Keep them 30 days", "leads_to": "Mistakes can be undone for a month."},
                              {"answer": "Remove them", "leads_to": "An exact mirror."}],
-                 "recommended": 0},
-                {"question": "When should it run?", "options": ["2am", "When the PC is idle"], "recommended": 1}]}),
+                 "recommended": 0, "recommended_why": "mistakes can be undone"},
+                {"question": "When should it run?", "options": ["2am", "When the PC is idle"], "recommended": 1,
+                 "recommended_why": "it won't slow you down"}]}),
         ),
         say("Done, keeping 30 days and running when idle."),
     ])
@@ -469,10 +470,15 @@ async fn questions_come_with_answers_to_pick_and_a_recommended_one() {
         .unwrap()
         .to_string();
     assert!(
-        q.contains("a) Keep them 30 days (recommended): Mistakes can be undone"),
+        q.contains(
+            "a) Keep them 30 days (recommended, mistakes can be undone): Mistakes can be undone"
+        ),
         "{q}"
     );
-    assert!(q.contains("b) When the PC is idle (recommended)"), "{q}");
+    assert!(
+        q.contains("b) When the PC is idle (recommended, it won't slow you down)"),
+        "{q}"
+    );
     // The conversation carries the options for the window to show.
     let ask = t["conversation"]
         .as_array()
@@ -506,6 +512,47 @@ async fn questions_come_with_answers_to_pick_and_a_recommended_one() {
         said.contains("2. When should it run? -> When the PC is idle"),
         "{said}"
     );
+}
+
+#[tokio::test]
+async fn a_task_waiting_on_you_can_be_cancelled() {
+    let ollama = fake_ollama(vec![call_tool(
+        "ask_human",
+        json!({"question": "Delete it another way?"}),
+    )])
+    .await;
+    let paths = temp_paths("cancel-waiting");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (_, task) = c
+        .post("/api/tasks", json!({"project": "p", "title": "Tidy up"}))
+        .await;
+    let id = task["id"].as_i64().unwrap();
+    wait_for_status(&c, id, "waiting").await;
+    // Saying no: it stops, and no longer waits for you.
+    let (code, r) = c.post(&format!("/api/tasks/{id}/drop"), json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    let (_, t) = c.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(t["task"]["status"], "cancelled", "{t}");
+    let (_, s) = c.get("/api/status").await;
+    assert!(
+        !s["waiting"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["id"] == id),
+        "{s}"
+    );
+    // Already cancelled: nothing more to do.
+    let (code, _) = c.post(&format!("/api/tasks/{id}/drop"), json!({})).await;
+    assert_eq!(code, 400);
 }
 
 #[tokio::test]
@@ -915,6 +962,19 @@ async fn schedules_from_words_run_later_and_quiet_hours() {
         .post("/api/schedules", json!({"ask": "x", "when": "sometimes"}))
         .await;
     assert_eq!(code, 400);
+    // Run now: one task from it at once; its regular time stays.
+    let (code, r) = c
+        .post(&format!("/api/schedules/{name}/run"), json!({}))
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let (_, t) = c.get(&format!("/api/tasks/{}", r["task"])).await;
+    assert_eq!(t["task"]["spec"], "Summarise the news", "{t}");
+    assert_eq!(
+        c.get("/api/schedules").await.1[0]["next_local"],
+        list[0]["next_local"]
+    );
+    let (code, _) = c.post("/api/schedules/nope/run", json!({})).await;
+    assert_ne!(code, 200);
     c.post(
         &format!("/api/schedules/{name}/enabled"),
         json!({"on": false}),
@@ -1382,6 +1442,87 @@ async fn a_goal_is_planned_into_an_epic_and_every_requirement_is_met() {
         .post("/api/epics/import", json!({"markdown": "just words"}))
         .await;
     assert_eq!(code, 400, "{r}");
+}
+
+#[tokio::test]
+async fn epics_can_be_archived_and_deleted() {
+    let paths = temp_paths("epic-delete");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let md = "# Tidy the garden\n\n## Requirements\n- R1: The lawn is mown\n\n## Milestone 1: Lawn\n- [ ] Mow the lawn (covers R1) @you\n";
+    let import = |space: &'static str| {
+        let c = &c;
+        async move {
+            let (code, r) = c
+                .post(
+                    "/api/epics/import",
+                    json!({"markdown": md, "project": "home", "space": space}),
+                )
+                .await;
+            assert_eq!(code, 200, "{r}");
+            let id = r["epic"]["id"].as_i64().unwrap();
+            let (code, r) = c.post(&format!("/api/epics/{id}/approve"), json!({})).await;
+            assert_eq!(code, 200, "{r}");
+            (id, r["tasks"][0].as_i64().unwrap())
+        }
+    };
+
+    // Archive: it stops and leaves the list, and comes back.
+    let (a, _) = import("project").await;
+    let (code, r) = c.post(&format!("/api/epics/{a}/archive"), json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    let (_, list) = c.get("/api/epics").await;
+    assert!(
+        !list.as_array().unwrap().iter().any(|e| e["id"] == a),
+        "{list}"
+    );
+    let (_, list) = c.get("/api/epics?archived=true").await;
+    assert_eq!(list[0]["id"], a, "{list}");
+    let (_, e) = c.get(&format!("/api/epics/{a}")).await;
+    assert_eq!(e["epic"]["stage"], "stopped", "{e}");
+    c.post(&format!("/api/epics/{a}/archive"), json!({"on": false}))
+        .await;
+    let (_, list) = c.get("/api/epics").await;
+    assert!(
+        list.as_array().unwrap().iter().any(|e| e["id"] == a),
+        "{list}"
+    );
+
+    // Delete, keeping its folder: the epic and its tasks are gone.
+    let (b, step) = import("own").await;
+    c.post(
+        &format!("/api/tasks/{step}/notes"),
+        json!({"kind": "message", "body": "hello"}),
+    )
+    .await;
+    let folder = data.join("epics").join(format!("epic-{b}"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("notes.md"), "x").unwrap();
+    let (code, r) = c.post(&format!("/api/epics/{b}/delete"), json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["tasks"], 1, "{r}");
+    assert!(folder.join("notes.md").exists());
+    assert_eq!(c.get(&format!("/api/epics/{b}")).await.0, 404);
+    assert_eq!(c.get(&format!("/api/tasks/{step}")).await.0, 404);
+
+    // Delete with its files: Forge's folder for it goes too.
+    let (d, _) = import("own").await;
+    let folder = data.join("epics").join(format!("epic-{d}"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let (code, r) = c
+        .post(
+            &format!("/api/epics/{d}/delete"),
+            json!({"remove_files": true}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert!(!folder.exists());
+    assert_eq!(c.get(&format!("/api/epics/{a}")).await.0, 200);
 }
 
 #[tokio::test]

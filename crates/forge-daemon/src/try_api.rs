@@ -1,6 +1,7 @@
 //! Try Forge: one-click test asks on Home, each showing a feature and
 //! saying what to expect. Turned off under Settings once you are done.
 
+use forge_core::quiet::NoWindow;
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
@@ -65,7 +66,7 @@ pub const EXAMPLES: &[Example] = &[
         key: "choices",
         name: "Answers to pick",
         ask: "Help me decide how to back up my photos every night. It is my call how long old copies are kept and whether photos I delete should go from the backup too, so ask me before you suggest a setup.",
-        expect: "It asks one to three questions, each saying why it matters, with a few answers to click, what each leads to, and one marked Recommended. Click your answers and send, or press Use the recommended answers.",
+        expect: "It asks one to three questions, each saying why it matters, with a few answers to click, what each leads to. An answer is marked Recommended only when the model has a reason, which it shows. Click your answers and send.",
         profile: "chat",
         repo: false,
     },
@@ -204,6 +205,7 @@ async fn practice_repo(data_dir: &std::path::Path) -> anyhow::Result<std::path::
         ],
     ] {
         let out = tokio::process::Command::new("git")
+            .no_window()
             .args(args)
             .current_dir(&dir)
             .output()

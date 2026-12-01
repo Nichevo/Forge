@@ -141,6 +141,10 @@ pub struct Proposal {
     /// The planning task that wrote it; none for a plan imported from a
     /// TASKS.md.
     pub from_task: Option<i64>,
+    /// A re-plan after you changed the goal: it may change the
+    /// requirements, and always waits for your OK.
+    #[serde(default)]
+    pub goal_change: bool,
 }
 
 /// An epic: a goal, its requirements and the tasks made for it.
@@ -170,6 +174,8 @@ pub struct Epic {
     /// The container profile its steps share: empty for the default,
     /// `off` for no Python.
     pub python: String,
+    /// Archived: hidden from the epics list.
+    pub archived: bool,
 }
 
 /// Read the planner's JSON answer.
@@ -465,17 +471,38 @@ pub fn accept(
     fold_decision_steps(&mut plan);
     let roles = all_roles(custom_roles);
     let replan = plan_task.kind == "replan";
+    let goal_change = crate::epics::is_goal_replan(plan_task);
     let (wrong, replaces, reason) = if replan {
-        // A re-plan keeps the epic's requirements and covers the open ones.
-        plan.requirements = epic.requirements.clone();
         let c = coverage(store, epic_id).map_err(|e| format!("{e:#}"))?;
-        let open: Vec<String> = crate::epics::open_of(plan_task).unwrap_or_else(|| {
-            c.requirements
+        let open: Vec<String> = if goal_change {
+            // The new goal's requirements: those no done step covers.
+            if plan.requirements.is_empty() {
+                plan.requirements = epic.requirements.clone();
+            }
+            plan.requirements
                 .iter()
-                .filter(|r| !r.met)
+                .filter(|r| {
+                    !steps(&c.tasks).any(|t| {
+                        t.status == TaskStatus::Done && t.covers.iter().any(|x| x == &r.id)
+                    }) || epic
+                        .requirements
+                        .iter()
+                        .find(|o| o.id == r.id)
+                        .map_or(true, |o| o.text.trim() != r.text.trim())
+                })
                 .map(|r| r.id.clone())
                 .collect()
-        });
+        } else {
+            // A re-plan keeps the epic's requirements and covers the open ones.
+            plan.requirements = epic.requirements.clone();
+            crate::epics::open_of(plan_task).unwrap_or_else(|| {
+                c.requirements
+                    .iter()
+                    .filter(|r| !r.met)
+                    .map(|r| r.id.clone())
+                    .collect()
+            })
+        };
         let replaces: Vec<i64> = steps(&c.tasks)
             .filter(|t| t.status != TaskStatus::Done)
             .map(|t| t.id)
@@ -497,14 +524,17 @@ pub fn accept(
         reason,
         replaces,
         from_task: Some(plan_task.id),
+        goal_change,
     };
     let run = |e: anyhow::Error| format!("{e:#}");
-    if epic.review {
+    if epic.review || goal_change {
         store
             .set_epic_proposal(epic_id, Some(&proposal))
             .map_err(run)?;
         store.set_epic_stage(epic_id, "review").map_err(run)?;
-        let what = if replan {
+        let what = if goal_change {
+            "A new plan for the new goal is ready: approve it to change the steps."
+        } else if replan {
             "A new plan for the rest of the work is ready for you to approve."
         } else if proposal.plan.questions.is_empty() {
             "The plan is ready for you to approve."
@@ -569,7 +599,8 @@ pub fn apply(
         for id in &proposal.replaces {
             store.replace_task(*id)?;
         }
-    } else {
+    }
+    if !replan || proposal.goal_change {
         store.set_epic_requirements(epic.id, &plan.requirements)?;
     }
     // A re-plan's milestones follow the ones before it.

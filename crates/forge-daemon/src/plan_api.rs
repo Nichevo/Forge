@@ -110,10 +110,21 @@ pub async fn epic_markdown(State(shared): State<Arc<Shared>>, Path(id): Path<i64
     ))
 }
 
-pub async fn list_epics(State(shared): State<Arc<Shared>>) -> ApiResult {
+#[derive(Deserialize, Default)]
+pub struct EpicList {
+    /// Archived epics instead of the others.
+    #[serde(default)]
+    archived: bool,
+}
+
+pub async fn list_epics(State(shared): State<Arc<Shared>>, Query(q): Query<EpicList>) -> ApiResult {
     let store = shared.store()?;
     let mut out = Vec::new();
-    for e in store.list_epics()? {
+    for e in store
+        .list_epics()?
+        .into_iter()
+        .filter(|e| e.archived == q.archived)
+    {
         let c = forge_core::planner::coverage(&store, e.id)?;
         out.push(json!({
             "id": e.id,
@@ -127,6 +138,7 @@ pub async fn list_epics(State(shared): State<Arc<Shared>>) -> ApiResult {
             "total": c.total,
             "requirements": c.requirements.len(),
             "requirements_met": c.requirements.iter().filter(|r| r.met).count(),
+            "archived": e.archived,
         }));
     }
     Ok(Json(json!(out)))
@@ -419,6 +431,22 @@ pub async fn approve_epic(
             store.set_epic_proposal(id, Some(&p))?;
         }
     }
+    // Steps still running that the new plan replaces are stopped first.
+    if let Some(p) = store
+        .get_epic(id)?
+        .and_then(|e| e.proposal)
+        .filter(|p| p.kind == "replan")
+    {
+        for t in &p.replaces {
+            if store
+                .get_task(*t)?
+                .is_some_and(|t| matches!(t.status, TaskStatus::Running | TaskStatus::Checking))
+            {
+                let _ =
+                    crate::worker::stop_task(&shared, *t, "replaced by the new plan you approved");
+            }
+        }
+    }
     let tasks = forge_core::epics::approve(
         &store,
         &shared.env.config.roles,
@@ -463,6 +491,139 @@ pub async fn replan_epic(
     };
     shared.wake.notify_one();
     Ok(Json(json!({"epic": id, "task": task})))
+}
+
+#[derive(Deserialize)]
+pub struct EpicGoal {
+    goal: String,
+    #[serde(default)]
+    spec: String,
+}
+
+/// Change an epic's goal and notes: its steps are told, and the rest is
+/// re-planned for you to approve.
+pub async fn change_goal(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<EpicGoal>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let c = forge_core::epics::change_goal(&store, &shared.env.config.roles, id, &b.goal, &b.spec)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    shared.wake.notify_one();
+    Ok(Json(json!({"epic": id, "change": c})))
+}
+
+#[derive(Deserialize, Default)]
+pub struct Archive {
+    #[serde(default = "yes")]
+    on: bool,
+}
+
+/// Archive an epic: it is stopped if still going, and hidden from the list.
+pub async fn archive_epic(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    body: Option<Json<Archive>>,
+) -> ApiResult {
+    let on = body.map(|b| b.0.on).unwrap_or(true);
+    let store = shared.store()?;
+    let e = store
+        .get_epic(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no epic {id}")))?;
+    let mut stopped = 0;
+    if on && !matches!(e.stage.as_str(), "done" | "stopped") {
+        stopped = forge_core::epics::stop(&store, id)?;
+    }
+    store.set_epic_archived(id, on)?;
+    store.add_epic_log(
+        id,
+        "archived",
+        if on {
+            "You archived the epic."
+        } else {
+            "You brought the epic back from the archive."
+        },
+    )?;
+    Ok(Json(
+        json!({"epic": id, "archived": on, "cancelled": stopped}),
+    ))
+}
+
+#[derive(Deserialize, Default)]
+pub struct DeleteEpic {
+    /// Also delete the folder Forge made for it and its steps' scratch
+    /// folders. A folder of yours or the project's is never deleted.
+    #[serde(default)]
+    remove_files: bool,
+}
+
+/// Delete an epic and its tasks for good. Running steps are stopped and
+/// its container removed; with `remove_files`, Forge's folders for it too.
+pub async fn delete_epic(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(id): Path<i64>,
+    body: Option<Json<DeleteEpic>>,
+) -> ApiResult {
+    require_local(&device)?;
+    let remove_files = body.map(|b| b.0.remove_files).unwrap_or(false);
+    let store = shared.store()?;
+    let e = store
+        .get_epic(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no epic {id}")))?;
+    let tasks = store.tasks_for_epic(id)?;
+    let (sandbox_cfg, _) = forge_core::sandbox::effective(&store, &shared.env.config.sandbox)?;
+    drop(store);
+    for t in &tasks {
+        if matches!(t.status, TaskStatus::Running | TaskStatus::Checking) {
+            let _ = crate::worker::stop_task(&shared, t.id, "its epic was deleted");
+        }
+    }
+    // Its containers go: they hold nothing that is not in its folder.
+    let docker = &sandbox_cfg.docker;
+    if forge_core::sandbox::status(docker).await.running {
+        let mut names = vec![forge_core::sandbox::epic_name(id)];
+        names.extend(tasks.iter().map(|t| forge_core::sandbox::own_name(t.id)));
+        for n in names {
+            let _ = forge_core::sandbox::remove(docker, &n).await;
+        }
+    }
+    let data_dir = &shared.paths.data_dir;
+    let mut removed = Vec::new();
+    let mut kept = Vec::new();
+    let own = (e.space.trim() == forge_core::space::OWN)
+        .then(|| forge_core::space::epic_folder(data_dir, id));
+    if remove_files {
+        let scratch = forge_core::space::scratch_root(data_dir);
+        let mut dirs: Vec<std::path::PathBuf> = own.into_iter().collect();
+        dirs.extend(
+            tasks
+                .iter()
+                .filter_map(|t| t.workspace.as_deref().map(std::path::PathBuf::from))
+                .filter(|w| w.starts_with(&scratch)),
+        );
+        for d in dirs {
+            if d.exists() {
+                match std::fs::remove_dir_all(&d) {
+                    Ok(()) => removed.push(d.to_string_lossy().to_string()),
+                    Err(err) => kept.push(format!("{} ({err})", d.display())),
+                }
+            }
+        }
+    } else if let Some(d) = own.filter(|d| d.exists()) {
+        kept.push(d.to_string_lossy().to_string());
+    }
+    let deleted = shared.store()?.delete_epic(id)?;
+    for t in &deleted {
+        shared.set_waiting_reason(*t, None);
+    }
+    Ok(Json(json!({
+        "epic": id,
+        "tasks": deleted.len(),
+        "removed": removed,
+        "kept": kept,
+    })))
 }
 
 /// Stop an epic: nothing more of it starts.

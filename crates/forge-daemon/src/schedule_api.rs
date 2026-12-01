@@ -133,6 +133,55 @@ pub async fn delete(
     Ok(Json(json!({"deleted": name})))
 }
 
+/// Run a schedule now, once, without waiting for its time. Its next
+/// regular run stays as it was.
+pub async fn run_now(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(name): Path<String>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let s = store
+        .list_schedules()?
+        .into_iter()
+        .find(|s| s.name == name)
+        .ok_or_else(|| anyhow::anyhow!("there is no schedule called '{name}'"))?;
+    let batch = format!("schedule:{}", s.name);
+    if let Some(t) = store.tasks_in_batch(&batch)?.into_iter().find(|t| {
+        matches!(
+            t.status,
+            TaskStatus::Queued | TaskStatus::Running | TaskStatus::Checking
+        )
+    }) {
+        return Err(crate::api::conflict(&format!(
+            "its last run (task #{}) has not finished yet; open that task instead",
+            t.id
+        )));
+    }
+    let t = &s.template;
+    let task = store.add_task(&forge_core::store::NewTask {
+        project: t.project.clone(),
+        title: t.title.clone(),
+        spec: t.spec.clone(),
+        kind: t.kind.clone(),
+        model: t.model.clone(),
+        backend: t.backend.clone(),
+        profile: t.profile.clone(),
+        queued: true,
+        batch: Some(batch),
+        ..Default::default()
+    })?;
+    store.add_note(
+        task.id,
+        "forge",
+        "message",
+        &format!("You ran schedule '{}' now, outside its time.", s.name),
+    )?;
+    shared.wake.notify_one();
+    Ok(Json(json!({"schedule": s.name, "task": task.id})))
+}
+
 #[derive(Deserialize)]
 pub struct Later {
     /// Words such as "tonight" or "in 2 hours"; empty or missing = now.

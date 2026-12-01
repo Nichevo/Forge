@@ -9,6 +9,7 @@
 //! Scanned PDFs are pictures inside a PDF: Forge takes each page's picture
 //! out (JPEG, Flate or fax-coded) and reads that.
 
+use crate::quiet::NoWindow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -264,6 +265,7 @@ async fn tesseract(reader: &Reader, img: &DynamicImage) -> Result<OcrText> {
     })?;
     let png = save_png(&shrink(img, MAX_SIDE), &reader.scratch_dir(), "ocr")?;
     let out = tokio::process::Command::new(prog)
+        .no_window()
         .arg(&png)
         .arg("stdout")
         .stdin(std::process::Stdio::null())

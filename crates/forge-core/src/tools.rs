@@ -4,6 +4,7 @@
 //! turned into an [`Action`] and checked by the [`Guard`] before anything
 //! happens; see `runner.rs` for the loop that asks for approval when needed.
 
+use crate::quiet::NoWindow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -343,10 +344,13 @@ pub fn ask_human_spec() -> ToolSpec {
         "ask_human",
         "Ask the person 1 to 3 short questions in one call, only when the right answer depends on something \
          you cannot work out or reasonably assume, or a decision is theirs. The task waits for the answer. \
-         For each question say why it matters and give 2 to 4 likely answers, each with what it leads to, \
-         and mark the one you recommend: the person can pick one with a click, and if they carry on \
-         without answering you go with the recommended ones. Leave options out only when the answer is \
-         something only they know (a name, a file, a password).",
+         For each question say why it matters and give 2 to 4 likely answers, each with what it leads to: \
+         the person can pick one with a click. Recommend an answer only when you have a real reason to \
+         prefer it (it is safer, matches what the project already does, or what they told you before), \
+         and say that reason in recommended_why; if they carry on without answering you go with it. \
+         Questions of taste or preference (which they like, would rather, enjoy) have no recommended \
+         answer. Leave options out only when the answer is something only they know (a name, a file, \
+         a password).",
         json!({"type":"object","properties":{
             "intro":{"type":"string","description":"Optional: one short line on what these questions decide."},
             "questions":{"type":"array","maxItems":3,"items":{"type":"object","properties":{
@@ -356,7 +360,8 @@ pub fn ask_human_spec() -> ToolSpec {
                     "answer":{"type":"string","description":"A short answer the person can pick."},
                     "leads_to":{"type":"string","description":"What picking it leads to, in one sentence."}},
                     "required":["answer"]}},
-                "recommended":{"type":"integer","description":"The option you recommend, counting from 0."}},
+                "recommended":{"type":"integer","description":"Optional: the option you recommend, counting from 0. Leave out when you have no real reason to prefer one."},
+                "recommended_why":{"type":"string","description":"Why you recommend it, in a few words. Needed with recommended."}},
                 "required":["question"]}}},
             "required":["questions"]}),
     )
@@ -2222,7 +2227,8 @@ fn search_files(
 /// Run git in `dir` with the given arguments.
 pub async fn run_git(dir: &Path, args: &[String], timeout: Duration) -> Result<String> {
     let mut cmd = tokio::process::Command::new("git");
-    cmd.args(args)
+    cmd.no_window()
+        .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .kill_on_drop(true);

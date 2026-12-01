@@ -4,6 +4,7 @@
 //! page the model opens can never reach your accounts. Chrome, Edge or
 //! Chromium all work.
 
+use crate::quiet::NoWindow;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -71,7 +72,7 @@ fn base_args(profile_dir: &Path) -> Vec<String> {
 
 async fn run(browser: &Path, args: Vec<String>, timeout: Duration) -> Result<Vec<u8>> {
     let mut cmd = tokio::process::Command::new(browser);
-    cmd.args(args).kill_on_drop(true);
+    cmd.no_window().args(args).kill_on_drop(true);
     let out = tokio::time::timeout(timeout, cmd.output())
         .await
         .context("the browser took too long")?
@@ -232,6 +233,7 @@ pub async fn browse(
     args.push("--window-size=1280,900".into());
     args.push("about:blank".into());
     let mut child = tokio::process::Command::new(browser)
+        .no_window()
         .args(args)
         .stderr(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())

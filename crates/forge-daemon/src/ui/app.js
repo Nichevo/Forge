@@ -147,6 +147,7 @@ async function start() {
   refreshTimer = setInterval(async () => {
     try {
       await refreshStatus();
+      if (busyOnPage()) return;
       if (view.name === "home" || view.name === "activity" || view.name === "system" || (view.name === "task" && isLive(view.arg))) render();
       else if (view.name === "noticed" && noticedLooking) render();
       else if (view.name === "epic" && (status.running || []).length) render();
@@ -352,17 +353,121 @@ async function render(fresh) {
     if (seq !== renderSeq || !node) return;
     const main = document.getElementById("main");
     // Keep what the person is typing when the page refreshes itself.
-    const keep = [...main.querySelectorAll("[data-keep]")].map((el) => [el.dataset.keep, el.value]);
+    const keep = [...main.querySelectorAll("[data-keep]")].map((el) => [el.dataset.keep, el.type === "checkbox" ? el.checked : el.value]);
     const focused = document.activeElement && document.activeElement.dataset.keep;
+    const before = keepPlace(main);
     main.replaceChildren(node);
     for (const [k, v] of keep) {
       const el = main.querySelector(`[data-keep="${k}"]`);
-      if (el && v) el.value = v;
+      if (el && el.type === "checkbox") el.checked = v;
+      else if (el && v) el.value = v;
     }
-    if (focused) { const el = main.querySelector(`[data-keep="${focused}"]`); if (el) el.focus(); }
+    putPlace(main, before);
+    if (focused) { const el = main.querySelector(`[data-keep="${focused}"]`); if (el) el.focus({ preventScroll: true }); }
   } catch (e) {
     handleError(e);
   }
+}
+
+// ---------- keeping your place when a page redraws ----------
+
+// Pages that follow a running task redraw every 2 seconds. What you had
+// scrolled, opened or were following is put back afterwards: a box you
+// scrolled up in stays where you left it (with a "New output" button when
+// more arrives), one you were at the bottom of follows the new output, and
+// sections you opened stay open.
+let placeView = "";
+function placeKey(el, root) {
+  if (el.dataset.keep) return "k:" + el.dataset.keep;
+  const parts = [];
+  for (let e = el; e && e !== root; e = e.parentElement) {
+    const sibs = [...e.parentElement.children].filter((c) => c.tagName === e.tagName && c.className === e.className);
+    parts.push(e.tagName + "." + e.className + ":" + sibs.indexOf(e));
+  }
+  return parts.reverse().join(">");
+}
+const FOLLOW = ".live, .act-live, .follow";
+function atBottom(el) { return el.scrollHeight - el.scrollTop - el.clientHeight < 8; }
+function pageAtBottom() { const d = document.documentElement; return d.scrollHeight - window.scrollY - window.innerHeight < 24; }
+function keepPlace(main) {
+  const here = view.name + "/" + (view.arg || "");
+  const same = here === placeView;
+  placeView = here;
+  if (!same) return null;
+  const boxes = new Map();
+  for (const el of main.querySelectorAll("*")) {
+    if (el.scrollHeight > el.clientHeight + 4 && el.tagName !== "TEXTAREA" && /auto|scroll/.test(getComputedStyle(el).overflowY)) {
+      boxes.set(placeKey(el, main), { top: el.scrollTop, bottom: atBottom(el), height: el.scrollHeight, unseen: el.dataset.unseen === "1" });
+    }
+  }
+  const open = new Map();
+  for (const d of main.querySelectorAll("details")) open.set(placeKey(d, main), d.open);
+  const d = document.documentElement;
+  return { boxes, open, y: window.scrollY, bottom: pageAtBottom() && window.scrollY > 0, height: d.scrollHeight };
+}
+function putPlace(main, was) {
+  // A box that follows output starts at its newest line.
+  for (const el of main.querySelectorAll(FOLLOW)) {
+    if (!was || !was.boxes.has(placeKey(el, main))) el.scrollTop = el.scrollHeight;
+  }
+  if (!was) return;
+  for (const d of main.querySelectorAll("details")) {
+    const o = was.open.get(placeKey(d, main));
+    if (o !== undefined && o !== d.open) d.open = o;
+  }
+  for (const el of main.querySelectorAll("*")) {
+    const b = was.boxes.get(placeKey(el, main));
+    if (!b || el.tagName === "TEXTAREA") continue;
+    if (b.bottom) { el.scrollTop = el.scrollHeight; continue; }
+    el.scrollTop = b.top;
+    if (b.unseen || el.scrollHeight > b.height + 4) newOutputButton(el);
+  }
+  const d = document.documentElement;
+  if (was.bottom) window.scrollTo(0, d.scrollHeight);
+  else {
+    if (Math.abs(window.scrollY - was.y) > 1) window.scrollTo(0, was.y);
+    if (view.name === "task" && (pageNew || d.scrollHeight > was.height + 4) && !pageAtBottom()) showPageNew();
+  }
+}
+// "New output" under a box you scrolled up in; it goes when you reach the end.
+function newOutputButton(el) {
+  el.dataset.unseen = "1";
+  if (el.nextElementSibling && el.nextElementSibling.classList.contains("new-output")) return;
+  const btn = h("button", { type: "button", class: "new-output small", onclick: () => { el.scrollTop = el.scrollHeight; } }, "New output \u2193");
+  el.after(btn);
+  el.addEventListener("scroll", () => { if (atBottom(el)) { delete el.dataset.unseen; btn.remove(); } });
+}
+// The same for the page itself, on a task's page.
+let pageNew = false;
+function showPageNew() {
+  pageNew = true;
+  let btn = document.getElementById("page-new");
+  if (!btn) {
+    btn = h("button", { id: "page-new", type: "button", class: "new-output page", onclick: () => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" }) }, "New output \u2193");
+    document.body.append(btn);
+  }
+  btn.hidden = false;
+}
+window.addEventListener("scroll", () => {
+  if (pageNew && pageAtBottom()) { pageNew = false; const b = document.getElementById("page-new"); if (b) b.hidden = true; }
+});
+window.addEventListener("hashchange", () => { pageNew = false; const b = document.getElementById("page-new"); if (b) b.hidden = true; });
+
+// While you are using the page (a list is open, you are typing, picking,
+// or selecting text), the 2-second redraw waits so nothing closes or moves
+// under you.
+let pointerHeld = false;
+document.addEventListener("pointerdown", () => { pointerHeld = true; }, true);
+document.addEventListener("pointerup", () => { pointerHeld = false; }, true);
+document.addEventListener("pointercancel", () => { pointerHeld = false; }, true);
+function busyOnPage() {
+  const main = document.getElementById("main");
+  if (!main) return false;
+  if (pointerHeld) return true;
+  const a = document.activeElement;
+  if (a && main.contains(a) && (a.tagName === "SELECT" || ((a.tagName === "INPUT" || a.tagName === "TEXTAREA") && !a.dataset.keep && a.type !== "checkbox" && a.type !== "radio"))) return true;
+  const sel = window.getSelection && window.getSelection();
+  return !!(sel && !sel.isCollapsed && main.contains(sel.anchorNode));
 }
 
 // ---------- Forge noticed ----------
@@ -818,6 +923,7 @@ async function schedules() {
       h("div", { class: "row spread" },
         h("h3", {}, sc.template.title),
         h("span", { class: "row" },
+          h("button", { class: "small primary", title: "Run it once now; its next regular run stays as it is", onclick: act(() => api("POST", `/api/schedules/${encodeURIComponent(sc.name)}/run`, {}), (r) => "Started task #" + r.task) }, "Run now"),
           h("button", { class: "small", onclick: act(() => api("POST", `/api/schedules/${encodeURIComponent(sc.name)}/enabled`, { on: !sc.enabled }), sc.enabled ? "Paused" : "Resumed") }, sc.enabled ? "Pause" : "Resume"),
           h("button", { class: "small danger", onclick: act(() => api("DELETE", `/api/schedules/${encodeURIComponent(sc.name)}`), "Deleted") }, "Delete"))),
       h("div", { class: "small" }, "Runs " + sc.when + (sc.enabled ? (sc.next_local ? " · next " + sc.next_local : "") : " · paused")),
@@ -1306,12 +1412,14 @@ const questionPicks = {};
 function questionCard(t, m, open) {
   const qs = m.asked.questions;
   const key = t.id + "|" + m.at;
-  const picks = questionPicks[key] || (questionPicks[key] = qs.map((q) => ({ pick: (q.options || []).length ? (q.recommended ?? 0) : -1, other: "" })));
+  // A recommended answer starts picked; a question with none starts blank.
+  const hasRec = (q) => q.recommended !== undefined && q.recommended !== null && !!(q.options || [])[q.recommended];
+  const picks = questionPicks[key] || (questionPicks[key] = qs.map((q) => ({ pick: hasRec(q) ? q.recommended : (q.options || []).length ? null : -1, other: "" })));
   const reply = (useRecommended) => {
     const answers = qs.map((q, i) => {
       const p = picks[i];
-      const pick = useRecommended && (q.options || []).length ? (q.recommended ?? 0) : p.pick;
-      const a = pick >= 0 ? q.options[pick].answer : p.other.trim();
+      const pick = useRecommended && hasRec(q) ? q.recommended : p.pick;
+      const a = pick === null ? "" : pick >= 0 ? q.options[pick].answer : p.other.trim();
       if (!a) throw new Error(qs.length > 1 ? `Answer question ${i + 1}, or pick one of its answers.` : "Pick an answer or write your own.");
       return a;
     });
@@ -1329,7 +1437,8 @@ function questionCard(t, m, open) {
     delete questionPicks[key];
     return r;
   }, (r) => r.remembered && r.remembered.error ? "Sent, but not remembered: " + r.remembered.error : r.remembered && r.remembered.id ? "Sent and remembered" : "Sent; the task carries on");
-  const recommended = qs.every((q) => (q.options || []).length);
+  // Only when every question has a recommended answer.
+  const recommended = qs.every(hasRec);
   const body = h("div", { class: "qcard" + (open ? " open" : "") },
     m.asked.intro && h("p", { class: "q-intro" }, m.asked.intro),
     qs.map((q, i) => {
@@ -1347,7 +1456,8 @@ function questionCard(t, m, open) {
         const other = j === -1 && open && freeAnswer(p, !chosen);
         return h(open ? "label" : "div", { class: "q-opt" + (chosen ? " chosen" : "") + (j === q.recommended ? " rec" : "") },
           radio || h("span", { class: "q-letter" }, String.fromCharCode(97 + j) + ")"),
-          h("span", { class: "q-answer" }, label, j === q.recommended && h("span", { class: "q-rec" }, "Recommended")),
+          h("span", { class: "q-answer" }, label, j === q.recommended && h("span", { class: "q-rec", title: q.recommended_why || null }, "Recommended")),
+          j === q.recommended && q.recommended_why && h("span", { class: "q-leads" }, h("b", {}, "Why recommended: "), q.recommended_why),
           leads && h("span", { class: "q-leads" }, h("b", {}, "Leads to: "), leads),
           other);
       };
@@ -1357,14 +1467,16 @@ function questionCard(t, m, open) {
         h("div", { class: "q-opts" },
           opts.map((o, j) => option(j, o.answer, o.leads_to)),
           open && (opts.length ? option(-1, "Something else…", "") : freeAnswer(p, false))),
-        open && opts.length > 0 && q.recommended !== undefined && q.recommended !== null && q.options[q.recommended] &&
-          h("div", { class: "q-skip" }, "If you carry on without answering, it goes with \u201c" + q.options[q.recommended].answer + "\u201d."));
+        open && opts.length > 0 && (hasRec(q)
+          ? h("div", { class: "q-skip" }, "If you carry on without answering, it goes with \u201c" + q.options[q.recommended].answer + "\u201d.")
+          : h("div", { class: "q-skip" }, "No recommended answer: this one is up to you. If you carry on without answering, it makes an assumption and says what it was.")));
     }),
     open && h("div", { class: "q-foot" },
       note,
       h("div", { class: "row", style: "margin-top:8px;gap:10px;flex-wrap:wrap" },
         h("button", { class: "primary", onclick: send(false) }, qs.length > 1 ? "Send answers" : "Send answer"),
         recommended && h("button", { title: "Sends the answer marked Recommended for every question", onclick: send(true) }, qs.length > 1 ? "Use the recommended answers" : "Use the recommended answer"),
+        h("button", { class: "danger", title: "Answer no: the task stops here and nothing more runs", onclick: act(() => api("POST", `/api/tasks/${t.id}/drop`), "Cancelled; nothing more runs") }, "No, stop the task"),
         h("label", { class: "row small", style: "gap:6px;margin:0", title: "Saved to Forge's memory; models are told it, so they do not ask again" }, keep, "Remember my answers"))));
   note.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(false)(e); });
   return body;
@@ -1438,6 +1550,8 @@ async function task(id, fresh) {
       ? h("button", { title: "The model goes with its recommended answers (or makes a sensible assumption), says what it went with, and carries on", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Carrying on") }, "Carry on without answering")
       : h("button", { class: "primary", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Queued") }, t.status === "done" ? "Run again" : "Run")),
     running && h("button", { class: "danger", onclick: act(() => api("POST", `/api/tasks/${id}/stop`), "Stopped") }, "Stop"),
+    !running && ["waiting", "failed", "handed-back", "ready", "queued", "draft"].includes(t.status) &&
+      h("button", { class: "danger", title: "Stop here: nothing more runs, and anything it was asking you is dropped. Run it again later if you change your mind.", onclick: act(() => api("POST", `/api/tasks/${id}/drop`), "Cancelled") }, "Cancel task"),
     !running && t.backend !== "you" && ["waiting", "failed", "handed-back", "ready", "queued"].includes(t.status) &&
       (status.cloud_backends || []).filter((b) => b !== t.backend).map((b) =>
         h("button", { title: "Within the cloud spend caps", onclick: act(() => api("POST", `/api/tasks/${id}/escalate`, { to: b }), (r) => "Queued for " + r.model + " on " + r.backend) }, "Send to " + b)),
@@ -2784,8 +2898,9 @@ function backendModels(b, pulls) {
 
 // ---------- Epics ----------
 
+let epicsArchived = false;
 async function epics() {
-  const list = (await api("GET", "/api/epics")).filter((e) => inProject(e.project));
+  const list = (await api("GET", "/api/epics" + (epicsArchived ? "?archived=true" : ""))).filter((e) => inProject(e.project));
   const goal = h("textarea", { "data-keep": "epic-goal", placeholder: "A big goal, e.g. A recipe app with search and a shopping list" });
   const notes = h("textarea", { "data-keep": "epic-notes", placeholder: "Notes (optional): constraints, what done looks like" });
   const project = h("input", { "data-keep": "epic-project", placeholder: "Project", value: currentProject || "inbox" });
@@ -2808,7 +2923,10 @@ async function epics() {
           return r;
         }, "Planning") }, "Plan it"))),
     importTasksCard(),
-    h("h2", {}, currentProject ? "Epics in " + currentProject : "All epics"),
+    h("div", { class: "row spread" },
+      h("h2", {}, (epicsArchived ? "Archived epics" : "Epics") + (currentProject ? " in " + currentProject : "")),
+      h("label", { class: "row small", style: "gap:6px;margin:0" },
+        h("input", { type: "checkbox", checked: epicsArchived ? "checked" : null, onchange: (e) => { epicsArchived = e.target.checked; render(); } }), "Show archived")),
     list.length ? h("div", { class: "table-wrap" }, h("table", {},
       h("tr", {}, h("th", {}, "Goal"), h("th", {}, "Status"), h("th", { class: "num" }, "Tasks done"), h("th", { class: "num" }, "Requirements met"), h("th", {}, "Started")),
       list.map((e) => h("tr", { class: "clickable", onclick: () => (location.hash = "#/epics/" + e.id) },
@@ -2817,7 +2935,7 @@ async function epics() {
         h("td", { class: "num" }, e.done + " / " + e.total),
         h("td", { class: "num" }, e.requirements_met + " / " + e.requirements),
         h("td", { class: "muted" }, ago(e.created_at))))))
-      : empty("No epics yet."));
+      : empty(epicsArchived ? "Nothing archived." : "No epics yet."));
 }
 
 // Where an epic works: a folder of its own that every step shares, a
@@ -2952,15 +3070,15 @@ async function epic(id) {
       h("button", { class: "primary", onclick: act(() => api("POST", "/api/epics/" + id + "/replan", { note: note.value }), "Re-planning") }, "Re-plan"),
       h("button", { onclick: act(() => api("POST", "/api/epics/" + id + "/stop", {}), "Stopped") }, "Stop the epic")));
   return h("div", {},
-    h("div", { class: "row spread" }, h("h1", {}, "Epic #" + e.id + " " + e.goal), pill(c.status)),
+    h("div", { class: "row spread" }, h("h1", {}, "Epic #" + e.id + " " + e.goal), h("span", {}, e.archived && h("span", { class: "pill", style: "margin-right:6px" }, "archived"), pill(c.status))),
     h("div", { class: "banner" + (c.status === "stuck" ? " warn" : "") },
-      e.proposal && e.proposal.kind === "replan" ? "A step could not be done, so the rest was re-planned. Approve the new steps to go on." : EPIC_STATUS[c.status] || c.status,
+      e.proposal && e.proposal.kind === "replan" ? (e.proposal.goal_change ? "You changed the goal, so the rest was re-planned. Approve the new steps to go on; until then the steps carry on as they were." : "A step could not be done, so the rest was re-planned. Approve the new steps to go on.") : EPIC_STATUS[c.status] || c.status,
       c.status === "stuck" && lastStuck ? " " + lastStuck.text : ""),
     approvals.length + waiting.length > 0 && h("div", { class: "epic-waiting" },
       h("h2", {}, "Waiting for you", h("span", { class: "h2-note" }, "answer here, or open the step")),
       approvals.map(approvalCard),
       waiting.map((t) => homeWaiting(t, splitOpts))),
-    e.spec && h("div", { class: "card" }, h("pre", {}, e.spec)),
+    goalCard(c),
     c.setup && e.proposal && e.proposal.kind !== "replan" && await epicSetup(c, byId, picks),
     e.proposal && (e.proposal.kind === "replan" ? replanReview(c) : planReview(c, picks)),
     c.status === "stuck" && replanBox,
@@ -2987,7 +3105,76 @@ async function epic(id) {
       h("div", { class: "row small" }, h("span", { class: "muted", style: "min-width:90px" }, ago(l.at)), h("span", { class: "pill " + logPill(l.kind) }, l.kind), h("span", { class: "grow" }, l.text)))),
     live && c.status !== "stuck" && !e.proposal && c.total > 0 && h("details", { class: "card" },
       h("summary", {}, "Re-plan or stop"), replanBox),
-    c.status !== "planning" && tasksMdCard(id));
+    c.status !== "planning" && tasksMdCard(id),
+    epicRemoveCard(c));
+}
+
+// Archive (stop it and hide it from the list) or delete it for good.
+function epicRemoveCard(c) {
+  const e = c.epic;
+  const id = e.id;
+  const steps = c.tasks.length;
+  const running = c.tasks.filter((t) => t.status === "running" || t.status === "checking").length;
+  const files = h("input", { type: "checkbox" });
+  const own = c.setup && c.setup.kind === "own";
+  const confirmBox = h("input", { "data-keep": "epic-del-" + id, placeholder: "Type delete to confirm", style: "max-width:220px" });
+  return h("details", { class: "card" },
+    h("summary", {}, e.archived ? "Archived · bring back or delete" : "Archive or delete"),
+    h("div", { class: "row", style: "margin-top:8px;flex-wrap:wrap;gap:10px;align-items:flex-start" },
+      h("div", { class: "grow" },
+        h("h3", { style: "margin-top:0" }, e.archived ? "Bring it back" : "Archive"),
+        h("p", { class: "muted small" }, e.archived ? "It shows in the epics list again. It stays stopped; re-plan it to carry on."
+          : "Stops it if it is still going (steps not started are cancelled" + (running ? ", running ones finish" : "") + ") and hides it from the list. Nothing is deleted; Show archived finds it."),
+        h("button", { onclick: act(() => api("POST", "/api/epics/" + id + "/archive", { on: !e.archived }), e.archived ? "Back in the list" : "Archived") }, e.archived ? "Unarchive" : "Archive")),
+      h("div", { class: "grow" },
+        h("h3", { style: "margin-top:0" }, "Delete"),
+        h("p", { class: "muted small" }, "Deletes the epic and its " + steps + " task" + (steps === 1 ? "" : "s") + " with their conversations and approvals, for good. "
+          + (running ? "The " + running + " running now " + (running === 1 ? "is" : "are") + " stopped. " : "") + "Its containers are removed. Cost records stay."),
+        h("label", { class: "row small", style: "gap:6px;margin:0 0 8px" }, files,
+          own ? "Also delete its folder and the steps' scratch folders (" + (c.setup.folder || "") + ")" : "Also delete the steps' scratch folders"),
+        !own && c.setup && c.setup.folder && h("p", { class: "muted small" }, "Its folder (" + c.setup.folder + ") is yours or the project's, so it is never deleted."),
+        h("div", { class: "row", style: "gap:8px" }, confirmBox,
+          h("button", { class: "danger", onclick: act(async () => {
+            if (confirmBox.value.trim().toLowerCase() !== "delete") throw new Error("Type delete in the box first.");
+            const r = await api("POST", "/api/epics/" + id + "/delete", { remove_files: files.checked });
+            location.hash = "#/epics";
+            return r;
+          }, (r) => "Deleted epic #" + r.epic + " and " + r.tasks + " tasks" + (r.kept.length ? "; kept " + r.kept.join(", ") : "")) }, "Delete epic")))));
+}
+
+// The epic's goal and notes, with Edit: a change is passed to the steps
+// still to finish, and the rest is re-planned for you to approve.
+const epicEditing = new Set();
+function goalCard(c) {
+  const e = c.epic;
+  const editing = epicEditing.has(e.id);
+  if (!editing) {
+    return h("div", { class: "card" },
+      h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "Goal"),
+        !["stopped"].includes(e.stage) && h("button", { class: "small", onclick: () => { epicEditing.add(e.id); render(); } }, "Edit goal")),
+      h("p", { style: "margin:6px 0 0" }, e.goal),
+      e.spec && h("pre", { style: "margin-top:8px" }, e.spec));
+  }
+  const goal = h("textarea", { rows: 3, "data-keep": "epic-goal-" + e.id, "aria-label": "Goal" });
+  goal.value = e.goal;
+  const spec = h("textarea", { rows: 5, "data-keep": "epic-spec-" + e.id, "aria-label": "Notes", placeholder: "Notes and instructions for every step (optional)" });
+  spec.value = e.spec || "";
+  const doneSteps = c.tasks.filter((t) => t.status === "done" && !["plan", "replan", "verify", "replaced"].includes(t.kind)).length;
+  return h("div", { class: "card review-plan" },
+    h("h3", { style: "margin-top:0" }, "Change the goal"),
+    field("Goal", goal),
+    h("div", { style: "margin-top:8px" }, field("Notes and instructions", spec)),
+    h("p", { class: "muted small" },
+      "Update plan tells the steps still to finish about the change (running ones read it at their next step), then has the planner re-plan the rest for the new goal",
+      doneSteps ? ", keeping the " + doneSteps + " done step" + (doneSteps === 1 ? "" : "s") : "",
+      ". You see what it would change and approve it before any step is added or dropped."),
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("button", { class: "primary", onclick: act(async () => {
+        const r = await api("POST", "/api/epics/" + e.id + "/goal", { goal: goal.value, spec: spec.value });
+        epicEditing.delete(e.id);
+        return r;
+      }, (r) => r.change.then === "told" ? "Saved; the planner still writing the plan was told" : "Saved; re-planning for the new goal") }, "Update plan"),
+      h("button", { onclick: () => { epicEditing.delete(e.id); render(); } }, "Cancel")));
 }
 
 function logPill(kind) {
@@ -3022,8 +3209,8 @@ function planQuestion(q, input) {
 // The plan waiting for approval: questions, requirements, steps.
 function planReview(c, picks) {
   const p = c.epic.proposal.plan;
-  const answers = p.questions.map((q) => h("input", { value: q.answer || q.assume, "aria-label": q.q }));
-  const reqs = p.requirements.map((r) => h("input", { value: r.text, "aria-label": r.id }));
+  const answers = p.questions.map((q, i) => h("input", { value: q.answer || q.assume, "aria-label": q.q, "data-keep": "plan-ans-" + c.epic.id + "-" + i }));
+  const reqs = p.requirements.map((r) => h("input", { value: r.text, "aria-label": r.id, "data-keep": "plan-req-" + c.epic.id + "-" + r.id }));
   const note = h("textarea", { placeholder: "What should be different?" });
   return h("div", { class: "card review-plan" },
     h("h2", { style: "margin-top:0" }, "Approve the plan"),
@@ -3055,10 +3242,17 @@ function replanReview(c) {
   const list = (items, cls, label) => items.length > 0 && h("div", {},
     h("h3", {}, label), h("ul", { class: "diff-list" }, items.map((x) => h("li", { class: cls }, x))));
   return h("div", { class: "card review-plan" },
-    h("h2", { style: "margin-top:0" }, "Approve the re-plan"),
+    h("h2", { style: "margin-top:0" }, d.goal_change ? "Approve the plan for the new goal" : "Approve the re-plan"),
     p.reason && h("p", {}, "Why: " + p.reason),
+    d.goal_change && (d.reqs_added.length + d.reqs_changed.length + d.reqs_dropped.length === 0
+      ? h("p", { class: "muted small" }, "The requirements stay as they were.")
+      : h("div", {},
+        list(d.reqs_added, "added", "New requirements"),
+        list(d.reqs_changed, "kept", "Reworded requirements"),
+        list(d.reqs_dropped, "dropped", "Requirements dropped"))),
     list(d.kept, "kept", "Kept (done)"),
     list(d.dropped, "dropped", "Dropped"),
+    (d.stops || []).length > 0 && h("p", { class: "bad-text small" }, "Approving stops " + d.stops.join(", ") + ", which is still running."),
     list(d.added, "added", "New steps"),
     h("div", { class: "row", style: "margin-top:12px" },
       h("button", { class: "primary", onclick: act(() => api("POST", "/api/epics/" + c.epic.id + "/approve", {}), "Approved; the new steps are queued") }, "Approve the re-plan"),

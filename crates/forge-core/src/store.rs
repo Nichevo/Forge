@@ -12,7 +12,7 @@ use crate::monitor::Sample;
 use crate::ollama::ChatStats;
 
 /// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 20;
+const SCHEMA_VERSION: i64 = 21;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -342,6 +342,11 @@ CREATE INDEX tool_gaps_name ON tool_gaps(name);
 const MIGRATION_20: &str = r#"
 ALTER TABLE epics ADD COLUMN space TEXT NOT NULL DEFAULT '';
 ALTER TABLE epics ADD COLUMN python TEXT NOT NULL DEFAULT '';
+"#;
+
+/// Schema 21: epics you archived, hidden from the list.
+const MIGRATION_21: &str = r#"
+ALTER TABLE epics ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
 "#;
 
 /// Version 10: epics that finish on their own. An epic has a stage, may
@@ -836,6 +841,9 @@ impl Store {
         }
         if version < 20 {
             self.conn.execute_batch(MIGRATION_20)?;
+        }
+        if version < 21 {
+            self.conn.execute_batch(MIGRATION_21)?;
         }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -2833,6 +2841,58 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Archive an epic (hide it from the list), or bring it back.
+    pub fn set_epic_archived(&self, id: i64, archived: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE epics SET archived = ?2 WHERE id = ?1",
+            params![id, archived as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Delete an epic with its tasks, their runs, notes, approvals and
+    /// mockups, and its log. Spend and problem records stay, so totals and
+    /// the failure log don't change. Returns the tasks deleted.
+    pub fn delete_epic(&self, id: i64) -> Result<Vec<i64>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let tasks: Vec<i64> = {
+            let mut st = tx.prepare("SELECT id FROM tasks WHERE epic_id = ?1")?;
+            let rows = st.query_map(params![id], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        const IN_TASKS: &str = "(SELECT id FROM tasks WHERE epic_id = ?1)";
+        const IN_RUNS: &str =
+            "(SELECT r.id FROM runs r JOIN tasks t ON t.id = r.task_id WHERE t.epic_id = ?1)";
+        for sql in [
+            format!("UPDATE tasks SET after_task = NULL WHERE after_task IN {IN_TASKS}"),
+            format!("UPDATE tasks SET parent_id = NULL WHERE parent_id IN {IN_TASKS}"),
+            format!("UPDATE resource_samples SET run_id = NULL WHERE run_id IN {IN_RUNS}"),
+            format!("DELETE FROM run_events WHERE run_id IN {IN_RUNS}"),
+            format!("DELETE FROM grades WHERE run_id IN {IN_RUNS}"),
+            format!("DELETE FROM approvals WHERE task_id IN {IN_TASKS}"),
+            format!("DELETE FROM mockup_comments WHERE mockup_id IN (SELECT id FROM mockups WHERE task_id IN {IN_TASKS})"),
+            format!("DELETE FROM mockups WHERE task_id IN {IN_TASKS}"),
+            format!("DELETE FROM task_notes WHERE task_id IN {IN_TASKS}"),
+            format!("DELETE FROM runs WHERE task_id IN {IN_TASKS}"),
+            "DELETE FROM tasks WHERE epic_id = ?1".to_string(),
+            "DELETE FROM epic_log WHERE epic_id = ?1".to_string(),
+            "DELETE FROM epics WHERE id = ?1".to_string(),
+        ] {
+            tx.execute(&sql, params![id])?;
+        }
+        tx.commit()?;
+        Ok(tasks)
+    }
+
+    /// Change an epic's goal and notes.
+    pub fn set_epic_goal(&self, id: i64, goal: &str, spec: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE epics SET goal = ?2, spec = ?3 WHERE id = ?1",
+            params![id, goal.trim(), spec.trim()],
+        )?;
+        Ok(())
+    }
+
     /// Where an epic works: empty for its project's folder, `own` for a
     /// folder of its own, or a folder on this PC.
     pub fn set_epic_space(&self, id: i64, space: &str) -> Result<()> {
@@ -2999,7 +3059,7 @@ impl Store {
         "SELECT e.id, p.name, e.goal, e.spec, e.requirements, e.created_at,
          (SELECT MIN(t.id) FROM tasks t WHERE t.epic_id = e.id AND t.kind = 'plan'),
          e.stage, e.review, e.proposal, e.rounds, e.milestones, e.assumptions,
-         e.space, e.python
+         e.space, e.python, e.archived
          FROM epics e JOIN projects p ON p.id = e.project_id";
 
     fn epic_from_row(r: &Row<'_>) -> rusqlite::Result<crate::planner::Epic> {
@@ -3022,6 +3082,7 @@ impl Store {
             assumptions: serde_json::from_str(&r.get::<_, String>(12)?).unwrap_or_default(),
             space: r.get(13)?,
             python: r.get(14)?,
+            archived: r.get::<_, i64>(15)? != 0,
         })
     }
 
