@@ -721,3 +721,92 @@ async fn demo_window_for_screenshots() {
         .unwrap_or(5);
     tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
 }
+
+#[tokio::test]
+async fn always_allow_remembers_the_kind_and_lets_others_like_it_go() {
+    use forge_core::explain::{details, Undo};
+    use forge_core::permissions::Action;
+    let paths = temp_paths("always");
+    let data = paths.data_dir.clone();
+    let (base, shared) = start(paths).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (ids, risky) = {
+        let store = shared.store().unwrap();
+        let mut ids = Vec::new();
+        for cmd in ["python -m pytest -q", "python -m pytest tests"] {
+            let t = store
+                .add_task(&forge_core::store::NewTask {
+                    project: "p".into(),
+                    title: "Test".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            let d = details(
+                &[Action::Run(cmd.into())],
+                std::path::Path::new("/w"),
+                Undo::None,
+            );
+            ids.push(
+                store
+                    .create_approval(
+                        t.id,
+                        None,
+                        &format!("run `{cmd}`"),
+                        "commands ask first",
+                        Some(&d),
+                    )
+                    .unwrap(),
+            );
+        }
+        let d = details(
+            &[Action::Run("del x".into())],
+            std::path::Path::new("/w"),
+            Undo::None,
+        );
+        let risky = store
+            .create_approval(1, None, "run `del x`", "destructive", Some(&d))
+            .unwrap();
+        (ids, risky)
+    };
+
+    // A delete can't be always allowed.
+    let (code, r) = c
+        .post(
+            &format!("/api/approvals/{risky}"),
+            json!({"allow": true, "always": true}),
+        )
+        .await;
+    assert_eq!(code, 400, "{r}");
+
+    let (code, r) = c
+        .post(
+            &format!("/api/approvals/{}", ids[0]),
+            json!({"allow": true, "always": true}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["always_added"], json!(["python -m pytest"]));
+    assert_eq!(r["also_allowed"], json!([ids[1]]));
+
+    let (_, rules) = c.get("/api/command-rules").await;
+    assert_eq!(rules["rules"]["read_only"], true);
+    assert_eq!(rules["rules"]["always"][0]["kind"], "python -m pytest");
+
+    let (code, _) = c
+        .post("/api/command-rules", json!({"in_folder": true}))
+        .await;
+    assert_eq!(code, 200);
+    let (code, r) = c
+        .post(
+            "/api/command-rules/remove",
+            json!({"kind": "python -m pytest"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["in_folder"], true);
+    assert_eq!(r["always"], json!([]));
+}

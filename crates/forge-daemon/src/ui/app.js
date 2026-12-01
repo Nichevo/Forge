@@ -1024,7 +1024,20 @@ function approvalCard(a) {
     h("div", { class: "row", style: "margin-top:8px" },
       h("button", { class: "primary", onclick: act(() => api("POST", "/api/approvals/" + a.id, { allow: true }), "Allowed") }, "Allow"),
       h("button", { class: "danger", onclick: act(() => api("POST", "/api/approvals/" + a.id, { allow: false }), "Refused") }, "Refuse"),
+      alwaysButton(a.id, d),
       h("a", { href: "#/tasks/" + a.task_id, class: "small" }, "Open task")));
+}
+
+// "Always allow dir": only offered for commands that stay in the task
+// folder and don't delete, install or use the internet.
+function alwaysButton(id, d) {
+  const kinds = (d && d.always) || [];
+  if (!kinds.length) return "";
+  return h("button", {
+    title: "Allow this now, and from now on run " + kinds.join(", ") + " without asking, as long as it stays in the task folder. Remove it any time under Settings, Commands that don't ask.",
+    onclick: act(() => api("POST", "/api/approvals/" + id, { allow: true, always: true }),
+      (r) => (r.also_allowed || []).length ? "Allowed, and " + r.also_allowed.length + " more like it" : "Allowed, and always from now on"),
+  }, "Always allow ", h("code", {}, kinds.join(", ")));
 }
 
 // ---------- Tasks ----------
@@ -1524,7 +1537,8 @@ function waitingBanner(w, t) {
     d ? approvalExplained(d, "") : h("div", { class: "small", style: "margin-top:4px" }, h("strong", {}, "What to do: "), w.todo),
     w.approval && h("div", { class: "row", style: "margin-top:8px" },
       h("button", { class: "primary", onclick: act(() => api("POST", "/api/approvals/" + w.approval, { allow: true }), "Allowed") }, "Allow"),
-      h("button", { class: "danger", onclick: act(() => api("POST", "/api/approvals/" + w.approval, { allow: false }), "Refused") }, "Refuse")));
+      h("button", { class: "danger", onclick: act(() => api("POST", "/api/approvals/" + w.approval, { allow: false }), "Refused") }, "Refuse"),
+      alwaysButton(w.approval, d)));
 }
 
 // The assumptions a model listed at the top of its answer, under a line
@@ -3639,6 +3653,48 @@ async function splitSettings() {
     h("div", { class: "muted small", style: "margin-top:6px" }, "Models also keep a checklist you see live on the task page, and can suggest follow-up tasks; those wait on Home for you to start or drop."));
 }
 
+// Settings: which safe commands go ahead without asking, the kinds you
+// always allow, and the latest that ran without asking.
+async function commandRulesCard() {
+  let c;
+  try { c = await api("GET", "/api/command-rules"); } catch (e) { if (e instanceof NeedToken) throw e; return empty(e.message); }
+  const r = c.rules;
+  const toggle = (key, label, hint) => {
+    const box = h("input", { type: "checkbox" });
+    box.checked = !!r[key];
+    box.onchange = act(() => api("POST", "/api/command-rules", { [key]: box.checked }), box.checked ? "On" : "Off");
+    return h("label", { class: "rule-toggle" }, box, h("span", {}, h("strong", {}, label), h("br"), h("span", { class: "muted small" }, hint)));
+  };
+  return h("div", { class: "card" },
+    toggle("read_only", "Read-only commands inside the task folder", "Listing, reading and searching files, such as dir, type, findstr or git status. On to begin with."),
+    toggle("in_folder", "Commands that only change files in the task folder", "Copying, moving, making folders, writing output to a file, git commits on the task's branch. Nothing deleted, run, installed or sent. Undo and the task's branch can put things back."),
+    toggle("in_container", "Python in the task's container", "The container has no internet and sees only the task's folder."),
+    h("h3", {}, "Always allowed"),
+    r.always.length
+      ? h("div", { class: "table-wrap" }, h("table", {},
+          h("tr", {}, h("th", {}, "Kind"), h("th", {}, "Added from"), h("th", {}, "When"), h("th", {}, "")),
+          r.always.map((a) => h("tr", {},
+            h("td", {}, h("code", {}, a.kind)),
+            h("td", { class: "muted mono small" }, a.example),
+            h("td", { class: "muted small" }, ago(a.added_at) + (a.by ? " · " + a.by : "")),
+            h("td", {}, h("button", { class: "danger", onclick: act(() => api("POST", "/api/command-rules/remove", { kind: a.kind }), "Removed") }, "Remove"))))))
+      : h("p", { class: "muted small" }, "None yet. Press Always allow on an approval card to add a kind of command here."),
+    h("h3", {}, "Safety check"),
+    h("p", { class: "small" }, c.screen_model
+      ? ["Each command let through is also shown to ", h("strong", {}, c.screen_model), " first. If it looks risky or off-task, it comes back to you as an approval card instead."]
+      : h("span", { class: "muted" }, "Set [screen] model in forge.toml to have a local model look at each command before it runs without asking; one that looks risky comes back to you.")),
+    h("h3", {}, "Ran without asking"),
+    c.log.length
+      ? h("div", { class: "table-wrap" }, h("table", {},
+          h("tr", {}, h("th", {}, "When"), h("th", {}, "Task"), h("th", {}, "What"), h("th", {}, "Why it didn't ask")),
+          c.log.map((l) => h("tr", {},
+            h("td", { class: "muted small" }, ago(l.at)),
+            h("td", {}, h("a", { href: "#/tasks/" + l.task_id }, "#" + l.task_id)),
+            h("td", { class: "mono small" }, l.action),
+            h("td", { class: "small" }, l.rule, l.opinion && h("div", { class: "muted" }, l.opinion))))))
+      : h("p", { class: "muted small" }, "Nothing yet."));
+}
+
 async function settings() {
   const s = status;
   let devices = [];
@@ -3652,6 +3708,9 @@ async function settings() {
     h("h1", {}, "Settings"),
     h("h2", {}, "Tasks"),
     await splitSettings(),
+    h("h2", {}, "Commands that don't ask"),
+    h("p", { class: "muted small" }, "Profiles where commands ask first still let these through, so you are not asked about every safe one. Anything naming a place outside the task's folder, anything Forge can't read, and anything that deletes always asks."),
+    await commandRulesCard(),
     h("h2", {}, "Notifications"),
     notificationSettings(),
     h("h2", {}, "Try Forge"),

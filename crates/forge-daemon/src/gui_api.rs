@@ -732,6 +732,72 @@ pub async fn set_notify(
     Ok(Json(json!({"tray": b.tray})))
 }
 
+/// Your rules for commands that go ahead without asking, and the latest
+/// ones that did.
+pub async fn command_rules(State(shared): State<Arc<Shared>>) -> ApiResult {
+    let store = shared.store()?;
+    let screen = shared
+        .env
+        .config
+        .screen
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string);
+    Ok(Json(json!({
+        "rules": forge_core::allow::CommandRules::load(&store),
+        "log": forge_core::allow::read_log(&store).into_iter().take(50).collect::<Vec<_>>(),
+        "screen_model": screen,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct RuleSwitches {
+    read_only: Option<bool>,
+    in_folder: Option<bool>,
+    in_container: Option<bool>,
+}
+
+/// Turn the rules on or off. Tasks that start after this use them.
+pub async fn set_command_rules(
+    State(shared): State<Arc<Shared>>,
+    Json(b): Json<RuleSwitches>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let mut r = forge_core::allow::CommandRules::load(&store);
+    if let Some(v) = b.read_only {
+        r.read_only = v;
+    }
+    if let Some(v) = b.in_folder {
+        r.in_folder = v;
+    }
+    if let Some(v) = b.in_container {
+        r.in_container = v;
+    }
+    r.save(&store)?;
+    Ok(Json(json!(r)))
+}
+
+#[derive(Deserialize)]
+pub struct RemoveKind {
+    kind: String,
+}
+
+/// Stop always allowing a kind of command.
+pub async fn remove_command_kind(
+    State(shared): State<Arc<Shared>>,
+    Json(b): Json<RemoveKind>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let mut r = forge_core::allow::CommandRules::load(&store);
+    if !r.remove(&b.kind) {
+        return Err(anyhow::anyhow!("'{}' was not on the always-allow list", b.kind).into());
+    }
+    r.save(&store)?;
+    Ok(Json(json!(r)))
+}
+
 /// Send a notification now, to check that they reach you.
 pub async fn test_notification(State(shared): State<Arc<Shared>>) -> ApiResult {
     shared

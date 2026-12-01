@@ -520,3 +520,7 @@ a.sibling.this { background: var(--panel-2); }
   .split-row { grid-template-columns: 2em minmax(0, 1fr); }
   .split-row.head { display: none; }
 }
+
+/* Settings: commands that don't ask. */
+.rule-toggle { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; color: var(--text); margin: 0 0 12px; }
+.rule-toggle input { margin-top: 3px; }
