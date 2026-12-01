@@ -1059,7 +1059,13 @@ function taskCard(t) {
 // reply box at the end that carries the same task on.
 function chatView(t, conv, clamp) {
   const cur = status.currency || "";
-  const items = conv.map((m) => {
+  // The question the task waits on: the last one, with no reply after it.
+  const lastAsk = conv.map((m) => m.who).lastIndexOf("ask");
+  const openAsk = t.status === "waiting" && lastAsk >= 0 && !conv.slice(lastAsk + 1).some((m) => m.who === "you") ? lastAsk : -1;
+  const openCard = openAsk >= 0 && hasChoices(conv[openAsk].asked);
+  const items = conv.map((m, i) => {
+    if (m.who === "ask" && hasChoices(m.asked) && !clamp)
+      return h("div", { class: "event msg ask" }, h("div", { class: "who" }, "Forge asks you" + (m.at ? " · " + ago(m.at) : "")), questionCard(t, m, i === openAsk));
     if (m.who === "forge") return h("div", { class: "msg-note muted small" }, m.body);
     if (m.who === "working") return h("div", { class: "msg model working" }, h("div", { class: "who" }, "Working" + (m.run ? " · " + m.run.model : "")), h("div", { class: "bubble muted" }, "On it…"));
     const who = { you: "You", model: "Forge", ask: "Forge asks you", error: "What went wrong" }[m.who] || m.author || "Forge";
@@ -1083,7 +1089,85 @@ function chatView(t, conv, clamp) {
       el.append(h("button", { class: "link small", title: "Every task in this project, or in all projects, follows it from now on", onclick: (e) => ruleEditor(e.target, m.body, t.project) }, "Save as rule"));
     return el;
   });
-  return h("div", { class: "chat" }, items, replyBox(t));
+  return h("div", { class: "chat" }, items, openCard && !clamp ? null : replyBox(t));
+}
+
+// True if a question came with answers to pick from, or several questions.
+function hasChoices(a) {
+  return !!a && (a.questions || []).length > 0 && (a.questions.length > 1 || a.questions.some((q) => (q.options || []).length > 0));
+}
+
+// What you picked on an open question, kept while the page redraws.
+const questionPicks = {};
+
+// A model's question with answers to pick from. While the task waits on it:
+// click an answer per question (or write your own), add a note, send. Once
+// answered: what it asked and what it offered, with your reply below it.
+function questionCard(t, m, open) {
+  const qs = m.asked.questions;
+  const key = t.id + "|" + m.at;
+  const picks = questionPicks[key] || (questionPicks[key] = qs.map((q) => ({ pick: (q.options || []).length ? (q.recommended ?? 0) : -1, other: "" })));
+  const reply = (useRecommended) => {
+    const answers = qs.map((q, i) => {
+      const p = picks[i];
+      const pick = useRecommended && (q.options || []).length ? (q.recommended ?? 0) : p.pick;
+      const a = pick >= 0 ? q.options[pick].answer : p.other.trim();
+      if (!a) throw new Error(qs.length > 1 ? `Answer question ${i + 1}, or pick one of its answers.` : "Pick an answer or write your own.");
+      return a;
+    });
+    return qs.length === 1 ? answers[0] : qs.map((q, i) => `${i + 1}. ${q.question} -> ${answers[i]}`).join("\n");
+  };
+  const freeAnswer = (p, hidden) => h("input", { type: "text", class: "q-other", value: p.other, placeholder: "Your answer", hidden: hidden || null,
+    oninput: (e) => { p.other = e.target.value; }, onkeydown: (e) => { if (e.key === "Enter") send(false)(e); } });
+  const note = h("textarea", { "data-keep": "reply-" + t.id, rows: 2, spellcheck: "true", placeholder: "Anything else to tell it? (optional)" });
+  const keep = h("input", { type: "checkbox" });
+  const send = (useRecommended) => act(async () => {
+    let body = reply(useRecommended);
+    if (note.value.trim()) body += "\nNote: " + note.value.trim();
+    const r = await api("POST", `/api/tasks/${t.id}/notes`, { kind: "answer", body, remember: keep.checked });
+    note.value = "";
+    delete questionPicks[key];
+    return r;
+  }, (r) => r.remembered && r.remembered.error ? "Sent, but not remembered: " + r.remembered.error : r.remembered && r.remembered.id ? "Sent and remembered" : "Sent; the task carries on");
+  const recommended = qs.every((q) => (q.options || []).length);
+  const body = h("div", { class: "qcard" + (open ? " open" : "") },
+    m.asked.intro && h("p", { class: "q-intro" }, m.asked.intro),
+    qs.map((q, i) => {
+      const opts = q.options || [];
+      const p = picks[i];
+      const option = (j, label, leads) => {
+        const chosen = open && p.pick === j;
+        const radio = open && h("input", { type: "radio", name: "q-" + t.id + "-" + i, checked: chosen || null, onchange: (e) => {
+          p.pick = j;
+          const box = e.target.closest(".q-opts");
+          box.querySelectorAll(".q-opt").forEach((o) => o.classList.toggle("chosen", o.contains(e.target)));
+          const typed = box.querySelector(".q-other");
+          if (typed) { typed.hidden = j !== -1; if (j === -1) typed.focus(); }
+        } });
+        const other = j === -1 && open && freeAnswer(p, !chosen);
+        return h(open ? "label" : "div", { class: "q-opt" + (chosen ? " chosen" : "") + (j === q.recommended ? " rec" : "") },
+          radio || h("span", { class: "q-letter" }, String.fromCharCode(97 + j) + ")"),
+          h("span", { class: "q-answer" }, label, j === q.recommended && h("span", { class: "q-rec" }, "Recommended")),
+          leads && h("span", { class: "q-leads" }, h("b", {}, "Leads to: "), leads),
+          other);
+      };
+      return h("div", { class: "q-item" },
+        h("div", { class: "q-head" }, qs.length > 1 && h("span", { class: "q-num" }, String(i + 1)), h("span", { class: "q-text" }, q.question)),
+        q.why && h("div", { class: "q-why" }, "Why it matters: " + q.why),
+        h("div", { class: "q-opts" },
+          opts.map((o, j) => option(j, o.answer, o.leads_to)),
+          open && (opts.length ? option(-1, "Something else…", "") : freeAnswer(p, false))),
+        open && opts.length > 0 && q.recommended !== undefined && q.recommended !== null && q.options[q.recommended] &&
+          h("div", { class: "q-skip" }, "If you carry on without answering, it goes with \u201c" + q.options[q.recommended].answer + "\u201d."));
+    }),
+    open && h("div", { class: "q-foot" },
+      note,
+      h("div", { class: "row", style: "margin-top:8px;gap:10px;flex-wrap:wrap" },
+        h("button", { class: "primary", onclick: send(false) }, qs.length > 1 ? "Send answers" : "Send answer"),
+        recommended && h("button", { title: "Sends the answer marked Recommended for every question", onclick: send(true) }, qs.length > 1 ? "Use the recommended answers" : "Use the recommended answer"),
+        h("label", { class: "row small", style: "gap:6px;margin:0", title: "Saved to Forge's memory; models are told it, so they do not ask again" }, keep, "Remember my answers"))));
+  note.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(false)(e); });
+  return body;
 }
 
 function secs(ms) { const s = ms / 1000; return s >= 90 ? (s / 60).toFixed(1) + " min" : Math.round(s) + " s"; }
@@ -1130,7 +1214,7 @@ async function task(id, fresh) {
   const message = { get value() { const b = document.querySelector('[data-keep="reply-' + id + '"]'); return b ? b.value : ""; } };
   const actions = h("div", { class: "row" },
     !running && t.status !== "queued" && t.backend !== "you" && (d.waiting && d.waiting.kind === "question"
-      ? h("button", { title: "The model makes a sensible assumption, says what it assumed, and carries on", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Carrying on") }, "Carry on without answering")
+      ? h("button", { title: "The model goes with its recommended answers (or makes a sensible assumption), says what it went with, and carries on", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Carrying on") }, "Carry on without answering")
       : h("button", { class: "primary", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Queued") }, t.status === "done" ? "Run again" : "Run")),
     running && h("button", { class: "danger", onclick: act(() => api("POST", `/api/tasks/${id}/stop`), "Stopped") }, "Stop"),
     !running && t.backend !== "you" && ["waiting", "failed", "handed-back", "ready", "queued"].includes(t.status) &&
@@ -2383,6 +2467,31 @@ function logPill(kind) {
   return { done: "done", stuck: "failed", stopped: "cancelled", retry: "waiting", review: "attention", approved: "done", milestone: "done" }[kind] || "";
 }
 
+// One of the planner's questions: why it matters, the answer it planned on
+// in a box you can change, and its likely answers as chips to click, each
+// saying what it leads to.
+function planQuestion(q, input) {
+  const opts = (q.options || []).slice();
+  if (q.assume && !opts.some((o) => o.answer.trim() === q.assume.trim())) opts.unshift({ answer: q.assume, leads_to: "" });
+  const leads = h("div", { class: "muted small", style: "margin-top:4px" });
+  const chips = h("div", { class: "q-chips" });
+  const draw = () => {
+    chips.textContent = "";
+    const now = input.value.trim();
+    for (const o of opts) {
+      chips.append(h("button", { type: "button", class: o.answer.trim() === now ? "chosen" : null,
+        onclick: () => { input.value = o.answer; draw(); } }, o.answer + (o.answer.trim() === q.assume.trim() ? " · planned on" : "")));
+    }
+    const match = opts.find((o) => o.answer.trim() === now);
+    leads.textContent = match && match.leads_to ? "Leads to: " + match.leads_to : "";
+  };
+  input.addEventListener("input", draw);
+  draw();
+  return h("div", { class: "q-row" }, h("label", { style: "font-weight:600" }, q.q),
+    q.why && h("div", { class: "muted small", style: "margin:-2px 0 4px" }, "Why it matters: " + q.why),
+    input, opts.length > 1 && chips, leads);
+}
+
 // The plan waiting for approval: questions, requirements, steps.
 function planReview(c) {
   const p = c.epic.proposal.plan;
@@ -2394,7 +2503,7 @@ function planReview(c) {
     p.questions.length > 0 && h("div", {},
       h("h3", {}, "Questions"),
       h("p", { class: "muted small" }, "The planner assumed an answer to each. Change any that are wrong; every step is told the answers."),
-      p.questions.map((q, i) => h("div", { class: "q-row" }, h("label", {}, q.q), answers[i]))),
+      p.questions.map((q, i) => planQuestion(q, answers[i]))),
     h("h3", {}, "Requirements"),
     h("p", { class: "muted small" }, "What must be true when it is done. You can change the wording."),
     p.requirements.map((r, i) => h("div", { class: "row q-row" }, h("strong", { style: "min-width:32px" }, r.id), h("div", { class: "grow" }, reqs[i]))),
