@@ -493,3 +493,114 @@ async fn a_failing_check_hands_the_task_back() {
     assert_eq!(t.status, TaskStatus::HandedBack);
     assert_eq!(t.handbacks, 1);
 }
+
+#[tokio::test]
+async fn a_task_keeps_a_checklist_suggests_a_follow_up_and_asks_before_splitting() {
+    let (url, _) = scripted_server(vec![
+        (
+            "application/x-ndjson",
+            tool_chunk(
+                "update_checklist",
+                serde_json::json!({"items": [
+                    {"text": "Read the statements", "state": "doing"},
+                    {"text": "Write the report"}
+                ]}),
+            ),
+        ),
+        (
+            "application/x-ndjson",
+            tool_chunk(
+                "queue_task",
+                serde_json::json!({"title": "Fix the date parser", "spec": "It drops 29 Feb.", "reason": "saw a bug"}),
+            ),
+        ),
+        (
+            "application/x-ndjson",
+            tool_chunk(
+                "split_task",
+                serde_json::json!({"steps": [
+                    {"title": "Read the statements"},
+                    {"title": "Categorise", "after": [1]},
+                    {"title": "Charts", "after": [1]},
+                    {"title": "Write up", "after": [2, 3]}
+                ], "reason": "four outputs"}),
+            ),
+        ),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("split-ask");
+    let mut store = Store::open_in_memory().unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "money".into(),
+            title: "Budget report".into(),
+            profile: Some("coder".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(&report.outcome, Outcome::Waiting(w) if w.starts_with("wants to split into 4 parts")),
+        "{report:?}"
+    );
+    let task = store.get_task(task.id).unwrap().unwrap();
+    assert_eq!(task.status, TaskStatus::Waiting);
+    // Nothing was split yet: the parts wait for you.
+    assert!(store.children_of(task.id).unwrap().is_empty());
+    let proposal = forge_core::steps::open_proposal(&store, &task)
+        .unwrap()
+        .unwrap();
+    assert_eq!(proposal.parts.len(), 4);
+    let why = forge_core::waiting::for_task(&store, &task)
+        .unwrap()
+        .unwrap();
+    assert_eq!(why.kind, "split");
+
+    // The checklist and the suggested task were kept.
+    let notes = store.list_notes(task.id).unwrap();
+    let list = notes.iter().rev().find(|n| n.kind == "checklist").unwrap();
+    assert!(list.body.contains("Read the statements") && list.body.contains("doing"));
+    let suggested = store
+        .notes_of_kind(forge_core::runner::SUGGESTED_NOTE, 5)
+        .unwrap();
+    assert_eq!(suggested.len(), 1);
+    let follow = store.get_task(suggested[0].task_id).unwrap().unwrap();
+    assert_eq!(
+        follow.status,
+        TaskStatus::Ready,
+        "it waits for you to start it"
+    );
+    assert_eq!(follow.title, "Fix the date parser");
+
+    // You split it: parts 2 and 3 both wait only for part 1.
+    let decided = forge_core::steps::decide(
+        &store,
+        &[],
+        &task,
+        forge_core::steps::Choice::Split,
+        None,
+        "you",
+    )
+    .unwrap();
+    let forge_core::steps::Decided::Split(kids) = decided else {
+        panic!("{decided:?}");
+    };
+    assert_eq!(kids[1].wait_for, vec![kids[0].id]);
+    assert_eq!(kids[2].wait_for, vec![kids[0].id]);
+    assert_eq!(kids[3].wait_for, vec![kids[1].id, kids[2].id]);
+    assert_eq!(
+        store.get_task(task.id).unwrap().unwrap().status,
+        TaskStatus::Queued
+    );
+}

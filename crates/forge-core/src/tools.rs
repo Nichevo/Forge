@@ -37,9 +37,12 @@ pub enum Plan {
     /// The model cannot do the task as asked and hands it back: why, and
     /// what kind of reason (`too_hard`, `needs_you` or `not_possible`).
     HandBack(String, String),
-    /// The step is too big for one go: split it into child steps, given as
-    /// (title, what to do), for this reason.
-    Split(Vec<(String, String)>, String),
+    /// The step is too big for one go: split it into these parts, for this
+    /// reason.
+    Split(Vec<crate::steps::Part>, String),
+    /// The task is really a project: hand it to the planner as an epic with
+    /// this goal, for this reason.
+    MakeEpic(String, String),
 }
 
 /// A tool's result.
@@ -148,8 +151,14 @@ pub struct Toolbox {
     pub task_id: Option<i64>,
     /// The model can look at images (screenshots are shown to it).
     pub vision: bool,
-    /// The task may be split into child steps (see `steps::may_split`).
+    /// The task may be split into child steps (see `steps::model_may_split`).
     pub can_split: bool,
+    /// The task may turn itself into an epic (see `steps::model_may_make_epic`).
+    pub can_make_epic: bool,
+    /// The task may suggest follow-up tasks (`queue_task`).
+    pub can_queue: bool,
+    /// Roles a part of a split may be given.
+    pub roles: Vec<String>,
     /// The image backend, if this task may make pictures.
     pub images: Option<crate::images::Comfy>,
     /// Model backends to unload before an image job, to free VRAM.
@@ -276,6 +285,21 @@ pub fn schedule_spec() -> ToolSpec {
     )
 }
 
+/// The tool a model keeps its own checklist with, shown live to the person.
+pub fn checklist_spec() -> ToolSpec {
+    spec(
+        "update_checklist",
+        "Keep a short checklist of your plan for this task, shown live to the person: call it once you \
+         know the steps, then again as each one is done or the plan changes. It helps you keep track on \
+         long tasks. Skip it for quick answers.",
+        json!({"type":"object","properties":{
+            "items":{"type":"array","maxItems":12,"items":{"type":"object","properties":{
+                "text":{"type":"string"},
+                "state":{"type":"string","enum":["todo","doing","done"]}},"required":["text"]}}},
+            "required":["items"]}),
+    )
+}
+
 /// The tool a model uses to ask the person a question.
 pub fn ask_human_spec() -> ToolSpec {
     spec(
@@ -340,6 +364,9 @@ impl Toolbox {
             task_id: None,
             vision: false,
             can_split: false,
+            can_make_epic: false,
+            can_queue: false,
+            roles: Vec::new(),
             images: None,
             free_before_image: Vec::new(),
             image_cloud: None,
@@ -626,18 +653,51 @@ impl Toolbox {
         out.extend(crate::everyday::specs());
         out.push(schedule_spec());
         out.push(ask_human_spec());
+        out.push(checklist_spec());
+        if self.can_queue {
+            out.push(spec(
+                "queue_task",
+                "Suggest a separate follow-up task you noticed but that is not part of this one (a bug \
+                 elsewhere, a clean-up, a question worth looking into later). It is saved for the person to \
+                 start or drop; it does not run now. At most 3 per task. Do not use it for parts of this task.",
+                json!({"type":"object","properties":{
+                    "title":{"type":"string","description":"A short title."},
+                    "spec":{"type":"string","description":"What to do and how to tell it is done, so it makes sense on its own."},
+                    "reason":{"type":"string","description":"What you noticed, in one sentence."}},
+                    "required":["title","spec"]}),
+            ));
+        }
         if self.can_split {
+            let mut part = json!({
+                "title":{"type":"string"},
+                "spec":{"type":"string","description":"What to do and how to tell it is done."},
+                "after":{"type":"array","items":{"type":"integer"},"description":"The parts (numbered from 1) this one needs first. Leave out to run after the part before it; [] to start straight away. Parts that do not need each other run side by side, so only do that when they change different files."}});
+            if !self.roles.is_empty() {
+                part["role"] = json!({"type":"string","enum":self.roles,"description":"Who does this part, if not the same role as this step."});
+            }
             out.push(spec(
                 "split_task",
-                "If this step is clearly too big to finish well in one go, split it into 2 to 6 smaller steps \
-                 that together do all of it, in the order they must happen. Each runs separately in this same \
-                 folder; afterwards this step runs again with their results to finish up. Split before doing \
-                 the work, not halfway.",
+                "Split this step into 2 to 6 smaller parts that together do all of it, when it is clearly too \
+                 big to do well in one go. Signs: it makes several different things (code and docs and \
+                 tests; data, charts and a report), it covers many files or items (more than about 5), or you \
+                 expect well over 20 tool calls. Split early, after a quick look, not halfway. Each part runs \
+                 separately in this same folder; afterwards this step runs again with their results to finish \
+                 up. The person may be shown the parts to approve first.",
                 json!({"type":"object","properties":{
-                    "steps":{"type":"array","items":{"type":"object","properties":{
-                        "title":{"type":"string"},"spec":{"type":"string","description":"What to do and how to tell it is done."}},
-                        "required":["title"]}},
-                    "reason":{"type":"string"}},"required":["steps"]}),
+                    "steps":{"type":"array","items":{"type":"object","properties":part,"required":["title"]}},
+                    "reason":{"type":"string","description":"Why it needs splitting, in one sentence."}},"required":["steps"]}),
+            ));
+        }
+        if self.can_make_epic {
+            out.push(spec(
+                "make_epic",
+                "Use when this ask turns out to be a whole project (many steps over hours, several roles, \
+                 things to decide along the way) rather than one task. The planner then writes a plan with \
+                 requirements and steps, which the person approves before anything runs; this task ends. \
+                 Prefer split_task when 2 to 6 parts would do.",
+                json!({"type":"object","properties":{
+                    "goal":{"type":"string","description":"The project's goal in one line."},
+                    "reason":{"type":"string","description":"Why it is a project, in one sentence."}},"required":["goal"]}),
             ));
         }
         out.push(spec(
@@ -899,41 +959,50 @@ impl Toolbox {
                 if !self.can_split {
                     bail!("this step cannot be split; do it, or hand it back");
                 }
-                let steps: Vec<(String, String)> = a
+                let parts: Vec<crate::steps::Part> = a
                     .get("steps")
                     .and_then(Value::as_array)
                     .ok_or_else(|| anyhow!("split_task needs a 'steps' list"))?
                     .iter()
-                    .map(|st| match st {
-                        Value::String(t) => (t.clone(), String::new()),
-                        _ => (
-                            st.get("title")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string(),
-                            st.get("spec")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string(),
-                        ),
+                    .map(crate::steps::Part::from_value)
+                    .filter(|p| !p.title.trim().is_empty())
+                    .map(|mut p| {
+                        // Only roles that exist.
+                        if p.role.as_ref().is_some_and(|r| !self.roles.contains(r)) {
+                            p.role = None;
+                        }
+                        // Models pick a model through the router, not here.
+                        p.model = None;
+                        p
                     })
-                    .filter(|(t, _)| !t.trim().is_empty())
                     .collect();
-                if steps.len() < crate::steps::MIN_CHILDREN
-                    || steps.len() > crate::steps::MAX_CHILDREN
-                {
-                    bail!(
-                        "split into {} to {} steps, each with a title",
-                        crate::steps::MIN_CHILDREN,
-                        crate::steps::MAX_CHILDREN
-                    );
+                crate::steps::check_parts(&parts)?;
+                let reason = a
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                Plan::Split(parts, reason)
+            }
+            "make_epic" => {
+                if !self.can_make_epic {
+                    bail!("this task cannot become an epic; do it, split it, or hand it back");
                 }
                 let reason = a
                     .get("reason")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                Plan::Split(steps, reason)
+                Plan::MakeEpic(s("goal")?, reason)
+            }
+            // Kept by Forge itself (see the runner), so always allowed.
+            "update_checklist" => Plan::Act(Vec::new()),
+            "queue_task" => {
+                if !self.can_queue {
+                    bail!("this task cannot suggest other tasks");
+                }
+                s("title")?;
+                Plan::Act(Vec::new())
             }
             // Read nothing and send nothing, so always allowed.
             name if crate::everyday::NAMES.contains(&name) => Plan::Act(Vec::new()),
@@ -2147,6 +2216,7 @@ mod tests {
                 "system_info",
                 "create_schedule",
                 "ask_human",
+                "update_checklist",
                 "hand_back"
             ]
         );
@@ -2154,6 +2224,60 @@ mod tests {
         assert!(research.contains(&"web_search".to_string()));
         assert!(!research.contains(&"run_command".to_string()));
         assert!(names("coder").contains(&"git".to_string()));
+    }
+
+    #[test]
+    fn split_and_epic_tools_are_offered_only_when_allowed() {
+        let (mut tb, _dir) = toolbox("builder");
+        let has = |tb: &Toolbox, n: &str| tb.specs().iter().any(|s| s.name == n);
+        assert!(!has(&tb, "split_task") && !has(&tb, "make_epic") && !has(&tb, "queue_task"));
+        assert!(tb.plan(&call("make_epic", json!({"goal": "x"}))).is_err());
+        tb.can_split = true;
+        tb.can_make_epic = true;
+        tb.can_queue = true;
+        tb.roles = vec!["coder".into(), "writer".into()];
+        assert!(has(&tb, "split_task") && has(&tb, "make_epic") && has(&tb, "queue_task"));
+        let c = call(
+            "split_task",
+            json!({"steps": [
+                {"title": "Read"},
+                {"title": "Write", "after": [1], "role": "writer", "model": "huge:1t"},
+                {"title": "Check", "role": "nobody"}
+            ], "reason": "three outputs"}),
+        );
+        match tb.plan(&c).unwrap() {
+            Plan::Split(parts, reason) => {
+                assert_eq!(reason, "three outputs");
+                assert_eq!(parts[1].after, Some(vec![1]));
+                assert_eq!(parts[1].role.as_deref(), Some("writer"));
+                // Models do not pick models, and only real roles stay.
+                assert_eq!(parts[1].model, None);
+                assert_eq!(parts[2].role, None);
+            }
+            other => panic!("{other:?}"),
+        }
+        // A part may only wait for earlier parts.
+        let bad = call(
+            "split_task",
+            json!({"steps": [{"title": "a", "after": [2]}, {"title": "b"}]}),
+        );
+        assert!(tb.plan(&bad).is_err());
+        match tb
+            .plan(&call(
+                "make_epic",
+                json!({"goal": "A photo site", "reason": "big"}),
+            ))
+            .unwrap()
+        {
+            Plan::MakeEpic(goal, reason) => {
+                assert_eq!((goal.as_str(), reason.as_str()), ("A photo site", "big"))
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            tb.plan(&call("update_checklist", json!({"items": [{"text": "a"}]}))).unwrap(),
+            Plan::Act(a) if a.is_empty()
+        ));
     }
 
     #[test]
