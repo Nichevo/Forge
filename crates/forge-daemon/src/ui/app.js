@@ -345,7 +345,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { home, activity, noticed: noticedPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, system, problems, settings, schedules, projectSettings, mockups, studio, capture };
+  const views = { home, activity, noticed: noticedPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, system, problems, settings, schedules, lookback, projectSettings, mockups, studio, capture };
   const fn = views[view.name] || home;
   try {
     const node = await fn(view.arg, fresh);
@@ -1480,6 +1480,7 @@ async function task(id, fresh) {
     (d.children || []).length ? childSteps(d.children) : "",
     !running && d.may_split && !d.proposal && !["done", "cancelled"].includes(t.status) && splitBox(t),
     !running && latest && assumptionsCard(t, latest),
+    !running && d.feedback && d.feedback.ask_claude && askClaudeCard(t, d.feedback.ask_claude),
     !running && await scoreSection(t, runs),
     (() => {
       // The conversation, with what it is doing now and its checklist
@@ -1576,6 +1577,8 @@ function proposalCard(t, p, opts) {
 // it runs: its current step, steps so far, and how full its context is.
 function workingNow(t, d) {
   const items = Array.isArray(d.checklist) ? d.checklist : [];
+  const proof = d.feedback && d.feedback.proof && Array.isArray(d.feedback.proof.lines) && d.feedback.proof.lines.length ? d.feedback.proof : null;
+  const proofLines = proof ? proof.lines : [];
   const now = d.now;
   if (!now && !items.length) return null;
   const done = items.filter((i) => i.state === "done").length;
@@ -1589,7 +1592,41 @@ function workingNow(t, d) {
     items.length > 0 && h("div", { style: now ? "margin-top:12px" : "" },
       h("div", { class: "wn-label" }, "Its checklist", h("span", { class: "muted" }, " · " + done + " of " + items.length + " done")),
       h("div", { class: "wn-bar", style: "margin:6px 0 8px" }, h("div", { style: `width:${Math.max(2, Math.round((100 * done) / items.length))}%` })),
-      items.map((i) => h("div", { class: "wn-item " + (i.state || "todo") }, h("span", { class: "wn-mark", "aria-hidden": "true" }, mark[i.state] || "○"), i.text))));
+      items.map((i) => checklistLine(i, mark, proofLines)),
+      proof && h("div", { class: "muted small", style: "margin-top:6px" },
+        "Proof before done: " + proof.lines.filter((l) => l.state === "done" && l.backed).length + " of " + proof.lines.length + " shown with evidence from its tools.")));
+}
+
+// One checklist line, with its evidence, and "not checked" when the last
+// finished run did not back it with what its tools did.
+function checklistLine(i, mark, proofLines) {
+  const p = proofLines.find((l) => l.text === i.text);
+  const unchecked = p && !(p.state === "done" && p.backed);
+  return h("div", {},
+    h("div", { class: "wn-item " + (i.state || "todo") + (unchecked ? " unchecked" : "") },
+      h("span", { class: "wn-mark", "aria-hidden": "true" }, unchecked ? "?" : mark[i.state] || "○"),
+      h("span", { class: "grow" }, i.text, unchecked && h("span", { class: "pill warning", style: "margin-left:6px" }, "not checked"))),
+    i.evidence && h("div", { class: "wn-ev" }, "Evidence: " + i.evidence));
+}
+
+// Ask Claude for help: one question, the whole task, or keep it local.
+function askClaudeCard(t, a) {
+  const cur = a.currency || "";
+  const head = { before: "This kind of work is hard for your local models", "low-score": "The answer scored low", stuck: "It keeps being handed back" }[a.trigger] || "Ask Claude for help?";
+  const send = (choice, done) => act(() => api("POST", `/api/tasks/${t.id}/ask-claude`, { choice }), (r) => r.message || done);
+  return h("div", { class: "card attention ask-claude", style: "margin-top:14px" },
+    h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "Ask " + shortModel(a.model) + " for help?"), h("span", { class: "pill warning" }, head)),
+    h("p", { class: "small", style: "margin:6px 0 0" }, a.why),
+    h("div", { class: "costs" },
+      h("div", { class: "opt" }, h("strong", {}, "Ask one question"), "It reads the task and the last try and gives advice; your local model carries on. About " + money(a.ask_cost, cur) + "."),
+      h("div", { class: "opt" }, h("strong", {}, "Hand it to " + shortModel(a.model)), "It does the rest. About " + money(a.hand_cost, cur) + "."),
+      h("div", { class: "opt" }, h("strong", {}, "Keep it local"), "Free. The next try is told what went wrong last time.")),
+    h("div", { class: "muted small" }, "Cloud spend this month: " + money(a.month_spent, cur) + " of " + money(a.month_cap, cur) + ". Costs are estimates; the caps always apply."),
+    h("div", { class: "row", style: "margin-top:10px" },
+      h("button", { class: "primary", onclick: send("ask", "Asked") }, "Ask one question"),
+      h("button", { onclick: send("hand", "Handed over") }, "Hand to " + shortModel(a.model)),
+      h("button", { onclick: send("keep", "Kept local") }, "Keep local"),
+      h("button", { class: "small", title: "From now on, new " + a.skill + " tasks go straight to the cloud model, within the caps. Undo under Settings › Feedback loop.", onclick: send("always", "Sent; " + a.skill + " work goes to Claude from now on") }, "Always for " + a.skill + " work")));
 }
 
 // Follow-up tasks your tasks noticed and suggested: start one or drop it.
@@ -3807,6 +3844,123 @@ async function splitSettings() {
     h("div", { class: "muted small", style: "margin-top:6px" }, "Models also keep a checklist you see live on the task page, and can suggest follow-up tasks; those wait on Home for you to start or drop."));
 }
 
+// Look back: what Forge learned from past tasks, the tools models wished
+// for, and replays that check a fix helped.
+async function lookback() {
+  const r = await api("GET", "/api/feedback");
+  // Most useful first: models that struggle and skipped tests, then
+  // lessons, tool errors, your corrections, repeated hand-backs, tools.
+  const rank = ["weak-model", "no-tests", "lesson", "tool-errors", "correction", "hand-back", "tool"];
+  const open = r.findings.filter((f) => f.status === "open")
+    .sort((a, b) => (rank.indexOf(a.kind) - rank.indexOf(b.kind)) || (b.share || 0) - (a.share || 0));
+  const closed = r.findings.filter((f) => f.status !== "open").slice(0, 10);
+  const last = r.last;
+  return h("div", {},
+    h("div", { class: "row spread" },
+      h("h1", {}, "Look back"),
+      h("div", { class: "row" },
+        h("button", { onclick: act(() => api("POST", "/api/feedback/replay", {}), (x) => "Queued " + x.queued + " past tasks to replay") , disabled: r.replay_ready ? null : true, title: r.replay_ready ? "Run past tasks you rated good again, as Forge would do them now" : "Give answers you like a thumbs up, or let the review model score them, first" }, "Replay good tasks"),
+        h("button", { class: "primary", onclick: act(() => api("POST", "/api/feedback/run", {}), "Looking back now; you'll get a notice when it's done") }, "Look back now"))),
+    h("p", { class: "muted" }, "Once a week, while the PC is idle, Forge reads the last two weeks of tasks: hand-backs, failed checks, review scores, tool errors and your corrections. Each pattern below links its tasks and offers a fix. Nothing changes until you press one.",
+      r.settings.lookback ? "" : " The weekly look back is off under Settings › Feedback loop."),
+    last && last.at ? h("div", { class: "muted small" }, "Last look back " + ago(last.at) + ": read " + last.tasks_read + " tasks, " + last.found + " finding(s), " + last.new + " new" + (last.lessons ? ", " + last.lessons + " lesson(s) from a local model" : "") + ".")
+      : h("div", { class: "muted small" }, "It has not run yet."),
+    h("h2", {}, "Worth fixing"),
+    open.length ? h("div", {}, open.map((f) => findingCard(f, r))) : empty("Nothing to fix right now."),
+    h("h2", { id: "wishes-h" }, "Tools models wished for"),
+    h("p", { class: "muted small" }, "Counted from tools a model called that it did not have, its request_tool calls, and digs through Forge's own files, over the last 30 days."),
+    r.wishes.length ? h("div", {}, r.wishes.map(wishCard)) : empty("No tools wished for."),
+    h("h2", {}, "Replay set"),
+    h("p", { class: "muted small" }, "Past tasks you rated good, run again as Forge would do them now and scored, so you can see whether a rule, prompt or model change helped."),
+    r.replays.length ? h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, "Replay"), h("th", {}, "Scored"), h("th", {}, "Before"), h("th", {}, "Now"), h("th", {}, "Better · same · worse")),
+      r.replays.map((t) => h("tr", {},
+        h("td", {}, replayName(t.batch, r.findings)),
+        h("td", {}, t.scored + " of " + t.tasks),
+        h("td", {}, t.before != null ? t.before.toFixed(1) : "–"),
+        h("td", {}, t.avg_score != null ? t.avg_score.toFixed(1) : "scoring…"),
+        h("td", {}, t.better + " · " + t.same + " · " + t.worse)))))
+      : empty(r.replay_ready ? "No replays yet. Use Replay good tasks, or Test on the replay set on a finding." : "No replays yet: give answers you like a thumbs up, or let the review model score them, so Forge knows what good looks like."),
+    closed.length ? h("details", { style: "margin-top:16px" },
+      h("summary", {}, "Applied and dismissed (" + closed.length + ")"),
+      closed.map((f) => findingCard(f, r))) : null);
+}
+
+function replayName(batch, findings) {
+  const f = findings.find((x) => x.replay === batch);
+  return f ? "After: " + f.title : batch.replace(/^replay-/, "");
+}
+
+function findingCard(f, r) {
+  const opts = (f.fix && f.fix.options) || [];
+  const done = f.status !== "open";
+  return h("div", { class: "card finding" + (done ? " done" : "") },
+    h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, f.title), done ? pill(f.status) : h("span", { class: "muted small" }, ago(f.found_at))),
+    f.share != null && h("div", { class: "find-bar", title: Math.round(f.share * 100) + "% of the work it touches" }, h("div", { style: `width:${Math.max(3, Math.round(f.share * 100))}%` })),
+    h("div", { class: "small" }, f.detail),
+    f.tasks.length ? h("div", { class: "small muted" }, "Tasks: ", f.tasks.slice(0, 8).map((id, i) => [i ? ", " : "", h("a", { href: "#/tasks/" + id }, "#" + id)])) : null,
+    opts.some((o) => o.kind === "rule") && h("div", { class: "small", style: "margin-top:6px" }, "Rule: ", h("em", {}, opts.find((o) => o.kind === "rule").text)),
+    !done && h("div", { class: "row", style: "margin-top:8px" },
+      opts.map((o, i) => o.kind === "tools"
+        ? h("button", { class: i === 0 ? "primary" : null, onclick: () => document.getElementById("wishes-h")?.scrollIntoView() }, o.label)
+        : h("button", { class: i === 0 ? "primary" : null, onclick: act(() => api("POST", `/api/findings/${f.id}/apply`, { option: i }), (x) => x.message) }, o.label)),
+      h("button", { class: "small", onclick: act(() => api("POST", `/api/findings/${f.id}/dismiss`, {}), "Dismissed") }, "Not useful")),
+    f.replay && h("div", { class: "muted small", style: "margin-top:6px" }, "Tested on the replay set; see below."));
+}
+
+function wishCard(w) {
+  const copy = (text) => async () => {
+    try { await navigator.clipboard.writeText(text); toast("Copied"); } catch { toast("Select the text and copy it", true); }
+  };
+  const tag = { turn_on: "setting", exists: "Forge has it", mcp: "MCP server", build: "new tool" }[w.fix] || w.fix;
+  return h("div", { class: "card" },
+    h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, w.name), h("span", { class: "pill" }, tag)),
+    h("div", { class: "small muted" }, w.count + (w.count === 1 ? " time" : " times") + " · " + w.kinds.join(", ") + (w.models.length ? " · " + w.models.join(", ") : ""),
+      w.tasks.length ? [" · tasks ", w.tasks.slice(0, 6).map((id, i) => [i ? ", " : "", h("a", { href: "#/tasks/" + id }, "#" + id)])] : ""),
+    w.details.map((d) => h("div", { class: "small" }, "“" + d + "”")),
+    h("p", { class: "small", style: "margin:6px 0" }, w.fix_text),
+    w.mcp && h("div", { class: "small" }, "Start it with: ", h("code", {}, w.mcp[1])),
+    w.request && h("pre", { class: "request" }, w.request),
+    h("div", { class: "row" },
+      w.request && h("button", { class: "primary", onclick: copy(w.request) }, "Copy build request for Claude"),
+      w.mcp && h("a", { class: "button", href: "#/settings" }, "Tools inside tasks"),
+      w.fix === "turn_on" && h("a", { class: "button", href: "#/settings" }, "Open settings"),
+      h("button", { class: "small", onclick: act(() => api("POST", `/api/wishes/${encodeURIComponent(w.name)}/dismiss`, {}), "Hidden") }, "Not now")));
+}
+
+// Settings › Feedback loop.
+async function feedbackSettings() {
+  const r = await api("GET", "/api/feedback");
+  const s = r.settings;
+  const box = (label, on, tip) => { const c = h("input", { type: "checkbox", checked: on }); return [c, h("label", { class: "row small", style: "gap:8px", title: tip || null }, c, label)]; };
+  const [proof, proofL] = box("Proof before done: models write what \"done\" means first and give evidence for each line", s.proof);
+  const [guess, guessL] = box("Run the usual check (cargo test, npm test, pytest, go test) when a project sets none, where the task may run it", s.guess_check);
+  const [last, lastL] = box("After a hand-back, tell the next try what the last one did", s.last_try);
+  const [gaps, gapsL] = box("Note tools models reach for and don't have (adds request_tool to tasks)", s.tool_gaps);
+  const [lb, lbL] = box("Look back over past tasks once a week, while the PC is idle", s.lookback);
+  const [lessons, lessonsL] = box("In the look back, let the local review model read the lowest-scored answers for lessons", s.lessons, "Uses the review model from Scoring answers, only when it is a local model");
+  const [ask, askL] = box("Suggest asking Claude when work is hard for the local models, scores low, or gets stuck (adds ask_stronger_model to tasks)", s.ask_claude, r.cloud ? null : "Needs a cloud backend under [cloud] in forge.toml");
+  const low = h("input", { type: "number", min: "1", max: "10", step: "0.5", value: String(s.low_score), style: "width:70px", "aria-label": "Low score" });
+  const always = r.skills.map((k) => { const c = h("input", { type: "checkbox", checked: s.always.includes(k) }); c.dataset.skill = k; return c; });
+  return h("div", { class: "card" },
+    h("h3", { style: "margin-top:0" }, "Inside a task"),
+    proofL, guessL, lastL, gapsL,
+    h("h3", { style: "margin-top:18px" }, "Across tasks"),
+    lbL, lessonsL,
+    h("h3", { style: "margin-top:18px" }, "Asking Claude"),
+    askL,
+    !r.cloud && h("p", { class: "muted small" }, "No cloud backend is set under [cloud] in forge.toml, so nothing is suggested yet."),
+    h("div", { class: "row small", style: "gap:8px" }, "Suggest it when an answer scores under", low, "out of 10"),
+    h("div", { class: "small", style: "margin-top:8px" }, "Always send this kind of work to Claude, within the caps:"),
+    h("div", { class: "row small", style: "gap:14px;flex-wrap:wrap" }, always.map((c) => h("label", { class: "row", style: "gap:6px" }, c, c.dataset.skill))),
+    h("div", { class: "row", style: "margin-top:12px" },
+      h("button", { class: "primary", onclick: act(() => api("POST", "/api/feedback/settings", {
+        proof: proof.checked, guess_check: guess.checked, last_try: last.checked, tool_gaps: gaps.checked,
+        lookback: lb.checked, lessons: lessons.checked, ask_claude: ask.checked,
+        low_score: Number(low.value) || 6, always: always.filter((c) => c.checked).map((c) => c.dataset.skill),
+      }), "Saved") }, "Save")));
+}
+
 // Settings: which safe commands go ahead without asking, the kinds you
 // always allow, and the latest that ran without asking.
 async function commandRulesCard() {
@@ -3905,6 +4059,9 @@ async function settings() {
     h("h2", {}, "Reading files"),
     h("p", { class: "muted small" }, "How tasks read files that are not plain text: Word, Excel, PowerPoint, PDFs, scans, photos and recordings. Everything is read on this PC."),
     await readingSettings(),
+    h("h2", {}, "Feedback loop"),
+    h("p", { class: "muted small" }, "How tasks prove their work, learn from the last try, and how Forge looks back over past tasks. See the Look back page for what it found."),
+    await feedbackSettings(),
     h("h2", {}, "Scoring answers"),
     h("p", { class: "muted small" }, "A review model scores answers out of 10, so you can tell which models do your work well. Scores show on the Models page and each task's page."),
     await gradingSettings(),

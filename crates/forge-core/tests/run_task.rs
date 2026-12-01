@@ -738,6 +738,127 @@ async fn a_task_keeps_a_checklist_suggests_a_follow_up_and_asks_before_splitting
 }
 
 #[tokio::test]
+async fn done_when_lines_need_evidence_and_missing_tools_are_noted() {
+    let open = serde_json::json!({"items":[{"text":"hello.txt says hi","state":"todo"}]});
+    let done = serde_json::json!({"items":[{"text":"hello.txt says hi","state":"done",
+        "evidence":"read_file hello.txt returned: hi from forge"}]});
+    let (url, seen) = scripted_server(vec![
+        ("application/x-ndjson", tool_chunk("update_checklist", open)),
+        (
+            "application/x-ndjson",
+            tool_chunk("list_widgets", serde_json::json!({})),
+        ),
+        (
+            "application/x-ndjson",
+            tool_chunk(
+                "write_file",
+                serde_json::json!({"path":"hello.txt","content":"hi from forge"}),
+            ),
+        ),
+        (
+            "application/x-ndjson",
+            tool_chunk("read_file", serde_json::json!({"path":"hello.txt"})),
+        ),
+        // Finishes with the line still open: asked once to finish it.
+        ("application/x-ndjson", final_chunk("Done")),
+        ("application/x-ndjson", tool_chunk("update_checklist", done)),
+        ("application/x-ndjson", final_chunk("Wrote hello.txt")),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("proof");
+    let mut store = Store::open_in_memory().unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "notes".into(),
+            title: "Write hello.txt".into(),
+            profile: Some("coder".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert!(seen.lock().unwrap()[0].contains("Never mark a line"));
+    let events = store.list_events(report.run_id).unwrap();
+    assert!(events
+        .iter()
+        .any(|e| e.kind == "nudge" && e.data["why"] == "checklist lines not done"));
+    let proof = events.iter().find(|e| e.kind == "proof").expect("proof");
+    assert_eq!(proof.data["lines"][0]["backed"], true, "{:?}", proof.data);
+    let gaps = store
+        .tool_gaps_since(chrono::Utc::now() - chrono::Duration::hours(1))
+        .unwrap();
+    assert!(gaps
+        .iter()
+        .any(|g| g.kind == "unknown" && g.name == "list_widgets"));
+}
+
+#[tokio::test]
+async fn a_hand_back_tells_the_next_try_what_the_last_one_did() {
+    let (url, _) = scripted_server(vec![
+        (
+            "application/x-ndjson",
+            tool_chunk("list_dir", serde_json::json!({"path":"."})),
+        ),
+        ("application/x-ndjson", final_chunk("Done, I think")),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("last-try");
+    let project_dir = temp_dir("last-try-project");
+    let mut store = Store::open_in_memory().unwrap();
+    store
+        .set_project("p", Some(&project_dir.to_string_lossy()), Some("exit 1"))
+        .unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: "Fix it".into(),
+            profile: Some("read-only".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(report.outcome, Outcome::HandedBack(_)),
+        "{report:?}"
+    );
+    let note = store
+        .list_notes(task.id)
+        .unwrap()
+        .into_iter()
+        .find(|n| n.kind == forge_core::feedback::LAST_TRY_NOTE)
+        .expect("a last-try note");
+    assert!(
+        note.body.contains("The last try (m) was handed back"),
+        "{}",
+        note.body
+    );
+    assert!(note.body.contains("list_dir"), "{}", note.body);
+    assert!(note.body.contains("different approach"));
+}
+
+#[tokio::test]
 async fn read_only_commands_run_without_asking_and_are_logged() {
     let (url, _) = scripted_server(vec![
         (

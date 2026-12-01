@@ -321,6 +321,14 @@ fn action(a: &Action, workspace: &Path) -> (String, String, Vec<Effect>) {
             ),
             vec![Changes],
         ),
+        Action::AskCloud { model, question } => (
+            "ask a cloud model".into(),
+            format!(
+                "Sends this task and the question \"{}\" to {model}, which costs a little money, within your cloud spend caps.",
+                short(question, 160)
+            ),
+            vec![Network],
+        ),
         Action::ListSchedules => (
             "list schedules".into(),
             "Lists the schedules Forge already has.".into(),

@@ -521,6 +521,17 @@ a.sibling.this { background: var(--panel-2); }
   .split-row.head { display: none; }
 }
 
+/* The feedback loop: proof on the task page, Look back findings, wishes. */
+.wn-ev { font-size: 12px; color: var(--muted); margin: -2px 0 4px 1.6em; overflow-wrap: anywhere; }
+.wn-item.unchecked .wn-mark { color: var(--warn); }
+.find-bar { height: 6px; background: var(--panel-2); border-radius: 3px; margin: 6px 0; overflow: hidden; }
+.find-bar > div { height: 100%; background: var(--warn); }
+.finding.done { opacity: .65; }
+.ask-claude .costs { display: grid; grid-template-columns: repeat(auto-fit, minmax(13em, 1fr)); gap: 8px; margin: 10px 0; }
+.ask-claude .opt { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; font-size: 14px; }
+.ask-claude .opt strong { display: block; }
+pre.request { white-space: pre-wrap; font-size: 12px; max-height: 14em; overflow: auto; }
+
 /* Forge noticed */
 .label-caps { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
 .noticed-detail { white-space: pre-line; margin-top: 2px; }

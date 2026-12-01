@@ -533,6 +533,8 @@ mod tests {
             checks_run: done,
             reviews_passed: 0,
             reviews_failed: 0,
+            graded: 0,
+            grade_total: 0.0,
         }
     }
 
