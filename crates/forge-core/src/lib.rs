@@ -13,6 +13,7 @@ pub mod costs;
 pub mod docs;
 pub mod epics;
 pub mod everyday;
+pub mod explain;
 pub mod forgeignore;
 pub mod grading;
 pub mod images;
