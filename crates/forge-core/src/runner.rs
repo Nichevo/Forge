@@ -415,6 +415,19 @@ fn describe_attachment(body: &str, tools: bool) -> String {
         return format!("folder {b} (you may read it)");
     }
     if p.is_file() {
+        let head: Vec<u8> = std::fs::read(p)
+            .map(|v| v.into_iter().take(8000).collect())
+            .unwrap_or_default();
+        if crate::reading::needs_reader(p, &head) {
+            let kind = crate::reading::Kind::from_name(b)
+                .map(|k| k.words())
+                .unwrap_or("file Forge can read");
+            return if tools {
+                format!("{kind} {b} (read it with read_document)")
+            } else {
+                format!("{kind} {b} (its text follows below)")
+            };
+        }
         let small = p.metadata().map(|m| m.len() <= 20_000).unwrap_or(false);
         if (!tools || small) && small {
             if let Ok(text) = std::fs::read_to_string(p) {
@@ -424,6 +437,57 @@ fn describe_attachment(body: &str, tools: bool) -> String {
         return format!("file {b} (you may read it)");
     }
     format!("{b} (not found)")
+}
+
+/// Attached pictures go straight to a model that can see. A model without
+/// tools can't open attached documents, so Forge reads them for it.
+async fn attach_readings(
+    toolbox: &Toolbox,
+    notes: &[Note],
+    uses_tools: bool,
+    messages: &mut [ChatMessage],
+) -> Vec<serde_json::Value> {
+    let mut events = Vec::new();
+    let Some(user) = messages.iter_mut().find(|m| m.role == "user") else {
+        return events;
+    };
+    for n in notes.iter().filter(|n| n.kind == "attachment") {
+        let p = Path::new(n.body.trim());
+        if !p.is_file() {
+            continue;
+        }
+        let kind = crate::reading::Kind::from_name(n.body.trim());
+        if toolbox.vision && kind == Some(crate::reading::Kind::Picture) {
+            user.images.push(p.to_string_lossy().into_owned());
+            continue;
+        }
+        let Some(reader) = toolbox.reader.as_ref().filter(|_| !uses_tools) else {
+            continue;
+        };
+        let head: Vec<u8> = std::fs::read(p)
+            .map(|v| v.into_iter().take(8000).collect())
+            .unwrap_or_default();
+        if !crate::reading::needs_reader(p, &head) {
+            continue;
+        }
+        match reader.read(p).await {
+            Ok(r) => {
+                events.push(r.summary());
+                user.content.push_str(&format!(
+                    "\n\n### {}\n{}",
+                    n.body.trim(),
+                    crate::reading::cut(&r.for_model(), 20_000)
+                ));
+            }
+            Err(e) => {
+                events.push(
+                    json!({"file": n.body.trim(), "kind": "file", "how": "Could not be read.",
+                            "method": "direct", "seconds": 0.0, "problems": [format!("{e:#}")]}),
+                );
+            }
+        }
+    }
+    events
 }
 
 /// Folders and files from attachments, which the task may read.
@@ -645,6 +709,21 @@ pub async fn run_task<H: RunHooks>(
         .list_models(Some(backend.name()))?
         .iter()
         .any(|m| m.name == opts.model && m.has_vision());
+    // Reading Word, Excel, PDFs, scans, pictures and recordings.
+    if profile.read_files != crate::permissions::Mode::Off {
+        match crate::reading::Reader::for_task(
+            store,
+            &env.config,
+            &env.secrets,
+            &env.data_dir,
+            Some((backend, opts.model.as_str(), toolbox.vision)),
+        ) {
+            Ok(r) => toolbox.reader = Some(r),
+            Err(e) => {
+                store.add_event(run_id, "note", &json!({"reading": format!("{e:#}")}))?;
+            }
+        }
+    }
     // Memory is private: it never goes to a cloud model.
     let cloud = backend.config().cloud;
     if profile.memory != crate::permissions::Mode::Off && !cloud {
@@ -710,15 +789,21 @@ pub async fn run_task<H: RunHooks>(
             }
             m
         }
-        None => build_messages(
-            &task,
-            &notes,
-            ws.as_ref().map(|w| w.path.as_path()),
-            uses_tools,
-            role.as_ref(),
-            &earlier,
-            &prompts,
-        ),
+        None => {
+            let mut m = build_messages(
+                &task,
+                &notes,
+                ws.as_ref().map(|w| w.path.as_path()),
+                uses_tools,
+                role.as_ref(),
+                &earlier,
+                &prompts,
+            );
+            for r in attach_readings(&toolbox, &notes, uses_tools, &mut m).await {
+                store.add_event(run_id, "read", &r)?;
+            }
+            m
+        }
     };
     // The date and time now, in the person's time zone.
     let mut about = about_person(env, store, toolbox.timezone, backend.config().cloud);
@@ -1147,6 +1232,10 @@ pub async fn run_task<H: RunHooks>(
                             }
                             // Keep the budget right after recording.
                             toolbox.image_budget_usd -= spent.iter().map(|s| s.2).sum::<f64>();
+                            let read: Vec<_> = toolbox.readings.lock().unwrap().drain(..).collect();
+                            for r in &read {
+                                store.add_event(run_id, "read", r)?;
+                            }
                             out.text
                         }
                         Err(text) => text,

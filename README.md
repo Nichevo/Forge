@@ -100,6 +100,23 @@ Rules that hold whatever the profile says:
 
 Every task, even a plain chat, can tell the time in your time zone, do sums (`calculate`), work with dates (`date_math`: add days or months, days until, weekdays) and read this PC's details (`system_info`), with no permission needed. Every prompt also says the current date and time. Forge uses Windows' time zone; set `timezone = "Pacific/Auckland"` (or any name like `NZ` or `Europe/London`) in `forge.toml` to change it.
 
+### Reading files of every kind
+
+Tasks read more than text. `read_file` hands anything else to the reader, and `read_document` asks for it directly:
+
+- **Office and other documents**: Word, PowerPoint (with speaker notes), Excel and OpenDocument, RTF and EPUB, kept as headings, lists and Markdown tables. Long sheets and CSVs show their first 200 rows and say how many there are, so the model knows to use pandas for the rest.
+- **Email and ZIP files**: `.eml` and Outlook `.msg` with their attachments, and what is inside a ZIP, read one level deep.
+- **PDFs**: page by page. A page with no text inside (a scan) is read with OCR.
+- **Scans and photos**: Forge's own OCR ([ocrs](https://github.com/robertknight/ocrs)) is built in and fetches two small models (about 12 MB) the first time. A page it is unsure of goes to a local vision model, which is also better with tables and handwriting. Tesseract is used instead if you pick it and it is installed.
+- **Pictures**: a model that can see gets the picture itself, including pictures you attach. For other models, `look_at` has a local vision model describe it.
+- **Audio and video**: MP3, M4A, AAC, MP4, MOV, WAV, FLAC and OGG are transcribed with timestamps by [whisper.cpp](https://github.com/ggml-org/whisper.cpp) on this PC. Forge decodes the sound itself, so there is no ffmpeg to install.
+
+Each answer shows a **Read N files** step: what each file was, how it was read, and for OCR how sure it was (the share of words that look like real words or numbers), so you know which numbers to check against the original. A model without tools gets attached documents read for it. Settings › **Reading files** picks how scans are read, which vision model helps (the task's own model when it can see, otherwise the best local one; never a cloud model), sets up speech to text with one click (whisper.cpp, the GPU build when there is an NVIDIA card, and a Whisper model from 150 MB to 1.6 GB), and has **Try a file** to see what Forge makes of one. Slow readings are kept in the data folder, so the same file is not read twice.
+
+From a terminal, `forge read scan.pdf` prints a file's text and how it was read; `forge read --setup-ocr` and `forge read --setup-speech` set things up ahead of time.
+
+For files the reader can't handle (JBIG2 or JPEG 2000 scans, unusual formats), the built-in `files` container profile has Tesseract, poppler, ffmpeg, pdfplumber, PyMuPDF, python-docx, python-pptx, openpyxl and extract-msg.
+
 ### Python in containers
 
 Models can run Python (`run_python`) in Docker containers, so they can calculate, analyse data and make charts rather than guess. Turn it on or off on the **Containers** page. Each container:
@@ -109,7 +126,7 @@ Models can run Python (`run_python`) in Docker containers, so they can calculate
 
 Ordinary tasks share one container per profile, kept running while it is used and stopped after 10 idle minutes (change it on the page). Tasks in an epic, and tasks you choose, get a container of their own, removed when they finish. Pick a task's container on Home or on its page: shared, its own, off, and which profile.
 
-Profiles say what is installed: `python` (the standard library) and `data` (numpy, pandas, scipy, matplotlib, openpyxl) come built in; add your own on the page with PyPI packages, a different base image, or an existing image used as it is. Forge builds images itself the first time they are needed. Docker Desktop needs to be installed; Forge starts it if it is not running. Python is allowed in every built-in profile; for your own profiles set `python = "allow"` or `"ask"`.
+Profiles say what is installed: `python` (the standard library), `data` (numpy, pandas, scipy, matplotlib, openpyxl) and `files` (PDF, Office, email, OCR and audio tools, with Tesseract, poppler and ffmpeg from apt) come built in; add your own on the page with PyPI packages, a different base image, or an existing image used as it is. Forge builds images itself the first time they are needed. Docker Desktop needs to be installed; Forge starts it if it is not running. Python is allowed in every built-in profile; for your own profiles set `python = "allow"` or `"ask"`.
 
 **Code mode.** Besides `run_python`, a model can use `run_script`: one Python script that calls Forge's reading tools itself (`from forge import tools`, then `tools.read_file(path="notes.md")`, `tools.web_fetch(url=...)` and so on), so it can read twenty files or fetch five pages and print only a summary, instead of twenty separate steps that each fill the context. Scripts may call reading tools only (files, search, web pages, memory, the everyday tools), and only those the task's profile allows without asking; anything else is refused and must be a normal tool call. At most 50 calls a script. The container still has no internet: the calls come back to Forge through files in the task's folder.
 
@@ -390,7 +407,7 @@ Every 15 minutes, or on **Sync now** (`forge memory sync`), each PC sends the sh
 Give your models reference docs to look things up in while they work, such as the Python guide for Python tasks. Open **Docs** in the window:
 
 - **Ready-made packs** are one click: the Python standard library, the Python tutorial, the pandas user guide and the NumPy user guide. Each is fetched once and kept on this PC. The Python library is used by the coder role straight away.
-- **Your own packs** come from folders, files or links: Markdown, text, reStructuredText, HTML and PDF. Tick **also fetch the pages under each one** to take in a whole docs site. **Build again** after the files change.
+- **Your own packs** come from folders, files or links: Markdown, text, reStructuredText, HTML, PDF (scans are read with OCR), Word, PowerPoint, OpenDocument, RTF and EPUB. Tick **also fetch the pages under each one** to take in a whole docs site. **Build again** after the files change.
 - **Used for** says which work a pack goes with: every task, some projects, or some roles (`@coder`). The ask box has a **Docs** picker to add a pack to one task.
 
 Forge cuts each pack into short sections under their headings and keeps a search index for it. A task with packs gets two tools: `search_docs`, which returns the best sections with a reference such as `python#120`, and `read_doc`, which reads a section in full. The model is told to look things up rather than guess, and to cite the sections it used, so the docs don't crowd its context and you can check where an answer came from. **Try a search** on the Docs page shows what a task would find.
@@ -677,4 +694,5 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 23 Memory on your other PCs (done) | The memory server reachable from paired PCs over your tailnet, access per tool, a log of reads, opt-in sync, a local-only privacy level | Your other PCs and tools share what Forge knows, safely |
 | 24 Measure and compare (done) | Prompt A/B tests, a Prometheus metrics page, cloud fallback for pictures | You can prove a change helped |
 | 25 Answer scores (done) | A review model (local, Claude or Gemini) scores answers out of 10 on weighted points with a reason; trials, bake-offs, A/B tests and Try Forge scored by themselves; quality against cost and speed per model; your own score | You can tell whether a model's answers were good, not only whether it finished |
+| 26 Read anything (done) | Word, PowerPoint, Excel, CSV, OpenDocument, RTF, EPUB, email and ZIP files read directly, scanned PDFs and photos read with built-in OCR and a local vision model, pictures shown or described, audio and video transcribed with Whisper, a Read N files step on each answer, Settings › Reading files, a `files` container | Tasks can work from whatever files you have, on this PC |
 | Approvals that say why (0.31.0) | Every command and git call carries the model's one-line reason; the card adds what it does and where, in Forge's own words with tags such as Reads only or Deletes files, and what happens if you allow or refuse | You can answer an approval without opening the task |
