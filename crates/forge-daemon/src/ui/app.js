@@ -1292,7 +1292,7 @@ async function task(id, fresh) {
     // list; changes apply from its next run.
     !running && h("div", { class: "chip-row", role: "group", "aria-label": "Task settings" },
       moveSelect(t),
-      pythonPicker(id, t.sandbox, await pythonOptions()),
+      pythonPicker(id, t.sandbox, await pythonOptions(!!t.epic_id), !!t.epic_id),
       t.backend !== "you" && modelPicker(id, t.model, await modelOptions("Model: best for the task")),
       taskTotals(d.costs)),
     isLive(id) && status.running.find((r) => String(r.task_id) === String(id)).paused && h("div", { class: "banner aside", style: "margin-top:14px" },
@@ -1764,11 +1764,15 @@ function squashPref(set) {
 // ---------- Containers: Python in Docker ----------
 
 let sandboxCache = null;
-async function pythonOptions() {
+// The choices for a task's Python. A step of an epic defaults to the
+// epic's container, shared by the steps that share its folder.
+async function pythonOptions(inEpic) {
+  const first = inEpic ? "Python: the epic's container" : "Python: shared";
   try {
     if (!sandboxCache) sandboxCache = await api("GET", "/api/sandbox");
-  } catch (e) { if (e instanceof NeedToken) throw e; return [["", "Python: shared"]]; }
-  const opts = [["", "Python: shared"]];
+  } catch (e) { if (e instanceof NeedToken) throw e; return [["", first]]; }
+  const opts = [["", first]];
+  if (inEpic) opts.push(["shared", "Python: shared"]);
   for (const p of sandboxCache.profiles) {
     if (p.name !== sandboxCache.default_profile) opts.push(["shared:" + p.name, "Python: shared " + p.name]);
   }
@@ -1791,9 +1795,10 @@ function modelPicker(id, current, options) {
   return sel;
 }
 
-function pythonPicker(id, current, options) {
+function pythonPicker(id, current, options, inEpic) {
   let value = current || "";
-  if (value === "shared" || value === "shared:" + (sandboxCache && sandboxCache.default_profile)) value = "";
+  if (!inEpic && (value === "shared" || value === "shared:" + (sandboxCache && sandboxCache.default_profile))) value = "";
+  if (value === "epic") value = "";
   if (value === "own" && sandboxCache) value = "own:" + sandboxCache.default_profile;
   const sel = select(options, value, { title: "Where this task's Python runs, from its next run" });
   sel.addEventListener("change", act(() => {
@@ -1805,8 +1810,8 @@ function pythonPicker(id, current, options) {
 function describeSandbox(choice, inEpic) {
   if (choice === "off") return "no Python";
   const [mode, profile] = (choice || "").split(":");
-  const m = mode || (inEpic ? "own" : "shared");
-  return (m === "own" ? "own container" : "shared container") + (profile ? " (" + profile + ")" : "");
+  const m = mode || (inEpic ? "epic" : "shared");
+  return ({ own: "own container", epic: "the epic's container", shared: "shared container" }[m] || m + " container") + (profile ? " (" + profile + ")" : "");
 }
 
 async function containers() {

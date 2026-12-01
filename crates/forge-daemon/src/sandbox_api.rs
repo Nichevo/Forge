@@ -280,10 +280,10 @@ pub fn choice(
 ) -> Result<Option<String>, ApiError> {
     let mode = mode.trim();
     let profile = profile.map(str::trim).filter(|p| !p.is_empty());
-    if !["", "shared", "own", "off"].contains(&mode) {
+    if !["", "shared", "own", "epic", "off"].contains(&mode) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "Python is shared, own or off".into(),
+            "Python is shared, own, epic or off".into(),
         ));
     }
     if let Some(p) = profile {
