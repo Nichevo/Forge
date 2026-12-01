@@ -63,6 +63,7 @@ impl RunHooks for DaemonHooks {
         id: i64,
         action: &str,
         reason: &str,
+        details: &forge_core::explain::Details,
     ) -> impl std::future::Future<Output = Answer> + Send {
         let (tx, rx) = oneshot::channel();
         self.shared.approvals.lock().unwrap().insert(id, tx);
@@ -76,7 +77,12 @@ impl RunHooks for DaemonHooks {
         let shared = self.shared.clone();
         let hours = shared.env.config.daemon.approval_timeout_hours.max(1) as u64;
         let title = format!("Approve? Task {}: {}", self.task_id, self.title);
-        let body = format!("{action}\nWhy it asks: {reason}\nApproval #{id}");
+        let explained = details.lines();
+        let body = if explained.is_empty() {
+            format!("{action}\nWhy it asks: {reason}\nApproval #{id}")
+        } else {
+            format!("{action}\n{explained}\nAsking because {reason}\nApproval #{id}")
+        };
         async move {
             // Waiting for you does not count towards the run time limit.
             if let Some(c) = &clock {

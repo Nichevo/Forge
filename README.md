@@ -467,6 +467,8 @@ args = ["--yes-always", "--no-auto-commits", "--message", "{instructions}"]
 timeout_minutes = 30
 ```
 
+**Approvals that say why.** Every card for an action that needs your OK shows the command, **Why** (the model must give a one-line reason with each command and git call, and may with file writes, scripts and web actions; if it leaves one out, Forge shows what it wrote just before), **What it does** (Forge reads the command itself, without running it, and says what it does in plain words, in which folder, with tags such as Reads only, Changes files, Deletes files, Installs software or Uses the internet; a program it does not know is said so), and **Then** (what happens if you allow or refuse, and whether Undo or the task's branch covers it). Cards that delete, change the PC or run something Forge can't read have a red edge. Notifications and `forge approvals` show the same lines.
+
 **A second opinion on approvals.** Set a local model and it reads each action that needs your OK, with the task, before the card is shown. Its view goes on the card ("⚠ Second opinion (qwen3:8b): looks risky or off-task. The task never asked to delete anything."). It never approves or refuses anything, and it only uses a model on your own PCs, since the action may hold private details. If it takes more than 45 seconds the card is shown without it.
 
 ```toml
@@ -693,3 +695,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 24 Measure and compare (done) | Prompt A/B tests, a Prometheus metrics page, cloud fallback for pictures | You can prove a change helped |
 | 25 Answer scores (done) | A review model (local, Claude or Gemini) scores answers out of 10 on weighted points with a reason; trials, bake-offs, A/B tests and Try Forge scored by themselves; quality against cost and speed per model; your own score | You can tell whether a model's answers were good, not only whether it finished |
 | 26 Read anything (done) | Word, PowerPoint, Excel, CSV, OpenDocument, RTF, EPUB, email and ZIP files read directly, scanned PDFs and photos read with built-in OCR and a local vision model, pictures shown or described, audio and video transcribed with Whisper, a Read N files step on each answer, Settings › Reading files, a `files` container | Tasks can work from whatever files you have, on this PC |
+| Approvals that say why (0.31.0) | Every command and git call carries the model's one-line reason; the card adds what it does and where, in Forge's own words with tags such as Reads only or Deletes files, and what happens if you allow or refuse | You can answer an approval without opening the task |

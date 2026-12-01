@@ -97,10 +97,13 @@ impl RunHooks for TerminalHooks {
         id: i64,
         action: &str,
         reason: &str,
+        details: &forge_core::explain::Details,
     ) -> impl std::future::Future<Output = Answer> + Send {
-        self.line(&format!(
-            "\n  Approval #{id}: {action}\n  Why it asks: {reason}"
-        ));
+        self.line(&format!("\n  Approval #{id}: {action}"));
+        for l in details.lines().lines() {
+            self.line(&format!("  {l}"));
+        }
+        self.line(&format!("  Asking because {reason}"));
         async move {
             let answer = tokio::task::spawn_blocking(|| {
                 eprint!("  Allow? [y]es / [n]o / [l]ater: ");
@@ -517,16 +520,22 @@ pub fn approvals(store: &Store, all: bool) -> Result<()> {
     }
     for a in list {
         println!(
-            "#{:<4} task {:<4} {:<8} {}\n       why: {}{}",
+            "#{:<4} task {:<4} {:<8} {}{}",
             a.id,
             a.task_id,
             a.status.as_str(),
             a.action,
-            a.reason,
             a.decided_by
+                .as_ref()
                 .map(|b| format!("   (by {b})"))
                 .unwrap_or_default()
         );
+        if let Some(d) = &a.details {
+            for l in d.lines().lines() {
+                println!("       {l}");
+            }
+        }
+        println!("       asking because {}", a.reason);
     }
     println!("\nAnswer with `forge approve <#>` or `forge deny <#> --note \"why\"`.");
     Ok(())

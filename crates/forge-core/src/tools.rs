@@ -329,6 +329,41 @@ pub fn ask_human_spec() -> ToolSpec {
     )
 }
 
+/// Tools that do things and may need your OK take a `why`: one plain
+/// sentence for the approval card. Commands and git must give one.
+const WHY_TOOLS: &[(&str, bool)] = &[
+    ("run_command", true),
+    ("git", true),
+    ("write_file", false),
+    ("replace_in_file", false),
+    ("run_python", false),
+    ("run_script", false),
+    ("http_request", false),
+    ("use_browser", false),
+    ("delegate", false),
+];
+
+fn add_why(specs: &mut [ToolSpec]) {
+    for s in specs.iter_mut() {
+        let Some(&(_, required)) = WHY_TOOLS.iter().find(|(n, _)| *n == s.name) else {
+            continue;
+        };
+        if let Some(props) = s.parameters["properties"].as_object_mut() {
+            props.insert(
+                "why".into(),
+                json!({"type": "string", "description":
+                    "One plain sentence for the person who may have to approve this: why the task needs it \
+                     and what you will do with the result."}),
+            );
+        }
+        if required {
+            if let Some(req) = s.parameters["required"].as_array_mut() {
+                req.push(json!("why"));
+            }
+        }
+    }
+}
+
 fn spec(name: &str, description: &str, parameters: Value) -> ToolSpec {
     ToolSpec {
         name: name.into(),
@@ -670,6 +705,7 @@ impl Toolbox {
                     "reason":{"type":"string"}},"required":["steps"]}),
             ));
         }
+        add_why(&mut out);
         out.push(spec(
             "hand_back",
             "Hand the task back honestly instead of guessing. Use kind too_hard when it is beyond you \
@@ -1578,6 +1614,18 @@ impl Toolbox {
     }
 
     /// Before a command or Python changes a folder without git: copy it.
+    /// How this task's changes to its folder can be undone, for the
+    /// approval card.
+    pub fn undo(&self) -> crate::explain::Undo {
+        if self.snapshot.is_some() {
+            crate::explain::Undo::Snapshot
+        } else if self.guard.workspace().join(".git").exists() {
+            crate::explain::Undo::Branch
+        } else {
+            crate::explain::Undo::None
+        }
+    }
+
     fn keep_folder(&self) -> Result<()> {
         match &self.snapshot {
             Some(s) => s.before_command(),
@@ -2195,6 +2243,31 @@ mod tests {
         assert!(research.contains(&"web_search".to_string()));
         assert!(!research.contains(&"run_command".to_string()));
         assert!(names("coder").contains(&"git".to_string()));
+    }
+
+    #[test]
+    fn commands_and_git_ask_the_model_why() {
+        let specs = toolbox("coder").0.specs();
+        let get = |n: &str| {
+            specs
+                .iter()
+                .find(|s| s.name == n)
+                .unwrap()
+                .parameters
+                .clone()
+        };
+        for t in ["run_command", "git"] {
+            let p = get(t);
+            assert!(p["properties"]["why"].is_object(), "{t}");
+            assert!(
+                p["required"].as_array().unwrap().contains(&json!("why")),
+                "{t}"
+            );
+        }
+        let w = get("write_file");
+        assert!(w["properties"]["why"].is_object());
+        assert!(!w["required"].as_array().unwrap().contains(&json!("why")));
+        assert!(get("read_file")["properties"].get("why").is_none());
     }
 
     #[test]

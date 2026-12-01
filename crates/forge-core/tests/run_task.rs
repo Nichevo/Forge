@@ -370,6 +370,7 @@ async fn the_model_uses_tools_and_every_step_is_logged() {
 struct Recorder {
     asked: Vec<String>,
     answer: Answer,
+    explained: Vec<forge_core::explain::Details>,
 }
 
 impl RunHooks for Recorder {
@@ -378,8 +379,10 @@ impl RunHooks for Recorder {
         _id: i64,
         action: &str,
         _reason: &str,
+        details: &forge_core::explain::Details,
     ) -> impl std::future::Future<Output = Answer> + Send {
         self.asked.push(action.to_string());
+        self.explained.push(details.clone());
         std::future::ready(self.answer.clone())
     }
 }
@@ -392,7 +395,7 @@ async fn risky_actions_wait_for_a_person_and_can_resume() {
             "application/x-ndjson",
             tool_chunk(
                 "run_command",
-                serde_json::json!({"command":"echo approved-run"}),
+                serde_json::json!({"command":"echo approved-run", "why": "To check the shell works before the real job."}),
             ),
         ),
         ("application/x-ndjson", final_chunk("Ran it")),
@@ -415,6 +418,7 @@ async fn risky_actions_wait_for_a_person_and_can_resume() {
     let mut later = Recorder {
         asked: vec![],
         answer: Answer::Later,
+        explained: vec![],
     };
     let first = run_task(
         &mut store,
@@ -428,10 +432,18 @@ async fn risky_actions_wait_for_a_person_and_can_resume() {
     .unwrap();
     assert!(matches!(first.outcome, Outcome::Waiting(_)), "{first:?}");
     assert_eq!(later.asked, vec!["run `echo approved-run`"]);
+    // The card says why the model wants it and what it does.
+    let d = &later.explained[0];
+    assert_eq!(d.why, "To check the shell works before the real job.");
+    assert_eq!(d.why_by, "m");
+    assert_eq!(d.command, "echo approved-run");
+    assert_eq!(d.what, "Prints some text.");
+    assert_eq!(d.tags[0].label, "Reads only");
     let pending = store
         .list_approvals(Some(forge_core::store::ApprovalStatus::Pending))
         .unwrap();
     assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].details.as_ref(), Some(d));
 
     // You approve from your phone; the task resumes without asking again.
     store
@@ -442,6 +454,7 @@ async fn risky_actions_wait_for_a_person_and_can_resume() {
     let mut never = Recorder {
         asked: vec![],
         answer: Answer::Later,
+        explained: vec![],
     };
     let second = run_task(&mut store, &env, &client, task.id, &opts, &mut never)
         .await
@@ -538,6 +551,7 @@ async fn a_task_finds_and_changes_a_schedule_with_forges_tools() {
     let mut yes = Recorder {
         asked: vec![],
         answer: Answer::Allow { by: "you".into() },
+        explained: vec![],
     };
     let report = run_task(
         &mut store,

@@ -168,6 +168,21 @@ details > summary { cursor: pointer; }
 .banner.aside { border-left: 4px solid var(--info); }
 .banner.question .asked { font-size: 17px; font-weight: 600; margin: 4px 0 10px; white-space: pre-wrap; }
 .banner.attention { border-left: 4px solid var(--warn); }
+.card.attention.risky, .banner.attention.risky { border-left-color: var(--bad); }
+/* Approval cards: the command, why, what it does, then. */
+.explain pre.cmd { font-family: var(--mono); font-size: 13px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; margin: 8px 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.banner .explain pre.cmd { background: var(--panel); }
+.explain dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; margin: 0; }
+.explain dt { color: var(--muted); }
+.explain dd { margin: 0; min-width: 0; }
+.explain .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.explain .tag { font-size: 12px; border-radius: 999px; padding: 1px 9px; border: 1px solid var(--line); background: var(--panel-2); white-space: nowrap; }
+.explain .tag.fx-reads { color: var(--ok); }
+.explain .tag.fx-changes, .explain .tag.fx-installs, .explain .tag.fx-runs-code, .explain .tag.fx-secret { color: var(--warn); }
+.explain .tag.fx-deletes, .explain .tag.fx-system, .explain .tag.fx-unknown { color: var(--bad); }
+.explain .tag.fx-network { color: var(--info); }
+.explain .opinion { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--line); }
+@media (max-width: 560px) { .explain dl { grid-template-columns: minmax(0, 1fr); } .explain dt { margin-top: 4px; } }
 .pill.chip { display: inline-flex; align-items: center; gap: 4px; color: var(--text); }
 button.link { border: 0; background: none; padding: 0 2px; color: var(--muted); cursor: pointer; }
 button.small { padding: 2px 10px; font-size: 12px; }
