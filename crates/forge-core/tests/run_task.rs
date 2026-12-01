@@ -493,3 +493,114 @@ async fn a_failing_check_hands_the_task_back() {
     assert_eq!(t.status, TaskStatus::HandedBack);
     assert_eq!(t.handbacks, 1);
 }
+
+#[tokio::test]
+async fn a_task_finds_and_changes_a_schedule_with_forges_tools() {
+    let (url, seen) = scripted_server(vec![
+        (
+            "application/x-ndjson",
+            tool_chunk("list_schedules", serde_json::json!({})),
+        ),
+        (
+            "application/x-ndjson",
+            tool_chunk(
+                "update_schedule",
+                serde_json::json!({"name":"placeholder-0800","ask":"Ask one new would-you-rather question"}),
+            ),
+        ),
+        ("application/x-ndjson", final_chunk("Changed it")),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("schedules");
+    let mut store = Store::open_in_memory().unwrap();
+    store
+        .add_schedule(
+            "placeholder-0800",
+            "0 8 * * *",
+            &forge_core::store::TaskTemplate {
+                project: "inbox".into(),
+                title: "placeholder".into(),
+                spec: "placeholder".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "inbox".into(),
+            title: "Finalise the daily schedule".into(),
+            profile: Some("coder".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut yes = Recorder {
+        asked: vec![],
+        answer: Answer::Allow { by: "you".into() },
+    };
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut yes,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+
+    // Listing needs no OK; the change does.
+    assert_eq!(
+        yes.asked,
+        vec!["change schedule 'placeholder-0800': ask \"Ask one new would-you-rather question\""]
+    );
+    let requests = seen.lock().unwrap().clone();
+    assert!(requests[0].contains("list_schedules"));
+    assert!(
+        requests[0].contains("It is empty"),
+        "the empty folder is named"
+    );
+    assert!(requests[0].contains("Forge's own things are not files"));
+    assert!(requests[1].contains("placeholder-0800: every day at 08:00"));
+    let s = &store.list_schedules().unwrap()[0];
+    assert_eq!(s.template.spec, "Ask one new would-you-rather question");
+    assert_eq!(s.cron, "0 8 * * *");
+}
+
+#[tokio::test]
+async fn planning_cannot_add_schedules() {
+    let (url, seen) = scripted_server(vec![(
+        "application/x-ndjson",
+        final_chunk("{\"requirements\": [], \"tasks\": []}"),
+    )])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("plan-tools");
+    let mut store = Store::open_in_memory().unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "inbox".into(),
+            title: "Plan: a daily question".into(),
+            kind: Some("plan".into()),
+            profile: Some("chat".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let _ = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await;
+    let requests = seen.lock().unwrap().clone();
+    assert!(requests[0].contains("list_schedules"), "it may look");
+    assert!(!requests[0].contains("\"create_schedule\""));
+    assert!(!requests[0].contains("\"update_schedule\""));
+    assert!(requests[0].contains("Planning does not do the work"));
+}

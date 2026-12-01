@@ -330,6 +330,13 @@ where they said nothing, keep the defaults. If they asked a question, answer it 
 your answer is what later steps are told, so start it with \"Decided:\" and list every decision in full, one per line \
 starting with \"- \". Ask the person something only if their reply leaves a decision that cannot be defaulted.";
 
+/// Task kinds that plan or check work rather than do it.
+const PLANNING_KINDS: &[&str] = &["plan", "replan", "verify"];
+
+/// Tools that change things outside the task's folder. Planning never gets
+/// them: a plan that wants a schedule says so in a step.
+const ACTING_TOOLS: &[&str] = &["create_schedule", "update_schedule", "remember"];
+
 pub fn build_messages(
     task: &Task,
     notes: &[Note],
@@ -365,6 +372,15 @@ pub fn build_messages(
                 "\n\nYour workspace is {}. Paths are relative to it.",
                 ws.display()
             ));
+            // A new scratch folder: say so, so the model does not go
+            // looking for files that are not there.
+            let empty = std::fs::read_dir(ws).is_ok_and(|mut d| d.next().is_none());
+            if empty {
+                system.push_str(
+                    " It is empty: there are no files in it yet, so do not search it. \
+                     What earlier work handed over is in the task text.",
+                );
+            }
             // Where things are, so a small model need not search for them.
             if let Some(map) = crate::repomap::map(ws, crate::repomap::MAX_CHARS) {
                 system.push_str(
@@ -689,6 +705,11 @@ pub async fn run_task<H: RunHooks>(
     } else {
         Vec::new()
     };
+    // Planning and checking only read: they never add schedules or facts.
+    // The steps they plan do that.
+    if PLANNING_KINDS.contains(&task.kind.as_str()) {
+        specs.retain(|s| !ACTING_TOOLS.contains(&s.name.as_str()));
+    }
 
     // Opening messages: fresh, or carried over from an earlier run.
     let mut messages = match opts.resume_from {
