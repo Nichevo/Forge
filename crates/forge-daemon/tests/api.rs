@@ -319,7 +319,10 @@ async fn devices_need_tokens_and_remote_ones_cannot_manage_devices() {
 #[tokio::test]
 async fn a_phone_approves_an_action_and_the_task_finishes() {
     let ollama = fake_ollama(vec![
-        call_tool("run_command", json!({"command": "echo from-the-queue"})),
+        call_tool(
+            "run_command",
+            json!({"command": "echo from-the-queue && mkdir made"}),
+        ),
         say("All done"),
     ])
     .await;
@@ -360,7 +363,10 @@ async fn a_phone_approves_an_action_and_the_task_finishes() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert_eq!(pending["action"], "run `echo from-the-queue`", "{pending}");
+    assert_eq!(
+        pending["action"], "run `echo from-the-queue && mkdir made`",
+        "{pending}"
+    );
     let (code, d) = phone
         .post(
             &format!("/api/approvals/{}", pending["id"]),
@@ -3218,8 +3224,17 @@ async fn forge_noticed_finds_repeat_failures_and_news_and_learns() {
     let (code, _) = c.post("/api/noticed/settings", s).await;
     assert_eq!(code, 400);
 
-    let (_, r) = c.post("/api/noticed/look", json!({})).await;
-    assert_eq!(r["started"], true);
+    // The "looking" flag is shared by every daemon in this test binary, so
+    // another test's look may be running: wait for it to finish.
+    let mut r = Value::Null;
+    for _ in 0..100 {
+        r = c.post("/api/noticed/look", json!({})).await.1;
+        if r["started"] == true {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(r["started"], true, "{r}");
     let mut page = Value::Null;
     for _ in 0..100 {
         let (_, p) = c.get("/api/noticed").await;

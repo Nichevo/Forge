@@ -85,6 +85,9 @@ pub struct Details {
     pub then: String,
     /// A screening model's second opinion, if one is set.
     pub opinion: String,
+    /// What "Always allow" would cover, e.g. `["dir"]`; empty when the
+    /// command is not safe enough to offer it.
+    pub always: Vec<String>,
 }
 
 impl Details {
@@ -143,6 +146,7 @@ pub fn details(actions: &[Action], workspace: &Path, undo: Undo) -> Details {
         match a {
             Action::Run(c) => {
                 d.command = c.clone();
+                d.always = always_offer(c);
                 runs = true;
             }
             Action::Git(args) => d.command = format!("git {}", args.join(" ")),
@@ -153,6 +157,9 @@ pub fn details(actions: &[Action], workspace: &Path, undo: Undo) -> Details {
             whats.push(what);
         }
         effects.extend(fx);
+    }
+    if actions.iter().any(|a| matches!(a, Action::UseSecret(_))) {
+        d.always.clear();
     }
     // "Reads only" means nothing else happens.
     if effects.iter().any(|e| *e != Effect::Reads) {
@@ -353,6 +360,13 @@ fn action(a: &Action, workspace: &Path) -> (String, String, Vec<Effect>) {
 pub fn command(cmd: &str) -> (String, Vec<Effect>) {
     let mut parts: Vec<String> = Vec::new();
     let mut fx: Vec<Effect> = Vec::new();
+    if has_substitution(cmd) {
+        return (
+            "Runs a command that builds part of itself from another command, so Forge can't tell what runs."
+                .into(),
+            vec![Effect::Unknown],
+        );
+    }
     let pieces = split(cmd);
     if pieces.is_empty() {
         return ("Runs an empty command.".into(), vec![Effect::Unknown]);
@@ -433,7 +447,7 @@ fn split(cmd: &str) -> Vec<(String, bool)> {
             }
             // 2>&1 and >&2 are redirections, not separators.
             (None, '&') if prev == Some('>') => cur.push(c),
-            (None, '&' | '|' | ';') => {
+            (None, '&' | '|' | ';' | '\n' | '\r') => {
                 let pipe = c == '|' && next != Some('|');
                 if (c == '&' || c == '|') && next == Some(c) {
                     i += 1;
@@ -591,6 +605,10 @@ fn program(words: &[String]) -> (String, Vec<Effect>) {
             format!("Shows what is in {}.", or_here(&p, "the input")),
             vec![Reads],
         ),
+        "rg" if args.iter().any(|a| a.starts_with("--pre")) => (
+            "Searches files, running a helper program on each first.".into(),
+            vec![RunsCode],
+        ),
         "findstr" | "grep" | "rg" | "select-string" | "ag" => {
             let (pat, rest) = p.split_first().map(|(a, b)| (*a, b)).unwrap_or(("", &[]));
             (
@@ -601,7 +619,21 @@ fn program(words: &[String]) -> (String, Vec<Effect>) {
                 vec![Reads],
             )
         }
-        "find" if args.iter().any(|a| a == "-delete" || a == "-exec") => (
+        "find" if args.iter().any(|a| a.starts_with("-fprint") || a == "-fls") => (
+            "Finds files and writes the list to a file.".into(),
+            vec![Changes],
+        ),
+        "find"
+            if args
+                .iter()
+                .any(|a| matches!(a.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir")) =>
+        {
+            (
+                "Finds files and runs a command on each one it finds.".into(),
+                vec![RunsCode],
+            )
+        }
+        "find" if args.iter().any(|a| a == "-delete") => (
             format!(
                 "Finds files under {} and {} each one it finds.",
                 or_here(&p, "the task folder"),
@@ -619,6 +651,12 @@ fn program(words: &[String]) -> (String, Vec<Effect>) {
         ),
         "find" | "where" | "which" | "fd" | "locate" => {
             (format!("Looks for {}.", or_here(&p, "files")), vec![Reads])
+        }
+        "sort"
+            if has(args, &["/o", "-o", "--output"])
+                || args.iter().any(|a| a.starts_with("--output=")) =>
+        {
+            ("Sorts text and writes it to a file.".into(), vec![Changes])
         }
         "wc" | "sort" | "uniq" | "fc" | "diff" | "comp" | "cmp" | "measure-object" => (
             format!("Compares or counts {}.", or_here(&p, "the input")),
@@ -703,9 +741,16 @@ fn program(words: &[String]) -> (String, Vec<Effect>) {
             format!("Edits {} in place.", or_here(&p[1.min(p.len())..], "files")),
             vec![Changes],
         ),
-        "sed" | "awk" | "cut" | "tr" | "jq" => {
+        // sed scripts can write files (w) or run commands (e), and awk can
+        // run commands: only plain sed reshaping counts as reading.
+        "sed" if !p.first().is_some_and(|s| s.contains(['w', 'W', 'e'])) => {
             ("Reshapes text and prints the result.".into(), vec![Reads])
         }
+        "cut" | "tr" | "jq" => ("Reshapes text and prints the result.".into(), vec![Reads]),
+        "sed" | "awk" | "gawk" => (
+            format!("Runs a {name} program over text; it can write files or run other commands."),
+            vec![RunsCode],
+        ),
         "curl" | "wget" | "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm" => {
             let url = p
                 .iter()
@@ -1095,6 +1140,168 @@ pub fn git(args: &[String]) -> (String, Vec<Effect>) {
         "" => ("Runs git with no command.".into(), vec![Reads]),
         _ => (format!("Runs git {sub}."), vec![Unknown]),
     }
+}
+
+/// `$(…)`, backticks and `<(…)` run another command to build this one.
+fn has_substitution(cmd: &str) -> bool {
+    cmd.contains("$(") || cmd.contains('`') || cmd.contains("<(") || cmd.contains(">(")
+}
+
+/// Could this argument point outside the task's folder? Strict: anything
+/// that might is treated as if it does.
+fn escapes(token: &str) -> bool {
+    let t = token.trim();
+    if t.is_empty() {
+        return false;
+    }
+    // cmd.exe switches: /b, /s, /c:text.
+    if let Some(rest) = t.strip_prefix('/') {
+        let letters: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphabetic() || *c == '?')
+            .collect();
+        if !letters.is_empty() && letters.len() <= 2 {
+            let after = &rest[letters.len()..];
+            if after.is_empty() {
+                return false;
+            }
+            if let Some(v) = after.strip_prefix(':') {
+                return value_escapes(v);
+            }
+        }
+        return true;
+    }
+    // -o, --output=file, -ofile.
+    if t.starts_with('-') {
+        if let Some((_, v)) = t.split_once('=') {
+            return value_escapes(v);
+        }
+        let v = t
+            .trim_start_matches('-')
+            .trim_start_matches(|c: char| c.is_ascii_alphabetic());
+        return value_escapes(v);
+    }
+    value_escapes(t)
+}
+
+fn value_escapes(v: &str) -> bool {
+    let v = v.trim();
+    if v.is_empty() {
+        return false;
+    }
+    let b = v.as_bytes();
+    v.starts_with('/')
+        || v.starts_with('\\')
+        || v.starts_with('~')
+        || v.contains("..")
+        || v.contains('%')
+        || v.contains('$')
+        || v.contains("://")
+        || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+        || v.to_ascii_uppercase().starts_with("HKLM")
+        || v.to_ascii_uppercase().starts_with("HKCU")
+}
+
+/// Does every path, folder and file the command names stay inside the
+/// task's folder? No absolute paths, drive letters, `..`, `~`, environment
+/// values or web addresses.
+pub fn stays_inside(cmd: &str) -> bool {
+    if has_substitution(cmd) {
+        return false;
+    }
+    split(cmd).iter().all(|(piece, _)| {
+        let (body, out) = redirect(piece);
+        let ws = words(&body);
+        let target_ok = match out.as_deref() {
+            None => true,
+            Some(f) if f.eq_ignore_ascii_case("nul") || f == "/dev/null" => true,
+            Some(f) => !value_escapes(f),
+        };
+        target_ok && ws.iter().all(|w| !escapes(w))
+    })
+}
+
+/// A command that only reads, inside the task's folder.
+pub fn read_only(cmd: &str) -> bool {
+    let (_, fx) = command(cmd);
+    fx == [Effect::Reads] && stays_inside(cmd)
+}
+
+/// A command that only reads and changes files, inside the task's folder:
+/// nothing deleted, nothing run, nothing sent or fetched.
+pub fn only_in_folder(cmd: &str) -> bool {
+    let (_, fx) = command(cmd);
+    !fx.is_empty()
+        && fx
+            .iter()
+            .all(|e| matches!(e, Effect::Reads | Effect::Changes))
+        && stays_inside(cmd)
+}
+
+/// Programs whose second word says what they do: `git status`, `pip list`.
+const TWO_WORD: &[&str] = &[
+    "git", "pip", "pip3", "uv", "poetry", "conda", "npm", "pnpm", "yarn", "bun", "cargo", "dotnet",
+    "go",
+];
+
+/// What kind of command each part is, for "Always allow": `dir`,
+/// `git status`, `python -m pytest`, `python build_report.py`.
+pub fn kinds(cmd: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (piece, _) in split(cmd) {
+        let (body, _) = redirect(&piece);
+        let ws = words(&body);
+        let Some(first) = ws.first() else { continue };
+        let name = first
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(first)
+            .to_ascii_lowercase();
+        let name = name.strip_suffix(".exe").unwrap_or(&name).to_string();
+        let args: Vec<&str> = ws[1..].iter().map(String::as_str).collect();
+        let first_plain = args
+            .iter()
+            .find(|a| !a.starts_with('-') && !a.starts_with('/'));
+        let kind = if TWO_WORD.contains(&name.as_str()) {
+            match first_plain {
+                Some(sub) => format!("{name} {}", sub.to_ascii_lowercase()),
+                None => name,
+            }
+        } else if matches!(name.as_str(), "python" | "python3" | "py") {
+            if let Some(i) = args.iter().position(|a| *a == "-m") {
+                format!("{name} -m {}", args.get(i + 1).copied().unwrap_or(""))
+            } else if args.contains(&"-c") {
+                format!("{name} -c")
+            } else {
+                match first_plain {
+                    Some(script) => format!("{name} {script}"),
+                    None => name,
+                }
+            }
+        } else {
+            name
+        };
+        if !out.contains(&kind) {
+            out.push(kind);
+        }
+    }
+    out
+}
+
+/// The kinds an "Always allow" button may offer for this command: none
+/// when it deletes, installs, uses the internet or a key, changes the PC,
+/// can't be read, or names anything outside the task's folder.
+pub fn always_offer(cmd: &str) -> Vec<String> {
+    let (_, fx) = command(cmd);
+    if fx.is_empty()
+        || !fx
+            .iter()
+            .all(|e| matches!(e, Effect::Reads | Effect::Changes | Effect::RunsCode))
+        || !stays_inside(cmd)
+    {
+        return Vec::new();
+    }
+    kinds(cmd)
 }
 
 /// The model's reason for a call: its `why` argument, or else what it

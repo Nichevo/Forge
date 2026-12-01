@@ -548,3 +548,6 @@ a.button { text-decoration: none; color: var(--text); display: inline-flex; alig
 .space-opt code, .setup code { overflow-wrap: anywhere; }
 .space-change { margin: 8px 0; }
 .space-change summary { cursor: pointer; font-size: 13px; }
+/* Settings: commands that don't ask. */
+.rule-toggle { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; color: var(--text); margin: 0 0 12px; }
+.rule-toggle input { margin-top: 3px; }

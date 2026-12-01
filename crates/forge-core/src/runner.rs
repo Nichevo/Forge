@@ -637,6 +637,7 @@ pub async fn run_task<H: RunHooks>(
         .unwrap_or_else(|| env.data_dir.join("scratch"));
 
     let mut guard = Guard::new(profile.clone(), &ws_path);
+    guard.set_rules(crate::allow::CommandRules::load(store));
     // A .forgeignore in your copy of the project counts even before it is
     // committed (the task works in a fresh copy of the branch).
     if let Some(repo) = ws.as_ref().and_then(|w| w.repo.as_deref()) {
@@ -1329,12 +1330,67 @@ pub async fn run_task<H: RunHooks>(
                     if desc.is_empty() {
                         desc = quiet_step(&call.name, &call.arguments);
                     }
-                    let decision = toolbox.decide(&actions);
+                    // Your rules as they are now: an "Always allow" pressed
+                    // during this run counts at once.
+                    toolbox
+                        .guard
+                        .set_rules(crate::allow::CommandRules::load(store));
+                    let mut decision = toolbox.decide(&actions);
+                    // What the model wrote before the call, for its reason.
+                    let said_before = messages
+                        .iter()
+                        .rev()
+                        .find(|m| m.role == "assistant")
+                        .map(|m| visible(&m.content))
+                        .unwrap_or_default();
+                    // Let through by your rules rather than the profile:
+                    // the second opinion still looks, and can send it back.
+                    let mut auto: Option<(crate::allow::Rule, String)> = None;
+                    let mut flagged: Option<String> = None;
+                    if decision == Decision::Allow {
+                        if let Some(rule) = toolbox.guard.allowed_by_rule(&actions) {
+                            let model_why = crate::explain::reason(&call.arguments, &said_before);
+                            match crate::screen::opinion(
+                                &env.config,
+                                &env.secrets,
+                                &format!("{}\n{}", task.title, task.spec),
+                                &desc,
+                                &format!(
+                                    "your rules would let it run without asking ({})",
+                                    rule.label()
+                                ),
+                                &model_why,
+                            )
+                            .await
+                            {
+                                Some((o, model)) if o.verdict == "suspicious" => {
+                                    flagged = Some(o.line(&model));
+                                    decision = Decision::Ask(format!(
+                                        "your rules would let it run without asking ({}), but the second opinion flagged it",
+                                        rule.label()
+                                    ));
+                                }
+                                other => {
+                                    auto = Some((
+                                        rule,
+                                        other.map(|(o, m)| o.line(&m)).unwrap_or_default(),
+                                    ));
+                                }
+                            }
+                        }
+                    }
                     store.add_event(run_id, "decision", &json!({
                         "tool": call.name, "action": desc,
                         "decision": match &decision { Decision::Allow => "allow", Decision::Ask(_) => "ask", Decision::Deny(_) => "deny" },
-                        "reason": match &decision { Decision::Allow => "", Decision::Ask(r) | Decision::Deny(r) => r.as_str() },
+                        "reason": match &decision { Decision::Allow => auto.as_ref().map(|(r, _)| r.label()).unwrap_or(""), Decision::Ask(r) | Decision::Deny(r) => r.as_str() },
+                        "rule": auto.as_ref().map(|(r, _)| *r),
+                        "opinion": auto.as_ref().map(|(_, o)| o.as_str()).filter(|o| !o.is_empty()),
                     }))?;
+                    if let Some((rule, opinion)) = &auto {
+                        if let Err(e) = crate::allow::log(store, task.id, &desc, *rule, opinion) {
+                            eprintln!("could not log a command that ran without asking: {e:#}");
+                        }
+                    }
                     hooks.event(
                         "decision",
                         &json!({"action": desc, "decision": format!("{decision:?}")}),
@@ -1352,12 +1408,6 @@ pub async fn run_task<H: RunHooks>(
                             } else {
                                 // Why the model wants it, what it does and
                                 // what happens next, for the card.
-                                let said_before = messages
-                                    .iter()
-                                    .rev()
-                                    .find(|m| m.role == "assistant")
-                                    .map(|m| visible(&m.content))
-                                    .unwrap_or_default();
                                 let mut details = crate::explain::details(
                                     &actions,
                                     toolbox.guard.workspace(),
@@ -1368,7 +1418,9 @@ pub async fn run_task<H: RunHooks>(
                                     details.why_by = opts.model.clone();
                                 }
                                 // A local model's second opinion, shown on the card.
-                                if let Some(o) = crate::screen::second_opinion(
+                                if let Some(o) = flagged.take() {
+                                    details.opinion = o;
+                                } else if let Some(o) = crate::screen::second_opinion(
                                     &env.config,
                                     &env.secrets,
                                     &format!("{}\n{}", task.title, task.spec),

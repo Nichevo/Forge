@@ -445,6 +445,9 @@ pub struct Guard {
     tainted: bool,
     /// What `.forgeignore` keeps tasks away from.
     ignore: crate::forgeignore::Ignore,
+    /// Your rules for commands that go ahead without asking (see
+    /// `allow.rs`). None: every "ask first" asks.
+    rules: Option<crate::allow::CommandRules>,
 }
 
 impl Guard {
@@ -462,7 +465,32 @@ impl Guard {
             read_roots,
             tainted: false,
             ignore,
+            rules: None,
         }
+    }
+
+    /// Let safe commands through without asking, by your rules.
+    pub fn set_rules(&mut self, rules: crate::allow::CommandRules) {
+        self.rules = Some(rules);
+    }
+
+    /// The rule that let these actions through, when the profile alone
+    /// would have asked.
+    pub fn allowed_by_rule(&self, actions: &[Action]) -> Option<crate::allow::Rule> {
+        let rules = self.rules.as_ref()?;
+        let mut base = self.clone();
+        base.rules = None;
+        let mut found = None;
+        for a in actions {
+            if matches!(base.check(a), Decision::Ask(_)) && self.check(a) == Decision::Allow {
+                found = Some(match a {
+                    Action::Run(c) => rules.command(c)?,
+                    Action::Python(_) => crate::allow::Rule::InContainer,
+                    _ => crate::allow::Rule::InFolder,
+                });
+            }
+        }
+        found
     }
 
     /// Also keep away from what the `.forgeignore` in `dir` lists (the
@@ -581,7 +609,14 @@ impl Guard {
                             .into(),
                     );
                 }
-                if p.shell == Mode::Allow || prefix_allowed(&p.commands, command) {
+                if p.shell == Mode::Allow
+                    || prefix_allowed(&p.commands, command)
+                    || self
+                        .rules
+                        .as_ref()
+                        .and_then(|r| r.command(command))
+                        .is_some()
+                {
                     Decision::Allow
                 } else {
                     Decision::Ask("commands ask first in this profile".into())
@@ -617,7 +652,12 @@ impl Guard {
             // Reading and adding facts never blocks a task: with `ask`, new
             // facts are saved as pending for you to approve instead.
             Action::GenerateImage(_) => gate(p.image, "image generation"),
-            Action::Python(_) => gate(p.python, "Python"),
+            Action::Python(_) => match gate(p.python, "Python") {
+                Decision::Ask(_) if self.rules.as_ref().is_some_and(|r| r.in_container) => {
+                    Decision::Allow
+                }
+                d => d,
+            },
             // A schedule keeps making tasks, so you always confirm it.
             Action::Schedule { .. } => {
                 Decision::Ask("a new schedule needs your OK before it is added".into())
@@ -700,7 +740,13 @@ impl Guard {
                 p.git_freedom.as_str()
             ));
         }
-        if p.git == Mode::Ask && needed > GitFreedom::Advise {
+        // Branch-level git (add, commit, switch…) stays in the task folder;
+        // fetch uses the network.
+        let in_folder = needed == GitFreedom::Branch
+            && sub != "fetch"
+            && self.rules.as_ref().is_some_and(|r| r.in_folder)
+            && args.iter().skip(1).all(|a| crate::explain::stays_inside(a));
+        if p.git == Mode::Ask && needed > GitFreedom::Advise && !in_folder {
             Decision::Ask("git changes ask first in this profile".into())
         } else {
             Decision::Allow
