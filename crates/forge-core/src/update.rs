@@ -37,6 +37,9 @@ pub struct UpdateConfig {
     /// GitHub repository to take releases from, as `owner/name`. Defaults to
     /// the one this copy of Forge was built from.
     pub repo: Option<String>,
+    /// The GitHub API address. Leave it unset; tests point it at a fake.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api: Option<String>,
 }
 
 impl Default for UpdateConfig {
@@ -44,6 +47,7 @@ impl Default for UpdateConfig {
         Self {
             check: true,
             repo: None,
+            api: None,
         }
     }
 }
@@ -56,6 +60,109 @@ impl UpdateConfig {
             .or_else(|| BUILT_REPO.map(str::to_string))
             .filter(|r| valid_repo(r))
     }
+
+    /// Something to look for releases with, or why there is none.
+    pub fn updater(&self) -> Result<Updater> {
+        let Some(repo) = self.source() else {
+            bail!(
+                "this copy of Forge does not know where its releases are. Add\n\n  [update]\n  repo = \"owner/name\"\n\nto forge.toml (see `forge where`), naming the GitHub repository to update from"
+            );
+        };
+        Updater::with_api(&repo, self.api.as_deref().unwrap_or(GITHUB_API))
+    }
+}
+
+/// What a look at the latest release found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Found {
+    /// This is the newest version.
+    UpToDate,
+    /// A newer version is ready to install.
+    Available,
+    /// A newer version was just published; its downloads are still building.
+    StillBuilding,
+}
+
+impl Release {
+    /// Whether this release is newer than the running Forge and can be
+    /// installed yet.
+    pub fn found(&self) -> Found {
+        if !is_newer(&self.version, CURRENT_VERSION) {
+            Found::UpToDate
+        } else if self.assets.iter().any(|a| a.name == asset_name()) {
+            Found::Available
+        } else {
+            Found::StillBuilding
+        }
+    }
+}
+
+/// How an update is going, written by `forge update` to
+/// `update-status.json` in the data folder so the window can follow it
+/// while the service restarts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Progress {
+    pub stage: Stage,
+    /// The version being replaced.
+    pub from: String,
+    /// The version being installed, once known.
+    #[serde(default)]
+    pub to: Option<String>,
+    /// What is happening, or what went wrong and what to do next.
+    pub message: String,
+    pub at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    Starting,
+    Checking,
+    Downloading,
+    Stopping,
+    Installing,
+    Restarting,
+    Done,
+    UpToDate,
+    Failed,
+}
+
+impl Stage {
+    /// Whether the update has finished, one way or another.
+    pub fn finished(self) -> bool {
+        matches!(self, Stage::Done | Stage::UpToDate | Stage::Failed)
+    }
+}
+
+/// Where `forge update` records how it is going.
+pub fn progress_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("update-status.json")
+}
+
+/// Record how the update is going. Best effort: an update never fails
+/// because its progress could not be written.
+pub fn write_progress(data_dir: &Path, stage: Stage, to: Option<&str>, message: &str) {
+    let p = Progress {
+        stage,
+        from: CURRENT_VERSION.to_string(),
+        to: to.map(str::to_string),
+        message: message.to_string(),
+        at: chrono::Utc::now(),
+    };
+    if let Ok(text) = serde_json::to_string_pretty(&p) {
+        let path = progress_path(data_dir);
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+}
+
+/// The last recorded progress, if any.
+pub fn read_progress(data_dir: &Path) -> Option<Progress> {
+    let text = std::fs::read_to_string(progress_path(data_dir)).ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 fn valid_repo(r: &str) -> bool {
@@ -581,6 +688,7 @@ mod tests {
         let cfg = UpdateConfig {
             check: true,
             repo: Some("a/b".into()),
+            api: None,
         };
         assert_eq!(cfg.source().as_deref(), Some("a/b"));
     }
@@ -663,6 +771,41 @@ mod tests {
         assert!(format!("{err:#}").contains("does not contain"), "{err:#}");
         assert_eq!(std::fs::read(d.join(&forge)).unwrap(), b"old forge");
         assert!(!d.join(format!("{forge}.new")).exists());
+    }
+
+    #[test]
+    fn progress_is_kept_between_programs() {
+        let d = temp("progress");
+        assert!(read_progress(&d).is_none());
+        write_progress(&d, Stage::Downloading, Some("9.9.9"), "Downloading");
+        let p = read_progress(&d).unwrap();
+        assert_eq!(p.stage, Stage::Downloading);
+        assert_eq!(p.from, CURRENT_VERSION);
+        assert_eq!(p.to.as_deref(), Some("9.9.9"));
+        assert!(!p.stage.finished());
+        write_progress(&d, Stage::Failed, Some("9.9.9"), "no room on the disk");
+        assert!(read_progress(&d).unwrap().stage.finished());
+    }
+
+    #[test]
+    fn releases_say_whether_they_can_be_installed() {
+        let mut r = Release {
+            version: "999.0.0".into(),
+            tag: "v999.0.0".into(),
+            notes: String::new(),
+            page: String::new(),
+            published_at: None,
+            assets: vec![],
+        };
+        assert_eq!(r.found(), Found::StillBuilding);
+        r.assets.push(Asset {
+            name: asset_name().into(),
+            url: String::new(),
+            size: 1,
+        });
+        assert_eq!(r.found(), Found::Available);
+        r.version = CURRENT_VERSION.into();
+        assert_eq!(r.found(), Found::UpToDate);
     }
 
     #[test]
