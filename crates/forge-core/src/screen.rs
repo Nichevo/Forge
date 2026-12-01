@@ -86,6 +86,20 @@ pub async fn second_opinion(
     reason: &str,
     model_why: &str,
 ) -> Option<String> {
+    opinion(config, secrets, task, action, reason, model_why)
+        .await
+        .map(|(o, model)| o.line(&model))
+}
+
+/// The screening model's view, and its name.
+pub async fn opinion(
+    config: &ForgeConfig,
+    secrets: &Secrets,
+    task: &str,
+    action: &str,
+    reason: &str,
+    model_why: &str,
+) -> Option<(Opinion, String)> {
     let model = config
         .screen
         .model
@@ -118,7 +132,7 @@ pub async fn second_opinion(
     .await
     .ok()?
     .ok()?;
-    parse(&reply.content).map(|o| o.line(model))
+    parse(&reply.content).map(|o| (o, model.to_string()))
 }
 
 #[cfg(test)]

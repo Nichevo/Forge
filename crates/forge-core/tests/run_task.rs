@@ -395,7 +395,7 @@ async fn risky_actions_wait_for_a_person_and_can_resume() {
             "application/x-ndjson",
             tool_chunk(
                 "run_command",
-                serde_json::json!({"command":"echo approved-run", "why": "To check the shell works before the real job."}),
+                serde_json::json!({"command":"echo approved-run && mkdir made-here", "why": "To check the shell works before the real job."}),
             ),
         ),
         ("application/x-ndjson", final_chunk("Ran it")),
@@ -431,14 +431,21 @@ async fn risky_actions_wait_for_a_person_and_can_resume() {
     .await
     .unwrap();
     assert!(matches!(first.outcome, Outcome::Waiting(_)), "{first:?}");
-    assert_eq!(later.asked, vec!["run `echo approved-run`"]);
+    assert_eq!(
+        later.asked,
+        vec!["run `echo approved-run && mkdir made-here`"]
+    );
     // The card says why the model wants it and what it does.
     let d = &later.explained[0];
     assert_eq!(d.why, "To check the shell works before the real job.");
     assert_eq!(d.why_by, "m");
-    assert_eq!(d.command, "echo approved-run");
-    assert_eq!(d.what, "Prints some text.");
-    assert_eq!(d.tags[0].label, "Reads only");
+    assert_eq!(d.command, "echo approved-run && mkdir made-here");
+    assert_eq!(
+        d.what,
+        "Prints some text. Then it creates the folder made-here."
+    );
+    assert_eq!(d.tags[0].label, "Changes files");
+    assert_eq!(d.always, vec!["echo", "mkdir"]);
     let pending = store
         .list_approvals(Some(forge_core::store::ApprovalStatus::Pending))
         .unwrap();
@@ -728,4 +735,85 @@ async fn a_task_keeps_a_checklist_suggests_a_follow_up_and_asks_before_splitting
         store.get_task(task.id).unwrap().unwrap().status,
         TaskStatus::Queued
     );
+}
+
+#[tokio::test]
+async fn read_only_commands_run_without_asking_and_are_logged() {
+    let (url, _) = scripted_server(vec![
+        (
+            "application/x-ndjson",
+            tool_chunk(
+                "run_command",
+                serde_json::json!({"command":"echo read-only-ok", "why": "To see the shell works."}),
+            ),
+        ),
+        ("application/x-ndjson", final_chunk("Done")),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("read-only");
+    let mut store = Store::open_in_memory().unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: "Look around".into(),
+            profile: Some("coder".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut never = Recorder {
+        asked: vec![],
+        answer: Answer::Later,
+        explained: vec![],
+    };
+    let out = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut never,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.outcome, Outcome::Done, "{out:?}");
+    assert!(never.asked.is_empty(), "a read-only command did not ask");
+    let log = forge_core::allow::read_log(&store);
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].action, "run `echo read-only-ok`");
+    assert_eq!(log[0].rule, "read-only, inside the task folder");
+
+    // Turned off, the same command asks.
+    let rules = forge_core::allow::CommandRules {
+        read_only: false,
+        ..Default::default()
+    };
+    rules.save(&store).unwrap();
+    let (url, _) = scripted_server(vec![(
+        "application/x-ndjson",
+        tool_chunk(
+            "run_command",
+            serde_json::json!({"command":"echo read-only-ok"}),
+        ),
+    )])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut later = Recorder {
+        asked: vec![],
+        answer: Answer::Later,
+        explained: vec![],
+    };
+    let out = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut later,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(out.outcome, Outcome::Waiting(_)), "{out:?}");
+    assert_eq!(later.asked, vec!["run `echo read-only-ok`"]);
 }
