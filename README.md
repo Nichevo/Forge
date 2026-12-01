@@ -235,7 +235,7 @@ Mockups run in a locked-down frame with no network and no access to Forge.
 
 ### Schedules, run later and quiet hours
 
-You can also just ask: "every weekday at 7am, summarise …" sets up a schedule (an Allow / Refuse card asks you first), and "remember that …" saves a fact to memory. The chips above the Home ask box (**Remember**, **Schedule**, **Python**, **Search web**) start an ask like that for you.
+You can also just ask: "every weekday at 7am, summarise …" sets up a schedule (an Allow / Refuse card asks you first), and "remember that …" saves a fact to memory. Tasks can also list Forge's schedules and change one (its time, what it asks, or pause it), so an epic step that says "replace the placeholder schedule" changes it instead of adding a second one; every change asks you first. Planning an epic never adds a schedule: a step does that. The chips above the Home ask box (**Remember**, **Schedule**, **Python**, **Search web**) start an ask like that for you.
 
 The **Schedules** page adds a repeating task in plain words: "every weekday at 7am", "daily at 18:30", "every monday and thursday at 9", "every 30 minutes", "on the 1st of every month at 9am". It shows what it understood and the next run before you add it, and each schedule can be paused, resumed or deleted. Times are this PC's local time.
 
@@ -581,7 +581,7 @@ In the window: **Import a TASKS.md** on the Epics page, and **As a TASKS.md** on
 
 ### Helping small models find their way
 
-A task that can read the project's folder gets a **map of the code** in its instructions: each code file, with the functions, types and classes it declares (Rust, Python, JavaScript and TypeScript, Go, Java, Kotlin, C#, Ruby and PHP), up to about 2,000 tokens. Small models find the right file much more often when they can see where things are before opening anything.
+A task that can read the project's folder gets a **map of the code** in its instructions: each code file, with the functions, types and classes it declares (Rust, Python, JavaScript and TypeScript, Go, Java, Kotlin, C#, Ruby and PHP), up to about 2,000 tokens. Small models find the right file much more often when they can see where things are before opening anything. A task whose folder is still empty is told so, so it doesn't go looking for files that aren't there. Tasks are also told that Forge's schedules, memory and questions live inside Forge, not in files, so they use Forge's own tools for them, and that `list_dir`, `read_file` and `search_files` (which need no approval) are for looking at files, not commands such as `dir` or `findstr`.
 
 ### Small models that finish cleanly
 
