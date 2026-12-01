@@ -161,6 +161,10 @@ pub struct Toolbox {
     pub can_make_epic: bool,
     /// The task may suggest follow-up tasks (`queue_task`).
     pub can_queue: bool,
+    /// Offer request_tool, so a model can say which tool it lacked.
+    pub can_request_tool: bool,
+    /// The cloud model ask_stronger_model asks, when it is offered.
+    pub stronger_model: Option<String>,
     /// Roles a part of a split may be given.
     pub roles: Vec<String>,
     /// The image backend, if this task may make pictures.
@@ -301,7 +305,8 @@ pub fn checklist_spec() -> ToolSpec {
         json!({"type":"object","properties":{
             "items":{"type":"array","maxItems":12,"items":{"type":"object","properties":{
                 "text":{"type":"string"},
-                "state":{"type":"string","enum":["todo","doing","done"]}},"required":["text"]}}},
+                "state":{"type":"string","enum":["todo","doing","done"]},
+                "evidence":{"type":"string","description":"For a line marked done: what shows it is done, such as the command you ran and what it printed, or the file you read and what it showed."}},"required":["text"]}}},
             "required":["items"]}),
     )
 }
@@ -392,7 +397,7 @@ fn add_why(specs: &mut [ToolSpec]) {
     }
 }
 
-fn spec(name: &str, description: &str, parameters: Value) -> ToolSpec {
+pub fn spec(name: &str, description: &str, parameters: Value) -> ToolSpec {
     ToolSpec {
         name: name.into(),
         description: description.into(),
@@ -435,6 +440,8 @@ impl Toolbox {
             can_split: false,
             can_make_epic: false,
             can_queue: false,
+            can_request_tool: false,
+            stronger_model: None,
             roles: Vec::new(),
             images: None,
             free_before_image: Vec::new(),
@@ -737,6 +744,12 @@ impl Toolbox {
             ));
         }
         out.push(checklist_spec());
+        if self.can_request_tool {
+            out.push(crate::feedback::request_tool_spec());
+        }
+        if let Some(m) = &self.stronger_model {
+            out.push(crate::feedback::ask_stronger_spec(m));
+        }
         if self.can_queue {
             out.push(spec(
                 "queue_task",
@@ -1094,6 +1107,17 @@ impl Toolbox {
             }
             // Kept by Forge itself (see the runner), so always allowed.
             "update_checklist" => Plan::Act(Vec::new()),
+            "request_tool" if self.can_request_tool => {
+                s("name")?;
+                Plan::Act(Vec::new())
+            }
+            "ask_stronger_model" => match &self.stronger_model {
+                Some(model) => Plan::Act(vec![Action::AskCloud {
+                    model: model.clone(),
+                    question: s("question")?,
+                }]),
+                None => bail!("there is no stronger model to ask for this task"),
+            },
             "queue_task" => {
                 if !self.can_queue {
                     bail!("this task cannot suggest other tasks");
