@@ -444,7 +444,8 @@ async function activity() {
       running.length ? running.map((r) => h("div", { class: "act-run clickable", onclick: () => (location.hash = "#/tasks/" + r.task_id) },
         h("div", { class: "row spread" }, h("strong", {}, !currentProject && r.project && projectTag(r.project), "#" + r.task_id + " " + r.title), h("span", { class: "muted small" }, ago(r.started_at))),
         h("div", { class: "muted small" }, r.model),
-        r.paused ? h("div", { class: "muted small" }, "Paused while Forge steps aside.") :
+        r.step && !r.paused ? h("div", { class: "small" }, "Now: " + r.step + (r.steps ? " · step " + r.steps : "")) : null,
+      r.paused ? h("div", { class: "muted small" }, "Paused while Forge steps aside.") :
           r.live ? h("pre", { class: "live act-live" }, lastLines(r.live, 4)) : h("div", { class: "muted small" }, "Starting..."),
         contextGauge(r.context))) : h("div", { class: "muted small act-idle" }, "Idle"),
       queued.length ? h("div", { class: "act-queue" }, h("div", { class: "muted small" }, queued.length + " queued for " + l.name),
@@ -492,8 +493,10 @@ async function home() {
   const tp = s.task_projects || {};
   const approvals = (s.pending_approvals || []).filter((a) => inProject(tp[String(a.task_id)]));
   const waiting = (s.waiting || []).filter((t) => inProject(t.project));
+  const suggested = (s.suggested || []).filter((t) => inProject(t.project));
   const running = (s.running || []).filter((r) => inProject(tp[String(r.task_id)]));
   const projects = await loadProjects();
+  const splitOpts = waiting.some((t) => t.proposal) ? { roles: await roleOptions(), models: await modelOptions() } : null;
   const here = currentProject ? projectInfo(currentProject) : null;
   const queuedHere = (s.queued_tasks || []).filter((t) => !here || t.project === currentProject).sort((a, b) => (b.bump - a.bump) || (a.id - b.id));
   const prompt = h("textarea", { "data-keep": "new-prompt", spellcheck: "true", placeholder: "What do you want done? e.g. Compare SQLite and DuckDB for a small app. Start with @coder, @researcher or another role to pick who does it." });
@@ -553,16 +556,18 @@ async function home() {
         }, (t) => t.away ? "Starts when you're away from the PC" : t.not_before ? "Starts " + localTime(t.not_before) : "Started") }, "Start"))),
     !currentProject && projectCards(projects),
     tries && tries.enabled && !currentProject && tryForge(tries.examples),
-    h("h2", {}, "Waiting for you"),
+    h("h2", {}, "Waiting for you", approvals.length + waiting.length ? h("span", { class: "h2-note" }, "answer here, or open the task") : ""),
     approvals.length || waiting.length ? h("div", {},
       approvals.map(approvalCard),
-      waiting.map((t) => h("div", { class: "card attention clickable", onclick: () => (location.hash = "#/tasks/" + t.id) },
-        h("div", { class: "row spread" }, h("h3", {}, !currentProject && projectTag(t.project), "#" + t.id + " " + t.title), pill(t.status)),
-        h("div", { class: "muted small" }, t.waiting ? t.waiting.why : t.backend === "you" ? "Assigned to you" : "Waiting for you")))
+      waiting.map((t) => homeWaiting(t, splitOpts))
     ) : empty("Nothing needs you right now."),
+    suggested.length ? h("div", {},
+      h("h2", {}, "Suggested by your tasks", h("span", { class: "h2-note" }, "follow-ups they noticed; nothing runs until you start it")),
+      suggestedCards(suggested)) : "",
     h("h2", {}, "Running"),
     running.length ? running.map((r) => h("div", { class: "card clickable", onclick: () => (location.hash = "#/tasks/" + r.task_id) },
       h("div", { class: "row spread" }, h("h3", {}, !currentProject && tp[String(r.task_id)] && projectTag(tp[String(r.task_id)]), "#" + r.task_id + " " + r.title), h("span", { class: "muted small" }, r.model + " on " + r.backend + " · " + ago(r.started_at))),
+      r.step && !r.paused ? h("div", { class: "small" }, "Now: " + r.step + (r.steps ? " · step " + r.steps : "")) : null,
       r.paused ? h("div", { class: "muted small" }, "Paused while Forge steps aside.") :
       r.live ? h("pre", { class: "live" }, r.live) : h("div", { class: "muted small" }, "Starting..."),
       contextGauge(r.context)))
@@ -1272,10 +1277,7 @@ async function task(id, fresh) {
     ["queued", "handed-back"].includes(t.status) && (t.bump
       ? h("span", { class: "pill" }, "Starts next")
       : h("button", { title: "Start this ahead of everything else queued", onclick: act(() => api("POST", `/api/tasks/${id}/bump`, { on: true }), "It starts next") }, "Do this next")),
-    !running && moveSelect(t),
     t.epic_id && h("a", { href: "#/epics/" + t.epic_id, class: "small" }, "Epic #" + t.epic_id),
-    !running && pythonPicker(id, t.sandbox, await pythonOptions()),
-    !running && t.backend !== "you" && modelPicker(id, t.model, await modelOptions("Best model (automatic)")),
     t.backend === "you" && t.status !== "done" && h("button", { title: "Go ahead with the defaults written in this step", onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: "Go ahead with the defaults written in this step." }), "Going with the defaults") }, "Go with the defaults"),
     t.backend === "you" && t.status !== "done" && h("button", { title: "You did it yourself; what is in the reply box is kept as what you did", onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: message.value }), "Marked done") }, "Mark done"));
   return h("div", {},
@@ -1286,10 +1288,18 @@ async function task(id, fresh) {
       [t.project, d.skill && d.skill !== "general" && d.skill + " work", t.role && "role " + t.role, d.docs && d.docs.packs && d.docs.packs.length && "docs: " + d.docs.packs.map((p) => p.slug).join(", "), t.model && "model " + t.model, t.backend && "on " + t.backend, t.batch && "playbook " + t.batch, "Python: " + describeSandbox(t.sandbox, !!t.epic_id)]
         .filter(Boolean).join(" · ")),
     actions,
+    // Where it works, its Python and its model, as small chips that open a
+    // list; changes apply from its next run.
+    !running && h("div", { class: "chip-row", role: "group", "aria-label": "Task settings" },
+      moveSelect(t),
+      pythonPicker(id, t.sandbox, await pythonOptions()),
+      t.backend !== "you" && modelPicker(id, t.model, await modelOptions("Model: best for the task")),
+      taskTotals(d.costs)),
     isLive(id) && status.running.find((r) => String(r.task_id) === String(id)).paused && h("div", { class: "banner aside", style: "margin-top:14px" },
       "Paused: Forge is stepping aside because " + status.running.find((r) => String(r.task_id) === String(id)).paused + "."),
     // A question is answered in the conversation below.
-    d.waiting && d.waiting.kind !== "question" && waitingBanner(d.waiting, t),
+    d.proposal ? h("div", { class: "card attention", style: "margin-top:14px" }, proposalCard(t, d.proposal, { roles: await roleOptions(), models: await modelOptions() }))
+      : d.waiting && d.waiting.kind !== "question" && waitingBanner(d.waiting, t),
     d.waiting && d.waiting.kind === "question" && h("div", { class: "banner attention row spread", style: "margin-top:14px" },
       h("span", {}, h("strong", {}, "It asked you a question. "), "Answer it at the end of the conversation."),
       h("button", { class: "small", onclick: () => document.querySelector('[data-keep="reply-' + id + '"]').focus() }, "Answer")),
@@ -1301,13 +1311,19 @@ async function task(id, fresh) {
       h("a", { href: "#/system" }, "See this PC")),
     d.parent && h("div", { class: "muted small", style: "margin-top:10px" }, "Part of ", h("a", { href: "#/tasks/" + d.parent.id }, "#" + d.parent.id + " " + d.parent.title), ", which finishes up once all its parts are done."),
     (d.children || []).length ? childSteps(d.children) : "",
-    !running && d.may_split && !["done", "cancelled"].includes(t.status) && splitBox(t),
+    !running && d.may_split && !d.proposal && !["done", "cancelled"].includes(t.status) && splitBox(t),
     !running && latest && assumptionsCard(t, latest),
     !running && await scoreSection(t, runs),
-    d.live && h("div", {}, h("h2", {}, "Live"), h("pre", { class: "live" }, d.live),
-      isLive(id) && contextGauge(status.running.find((r) => String(r.task_id) === String(id)).context)),
-    h("h2", {}, "Conversation"),
-    h("div", { class: "card chat-card" }, chatView(t, d.conversation || [], false)),
+    (() => {
+      // The conversation, with what it is doing now and its checklist
+      // beside it (under it on a narrow window).
+      const panel = workingNow(t, d);
+      const main = h("div", { class: "task-main" },
+        d.live && h("div", {}, h("h2", {}, "Live"), h("pre", { class: "live" }, d.live)),
+        h("h2", {}, "Conversation"),
+        h("div", { class: "card chat-card" }, chatView(t, d.conversation || [], false)));
+      return panel ? h("div", { class: "task-grid" }, main, h("div", { class: "task-side" }, panel)) : main;
+    })(),
     t.branch && !running && changesSection(t),
     !t.branch && t.workspace && await snapshotSection(t, running),
     await taskMockups(t.id),
@@ -1340,14 +1356,125 @@ async function snapshotSection(t, running) {
         }, (x) => "Undone: " + x.undone.restored + " put back, " + x.undone.removed + " removed") }, "Undo these changes"))));
 }
 
+// A model's proposal to split this task into parts, or to make it an
+// epic, waiting for you. Split it as proposed (or after editing the parts:
+// title, which parts each waits for, role and model), make it an epic, or
+// keep going as one step. `opts` holds the role and model choices.
+const proposalEdits = {};
+function proposalCard(t, p, opts) {
+  const parts = p.parts || [];
+  const editing = proposalEdits[t.id];
+  const decide = (choice, body) => act(async () => {
+    const r = await api("POST", `/api/tasks/${t.id}/split-decision`, { choice, ...(body ? body() : {}) });
+    delete proposalEdits[t.id];
+    return r;
+  }, (r) => r.epic ? "Epic #" + r.epic + " is being planned; approve its plan on Epics" : r.children ? "Split into " + r.children.length + " parts" : "Carrying on as one step");
+  const waitsFor = (part, i) => part.after == null ? (i ? "after " + i : "starts first") : part.after.length ? "after " + part.after.join(" and ") : "starts straight away";
+  const sideBySide = parts.some((x) => x.after != null);
+  let rows;
+  if (editing) {
+    rows = h("div", { class: "split-edit" },
+      h("div", { class: "split-row head muted small" }, h("span", {}, "#"), h("span", {}, "Part"), h("span", {}, "Waits for"), h("span", {}, "Role"), h("span", {}, "Model"), h("span", {})),
+      editing.map((part, i) => h("div", { class: "split-row" },
+        h("span", { class: "outline-num" }, String(i + 1)),
+        h("input", { type: "text", value: part.title, "aria-label": "Part " + (i + 1), oninput: (e) => { part.title = e.target.value; } }),
+        h("input", { type: "text", value: part.after == null ? (i ? String(i) : "") : part.after.join(", "), placeholder: i ? String(i) : "none", "aria-label": "Parts it waits for",
+          title: "Numbers of the parts it waits for, like 1, 2. Empty: starts straight away.",
+          oninput: (e) => { const v = e.target.value.trim(); part.after = v ? v.split(/[ ,]+/).map(Number).filter((n) => n > 0) : []; } }),
+        select(opts.roles.map(([v, l]) => [v, v ? v : "Same as now"]), part.role || "", { "aria-label": "Role", onchange: (e) => { part.role = e.target.value || null; } }),
+        select(opts.models.map(([v, l]) => [v, v ? l : "Forge picks"]), part.model || "", { "aria-label": "Model", onchange: (e) => { part.model = e.target.value || null; } }),
+        h("button", { class: "small", title: "Remove this part", "aria-label": "Remove part " + (i + 1), onclick: () => { editing.splice(i, 1); render(); } }, "×"))),
+      editing.length < 6 && h("button", { class: "small", style: "justify-self:start", onclick: () => { editing.push({ title: "", after: null }); render(); } }, "Add a part"));
+  } else if (parts.length) {
+    rows = h("div", { class: "split-parts" }, parts.map((part, i) => h("div", { class: "split-part" },
+      h("span", { class: "outline-num" }, String(i + 1)),
+      h("span", { class: "grow" }, part.title, part.spec && h("div", { class: "muted small" }, part.spec)),
+      h("span", { class: "muted small" }, [waitsFor(part, i), part.role && "role " + part.role, part.model].filter(Boolean).join(" · ")))));
+  }
+  return h("div", { class: "proposal" },
+    h("div", { class: "proposal-head" }, p.kind === "epic" ? "This looks like a project. Make it an epic?" : "This looks bigger than one go. Split it into " + parts.length + " parts?"),
+    p.reason && h("div", { class: "muted small" }, "Why: " + p.reason.trim().replace(/[.!]?$/, ".") + (sideBySide && !editing ? " Parts that do not wait for each other run side by side." : "")),
+    p.kind === "epic" && h("div", { class: "small" }, "Goal: " + p.goal + ". The planner writes a plan with requirements and steps, which you approve before anything runs; this task ends."),
+    rows,
+    h("div", { class: "row wrap", style: "margin-top:10px" },
+      p.kind !== "epic" && h("button", { class: "primary", onclick: decide("split", editing ? () => ({ parts: editing.filter((x) => x.title.trim()) }) : null) }, editing ? "Split into these parts" : "Split it"),
+      p.kind !== "epic" && !editing && h("button", { onclick: () => { proposalEdits[t.id] = parts.map((x) => ({ ...x })); render(); } }, "Edit parts"),
+      editing && h("button", { onclick: () => { delete proposalEdits[t.id]; render(); } }, "Cancel"),
+      h("button", { class: p.kind === "epic" ? "primary" : "", onclick: decide("epic") }, "Make it an epic"),
+      h("button", { onclick: decide("one") }, "Keep going as one")),
+    h("div", { class: "muted small", style: "margin-top:6px" }, "Settings › Tasks sets whether models ask first, split on their own, or never split."));
+}
+
+// The checklist a model keeps for its task, with what it is doing now while
+// it runs: its current step, steps so far, and how full its context is.
+function workingNow(t, d) {
+  const items = Array.isArray(d.checklist) ? d.checklist : [];
+  const now = d.now;
+  if (!now && !items.length) return null;
+  const done = items.filter((i) => i.state === "done").length;
+  const mark = { done: "✓", doing: "●", todo: "○" };
+  return h("aside", { class: "card working-now", "aria-label": now ? "Working now" : "Its checklist" },
+    now && h("div", {},
+      h("div", { class: "wn-label" }, "Working now"),
+      h("div", { class: "wn-step" }, now.step || "Thinking…"),
+      h("div", { class: "muted small" }, [now.steps ? now.steps + (now.steps === 1 ? " step" : " steps") : "", now.started_at && "started " + ago(now.started_at)].filter(Boolean).join(" · ")),
+      contextGauge(now.context)),
+    items.length > 0 && h("div", { style: now ? "margin-top:12px" : "" },
+      h("div", { class: "wn-label" }, "Its checklist", h("span", { class: "muted" }, " · " + done + " of " + items.length + " done")),
+      h("div", { class: "wn-bar", style: "margin:6px 0 8px" }, h("div", { style: `width:${Math.max(2, Math.round((100 * done) / items.length))}%` })),
+      items.map((i) => h("div", { class: "wn-item " + (i.state || "todo") }, h("span", { class: "wn-mark", "aria-hidden": "true" }, mark[i.state] || "○"), i.text))));
+}
+
+// Follow-up tasks your tasks noticed and suggested: start one or drop it.
+function suggestedCards(list) {
+  return list.map((t) => h("div", { class: "card" },
+    h("div", { class: "row spread" }, h("h3", {}, !currentProject && projectTag(t.project), "#" + t.id + " " + t.title), h("span", { class: "pill" }, "suggested")),
+    h("div", { class: "muted small" }, t.why),
+    t.spec && t.spec !== t.title && h("div", { class: "small", style: "margin-top:4px" }, t.spec.length > 300 ? t.spec.slice(0, 300) + "…" : t.spec),
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("button", { class: "primary", onclick: act(() => api("POST", `/api/tasks/${t.id}/queue`), "Started") }, "Start"),
+      h("button", { onclick: act(() => api("POST", `/api/tasks/${t.id}/drop`), "Dropped") }, "Drop"),
+      h("a", { href: "#/tasks/" + t.id, class: "small" }, "Open"))));
+}
+
+// A waiting task on Home, answered right there: its question with answers
+// to pick, a reply box, or its split proposal.
+function homeWaiting(t, opts) {
+  const head = h("div", { class: "row spread" },
+    h("h3", {}, !currentProject && projectTag(t.project), h("a", { href: "#/tasks/" + t.id }, "#" + t.id + " " + t.title)),
+    pill(t.proposal ? "split" : t.status));
+  if (t.proposal) return h("div", { class: "card attention" }, head, proposalCard(t, t.proposal, opts));
+  if (t.waiting && t.waiting.kind === "question") {
+    if (hasChoices(t.asked)) return h("div", { class: "card attention" }, head, questionCard(t, { asked: t.asked, at: "home" }, true));
+    const box = h("input", { type: "text", "data-keep": "home-answer-" + t.id, placeholder: "Your answer", "aria-label": "Your answer to #" + t.id });
+    const send = act(async () => {
+      if (!box.value.trim()) throw new Error("Write your answer first.");
+      const r = await api("POST", `/api/tasks/${t.id}/notes`, { kind: "answer", body: box.value });
+      box.value = "";
+      return r;
+    }, "Sent; the task carries on");
+    box.addEventListener("keydown", (e) => { if (e.key === "Enter") send(e); });
+    return h("div", { class: "card attention" }, head,
+      h("div", { style: "margin:4px 0 8px" }, t.waiting.why.replace(/^It asked you: /, "")),
+      h("div", { class: "row" }, h("div", { class: "grow" }, box), h("button", { class: "primary", onclick: send }, "Answer"),
+        h("button", { title: "It goes with a sensible assumption and says what it assumed", onclick: act(() => api("POST", `/api/tasks/${t.id}/queue`), "Carrying on") }, "Carry on without")));
+  }
+  return h("div", { class: "card attention clickable", onclick: () => (location.hash = "#/tasks/" + t.id) }, head,
+    h("div", { class: "muted small" }, t.waiting ? t.waiting.why : t.backend === "you" ? "Assigned to you" : "Waiting for you"));
+}
+
 // The steps a task was split into, in the order they run.
 function childSteps(kids) {
   const done = kids.filter((k) => k.status === "done").length;
   return h("div", {}, h("h2", {}, "Split into steps"),
     h("div", { class: "card" },
-      h("div", { class: "muted small" }, done + " of " + kids.length + " done. They run one after another in this task's folder; then this task runs again to put their work together."),
-      kids.map((k, i) => h("div", { class: "act-item clickable row spread", onclick: () => (location.hash = "#/tasks/" + k.id) },
-        h("span", {}, h("span", { class: "outline-num" }, String(i + 1)), "#" + k.id + " " + k.title), pill(k.status)))));
+      h("div", { class: "muted small" }, done + " of " + kids.length + " done. They run in this task's folder, each after the parts it waits for; then this task runs again to put their work together."),
+      kids.map((k, i) => {
+        const waits = (k.wait_for || []).map((w) => kids.findIndex((x) => x.id === w) + 1).filter((n) => n > 0);
+        const how = [waits.length ? "after " + waits.join(" and ") : i ? "starts straight away" : "", k.role && "role " + k.role, k.model].filter(Boolean).join(" · ");
+        return h("div", { class: "act-item clickable row spread", onclick: () => (location.hash = "#/tasks/" + k.id) },
+          h("span", {}, h("span", { class: "outline-num" }, String(i + 1)), "#" + k.id + " " + k.title, how && h("span", { class: "muted small" }, "  " + how)), pill(k.status));
+      })));
 }
 
 // Split a step that is too big into smaller ones yourself: one per line.
@@ -1356,7 +1483,7 @@ function splitBox(t) {
   const box = h("textarea", { "data-keep": "split-" + t.id, rows: 4, placeholder: "One step per line, in order. For example:\nAdd the form: fields for name and email\nSave it\nAdd tests" });
   return h("details", { class: "card", style: "margin-top:14px" },
     h("summary", {}, "Split into steps"),
-    h("p", { class: "muted small" }, "For a step too big to finish in one go. Each line becomes a step; they run in order in this task's folder, then this task runs again to finish up. 2 to 6 steps."),
+    h("p", { class: "muted small" }, "For a step too big to finish in one go. Each line becomes a step; they run in order in this task's folder, then this task runs again to finish up. 2 to 6 steps. To run some side by side, or give a part its own role or model, split it and edit the parts from a model's proposal, or use the API."),
     box,
     h("div", { class: "row", style: "margin-top:8px" },
       h("button", { class: "primary", onclick: act(async () => {
@@ -1762,6 +1889,17 @@ function count(n) { return (n || 0).toLocaleString(); }
 function shortModel(m) { return m.replace(/^claude-/, "").replace(/-(\d)-(\d)$/, " $1.$2").replace(/-(\d)$/, " $1"); }
 
 // One line under a run: tokens, time, energy and cost, and the cloud price.
+// One line of what a task has cost so far: time, tokens and money.
+function taskTotals(costs) {
+  if (!costs || !costs.length) return null;
+  const cur = status.currency || "";
+  const ms = 1000 * costs.reduce((a, c) => a + (c.model_seconds || 0), 0);
+  const tokens = costs.reduce((a, c) => a + (c.prompt_tokens || 0) + (c.completion_tokens || 0), 0);
+  const spent = costs.reduce((a, c) => a + (c.cost || 0), 0);
+  const bits = [costs.length + (costs.length === 1 ? " run" : " runs"), ms >= 1000 ? secs(ms) + " of model time" : "", tokens ? compact(tokens) + " tokens" : "", spent ? money(spent, cur) : ""].filter(Boolean);
+  return h("span", { class: "muted small chip-note" }, bits.join(" · "));
+}
+
 function costLine(c, cur) {
   const parts = [
     count(c.prompt_tokens) + " tokens in, " + count(c.completion_tokens) + " out",
@@ -3483,6 +3621,24 @@ function tailscaleNote(ts) {
     "One step first: share Forge on your tailnet by running ", h("code", {}, "tailscale serve --bg 7171"), " in a terminal on this PC. It stays on after restarts.");
   return h("p", { class: "muted small" }, "Tailscale is sharing Forge at " + ts.address + ".");
 }
+// What happens when a model finds its task too big: show you the parts
+// first, split on its own, or never split.
+const SPLIT_MODES = [
+  ["ask", "Ask me first", "You see the parts and choose: split, edit the parts, make it an epic, or keep going as one. Steps of an epic split on their own, since you approved its plan."],
+  ["auto", "Split on its own", "Splits straight away and carries on; you see the parts on the task page."],
+  ["never", "Never", "Models do every task in one go. You can still split one yourself on its page."],
+];
+async function splitSettings() {
+  let cur = "ask";
+  try { cur = (await api("GET", "/api/settings/split")).mode; } catch (e) { if (e instanceof NeedToken) throw e; }
+  return h("div", { class: "card" },
+    h("div", { class: "small", style: "margin-bottom:6px" }, h("strong", {}, "When a task is too big for one go")),
+    SPLIT_MODES.map(([v, label, tip]) => h("label", { class: "row small", style: "gap:8px;align-items:flex-start;margin:6px 0;color:var(--text)" },
+      h("input", { type: "radio", name: "split-mode", checked: v === cur || null, onchange: act(() => api("POST", "/api/settings/split", { mode: v }), "Saved") }),
+      h("span", {}, h("b", {}, label), h("span", { class: "muted" }, " · " + tip)))),
+    h("div", { class: "muted small", style: "margin-top:6px" }, "Models also keep a checklist you see live on the task page, and can suggest follow-up tasks; those wait on Home for you to start or drop."));
+}
+
 async function settings() {
   const s = status;
   let devices = [];
@@ -3494,6 +3650,8 @@ async function settings() {
   const u = s.update_available;
   return h("div", {},
     h("h1", {}, "Settings"),
+    h("h2", {}, "Tasks"),
+    await splitSettings(),
     h("h2", {}, "Notifications"),
     notificationSettings(),
     h("h2", {}, "Try Forge"),

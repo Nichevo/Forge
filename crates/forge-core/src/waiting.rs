@@ -13,8 +13,8 @@ use crate::store::{ApprovalStatus, Store, Task, TaskStatus};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Waiting {
-    /// `question`, `approval`, `handed-back`, `review`, `cloud-cap`, `you`
-    /// or `other`.
+    /// `question`, `approval`, `split` (a split or epic to decide on),
+    /// `handed-back`, `review`, `cloud-cap`, `you` or `other`.
     pub kind: &'static str,
     /// Why it stopped, in a sentence.
     pub why: String,
@@ -45,6 +45,13 @@ pub fn explain(reason: &str) -> Waiting {
             "question",
             format!("It asked you: {}", q.trim()),
             "Type your answer in the box under Conversation and press Send. The task carries on from where it stopped.",
+        );
+    }
+    if reason.starts_with("wants to split") || reason.starts_with("wants to become an epic") {
+        return w(
+            "split",
+            format!("It {reason}."),
+            "Split it into those parts (you can edit them first), make it an epic, or keep going as one step.",
         );
     }
     if let Some(rest) = reason.strip_prefix("waiting for approval #") {
@@ -119,6 +126,9 @@ pub fn for_task(store: &Store, task: &Task) -> Result<Option<Waiting>> {
         out.approval = Some(a.id);
         out.details = a.details;
         return Ok(Some(out));
+    }
+    if let Some(p) = crate::steps::open_proposal(store, task)? {
+        return Ok(Some(explain(&crate::steps::waiting_reason(&p))));
     }
     let last = store.list_notes(task.id)?.into_iter().rev().find(|n| {
         n.kind == "question"

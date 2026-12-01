@@ -523,7 +523,9 @@ enum LoopEnd {
     /// The model said the task is beyond it.
     TooHard(String),
     /// The model split the step into child steps.
-    Split(Vec<(String, String)>, String),
+    Split(Vec<crate::steps::Part>, String),
+    /// The model said the task is a project: make it an epic.
+    MakeEpic(String, String),
     Failed(String),
 }
 
@@ -632,7 +634,13 @@ pub async fn run_task<H: RunHooks>(
     }
     toolbox.task_id = Some(task.id);
     toolbox.timezone = crate::everyday::local_zone(env.config.timezone.as_deref());
-    toolbox.can_split = crate::steps::may_split(store, &task);
+    toolbox.can_split = crate::steps::model_may_split(store, &task);
+    toolbox.can_make_epic = crate::steps::model_may_make_epic(store, &task);
+    toolbox.can_queue = !matches!(task.kind.as_str(), "plan" | "replan" | "verify");
+    toolbox.roles = crate::roles::all_roles(&env.config.roles)
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
     // A folder without git is changed in place: keep copies to undo with.
     if let Some(w) = ws
         .as_ref()
@@ -912,6 +920,7 @@ pub async fn run_task<H: RunHooks>(
     let mut nudges = 0usize;
     // Tokens in use after the last turn, to shorten older steps in time.
     let mut last_used = 0u64;
+    let mut nudged_split = false;
 
     // Tool calls left without results by an earlier run (a question or an
     // approval that was waiting) are handled first.
@@ -963,6 +972,23 @@ pub async fn run_task<H: RunHooks>(
                 // few fetched pages can fill a window on their own), so
                 // also count the conversation as it stands.
                 let estimate = estimate_tokens(&messages);
+                // Filling up while it could still split: say so once, as a
+                // small model rarely notices on its own.
+                if !nudged_split
+                    && (toolbox.can_split || toolbox.can_make_epic)
+                    && last_used.max(estimate) * 10 >= window as u64 * SPLIT_NUDGE_TENTHS
+                {
+                    nudged_split = true;
+                    let pct = (last_used.max(estimate) * 100 / window.max(1) as u64).min(100);
+                    let m = ChatMessage::user(format!(
+                        "[Forge: this task has used {pct}% of your context window. If much of the work is still ahead, \
+                         split it now with split_task{} rather than run out of room; otherwise carry on.]",
+                        if toolbox.can_make_epic { " (or make_epic, if it is really a project)" } else { "" }
+                    ));
+                    store.add_event(run_id, "message", &serde_json::to_value(&m)?)?;
+                    store.add_event(run_id, "note", &json!({"split_nudge": pct}))?;
+                    messages.push(m);
+                }
                 if last_used.max(estimate) * 4 >= window as u64 * 3 {
                     if let Some(cut) = compact_range(&messages) {
                         let summary = summarise_steps(
@@ -1134,9 +1160,17 @@ pub async fn run_task<H: RunHooks>(
                     store.add_event(
                         run_id,
                         "split",
-                        &json!({"steps": steps.iter().map(|(t, _)| t).collect::<Vec<_>>(), "reason": reason}),
+                        &json!({"steps": steps.iter().map(|p| &p.title).collect::<Vec<_>>(), "reason": reason}),
                     )?;
                     break 'run LoopEnd::Split(steps, reason);
+                }
+                Ok(Plan::MakeEpic(goal, reason)) => {
+                    store.add_event(
+                        run_id,
+                        "make-epic",
+                        &json!({"goal": goal, "reason": reason}),
+                    )?;
+                    break 'run LoopEnd::MakeEpic(goal, reason);
                 }
                 Ok(Plan::HandBack(reason, kind)) => {
                     store.add_event(
@@ -1242,6 +1276,25 @@ pub async fn run_task<H: RunHooks>(
                     match allowed {
                         Ok(()) if call.name == "create_schedule" => {
                             add_schedule_from_call(store, &task, &call)
+                                .unwrap_or_else(|e| format!("Error: {e:#}"))
+                        }
+                        Ok(()) if call.name == "update_checklist" => {
+                            match checklist_from_call(&call) {
+                                Ok(items) => {
+                                    store.add_note(
+                                        task.id,
+                                        &opts.model,
+                                        "checklist",
+                                        &items.to_string(),
+                                    )?;
+                                    hooks.event("checklist", &items);
+                                    "Checklist updated; the person sees it live.".to_string()
+                                }
+                                Err(e) => format!("Error: {e:#}"),
+                            }
+                        }
+                        Ok(()) if call.name == "queue_task" => {
+                            queue_task_from_call(store, &task, &opts.model, &call)
                                 .unwrap_or_else(|e| format!("Error: {e:#}"))
                         }
                         Ok(()) if call.name == "list_schedules" => store
@@ -1354,6 +1407,59 @@ pub async fn run_task<H: RunHooks>(
             None,
             Outcome::Waiting(format!("the model handed it back: {reason}")),
         ),
+        LoopEnd::Split(steps, reason) if crate::steps::asks_first(store, &task) => {
+            let proposal = crate::steps::Proposal {
+                kind: "split".into(),
+                parts: steps,
+                goal: String::new(),
+                reason,
+            };
+            let outcome = match crate::steps::propose(store, &task, &proposal, &opts.model) {
+                Ok(()) => {
+                    hooks.event("split-proposed", &json!({"parts": proposal.parts.len()}));
+                    Outcome::Waiting(crate::steps::waiting_reason(&proposal))
+                }
+                Err(e) => Outcome::HandedBack(format!("could not split the step: {e:#}")),
+            };
+            (RunStatus::Succeeded, String::new(), None, outcome)
+        }
+        LoopEnd::MakeEpic(goal, reason) if crate::steps::asks_first(store, &task) => {
+            let proposal = crate::steps::Proposal {
+                kind: "epic".into(),
+                parts: Vec::new(),
+                goal,
+                reason,
+            };
+            crate::steps::propose(store, &task, &proposal, &opts.model)?;
+            hooks.event("epic-proposed", &json!({"goal": proposal.goal}));
+            (
+                RunStatus::Succeeded,
+                String::new(),
+                None,
+                Outcome::Waiting(crate::steps::waiting_reason(&proposal)),
+            )
+        }
+        LoopEnd::MakeEpic(goal, reason) => {
+            match crate::steps::to_epic(store, &env.config.roles, &task, &goal, &opts.model) {
+                Ok((epic, _)) => (
+                    RunStatus::Succeeded,
+                    format!(
+                        "This is a project, so it became epic #{} \"{}\"{}. Its plan waits for your approval on the Epics page.",
+                        epic.id,
+                        epic.goal,
+                        if reason.trim().is_empty() { String::new() } else { format!(" ({})", reason.trim()) }
+                    ),
+                    None,
+                    Outcome::Done,
+                ),
+                Err(e) => (
+                    RunStatus::Succeeded,
+                    String::new(),
+                    None,
+                    Outcome::HandedBack(format!("could not make it an epic: {e:#}")),
+                ),
+            }
+        }
         LoopEnd::Split(steps, reason) => {
             let outcome = match crate::steps::split(store, &task, &steps, &opts.model) {
                 Ok(made) => {
@@ -1584,6 +1690,114 @@ pub async fn run_task<H: RunHooks>(
 
 /// Add the schedule a model asked for, once the person has said yes. It
 /// runs in the task's project with the task's profile.
+/// The checklist an `update_checklist` call gives, as stored: a list of
+/// {text, state}.
+fn checklist_from_call(call: &ToolCall) -> Result<Value> {
+    let items: Vec<Value> = call
+        .arguments
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(|| anyhow::anyhow!("update_checklist needs an 'items' list"))?
+        .iter()
+        .filter_map(|i| {
+            let text = i
+                .get("text")
+                .and_then(Value::as_str)
+                .or_else(|| i.as_str())?
+                .trim();
+            let state = match i.get("state").and_then(Value::as_str) {
+                Some("done") => "done",
+                Some("doing") => "doing",
+                _ => "todo",
+            };
+            (!text.is_empty())
+                .then(|| json!({"text": crate::tools::truncate_middle(text, 200), "state": state}))
+        })
+        .take(12)
+        .collect();
+    if items.is_empty() {
+        anyhow::bail!("give at least one item, each with a 'text'");
+    }
+    Ok(Value::Array(items))
+}
+
+/// How full the context (in tenths) when a task that may split is told so.
+const SPLIT_NUDGE_TENTHS: u64 = 6;
+
+/// Most follow-up tasks one task may suggest.
+pub const MAX_SUGGESTED: usize = 3;
+/// How a suggested task is marked, and the start of the note on the task
+/// that suggested it.
+pub const SUGGESTED_NOTE: &str = "suggested";
+
+/// Save a follow-up task a model suggested, for you to start or drop.
+fn queue_task_from_call(
+    store: &Store,
+    task: &Task,
+    model: &str,
+    call: &ToolCall,
+) -> Result<String> {
+    let arg = |k: &str| {
+        call.arguments
+            .get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let (title, spec, reason) = (arg("title"), arg("spec"), arg("reason"));
+    if title.is_empty() {
+        anyhow::bail!("queue_task needs a 'title'");
+    }
+    let made = store
+        .list_notes(task.id)?
+        .iter()
+        .filter(|n| {
+            n.kind == "message"
+                && n.author == "forge"
+                && n.body.starts_with("Suggested a follow-up task #")
+        })
+        .count();
+    if made >= MAX_SUGGESTED {
+        anyhow::bail!("this task already suggested {MAX_SUGGESTED} follow-up tasks; mention any others in your answer");
+    }
+    let t = store.add_task(&crate::store::NewTask {
+        project: task.project.clone(),
+        title: crate::tools::truncate_middle(&title, 120),
+        spec: if spec.is_empty() { title.clone() } else { spec },
+        queued: false,
+        ..Default::default()
+    })?;
+    store.add_note(
+        t.id,
+        model,
+        SUGGESTED_NOTE,
+        &format!(
+            "Suggested by task #{} \"{}\"{}",
+            task.id,
+            task.title.trim(),
+            if reason.is_empty() {
+                String::new()
+            } else {
+                format!(": {reason}")
+            }
+        ),
+    )?;
+    store.add_note(
+        task.id,
+        "forge",
+        "message",
+        &format!(
+            "Suggested a follow-up task #{} \"{}\". It waits on Home for you to start or drop.",
+            t.id, t.title
+        ),
+    )?;
+    Ok(format!(
+        "Saved as task #{}. It does not run until the person starts it; carry on with this task.",
+        t.id
+    ))
+}
+
 fn add_schedule_from_call(store: &Store, task: &Task, call: &ToolCall) -> Result<String> {
     let arg = |k: &str| {
         call.arguments
@@ -1693,7 +1907,7 @@ fn settle_task(store: &Store, env: &Env, task: &Task, outcome: Outcome) -> Resul
         }
         Outcome::Waiting(why) => {
             store.set_task_status(task.id, TaskStatus::Waiting)?;
-            if !why.starts_with("asked:") {
+            if !why.starts_with("asked:") && !why.starts_with("wants to ") {
                 store.add_note(task.id, "forge", "hand-back", &why)?;
             }
             Outcome::Waiting(why)
@@ -2088,6 +2302,19 @@ fn quiet_step(tool: &str, args: &serde_json::Value) -> String {
         "read_doc" => format!("read {} in the docs", arg("ref")),
         "calculate" => format!("work out {}", arg("expression")),
         "current_time" => "check the date and time".into(),
+        // What it says it is doing now, from its checklist.
+        "update_checklist" => args
+            .get("items")
+            .and_then(|v| v.as_array())
+            .and_then(|items| {
+                items
+                    .iter()
+                    .find(|i| i.get("state").and_then(|s| s.as_str()) == Some("doing"))
+            })
+            .and_then(|i| i.get("text").and_then(|t| t.as_str()))
+            .map(|t| t.trim().to_string())
+            .unwrap_or_else(|| "update its checklist".into()),
+        "queue_task" => format!("suggest a follow-up task: {}", arg("title")),
         other => format!("use {}", other.replace('_', " ")),
     }
 }

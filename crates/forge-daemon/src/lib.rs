@@ -97,6 +97,10 @@ pub struct RunningTask {
     pub paused: Option<String>,
     /// Tokens of context in use, and the window's size, after the last turn.
     pub context: Option<(u64, u64)>,
+    /// What it is doing now, in plain words (its last tool step).
+    pub step: Option<String>,
+    /// Tool steps so far in this run.
+    pub steps: u32,
 }
 
 /// How long a run has been working, leaving out the time it waited for

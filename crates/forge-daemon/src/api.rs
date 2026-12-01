@@ -56,6 +56,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/queue", post(queue_task))
         .route("/api/tasks/:id/notes", post(add_note))
         .route("/api/tasks/:id/stop", post(stop_task))
+        .route("/api/tasks/:id/drop", post(drop_task))
         .route("/api/tasks/:id/done", post(done_task))
         .route("/api/runs/:id/events", get(run_events))
         .route("/api/approvals", get(list_approvals))
@@ -121,6 +122,14 @@ pub fn router(shared: Arc<Shared>) -> Router {
             get(crate::projects_api::rules).post(crate::projects_api::save_rule),
         )
         .route("/api/tasks/:id/split", post(plan_api::split_task))
+        .route(
+            "/api/tasks/:id/split-decision",
+            post(plan_api::split_decision),
+        )
+        .route(
+            "/api/settings/split",
+            get(plan_api::get_split_mode).post(plan_api::set_split_mode),
+        )
         .route("/api/tasks/:id/move", post(crate::projects_api::move_task))
         .route("/api/tasks/:id/bump", post(crate::projects_api::bump))
         .route("/api/resources", get(gui_api::resources))
@@ -412,11 +421,17 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
             .map(|t| {
                 let why = forge_core::waiting::for_task(&store, &t).ok().flatten();
                 let mut v = json!(t);
+                // What it asks, or proposes, so Home can answer it in place.
+                if why.as_ref().is_some_and(|w| w.kind == "question") {
+                    v["asked"] = open_question(&store, &t).unwrap_or(Value::Null);
+                }
+                v["proposal"] = json!(forge_core::steps::open_proposal(&store, &t).ok().flatten());
                 v["waiting"] = json!(why);
                 v
             })
             .collect::<Vec<_>>(),
         "pending_approvals": store.list_approvals(Some(ApprovalStatus::Pending))?,
+        "suggested": suggested_tasks(&store)?,
         "missed_schedules": *shared.missed.lock().unwrap(),
         // Which project each running task and each approval belongs to,
         // so the window can show one project at a time.
@@ -533,8 +548,16 @@ pub(crate) fn conversation(
         json!({"who": "you", "kind": "ask", "body": ask}),
     ));
     for n in store.list_notes(task.id)? {
+        // Shown in their own places on the task page.
+        if matches!(
+            n.kind.as_str(),
+            "checklist" | forge_core::steps::PROPOSAL_NOTE | forge_core::steps::WHOLE_NOTE
+        ) {
+            continue;
+        }
         let who = match (n.author.as_str(), n.kind.as_str()) {
             ("you", "attachment") => "you",
+            (_, forge_core::runner::SUGGESTED_NOTE) => "forge",
             ("you", _) => "you",
             (_, "question") => "ask",
             ("forge", _) => "forge",
@@ -779,12 +802,18 @@ async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> Api
     let task = store
         .get_task(id)?
         .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
-    let live = shared
+    let (live, now) = shared
         .running
         .lock()
         .unwrap()
         .get(&id)
-        .map(|(t, _)| t.live.clone());
+        .map(|(t, _)| {
+            (
+                Some(t.live.clone()),
+                json!({"step": t.step, "steps": t.steps, "context": t.context, "started_at": t.started_at}),
+            )
+        })
+        .unwrap_or((None, Value::Null));
     let runs = store.list_runs(Some(id))?;
     // Why each run got its model, as the router said.
     let mut why_model = serde_json::Map::new();
@@ -816,18 +845,22 @@ async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> Api
             Some(id),
         )?,
         "live": live,
+        // What it is doing now, for the Working now panel.
+        "now": now,
         "waiting": forge_core::waiting::for_task(&store, &task)?,
         // Steps split from this one, and the step this one was split from.
         "children": store
             .children_of(id)?
             .iter()
-            .map(|c| json!({"id": c.id, "title": c.title, "status": c.status}))
+            .map(|c| json!({"id": c.id, "title": c.title, "status": c.status, "wait_for": c.wait_for, "role": c.role, "model": c.model}))
             .collect::<Vec<_>>(),
         "parent": match task.parent_id {
             Some(p) => store.get_task(p)?.map(|p| json!({"id": p.id, "title": p.title})),
             None => None,
         },
         "may_split": forge_core::steps::may_split(&store, &task),
+        "proposal": forge_core::steps::open_proposal(&store, &task)?,
+        "checklist": checklist(&store, &task)?,
         "docs": crate::docs_api::for_task(&shared, &task),
         "conversation": conversation(&shared, &store, &task)?,
     })))
@@ -1000,6 +1033,26 @@ async fn add_note(
 async fn stop_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
     crate::worker::stop_task(&shared, id, "stopped by you")?;
     Ok(Json(json!({"stopped": id})))
+}
+
+/// Drop a task that has not started, such as a follow-up a model suggested.
+async fn drop_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    if !matches!(
+        task.status,
+        TaskStatus::Ready | TaskStatus::Draft | TaskStatus::Queued
+    ) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "only a task that has not started can be dropped; stop it instead".into(),
+        ));
+    }
+    store.set_task_status(id, TaskStatus::Cancelled)?;
+    store.add_note(id, "forge", "message", "Dropped by you.")?;
+    Ok(Json(json!({"dropped": id})))
 }
 
 #[derive(Deserialize)]
@@ -1191,4 +1244,50 @@ async fn revoke_device(
     require_local(&device)?;
     shared.store()?.revoke_device(&name)?;
     Ok(Json(json!({"revoked": name})))
+}
+
+/// The question a waiting task asks, with the answers it offers, if it
+/// asked one with the ask_human tool.
+pub(crate) fn open_question(store: &Store, task: &Task) -> anyhow::Result<Value> {
+    let Some(q) = store
+        .list_notes(task.id)?
+        .into_iter()
+        .rev()
+        .find(|n| n.kind == "question")
+    else {
+        return Ok(Value::Null);
+    };
+    for r in store.list_runs(Some(task.id))?.iter().rev().take(3) {
+        if let Some(e) = store.list_events(r.id)?.into_iter().rev().find(|e| {
+            e.kind == "question"
+                && e.data["question"].as_str().map(str::trim) == Some(q.body.trim())
+        }) {
+            return Ok(e.data.get("asked").cloned().unwrap_or(Value::Null));
+        }
+    }
+    Ok(json!({"questions": [{"question": q.body.trim()}]}))
+}
+
+/// The newest checklist the model keeps for a task, if any.
+fn checklist(store: &Store, task: &Task) -> anyhow::Result<Value> {
+    Ok(store
+        .list_notes(task.id)?
+        .into_iter()
+        .rev()
+        .find(|n| n.kind == "checklist")
+        .and_then(|n| serde_json::from_str(&n.body).ok())
+        .unwrap_or(Value::Null))
+}
+
+/// Follow-up tasks models suggested that you have not started or dropped.
+fn suggested_tasks(store: &Store) -> anyhow::Result<Vec<Value>> {
+    let mut out = Vec::new();
+    for n in store.notes_of_kind(forge_core::runner::SUGGESTED_NOTE, 50)? {
+        if let Some(t) = store.get_task(n.task_id)? {
+            if t.status == TaskStatus::Ready {
+                out.push(json!({"id": t.id, "title": t.title, "project": t.project, "spec": t.spec, "why": n.body, "at": n.at}));
+            }
+        }
+    }
+    Ok(out)
 }
