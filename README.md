@@ -145,6 +145,16 @@ context = 16384        # context window for local runs, in tokens
 
 Downloading and removing work on Ollama backends; other servers are listed but managed with their own tools.
 
+### Scoring answers
+
+Finishing a task is not the same as doing it well, so a review model can score each answer out of 10. It reads the task, your notes and the answer (for code, also the file changes and whether the check passed) and scores four points: **Correct**, **Complete**, **Followed instructions** and **Clear**, with a short reason. The overall score weighs them 3, 2, 2 and 1; change the points and weights under **Settings › Scoring answers**.
+
+- **Choose the review model** in Settings, or `forge grade use claude-sonnet-5-5 --on claude --second gpt-oss:20b --second-on local`. A local model costs only power and waits until no task is running. Claude or Gemini judge local models more fairly, cost about a cent a score and count towards your `[cloud]` monthly cap; cloud scoring sends the task and answer to that service. The second choice scores answers the first one wrote (a model never scores its own) and takes over once the cloud cap is reached.
+- **What is scored by itself:** model trials and bake-offs, prompt A/B tests while one runs, and Try Forge asks, from the last three days. Turn on **Every finished task** to score everything. Anything else: **Score now** on its task's page, **Score past answers** on the Models page, or `forge grade task 42` and `forge grade past --days 30`.
+- **Models › Answer scores** shows each trial and bake-off ("7.6 / 10; the first runs of the same tasks scored 6.9, better on 3, the same on 1, worse on 1", with the weakest answer and why), and a table of every model's average score, time per answer, cost per answer and score per cent, with **best answers**, **best value** and **fastest** badges once a model has five scored answers. `forge grade compare --kind coding` prints the same.
+- **On a task's page** the score card shows each point, the reason, and the same task done by other models. **Score with…** asks another review model; **I disagree** records your own score, which counts over the review model's.
+- A score never changes a task's outcome. Prompt A/B tests show each version's average answer score too. One notification says how a trial or bake-off went once all its answers are scored.
+
 ### Talking to a task
 
 Each task reads as a conversation: what you asked on the right, the model's answers, questions and errors on the left. The model, time, tokens, cost and why that model was picked sit behind **Details** under each answer, and each run's full steps and checks are under **Runs** further down.
@@ -660,3 +670,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 22 More tools inside tasks (done) | Your MCP servers as task tools, handing jobs to opencode or Aider, a local model's second opinion on approvals | Tasks can use the tools you already have |
 | 23 Memory on your other PCs (done) | The memory server reachable from paired PCs over your tailnet, access per tool, a log of reads, opt-in sync, a local-only privacy level | Your other PCs and tools share what Forge knows, safely |
 | 24 Measure and compare (done) | Prompt A/B tests, a Prometheus metrics page, cloud fallback for pictures | You can prove a change helped |
+| 25 Answer scores (done) | A review model (local, Claude or Gemini) scores answers out of 10 on weighted points with a reason; trials, bake-offs, A/B tests and Try Forge scored by themselves; quality against cost and speed per model; your own score | You can tell whether a model's answers were good, not only whether it finished |

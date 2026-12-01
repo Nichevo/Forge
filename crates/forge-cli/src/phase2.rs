@@ -420,3 +420,136 @@ pub async fn image(
     }
     Ok(())
 }
+
+/// `forge grade`: answer scores from a review model.
+pub async fn grade(
+    store: &Store,
+    db: &std::path::Path,
+    cfg: &ForgeConfig,
+    cmd: crate::GradeCommand,
+) -> Result<()> {
+    use forge_core::grading;
+    match cmd {
+        crate::GradeCommand::Task { id, model, on } => {
+            let run = store
+                .list_runs(Some(id))?
+                .into_iter()
+                .filter(|r| !r.output.trim().is_empty())
+                .max_by_key(|r| r.id)
+                .ok_or_else(|| anyhow::anyhow!("task {id} has no answer to score yet"))?;
+            let secrets = forge_core::secrets::Secrets::new(cfg.secrets.clone());
+            let backend = on.or_else(|| cfg.pick(None).ok().map(|b| b.name.clone()));
+            let wanted = model
+                .as_deref()
+                .map(|m| (backend.as_deref().unwrap_or(""), m));
+            let g = grading::score_run(db, cfg, &secrets, run.id, wanted).await?;
+            println!(
+                "{}/10 from {}{}",
+                g.score
+                    .map(|s| format!("{s:.1}"))
+                    .unwrap_or_else(|| "-".into()),
+                g.judge,
+                g.usd.map(|u| format!(" (${u:.4})")).unwrap_or_default()
+            );
+            for p in &g.parts {
+                println!("  {:<24} {:>4.1}", p.name, p.score);
+            }
+            if !g.reason.is_empty() {
+                println!("\n{}", g.reason);
+            }
+            Ok(())
+        }
+        crate::GradeCommand::Compare { days, kind } => {
+            let since = chrono::Utc::now() - chrono::Duration::days(days.max(1));
+            let q = grading::quality(store, cfg, since, kind.as_deref())?;
+            if q.models.is_empty() {
+                println!(
+                    "No scored answers in the last {days} days. {}",
+                    if q.settings.on() {
+                        "Trials, bake-offs and A/B tests are scored as they finish; `forge grade past` scores older answers."
+                    } else {
+                        "Choose a review model first: `forge grade use <model> --on <backend>`."
+                    }
+                );
+                return Ok(());
+            }
+            println!(
+                "  {:<30} {:<12} {:>6} {:>5} {:>8} {:>12}",
+                "MODEL",
+                "BACKEND",
+                "SCORE",
+                "N",
+                "SEC/ANS",
+                format!("{}/ANS", q.currency)
+            );
+            for m in &q.models {
+                println!(
+                    "  {:<30} {:<12} {:>6.1} {:>5} {:>8} {:>12} {}",
+                    truncate(&m.model, 30),
+                    truncate(m.backend.as_deref().unwrap_or("-"), 12),
+                    m.avg_score,
+                    m.scored,
+                    m.seconds
+                        .map(|s| format!("{s:.0}"))
+                        .unwrap_or_else(|| "-".into()),
+                    m.cost
+                        .map(|c| format!("{c:.4}"))
+                        .unwrap_or_else(|| "-".into()),
+                    m.badges.join(", ")
+                );
+            }
+            for t in q.tests.iter().filter(|t| t.scored > 0) {
+                let before = t
+                    .before
+                    .map(|b| {
+                        format!(
+                            " (first runs {b:.1}; better {}, same {}, worse {})",
+                            t.better, t.same, t.worse
+                        )
+                    })
+                    .unwrap_or_default();
+                println!(
+                    "\n{}: {} scored {:.1}/10 over {} answers{before}",
+                    t.batch,
+                    t.models.join(", "),
+                    t.avg_score.unwrap_or(0.0),
+                    t.scored
+                );
+            }
+            if q.waiting > 0 {
+                println!("\n{} answers are waiting to be scored.", q.waiting);
+            }
+            Ok(())
+        }
+        crate::GradeCommand::Past { days, limit } => {
+            if !grading::load(store)?.on() {
+                bail!("choose a review model first: `forge grade use <model> --on <backend>`");
+            }
+            let n = grading::queue_past(store, days, limit)?;
+            println!("Queued {n} answers. The background service scores them a few at a time.");
+            Ok(())
+        }
+        crate::GradeCommand::Use {
+            model,
+            on,
+            second,
+            second_on,
+        } => {
+            let mut s = grading::load(store)?;
+            s.model = Some(model);
+            s.backend = on;
+            s.second_model = second;
+            s.second_backend = second_on;
+            let s = grading::save(store, cfg, &s)?;
+            println!(
+                "Answers are now scored by {}{}.",
+                s.model.as_deref().unwrap_or("-"),
+                s.second_model
+                    .as_deref()
+                    .map(|m| format!(", or {m} for its own answers"))
+                    .unwrap_or_default()
+            );
+            Ok(())
+        }
+    }
+}
