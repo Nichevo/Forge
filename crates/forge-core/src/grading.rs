@@ -398,7 +398,7 @@ pub fn pick_judge(
 /// Titles of re-runs carry a marker; scoring and matching ignore it.
 pub fn strip_test_prefix(title: &str) -> &str {
     let t = title.trim_start();
-    for p in ["[trial] ", "[bake-off] "] {
+    for p in ["[trial] ", "[bake-off] ", "[replay] "] {
         if let Some(rest) = t.strip_prefix(p) {
             return rest;
         }
@@ -415,9 +415,9 @@ fn same_task_key(t: &Task) -> (String, String) {
 }
 
 fn is_test_batch(t: &Task) -> bool {
-    t.batch
-        .as_deref()
-        .is_some_and(|b| b.starts_with("trial-") || b.starts_with("bakeoff-"))
+    t.batch.as_deref().is_some_and(|b| {
+        b.starts_with("trial-") || b.starts_with("bakeoff-") || b.starts_with("replay-")
+    })
 }
 
 fn is_try_forge(t: &Task) -> bool {
@@ -431,7 +431,13 @@ pub fn wanted_automatically(
     run_used_prompts: bool,
     prompt_test_running: bool,
 ) -> bool {
+    // A replay exists to be scored.
+    let replay = task
+        .batch
+        .as_deref()
+        .is_some_and(|b| b.starts_with("replay-"));
     s.everything
+        || replay
         || (s.trials && is_test_batch(task))
         || (s.try_forge && is_try_forge(task))
         || (s.ab_tests && prompt_test_running && run_used_prompts)
@@ -610,6 +616,10 @@ pub async fn score_run(
     }
     let id = store.add_grade(&g)?;
     tidy_queue(&store)?;
+    // A low score on a local model's answer suggests asking Claude.
+    if let Some(score) = g.score {
+        let _ = crate::feedback::after_score(&store, cfg, &task, &run, score);
+    }
     if let Some(e) = &g.error {
         bail!("{e}");
     }
@@ -620,7 +630,7 @@ pub async fn score_run(
         .ok_or_else(|| anyhow!("the score was not saved"))
 }
 
-async fn ask(
+pub(crate) async fn ask(
     cfg: &ForgeConfig,
     secrets: &Secrets,
     judge: &Judge,
@@ -1067,6 +1077,8 @@ pub fn same_task(store: &Store, task_id: i64) -> Result<Vec<Sibling>> {
                 } else if let Some(b) = t.batch.as_deref().filter(|_| is_test_batch(&t)) {
                     if b.starts_with("trial-") {
                         "trial".into()
+                    } else if b.starts_with("replay-") {
+                        "replay".into()
                     } else {
                         "bake-off".into()
                     }

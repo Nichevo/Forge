@@ -33,6 +33,7 @@ The window is a page served by the background service, shown in an Edge or Chrom
 - **Epics:** give a big goal, and follow its requirements and planned tasks to the end.
 - **Playbooks:** start a chain of roles, such as a mockup or a new feature.
 - **Models:** each PC's installed models (size, whether it fits that GPU, runs, what it is best at) with **Download**, **Try** and **Remove**; cost and speed for each model (tokens, tokens per second, GPU energy, what you paid and what the cloud would have charged) with charts, your Claude Code and Codex sessions with what they would cost at API prices, scores by kind of work, and the models Forge has seen.
+- **Look back:** what Forge learned from past tasks, each with a fix you can apply in one press; the tools models wished they had; and replays that show whether a fix helped.
 - **Containers:** Docker's state, the containers running Python for tasks with stop buttons, container profiles, and turning Python on or off.
 - **Memory:** search, add, approve and forget facts. Memory is only shown on the main PC.
 - **This PC:** what the PC and Forge are using right now and over the last ten minutes (CPU, RAM, VRAM, network, free disk), what each running task holds, why a queued task is waiting, and the limits. CPU, RAM and network are also always shown at the bottom of the sidebar.
@@ -171,6 +172,45 @@ Finishing a task is not the same as doing it well, so a review model can score e
 - **Models › Answer scores** shows each trial and bake-off ("7.6 / 10; the first runs of the same tasks scored 6.9, better on 3, the same on 1, worse on 1", with the weakest answer and why), and a table of every model's average score, time per answer, cost per answer and score per cent, with **best answers**, **best value** and **fastest** badges once a model has five scored answers. `forge grade compare --kind coding` prints the same.
 - **On a task's page** the score card shows each point, the reason, and the same task done by other models. **Score with…** asks another review model; **I disagree** records your own score, which counts over the review model's.
 - A score never changes a task's outcome. Prompt A/B tests show each version's average answer score too. One notification says how a trial or bake-off went once all its answers are scored.
+
+### The feedback loop
+
+Forge checks work inside each task and learns from finished ones. **Settings › Feedback loop** turns each part on or off.
+
+**Inside a task**
+
+- **Proof before done.** A model with tools first lists what "done" means for the task as short checklist lines. As it finishes each line it gives the evidence: the command it ran and what it printed, or the file it read. Forge compares that evidence with what the run's tools actually did. A line done with no matching tool output is marked **not checked** on the task's page, beside the checklist, as "3 of 4 shown with evidence from its tools". A model that finishes with lines still open is asked once to finish them or say why not.
+- **A check even when the project sets none.** A git project with no check command gets the usual one for its folder (`cargo test`, `npm test`, `python -m pytest` or `go test ./...`), as long as the task is allowed to run that command without asking. The check might already have been failing before the task began, so a failure hands the task back once and is only reported after that. A check Forge picked does not count against the model's scores.
+- **The last try.** When a task is handed back, the next try gets a short note on what the last one did (its steps, repeats folded, errors marked, checklist lines left open) and is told to take a different approach. The router already moves a task to another model once one has failed it twice.
+- **Tools models wished for.** Forge notes when a model calls a tool it doesn't have, keeps getting the same tool wrong, or digs through Forge's own files instead of using its tools. Models also get `request_tool` to say what they needed. The **Look back** page groups these, most asked-for first, each with the cheapest fix. That is turning on a Forge tool that was off for those tasks, adding an MCP server that does the job (with the command to start it), or a ready-written request to paste into Claude Code to build the tool.
+
+**Ask Claude when it's worth it**
+
+With a cloud backend under `[cloud]`, Forge suggests asking Claude in three cases. Before a task starts, if its kind of work is hard for your local models (the best has had 3 or more runs and finishes under half of them, or scores under your low score). After the review model scores an answer under the low score (6 by default). And when a task has been handed back twice and isn't going to the cloud on its own. The card on the task's page shows why, plus the rough cost in your currency and this month's cloud spend:
+
+- **Ask one question:** the cloud model reads the task, the notes and the last answer and gives advice. The next local try reads that advice.
+- **Hand it over:** the cloud model does the rest, within the caps.
+- **Keep it local:** costs nothing.
+- **Always for this kind of work:** new tasks of that kind (coding, writing…) go straight to the cloud model, within the caps. Undo it in Settings.
+
+Local models can also call `ask_stronger_model` themselves for one hard question. It asks first unless the task's profile allows cloud models (`cloud = "allow"`), and the spend caps always apply.
+
+**Across tasks: the look back**
+
+Once a week, after the PC has been idle for 10 minutes and no task is running, Forge reads the last two weeks of tasks. **Look back now** on the Look back page runs it straight away. These patterns are counted, not guessed:
+
+- a local model that is handed back on half or more of a kind of work, or scores under the low score on it (fixes: send that work to Claude, or stop using the model)
+- a model that finishes without running the tests the check then fails on (fix: a rule to run them first)
+- a tool that keeps failing for a model (fix: a rule on handling its errors)
+- the same hand-back reason on three or more tasks
+- corrections you keep making (fix: make it a rule)
+- tools models wished for more than once
+
+If the review model under Scoring answers is a local one, it then reads up to five of the lowest-scored answers. For each, it says what went wrong and suggests a rule that would have prevented it. Nothing changes until you press a fix. **Not useful** hides a finding for good.
+
+**Replays.** **Replay good tasks**, or **Test on the replay set** on a finding, runs up to eight past tasks you rated well (a 👍, or a score of 8 or more) again, the way Forge would do them now. Today's rules, prompts and model choice all apply. Only tasks that can't merge, push, act on the web or use cloud models are replayed. Replays are scored automatically, and the table shows the old score against the new one, with how many tasks got better, stayed the same or got worse.
+
+**Scores pick models.** The review model's scores count in each model's scorecard. The more answers it has scored, the more their average weighs against finished-or-handed-back counts when Forge picks a model.
 
 ### Talking to a task
 

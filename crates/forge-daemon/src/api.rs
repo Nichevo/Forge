@@ -302,6 +302,26 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/docs/:slug/build", post(crate::docs_api::rebuild))
         .route("/api/docs/:slug/links", post(crate::docs_api::set_links))
         .route("/api/tasks/:id/docs", post(crate::docs_api::set_task_docs))
+        .route("/api/feedback", get(crate::feedback_api::overview))
+        .route(
+            "/api/feedback/settings",
+            post(crate::feedback_api::save_settings),
+        )
+        .route("/api/feedback/run", post(crate::feedback_api::run_now))
+        .route("/api/feedback/replay", post(crate::feedback_api::replay))
+        .route("/api/findings/:id/apply", post(crate::feedback_api::apply))
+        .route(
+            "/api/findings/:id/dismiss",
+            post(crate::feedback_api::dismiss),
+        )
+        .route(
+            "/api/wishes/:name/dismiss",
+            post(crate::feedback_api::dismiss_wish),
+        )
+        .route(
+            "/api/tasks/:id/ask-claude",
+            post(crate::feedback_api::ask_claude),
+        )
         .layer(middleware::from_fn_with_state(shared.clone(), authenticate));
     Router::new()
         .route(
@@ -567,7 +587,11 @@ pub(crate) fn conversation(
         // Shown in their own places on the task page.
         if matches!(
             n.kind.as_str(),
-            "checklist" | forge_core::steps::PROPOSAL_NOTE | forge_core::steps::WHOLE_NOTE
+            "checklist"
+                | forge_core::steps::PROPOSAL_NOTE
+                | forge_core::steps::WHOLE_NOTE
+                | forge_core::feedback::ASK_CLAUDE_NOTE
+                | forge_core::feedback::ASK_CLAUDE_DONE_NOTE
         ) {
             continue;
         }
@@ -877,6 +901,8 @@ async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> Api
         "may_split": forge_core::steps::may_split(&store, &task),
         "proposal": forge_core::steps::open_proposal(&store, &task)?,
         "checklist": checklist(&store, &task)?,
+        // What "done" meant and what was shown, and the Ask Claude card.
+        "feedback": crate::feedback_api::for_task(&shared, &store, &task)?,
         "docs": crate::docs_api::for_task(&shared, &task),
         "conversation": conversation(&shared, &store, &task)?,
     })))

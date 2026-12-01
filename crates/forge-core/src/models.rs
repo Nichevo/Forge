@@ -546,6 +546,35 @@ pub async fn overview(db: &std::path::Path, cfg: &ForgeConfig) -> Result<Vec<Bac
     assemble(&Store::open(db)?, cfg, &lives)
 }
 
+/// Can this finished task be run again without changing anything you rely
+/// on? Not yours to do, and its profile cannot merge, push, act on the web
+/// or use cloud models.
+pub fn safe_to_rerun(cfg: &ForgeConfig, t: &Task) -> bool {
+    let env_profile = t
+        .profile
+        .clone()
+        .or_else(|| {
+            t.role.as_ref().and_then(|r| {
+                crate::roles::all_roles(&cfg.roles)
+                    .into_iter()
+                    .find(|x| &x.name == r)
+                    .map(|x| x.profile)
+            })
+        })
+        .or(cfg.default_profile.clone())
+        .unwrap_or_else(|| "chat".into());
+    let Ok(p) = find_profile(&cfg.profiles, &env_profile) else {
+        return false;
+    };
+    if p.git_freedom > GitFreedom::Branch || p.act != Mode::Off || p.cloud != Mode::Off {
+        return false;
+    }
+    if t.role.as_deref() == Some("you") {
+        return false;
+    }
+    true
+}
+
 /// Past tasks that are safe to repeat with another model: finished, not
 /// already a trial or bake-off, not yours to do, and with a profile that
 /// cannot merge, push or act on the web, so a repeat changes nothing you
@@ -570,26 +599,7 @@ pub fn trial_candidates(
                 continue;
             }
         }
-        let env_profile = t
-            .profile
-            .clone()
-            .or_else(|| {
-                t.role.as_ref().and_then(|r| {
-                    crate::roles::all_roles(&cfg.roles)
-                        .into_iter()
-                        .find(|x| &x.name == r)
-                        .map(|x| x.profile)
-                })
-            })
-            .or(cfg.default_profile.clone())
-            .unwrap_or_else(|| "chat".into());
-        let Ok(p) = find_profile(&cfg.profiles, &env_profile) else {
-            continue;
-        };
-        if p.git_freedom > GitFreedom::Branch || p.act != Mode::Off || p.cloud != Mode::Off {
-            continue;
-        }
-        if t.role.as_deref() == Some("you") {
+        if !safe_to_rerun(cfg, &t) {
             continue;
         }
         if seen_titles.insert(t.title.clone()) {
@@ -822,6 +832,8 @@ mod tests {
             checks_run: 0,
             reviews_passed: 0,
             reviews_failed: 0,
+            graded: 0,
+            grade_total: 0.0,
         };
         let l = leaders(&[s("a", 10, 9), s("b", 2, 2), s("c", 10, 5)], "main");
         assert_eq!(l.get("a"), Some(&vec!["coder".to_string()]));

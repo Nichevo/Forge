@@ -411,7 +411,17 @@ pub fn build_messages(
             user.push_str(&format!("\n\n### {title}\n{}", result.trim()));
         }
     }
-    let thread: Vec<&Note> = notes.iter().filter(|n| n.kind != "attachment").collect();
+    let thread: Vec<&Note> = notes
+        .iter()
+        .filter(|n| {
+            !matches!(
+                n.kind.as_str(),
+                "attachment"
+                    | crate::feedback::ASK_CLAUDE_NOTE
+                    | crate::feedback::ASK_CLAUDE_DONE_NOTE
+            )
+        })
+        .collect();
     if !thread.is_empty() {
         user.push_str("\n\nConversation about this task so far (newest last). Corrections from the person override the task text:");
         for n in thread {
@@ -783,6 +793,15 @@ pub async fn run_task<H: RunHooks>(
         }
         toolbox.mcp = Some(std::sync::Arc::new(set));
     }
+    // The feedback loop: what "done" means, tools it lacked, and one
+    // question to a stronger model when it is stuck.
+    let fb = crate::feedback::load(store)?;
+    let planning = PLANNING_KINDS.contains(&task.kind.as_str());
+    toolbox.can_request_tool = fb.tool_gaps && !planning;
+    let stronger: Option<(String, String)> = (fb.ask_claude && !cloud && !planning)
+        .then(|| crate::cloud::escalation(&env.config, store, &task).ok())
+        .flatten();
+    toolbox.stronger_model = stronger.as_ref().map(|(_, m)| m.clone());
     // Every task gets the everyday tools (date and time, calculator, …),
     // unless the model is known not to take tools at all.
     let model_takes_tools = store
@@ -844,6 +863,11 @@ pub async fn run_task<H: RunHooks>(
     if let (Some(d), true) = (toolbox.docs.as_ref(), !specs.is_empty()) {
         about.push_str("\n\n");
         about.push_str(&d.note());
+    }
+    let wants_proof = fb.proof && !planning && specs.iter().any(|s| s.name == "update_checklist");
+    if wants_proof {
+        about.push_str("\n\n");
+        about.push_str(crate::feedback::PROOF_NOTE);
     }
     note_the_time(
         &mut messages,
@@ -918,6 +942,12 @@ pub async fn run_task<H: RunHooks>(
     let mut got_stats = false;
     let mut steps = 0usize;
     let mut nudges = 0usize;
+    // Its newest checklist, whether it was asked once to finish open lines,
+    // and tool errors and gaps noticed in this run.
+    let mut last_checklist: Option<Value> = None;
+    let mut proof_nudged = false;
+    let mut tool_errors: std::collections::HashMap<String, usize> = Default::default();
+    let mut gaps_noted: std::collections::HashSet<String> = Default::default();
     // Tokens in use after the last turn, to shorten older steps in time.
     let mut last_used = 0u64;
     let mut nudged_split = false;
@@ -1116,6 +1146,27 @@ pub async fn run_task<H: RunHooks>(
                         ));
                     }
                 }
+                // Finishing with lines of "done when" still open: ask once
+                // to finish them or say they are not checked.
+                if wants_proof && !proof_nudged {
+                    let open = last_checklist
+                        .as_ref()
+                        .map(crate::feedback::open_lines)
+                        .unwrap_or_default();
+                    if !open.is_empty() {
+                        proof_nudged = true;
+                        store.add_event(
+                            run_id,
+                            "nudge",
+                            &json!({"why": "checklist lines not done", "open": open}),
+                        )?;
+                        hooks.event("nudge", &json!({"why": "checklist lines not done"}));
+                        let ask = ChatMessage::user(crate::feedback::open_lines_nudge(&open));
+                        store.add_event(run_id, "message", &serde_json::to_value(&ask)?)?;
+                        messages.push(ask);
+                        continue;
+                    }
+                }
                 break LoopEnd::Finished(reply.content);
             }
             reply.tool_calls
@@ -1288,10 +1339,42 @@ pub async fn run_task<H: RunHooks>(
                                         &items.to_string(),
                                     )?;
                                     hooks.event("checklist", &items);
+                                    last_checklist = Some(items.clone());
                                     "Checklist updated; the person sees it live.".to_string()
                                 }
                                 Err(e) => format!("Error: {e:#}"),
                             }
+                        }
+                        Ok(()) if call.name == "request_tool" => {
+                            let a = &call.arguments;
+                            let name = crate::feedback::tool_key(a["name"].as_str().unwrap_or(""));
+                            let detail = [a["what"].as_str(), a["why"].as_str()]
+                                .into_iter()
+                                .flatten()
+                                .filter(|t| !t.trim().is_empty())
+                                .collect::<Vec<_>>()
+                                .join(" · ");
+                            store.add_tool_gap(
+                                Some(task.id),
+                                Some(run_id),
+                                &opts.model,
+                                "request",
+                                &name,
+                                &crate::tools::truncate_middle(&detail, 400),
+                            )?;
+                            crate::feedback::REQUEST_TOOL_REPLY.to_string()
+                        }
+                        Ok(()) if call.name == "ask_stronger_model" => {
+                            ask_stronger(
+                                store,
+                                env,
+                                &task,
+                                run_id,
+                                stronger.as_ref(),
+                                &messages,
+                                &call,
+                            )
+                            .await
                         }
                         Ok(()) if call.name == "queue_task" => {
                             queue_task_from_call(store, &task, &opts.model, &call)
@@ -1328,6 +1411,20 @@ pub async fn run_task<H: RunHooks>(
                 "tool-result",
                 &json!({"name": call.name, "result": crate::tools::truncate_middle(&result, 400)}),
             );
+            if fb.tool_gaps {
+                note_gaps(
+                    store,
+                    env,
+                    &task,
+                    run_id,
+                    &opts.model,
+                    &call,
+                    &result,
+                    &specs,
+                    &mut tool_errors,
+                    &mut gaps_noted,
+                )?;
+            }
             let mut msg = ChatMessage::tool_result(&call, result);
             if !images.is_empty() {
                 store.add_event(run_id, "image", &json!({"files": images}))?;
@@ -1540,17 +1637,42 @@ pub async fn run_task<H: RunHooks>(
                     ));
                 }
             }
-            // 1. The project's own check command, run by Forge.
+            // What "done" meant and how much of it the run showed.
+            if let Some(list) = last_checklist.as_ref().filter(|_| wants_proof) {
+                let p = crate::feedback::proof(list, &messages);
+                store.add_event(run_id, "proof", &serde_json::to_value(&p)?)?;
+                hooks.event("proof", &json!({"summary": p.summary()}));
+            }
+            // 1. The project's own check command, run by Forge, or, when it
+            // has none, the usual one for its folder where the task may run it.
             // (Skipped when the answer is already handed back.)
-            let check_cmd = if outcome == Outcome::Done
+            let set_cmd = if outcome == Outcome::Done
                 && !matches!(task.kind.as_str(), "plan" | "replan" | "verify")
             {
                 store.get_project(&task.project)?.and_then(|p| p.check_cmd)
             } else {
                 None
             };
+            let guessed = match (&set_cmd, ws.as_ref()) {
+                (None, Some(w))
+                    if outcome == Outcome::Done
+                        && fb.guess_check
+                        && !planning
+                        && w.repo.is_some() =>
+                {
+                    crate::feedback::guess_check(&w.path).filter(|c| {
+                        toolbox
+                            .guard
+                            .check(&crate::permissions::Action::Run(c.clone()))
+                            == Decision::Allow
+                    })
+                }
+                _ => None,
+            };
+            let is_guess = set_cmd.is_none() && guessed.is_some();
+            let check_cmd = set_cmd.or(guessed);
             if let (Some(w), Some(cmd)) = (ws.as_ref(), check_cmd) {
-                hooks.event("check", &json!({"command": cmd}));
+                hooks.event("check", &json!({"command": cmd, "guessed": is_guess}));
                 let c = workspace::run_check(&w.path, &cmd)
                     .await
                     .unwrap_or_else(|e| CheckResult {
@@ -1558,14 +1680,37 @@ pub async fn run_task<H: RunHooks>(
                         passed: false,
                         output: format!("{e:#}"),
                     });
-                store.add_event(run_id, "check", &serde_json::to_value(&c)?)?;
-                if !c.passed {
+                let mut data = serde_json::to_value(&c)?;
+                data["guessed"] = json!(is_guess);
+                store.add_event(run_id, "check", &data)?;
+                // A guessed check may have failed before the task began:
+                // it hands back once, then only says so.
+                let handed_before = is_guess
+                    && store
+                        .list_notes(task.id)?
+                        .iter()
+                        .any(|n| n.kind == "hand-back" && n.body.contains(GUESSED_CHECK));
+                if !c.passed && !handed_before {
                     outcome = Outcome::HandedBack(format!(
-                        "the check `{}` failed:\n{}",
-                        c.command, c.output
+                        "the check `{}`{} failed:\n{}",
+                        c.command,
+                        if is_guess { GUESSED_CHECK } else { "" },
+                        c.output
                     ));
+                } else if !c.passed {
+                    store.add_note(
+                        task.id,
+                        "forge",
+                        "message",
+                        &format!("`{}` still fails. It may have failed before this task began, so the task is not handed back again; look at the failures before relying on it.", c.command),
+                    )?;
                 }
-                check = Some(c);
+                if is_guess {
+                    // A guessed check does not count against the model.
+                    check = None;
+                } else {
+                    check = Some(c);
+                }
             }
             // 2. The alignment review, by a different model.
             if outcome == Outcome::Done {
@@ -1667,6 +1812,14 @@ pub async fn run_task<H: RunHooks>(
         crate::walkthrough::write(store, &env.data_dir, run_id, &outcome_text(&outcome))
             .ok()
             .map(|p| p.to_string_lossy().into_owned());
+    // What this try did, for the next one to do differently.
+    if let Outcome::HandedBack(why) = &outcome {
+        if fb.last_try {
+            let note =
+                crate::feedback::last_try(&opts.model, why, &messages, last_checklist.as_ref());
+            store.add_note(task.id, "forge", crate::feedback::LAST_TRY_NOTE, &note)?;
+        }
+    }
     let outcome = settle_task(store, env, &task, outcome)?;
 
     Ok(RunReport {
@@ -1686,6 +1839,121 @@ pub async fn run_task<H: RunHooks>(
         git: git_summary,
         walkthrough,
     })
+}
+
+/// Ask the stronger cloud model one question for a local model, within
+/// the cloud caps, recording what it cost. Its answer is the tool's result.
+async fn ask_stronger(
+    store: &mut Store,
+    env: &Env,
+    task: &Task,
+    run_id: i64,
+    stronger: Option<&(String, String)>,
+    messages: &[ChatMessage],
+    call: &ToolCall,
+) -> String {
+    let Some((backend, model)) = stronger else {
+        return "Error: there is no stronger model to ask for this task.".into();
+    };
+    if let Err(why) = crate::cloud::may_spend(store, &env.config.cloud, task.id, model) {
+        return format!("Not asked: {why}. Carry on with what you have, or call hand_back.");
+    }
+    let question = call.arguments["question"].as_str().unwrap_or("");
+    let context = crate::feedback::steps_taken(messages, 20).join("\n");
+    match crate::feedback::consult(
+        &env.config,
+        &env.secrets,
+        backend,
+        model,
+        task,
+        &context,
+        question,
+    )
+    .await
+    {
+        Ok((answer, stats)) => {
+            let usd = env.config.cloud.cost(model, &stats).unwrap_or(0.0);
+            let _ = store.add_spend(
+                Some(task.id),
+                Some(run_id),
+                backend,
+                model,
+                stats.prompt_tokens,
+                stats.completion_tokens,
+                usd,
+            );
+            let _ = store.add_event(
+                run_id,
+                "asked-stronger",
+                &json!({"model": model, "question": question, "usd": usd}),
+            );
+            format!("{model} says:\n{answer}")
+        }
+        Err(e) => format!("Error: could not ask {model}: {e:#}. Carry on without it."),
+    }
+}
+
+/// True when the task is set to run on a cloud backend.
+fn backend_is_cloud(env: &Env, task: &Task) -> bool {
+    task.backend
+        .as_deref()
+        .and_then(|b| env.config.find(b))
+        .is_some_and(|b| b.cloud)
+}
+
+/// Marks a hand-back from a check Forge worked out from the folder.
+const GUESSED_CHECK: &str = " (Forge's usual check for this folder; the project sets none)";
+
+/// Repeated errors from the same tool in one run before it counts as a gap.
+const TOOL_ERRORS_FOR_GAP: usize = 3;
+
+/// Note tools a model reached for and did not have: a tool that is not
+/// offered to it, the same tool failing again and again, or a dig through
+/// Forge's own files. Each is noted once per run.
+#[allow(clippy::too_many_arguments)]
+fn note_gaps(
+    store: &Store,
+    env: &Env,
+    task: &Task,
+    run_id: i64,
+    model: &str,
+    call: &ToolCall,
+    result: &str,
+    specs: &[crate::chat::ToolSpec],
+    errors: &mut std::collections::HashMap<String, usize>,
+    noted: &mut std::collections::HashSet<String>,
+) -> Result<()> {
+    let mut add = |kind: &str, name: String, detail: String| -> Result<()> {
+        if noted.insert(format!("{kind}:{name}")) {
+            store.add_tool_gap(Some(task.id), Some(run_id), model, kind, &name, &detail)?;
+        }
+        Ok(())
+    };
+    if !specs.iter().any(|s| s.name == call.name) {
+        let args = crate::tools::truncate_middle(&call.arguments.to_string(), 200);
+        add("unknown", crate::feedback::tool_key(&call.name), args)?;
+        return Ok(());
+    }
+    if let Some(what) = crate::feedback::workaround(&call.arguments, &env.data_dir) {
+        let detail = format!(
+            "{} {}",
+            call.name,
+            crate::tools::truncate_middle(&call.arguments.to_string(), 200)
+        );
+        add("workaround", format!("forge_{what}"), detail)?;
+    }
+    if result.trim_start().starts_with("Error") {
+        let n = errors.entry(call.name.clone()).or_insert(0);
+        *n += 1;
+        if *n == TOOL_ERRORS_FOR_GAP {
+            add(
+                "error",
+                call.name.clone(),
+                crate::tools::truncate_middle(result.trim(), 300),
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Add the schedule a model asked for, once the person has said yes. It
@@ -1710,8 +1978,19 @@ fn checklist_from_call(call: &ToolCall) -> Result<Value> {
                 Some("doing") => "doing",
                 _ => "todo",
             };
-            (!text.is_empty())
-                .then(|| json!({"text": crate::tools::truncate_middle(text, 200), "state": state}))
+            let evidence = i
+                .get("evidence")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            (!text.is_empty()).then(|| {
+                let mut item =
+                    json!({"text": crate::tools::truncate_middle(text, 200), "state": state});
+                if !evidence.is_empty() {
+                    item["evidence"] = json!(crate::tools::truncate_middle(evidence, 300));
+                }
+                item
+            })
         })
         .take(12)
         .collect();
@@ -1932,14 +2211,31 @@ fn settle_task(store: &Store, env: &Env, task: &Task, outcome: Outcome) -> Resul
                 )?;
                 store.set_task_status(task.id, TaskStatus::HandedBack)?;
                 Outcome::HandedBack(why)
-            } else if n >= MAX_HANDBACKS {
-                store.set_task_status(task.id, TaskStatus::Waiting)?;
-                Outcome::Waiting(format!(
-                    "handed back {n} times; it needs you. Last reason: {why}"
-                ))
             } else {
-                store.set_task_status(task.id, TaskStatus::HandedBack)?;
-                Outcome::HandedBack(why)
+                // Stuck on this PC and not sent to the cloud on its own:
+                // suggest asking Claude.
+                if n >= 2 && !backend_is_cloud(env, task) {
+                    let first = why.lines().next().unwrap_or("");
+                    let _ = crate::feedback::offer(
+                        store,
+                        &env.config,
+                        task,
+                        "stuck",
+                        &format!(
+                            "Handed back {n} times on this PC. Last reason: {}",
+                            crate::tools::truncate_middle(first, 200)
+                        ),
+                    );
+                }
+                if n >= MAX_HANDBACKS {
+                    store.set_task_status(task.id, TaskStatus::Waiting)?;
+                    Outcome::Waiting(format!(
+                        "handed back {n} times; it needs you. Last reason: {why}"
+                    ))
+                } else {
+                    store.set_task_status(task.id, TaskStatus::HandedBack)?;
+                    Outcome::HandedBack(why)
+                }
             }
         }
     })

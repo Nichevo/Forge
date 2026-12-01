@@ -12,7 +12,7 @@ use crate::monitor::Sample;
 use crate::ollama::ChatStats;
 
 /// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 18;
+const SCHEMA_VERSION: i64 = 19;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -302,6 +302,37 @@ CREATE INDEX idx_noticed_found ON noticed(found_at);
 /// `explain.rs`).
 const MIGRATION_17: &str = r#"
 ALTER TABLE approvals ADD COLUMN details TEXT NOT NULL DEFAULT '';
+"#;
+
+/// Schema 19: the feedback loop (see `feedback.rs` and `lookback.rs`):
+/// what the weekly look back found, and the tools models reached for and
+/// did not have.
+const MIGRATION_19: &str = r#"
+CREATE TABLE findings (
+    id          INTEGER PRIMARY KEY,
+    key         TEXT NOT NULL UNIQUE,
+    found_at    TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    title       TEXT NOT NULL,
+    detail      TEXT NOT NULL DEFAULT '',
+    tasks       TEXT NOT NULL DEFAULT '[]',
+    share       REAL,
+    fix         TEXT,
+    status      TEXT NOT NULL DEFAULT 'open',
+    decided_at  TEXT,
+    replay      TEXT
+);
+CREATE TABLE tool_gaps (
+    id       INTEGER PRIMARY KEY,
+    at       TEXT NOT NULL,
+    task_id  INTEGER,
+    run_id   INTEGER,
+    model    TEXT NOT NULL DEFAULT '',
+    kind     TEXT NOT NULL,
+    name     TEXT NOT NULL,
+    detail   TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX tool_gaps_name ON tool_gaps(name);
 "#;
 
 /// Version 10: epics that finish on their own. An epic has a stage, may
@@ -790,6 +821,9 @@ impl Store {
         }
         if version < 18 {
             self.conn.execute_batch(MIGRATION_18)?;
+        }
+        if version < 19 {
+            self.conn.execute_batch(MIGRATION_19)?;
         }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -2620,8 +2654,12 @@ impl Store {
                     AVG(tokens_per_second),
                     AVG(total_ms) / 60000.0,
                     SUM(check_passed = 1), SUM(check_passed IS NOT NULL),
-                    SUM(review_accepted = 1), SUM(review_accepted = 0)
+                    SUM(review_accepted = 1), SUM(review_accepted = 0),
+                    COUNT(g.score), SUM(g.score)
              FROM runs
+             LEFT JOIN (SELECT run_id, score FROM grades
+                        WHERE id IN (SELECT MAX(id) FROM grades WHERE score IS NOT NULL GROUP BY run_id)) g
+                    ON g.run_id = runs.id
              WHERE outcome IS NOT NULL AND outcome NOT IN ('waiting', 'split') AND (?1 IS NULL OR COALESCE(skill, role, kind) = ?1)
              GROUP BY 1, 2, 3
              ORDER BY 3, 2",
@@ -2648,6 +2686,8 @@ impl Store {
                 checks_run: n(12)?,
                 reviews_passed: n(13)?,
                 reviews_failed: n(14)?,
+                graded: n(15)?,
+                grade_total: r.get::<_, Option<f64>>(16)?.unwrap_or(0.0),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -3002,6 +3042,11 @@ pub struct Score {
     pub checks_run: i64,
     pub reviews_passed: i64,
     pub reviews_failed: i64,
+    /// Runs the review model scored, and the sum of their scores out of 10.
+    #[serde(default)]
+    pub graded: i64,
+    #[serde(default)]
+    pub grade_total: f64,
 }
 
 /// How many runs a starting estimate counts for: after a few real runs
@@ -3015,6 +3060,11 @@ impl Score {
         self.estimate(0.5)
     }
 
+    /// The review model's average score out of 10, once it scored any.
+    pub fn average_grade(&self) -> Option<f64> {
+        (self.graded > 0).then(|| self.grade_total / self.graded as f64)
+    }
+
     /// Estimated chance the model does this kind of task well: its good
     /// runs blended with a starting estimate `prior` worth `PRIOR_RUNS`
     /// runs, so a single lucky run does not win, nudged by your ratings.
@@ -3024,6 +3074,15 @@ impl Score {
         let checks_failed = (self.checks_run - self.checks_passed).max(0);
         let good = (self.done as f64 - 0.5 * (checks_failed + self.reviews_failed) as f64).max(0.0);
         let base = (good + prior * PRIOR_RUNS) / (self.runs as f64 + PRIOR_RUNS);
+        // Answer scores from the review model count too: the more answers
+        // were scored, the more their average weighs.
+        let base = match self.average_grade() {
+            Some(avg) => {
+                let w = self.graded as f64 / (self.graded as f64 + PRIOR_RUNS);
+                base * (1.0 - w) + (avg / 10.0) * w
+            }
+            None => base,
+        };
         (base + 0.05 * (self.thumbs_up - self.thumbs_down) as f64).clamp(0.0, 1.0)
     }
 }
@@ -3185,6 +3244,206 @@ impl Store {
             .prepare("SELECT id, prompts FROM runs WHERE prompts IS NOT NULL")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+/// What the weekly look back found: a pattern, the tasks it is seen on,
+/// and the fix it suggests (see `lookback.rs`).
+#[derive(Debug, Clone, Serialize)]
+pub struct Finding {
+    pub id: i64,
+    /// Stays the same while the pattern goes on, so a dismissed one is not
+    /// raised again.
+    pub key: String,
+    pub found_at: DateTime<Utc>,
+    pub kind: String,
+    pub title: String,
+    pub detail: String,
+    pub tasks: Vec<i64>,
+    /// How much of the work it touches, from 0 to 1, for the bar.
+    pub share: Option<f64>,
+    pub fix: Option<serde_json::Value>,
+    /// `open`, `applied` or `dismissed`.
+    pub status: String,
+    pub decided_at: Option<DateTime<Utc>>,
+    /// The replay batch that tested the fix, if one did.
+    pub replay: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NewFinding {
+    pub key: String,
+    pub kind: String,
+    pub title: String,
+    pub detail: String,
+    pub tasks: Vec<i64>,
+    pub share: Option<f64>,
+    pub fix: Option<serde_json::Value>,
+}
+
+/// A tool a model reached for and did not have (see `feedback.rs`).
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolGap {
+    pub id: i64,
+    pub at: DateTime<Utc>,
+    pub task_id: Option<i64>,
+    pub run_id: Option<i64>,
+    pub model: String,
+    /// `unknown` (called a tool that does not exist), `request` (asked for
+    /// one with request_tool), `error` (a tool kept failing) or
+    /// `workaround` (dug through Forge's own files instead).
+    pub kind: String,
+    pub name: String,
+    pub detail: String,
+}
+
+const FINDING_COLUMNS: &str =
+    "id, key, found_at, kind, title, detail, tasks, share, fix, status, decided_at, replay";
+
+fn finding_from_row(r: &rusqlite::Row) -> rusqlite::Result<Finding> {
+    let at: String = r.get(2)?;
+    let tasks: String = r.get(6)?;
+    let fix: Option<String> = r.get(8)?;
+    let decided: Option<String> = r.get(10)?;
+    Ok(Finding {
+        id: r.get(0)?,
+        key: r.get(1)?,
+        found_at: parse_time(&at).map_err(to_sql_err)?,
+        kind: r.get(3)?,
+        title: r.get(4)?,
+        detail: r.get(5)?,
+        tasks: serde_json::from_str(&tasks).unwrap_or_default(),
+        share: r.get(7)?,
+        fix: fix.and_then(|f| serde_json::from_str(&f).ok()),
+        status: r.get(9)?,
+        decided_at: match decided {
+            Some(d) => Some(parse_time(&d).map_err(to_sql_err)?),
+            None => None,
+        },
+        replay: r.get(11)?,
+    })
+}
+
+impl Store {
+    // ---- The feedback loop ---------------------------------------------
+
+    /// Add a finding, or bring an open one with the same key up to date.
+    /// One you dismissed or applied stays as it is. Returns its id, and
+    /// whether it is new.
+    pub fn upsert_lookback_finding(&self, f: &NewFinding) -> Result<(i64, bool)> {
+        let existing: Option<(i64, String)> = self
+            .conn
+            .query_row(
+                "SELECT id, status FROM findings WHERE key = ?1",
+                params![f.key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let tasks = serde_json::to_string(&f.tasks)?;
+        let fix = f.fix.as_ref().map(|v| v.to_string());
+        match existing {
+            Some((id, status)) => {
+                if status == "open" {
+                    self.conn.execute(
+                        "UPDATE findings SET kind = ?2, title = ?3, detail = ?4, tasks = ?5, share = ?6, fix = ?7 WHERE id = ?1",
+                        params![id, f.kind, f.title, f.detail, tasks, f.share, fix],
+                    )?;
+                }
+                Ok((id, false))
+            }
+            None => {
+                self.conn.execute(
+                    "INSERT INTO findings (key, found_at, kind, title, detail, tasks, share, fix)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![f.key, now(), f.kind, f.title, f.detail, tasks, f.share, fix],
+                )?;
+                Ok((self.conn.last_insert_rowid(), true))
+            }
+        }
+    }
+
+    /// Findings, open ones first, then newest first.
+    pub fn list_lookback_findings(&self) -> Result<Vec<Finding>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {FINDING_COLUMNS} FROM findings ORDER BY status != 'open', id DESC"
+        ))?;
+        let rows = stmt.query_map([], finding_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn get_lookback_finding(&self, id: i64) -> Result<Option<Finding>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("SELECT {FINDING_COLUMNS} FROM findings WHERE id = ?1"),
+                params![id],
+                finding_from_row,
+            )
+            .optional()?)
+    }
+
+    /// Mark a finding `applied` or `dismissed`.
+    pub fn decide_lookback_finding(&self, id: i64, status: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE findings SET status = ?2, decided_at = ?3 WHERE id = ?1",
+            params![id, status, now()],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_lookback_finding_replay(&self, id: i64, batch: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE findings SET replay = ?2 WHERE id = ?1",
+            params![id, batch],
+        )?;
+        Ok(())
+    }
+
+    /// Runs you gave a thumbs up.
+    pub fn thumbs_up_runs(&self) -> Result<Vec<i64>> {
+        let mut stmt = self.conn.prepare("SELECT id FROM runs WHERE rating = 1")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Record a tool a model reached for and did not have.
+    pub fn add_tool_gap(
+        &self,
+        task_id: Option<i64>,
+        run_id: Option<i64>,
+        model: &str,
+        kind: &str,
+        name: &str,
+        detail: &str,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO tool_gaps (at, task_id, run_id, model, kind, name, detail)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![now(), task_id, run_id, model, kind, name, detail],
+        )?;
+        Ok(())
+    }
+
+    /// Tool gaps since `since`, newest first.
+    pub fn tool_gaps_since(&self, since: DateTime<Utc>) -> Result<Vec<ToolGap>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, at, task_id, run_id, model, kind, name, detail FROM tool_gaps
+             WHERE at >= ?1 ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map(params![since.to_rfc3339()], |r| {
+            let at: String = r.get(1)?;
+            Ok(ToolGap {
+                id: r.get(0)?,
+                at: parse_time(&at).map_err(to_sql_err)?,
+                task_id: r.get(2)?,
+                run_id: r.get(3)?,
+                model: r.get(4)?,
+                kind: r.get(5)?,
+                name: r.get(6)?,
+                detail: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 }
 

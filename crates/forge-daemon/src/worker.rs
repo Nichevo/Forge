@@ -376,6 +376,11 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
                 continue;
             }
         }
+        // Kinds of work you send to Claude: routed there before the first run.
+        let task = match forge_core::feedback::route_always(&store, &shared.env.config, &task) {
+            Ok(Some(t)) => t,
+            _ => task,
+        };
         let role_backend = shared
             .env
             .role_for(&task)
