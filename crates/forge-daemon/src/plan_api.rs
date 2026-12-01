@@ -29,6 +29,11 @@ pub struct NewEpic {
     /// Wait for you to approve the plan before any step runs.
     #[serde(default = "yes")]
     review: bool,
+    /// Where it works: `own`, `project`, or a folder on this PC. Left out,
+    /// a project with no folder gives it a folder of its own.
+    space: Option<String>,
+    /// Container profile its steps share; `off` for none.
+    python: Option<String>,
 }
 
 fn inbox() -> String {
@@ -45,9 +50,18 @@ pub async fn add_epic(State(shared): State<Arc<Shared>>, Json(b): Json<NewEpic>)
         cfg.pick(Some(on))?;
     }
     let store = shared.store()?;
-    let (epic, task) = forge_core::planner::start(
+    // A folder that is not there is refused before anything is made.
+    if let Some(s) = &b.space {
+        forge_core::space::parse_choice(s)
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    }
+    let (mut epic, task) = forge_core::planner::start(
         &store, &cfg.roles, &b.project, &b.goal, &b.spec, b.on, b.model, true, b.review,
     )?;
+    apply_space(&store, epic.id, b.space.as_deref(), b.python.as_deref())?;
+    if let Some(e) = store.get_epic(epic.id)? {
+        epic = e;
+    }
     shared.wake.notify_one();
     Ok(Json(json!({"epic": epic, "task": task})))
 }
@@ -58,6 +72,8 @@ pub struct ImportEpic {
     project: String,
     goal: Option<String>,
     markdown: String,
+    space: Option<String>,
+    python: Option<String>,
 }
 
 /// Make an epic from a TASKS.md; its plan waits for approval.
@@ -66,6 +82,10 @@ pub async fn import_epic(
     Json(b): Json<ImportEpic>,
 ) -> ApiResult {
     let store = shared.store()?;
+    if let Some(s) = &b.space {
+        forge_core::space::parse_choice(s)
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    }
     let epic = forge_core::tasks_md::import(
         &store,
         &shared.env.config.roles,
@@ -74,6 +94,8 @@ pub async fn import_epic(
         &b.markdown,
     )
     .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
+    apply_space(&store, epic.id, b.space.as_deref(), b.python.as_deref())?;
+    let epic = store.get_epic(epic.id)?.unwrap_or(epic);
     Ok(Json(json!({"epic": epic})))
 }
 
@@ -122,17 +144,31 @@ pub async fn get_epic(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
     for t in &coverage.tasks {
         let role = env.role_for(t).ok().flatten();
         let profile = env.profile_for(t).ok();
-        tasks.push((t.id, t.branch.clone(), role.map(|r| r.name), profile));
+        // Its freedom may change only before it starts.
+        let started = t.workspace.is_some() || t.status != TaskStatus::Queued;
+        tasks.push((
+            t.id,
+            t.branch.clone(),
+            role.map(|r| r.name),
+            profile,
+            started,
+        ));
     }
     drop(store);
-    let root = project.as_ref().and_then(|p| p.root.clone());
+    let data_dir = &shared.paths.data_dir;
+    let e = &coverage.epic;
+    let project_root = project.as_ref().and_then(|p| p.root.clone());
+    // Where the steps work: the epic's space, else the project's folder.
+    let root = forge_core::space::epic_space(data_dir, e.id, &e.space)
+        .map(|p| p.to_string_lossy().to_string())
+        .or(project_root.clone());
     let git = match &root {
         Some(r) => forge_core::workspace::is_git_repo(std::path::Path::new(r)).await,
         None => false,
     };
     let setup: Vec<Value> = tasks
         .into_iter()
-        .map(|(id, branch, role, profile)| {
+        .map(|(id, branch, role, profile, started)| {
             // Tasks get their branch when they start; show the one they will get.
             let (branch, planned) = match branch {
                 Some(b) => (Some(b), false),
@@ -147,9 +183,60 @@ pub async fn get_epic(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
                 "branch": branch,
                 "branch_planned": planned,
                 "tools": profile.as_ref().map(tools),
+                "can_change": !started,
             })
         })
         .collect();
+    // The plan waiting for approval: what each planned step would get.
+    let planned: Vec<Value> = e
+        .proposal
+        .as_ref()
+        .map(|p| {
+            p.plan
+                .tasks
+                .iter()
+                .map(|t| {
+                    let role = t.role.as_deref().map(str::trim).filter(|r| !r.is_empty());
+                    let found =
+                        role.and_then(|r| forge_core::roles::find_role(&env.config.roles, r).ok());
+                    let name = t
+                        .profile
+                        .clone()
+                        .filter(|x| !x.trim().is_empty())
+                        .or(found.as_ref().map(|r| r.profile.clone()))
+                        .or(env.config.default_profile.clone())
+                        .unwrap_or_else(|| "chat".into());
+                    let profile =
+                        forge_core::permissions::find_profile(&env.config.profiles, &name).ok();
+                    json!({
+                        "title": t.title,
+                        "role": role,
+                        "you": role == Some("you"),
+                        "tools": profile.as_ref().map(tools),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let kind = match e.space.trim() {
+        "" if project_root.is_some() => "project",
+        "" => "scratch",
+        forge_core::space::OWN => "own",
+        _ => "folder",
+    };
+    let python = e.python.trim();
+    // The epic's own container, when its steps share a folder.
+    let container = (!git && python != "off" && kind != "scratch")
+        .then(|| forge_core::sandbox::epic_name(e.id));
+    let mut profiles: Vec<String> = forge_core::permissions::builtin_profiles()
+        .into_iter()
+        .map(|p| p.name)
+        .collect();
+    for p in &env.config.profiles {
+        if !profiles.contains(&p.name) {
+            profiles.push(p.name.clone());
+        }
+    }
     let store = shared.store()?;
     let log = store.epic_log(id)?;
     let diff = forge_core::epics::diff(&store, id)?;
@@ -164,11 +251,139 @@ pub async fn get_epic(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
     ));
     out["setup"] = json!({
         "project": project.as_ref().map(|p| p.name.clone()),
+        "project_folder": project_root,
         "folder": root,
+        "kind": kind,
         "git": git,
+        "python": python,
+        "container": container,
+        "profiles": profiles,
         "tasks": setup,
+        "planned": planned,
     });
     Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+pub struct EpicSpace {
+    /// `own`, `project`, or a folder on this PC.
+    space: Option<String>,
+    /// Container profile its steps share; `off` for none, empty for the default.
+    python: Option<String>,
+}
+
+/// Change where an epic works. Steps that already started keep their folder.
+pub async fn set_epic_space(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(id): Path<i64>,
+    Json(b): Json<EpicSpace>,
+) -> ApiResult {
+    // A folder on this PC is picked on this PC.
+    require_local(&device)?;
+    let store = shared.store()?;
+    if store.get_epic(id)?.is_none() {
+        return Err(ApiError(StatusCode::NOT_FOUND, format!("no epic {id}")));
+    }
+    apply_space(&store, id, b.space.as_deref(), b.python.as_deref())?;
+    store.add_epic_log(id, "space", "You changed where it works.")?;
+    Ok(Json(json!({"epic": store.get_epic(id)?})))
+}
+
+fn apply_space(
+    store: &forge_core::store::Store,
+    id: i64,
+    space: Option<&str>,
+    python: Option<&str>,
+) -> Result<(), ApiError> {
+    if let Some(s) = space {
+        let s = forge_core::space::parse_choice(s)
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+        store.set_epic_space(id, &s)?;
+    }
+    if let Some(p) = python {
+        store.set_epic_python(id, p)?;
+    }
+    Ok(())
+}
+
+/// Open the folder an epic works in, in Explorer, on this PC.
+pub async fn open_epic_folder(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let e = store
+        .get_epic(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no epic {id}")))?;
+    let dir = match forge_core::space::epic_space(&shared.paths.data_dir, id, &e.space) {
+        Some(d) => d,
+        None => store
+            .get_project(&e.project)?
+            .and_then(|p| p.root)
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| {
+                ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "this epic has no folder yet; pick one under Setup".into(),
+                )
+            })?,
+    };
+    std::fs::create_dir_all(&dir).map_err(anyhow::Error::from)?;
+    open_in_explorer(&dir)?;
+    Ok(Json(json!({"folder": dir})))
+}
+
+fn open_in_explorer(dir: &std::path::Path) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    let program = "explorer";
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let program = "xdg-open";
+    std::process::Command::new(program)
+        .arg(dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| anyhow::anyhow!("could not open {}: {e}", dir.display()))
+}
+
+#[derive(Deserialize)]
+pub struct TaskProfile {
+    /// A permission profile; empty or null for the role's.
+    profile: Option<String>,
+}
+
+/// Set how free a task is (its permission profile), before it starts.
+pub async fn set_task_profile(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<TaskProfile>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let t = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    if t.workspace.is_some() || t.status != TaskStatus::Queued {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "it has already started; change what it may do on the task's own page or run it again"
+                .into(),
+        ));
+    }
+    let name = b
+        .profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    if let Some(n) = name {
+        forge_core::permissions::find_profile(&shared.env.config.profiles, n)
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    }
+    store.set_task_profile(id, name)?;
+    Ok(Json(json!({"task": id, "profile": name})))
 }
 
 #[derive(Deserialize, Default)]
@@ -176,6 +391,10 @@ pub struct Approve {
     #[serde(default)]
     answers: Vec<String>,
     requirements: Option<Vec<forge_core::planner::Requirement>>,
+    /// A permission profile for each planned step, in order; empty or null
+    /// keeps its role's.
+    #[serde(default)]
+    profiles: Vec<Option<String>>,
 }
 
 /// Approve the plan waiting on an epic, with your answers and wording.
@@ -186,6 +405,20 @@ pub async fn approve_epic(
 ) -> ApiResult {
     let b = body.map(|b| b.0).unwrap_or_default();
     let store = shared.store()?;
+    // The freedom you picked for each step goes into the plan first.
+    if b.profiles.iter().any(Option::is_some) {
+        if let Some(mut p) = store.get_epic(id)?.and_then(|e| e.proposal) {
+            for (t, pick) in p.plan.tasks.iter_mut().zip(&b.profiles) {
+                let pick = pick.as_deref().map(str::trim).filter(|x| !x.is_empty());
+                if let Some(n) = pick {
+                    forge_core::permissions::find_profile(&shared.env.config.profiles, n)
+                        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+                }
+                t.profile = pick.map(str::to_string);
+            }
+            store.set_epic_proposal(id, Some(&p))?;
+        }
+    }
     let tasks = forge_core::epics::approve(
         &store,
         &shared.env.config.roles,

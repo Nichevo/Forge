@@ -71,6 +71,26 @@ pub fn root_for(store: &Store, data_dir: &Path, task: &Task) -> Result<Option<Pa
         .map(PathBuf::from))
 }
 
+/// Read a space you picked: `own`, `project` (or empty) for the
+/// project's folder, or a folder on this PC, which must exist.
+pub fn parse_choice(choice: &str) -> Result<String> {
+    let c = choice.trim();
+    match c.to_lowercase().as_str() {
+        "" | "project" => Ok(String::new()),
+        OWN => Ok(OWN.to_string()),
+        _ => {
+            let p = Path::new(c);
+            if !p.is_absolute() {
+                anyhow::bail!("give the folder's full path, e.g. D:\\Work\\recipes");
+            }
+            if !p.is_dir() {
+                anyhow::bail!("there is no folder {c} on this PC; make it first, or pick another");
+            }
+            Ok(c.to_string())
+        }
+    }
+}
+
 /// What kind of folder a task is in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

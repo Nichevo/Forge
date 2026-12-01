@@ -2643,14 +2643,19 @@ impl Store {
         Ok(())
     }
 
-    /// Tasks in a playbook run or bake-off, in order.
     /// Create an epic with no requirements yet (the planner adds them).
     /// With `review`, its plan waits for you to approve it.
+    /// An epic in a project with no folder gets a folder of its own, so
+    /// its steps share their files.
     pub fn add_epic(&self, project: &str, goal: &str, spec: &str, review: bool) -> Result<i64> {
         let project_id = self.ensure_project(project)?;
+        let has_folder = self
+            .get_project(project)?
+            .is_some_and(|p| p.root.is_some_and(|r| !r.trim().is_empty()));
+        let space = if has_folder { "" } else { crate::space::OWN };
         self.conn.execute(
-            "INSERT INTO epics (project_id, goal, spec, requirements, created_at, review) VALUES (?1, ?2, ?3, '[]', ?4, ?5)",
-            params![project_id, goal, spec, now(), review as i64],
+            "INSERT INTO epics (project_id, goal, spec, requirements, created_at, review, space) VALUES (?1, ?2, ?3, '[]', ?4, ?5, ?6)",
+            params![project_id, goal, spec, now(), review as i64, space],
         )?;
         Ok(self.conn.last_insert_rowid())
     }

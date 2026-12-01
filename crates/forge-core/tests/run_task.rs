@@ -764,6 +764,9 @@ async fn an_epic_step_in_scratch_asks_for_space_and_gets_the_epics_folder() {
     let epic = store
         .add_epic("recipes", "A recipe app", "", false)
         .unwrap();
+    // Made before epics got a folder of their own: the project's folder,
+    // and the project has none.
+    store.set_epic_space(epic, "").unwrap();
     let task = store
         .add_task(&NewTask {
             project: "recipes".into(),

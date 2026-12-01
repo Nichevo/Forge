@@ -1011,6 +1011,12 @@ mod tests {
         assert_eq!(opts.len(), 2, "{opts:?}");
         assert_eq!(opts[0].leads_to, "Matches the logo");
         assert_eq!(opts[1].answer, "Dark grey");
+        // A project with no folder: the epic gets one of its own.
+        assert_eq!(store.get_epic(epic.id).unwrap().unwrap().space, "own");
+        // You pick a freedom for the second step before approving.
+        let mut p2 = p.clone();
+        p2.plan.tasks[1].profile = Some("read-only".into());
+        store.set_epic_proposal(epic.id, Some(&p2)).unwrap();
 
         let tasks = crate::epics::approve(
             &store,
@@ -1024,6 +1030,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tasks.len(), 5);
+        assert_eq!(tasks[1].profile.as_deref(), Some("read-only"));
+        assert_eq!(tasks[0].profile, None, "the rest keep their role's");
         let e = store.get_epic(epic.id).unwrap().unwrap();
         assert_eq!((e.stage.as_str(), e.milestones.len()), ("running", 2));
         assert_eq!(e.requirements[0].text, "A settings page");
