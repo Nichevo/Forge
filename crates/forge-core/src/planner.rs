@@ -174,6 +174,8 @@ pub struct Epic {
     /// The container profile its steps share: empty for the default,
     /// `off` for no Python.
     pub python: String,
+    /// Archived: hidden from the epics list.
+    pub archived: bool,
 }
 
 /// Read the planner's JSON answer.

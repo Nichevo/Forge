@@ -1445,6 +1445,87 @@ async fn a_goal_is_planned_into_an_epic_and_every_requirement_is_met() {
 }
 
 #[tokio::test]
+async fn epics_can_be_archived_and_deleted() {
+    let paths = temp_paths("epic-delete");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let md = "# Tidy the garden\n\n## Requirements\n- R1: The lawn is mown\n\n## Milestone 1: Lawn\n- [ ] Mow the lawn (covers R1) @you\n";
+    let import = |space: &'static str| {
+        let c = &c;
+        async move {
+            let (code, r) = c
+                .post(
+                    "/api/epics/import",
+                    json!({"markdown": md, "project": "home", "space": space}),
+                )
+                .await;
+            assert_eq!(code, 200, "{r}");
+            let id = r["epic"]["id"].as_i64().unwrap();
+            let (code, r) = c.post(&format!("/api/epics/{id}/approve"), json!({})).await;
+            assert_eq!(code, 200, "{r}");
+            (id, r["tasks"][0].as_i64().unwrap())
+        }
+    };
+
+    // Archive: it stops and leaves the list, and comes back.
+    let (a, _) = import("project").await;
+    let (code, r) = c.post(&format!("/api/epics/{a}/archive"), json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    let (_, list) = c.get("/api/epics").await;
+    assert!(
+        !list.as_array().unwrap().iter().any(|e| e["id"] == a),
+        "{list}"
+    );
+    let (_, list) = c.get("/api/epics?archived=true").await;
+    assert_eq!(list[0]["id"], a, "{list}");
+    let (_, e) = c.get(&format!("/api/epics/{a}")).await;
+    assert_eq!(e["epic"]["stage"], "stopped", "{e}");
+    c.post(&format!("/api/epics/{a}/archive"), json!({"on": false}))
+        .await;
+    let (_, list) = c.get("/api/epics").await;
+    assert!(
+        list.as_array().unwrap().iter().any(|e| e["id"] == a),
+        "{list}"
+    );
+
+    // Delete, keeping its folder: the epic and its tasks are gone.
+    let (b, step) = import("own").await;
+    c.post(
+        &format!("/api/tasks/{step}/notes"),
+        json!({"kind": "message", "body": "hello"}),
+    )
+    .await;
+    let folder = data.join("epics").join(format!("epic-{b}"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("notes.md"), "x").unwrap();
+    let (code, r) = c.post(&format!("/api/epics/{b}/delete"), json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["tasks"], 1, "{r}");
+    assert!(folder.join("notes.md").exists());
+    assert_eq!(c.get(&format!("/api/epics/{b}")).await.0, 404);
+    assert_eq!(c.get(&format!("/api/tasks/{step}")).await.0, 404);
+
+    // Delete with its files: Forge's folder for it goes too.
+    let (d, _) = import("own").await;
+    let folder = data.join("epics").join(format!("epic-{d}"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let (code, r) = c
+        .post(
+            &format!("/api/epics/{d}/delete"),
+            json!({"remove_files": true}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert!(!folder.exists());
+    assert_eq!(c.get(&format!("/api/epics/{a}")).await.0, 200);
+}
+
+#[tokio::test]
 async fn failures_are_logged_with_their_context_and_diagnostics_stay_on_this_pc() {
     let ollama = fake_ollama(vec!["this is not what a model server says".into(); 4]).await;
     let paths = temp_paths("problems");

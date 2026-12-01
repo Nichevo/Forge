@@ -2898,8 +2898,9 @@ function backendModels(b, pulls) {
 
 // ---------- Epics ----------
 
+let epicsArchived = false;
 async function epics() {
-  const list = (await api("GET", "/api/epics")).filter((e) => inProject(e.project));
+  const list = (await api("GET", "/api/epics" + (epicsArchived ? "?archived=true" : ""))).filter((e) => inProject(e.project));
   const goal = h("textarea", { "data-keep": "epic-goal", placeholder: "A big goal, e.g. A recipe app with search and a shopping list" });
   const notes = h("textarea", { "data-keep": "epic-notes", placeholder: "Notes (optional): constraints, what done looks like" });
   const project = h("input", { "data-keep": "epic-project", placeholder: "Project", value: currentProject || "inbox" });
@@ -2922,7 +2923,10 @@ async function epics() {
           return r;
         }, "Planning") }, "Plan it"))),
     importTasksCard(),
-    h("h2", {}, currentProject ? "Epics in " + currentProject : "All epics"),
+    h("div", { class: "row spread" },
+      h("h2", {}, (epicsArchived ? "Archived epics" : "Epics") + (currentProject ? " in " + currentProject : "")),
+      h("label", { class: "row small", style: "gap:6px;margin:0" },
+        h("input", { type: "checkbox", checked: epicsArchived ? "checked" : null, onchange: (e) => { epicsArchived = e.target.checked; render(); } }), "Show archived")),
     list.length ? h("div", { class: "table-wrap" }, h("table", {},
       h("tr", {}, h("th", {}, "Goal"), h("th", {}, "Status"), h("th", { class: "num" }, "Tasks done"), h("th", { class: "num" }, "Requirements met"), h("th", {}, "Started")),
       list.map((e) => h("tr", { class: "clickable", onclick: () => (location.hash = "#/epics/" + e.id) },
@@ -2931,7 +2935,7 @@ async function epics() {
         h("td", { class: "num" }, e.done + " / " + e.total),
         h("td", { class: "num" }, e.requirements_met + " / " + e.requirements),
         h("td", { class: "muted" }, ago(e.created_at))))))
-      : empty("No epics yet."));
+      : empty(epicsArchived ? "Nothing archived." : "No epics yet."));
 }
 
 // Where an epic works: a folder of its own that every step shares, a
@@ -3066,7 +3070,7 @@ async function epic(id) {
       h("button", { class: "primary", onclick: act(() => api("POST", "/api/epics/" + id + "/replan", { note: note.value }), "Re-planning") }, "Re-plan"),
       h("button", { onclick: act(() => api("POST", "/api/epics/" + id + "/stop", {}), "Stopped") }, "Stop the epic")));
   return h("div", {},
-    h("div", { class: "row spread" }, h("h1", {}, "Epic #" + e.id + " " + e.goal), pill(c.status)),
+    h("div", { class: "row spread" }, h("h1", {}, "Epic #" + e.id + " " + e.goal), h("span", {}, e.archived && h("span", { class: "pill", style: "margin-right:6px" }, "archived"), pill(c.status))),
     h("div", { class: "banner" + (c.status === "stuck" ? " warn" : "") },
       e.proposal && e.proposal.kind === "replan" ? (e.proposal.goal_change ? "You changed the goal, so the rest was re-planned. Approve the new steps to go on; until then the steps carry on as they were." : "A step could not be done, so the rest was re-planned. Approve the new steps to go on.") : EPIC_STATUS[c.status] || c.status,
       c.status === "stuck" && lastStuck ? " " + lastStuck.text : ""),
@@ -3101,7 +3105,41 @@ async function epic(id) {
       h("div", { class: "row small" }, h("span", { class: "muted", style: "min-width:90px" }, ago(l.at)), h("span", { class: "pill " + logPill(l.kind) }, l.kind), h("span", { class: "grow" }, l.text)))),
     live && c.status !== "stuck" && !e.proposal && c.total > 0 && h("details", { class: "card" },
       h("summary", {}, "Re-plan or stop"), replanBox),
-    c.status !== "planning" && tasksMdCard(id));
+    c.status !== "planning" && tasksMdCard(id),
+    epicRemoveCard(c));
+}
+
+// Archive (stop it and hide it from the list) or delete it for good.
+function epicRemoveCard(c) {
+  const e = c.epic;
+  const id = e.id;
+  const steps = c.tasks.length;
+  const running = c.tasks.filter((t) => t.status === "running" || t.status === "checking").length;
+  const files = h("input", { type: "checkbox" });
+  const own = c.setup && c.setup.kind === "own";
+  const confirmBox = h("input", { "data-keep": "epic-del-" + id, placeholder: "Type delete to confirm", style: "max-width:220px" });
+  return h("details", { class: "card" },
+    h("summary", {}, e.archived ? "Archived · bring back or delete" : "Archive or delete"),
+    h("div", { class: "row", style: "margin-top:8px;flex-wrap:wrap;gap:10px;align-items:flex-start" },
+      h("div", { class: "grow" },
+        h("h3", { style: "margin-top:0" }, e.archived ? "Bring it back" : "Archive"),
+        h("p", { class: "muted small" }, e.archived ? "It shows in the epics list again. It stays stopped; re-plan it to carry on."
+          : "Stops it if it is still going (steps not started are cancelled" + (running ? ", running ones finish" : "") + ") and hides it from the list. Nothing is deleted; Show archived finds it."),
+        h("button", { onclick: act(() => api("POST", "/api/epics/" + id + "/archive", { on: !e.archived }), e.archived ? "Back in the list" : "Archived") }, e.archived ? "Unarchive" : "Archive")),
+      h("div", { class: "grow" },
+        h("h3", { style: "margin-top:0" }, "Delete"),
+        h("p", { class: "muted small" }, "Deletes the epic and its " + steps + " task" + (steps === 1 ? "" : "s") + " with their conversations and approvals, for good. "
+          + (running ? "The " + running + " running now " + (running === 1 ? "is" : "are") + " stopped. " : "") + "Its containers are removed. Cost records stay."),
+        h("label", { class: "row small", style: "gap:6px;margin:0 0 8px" }, files,
+          own ? "Also delete its folder and the steps' scratch folders (" + (c.setup.folder || "") + ")" : "Also delete the steps' scratch folders"),
+        !own && c.setup && c.setup.folder && h("p", { class: "muted small" }, "Its folder (" + c.setup.folder + ") is yours or the project's, so it is never deleted."),
+        h("div", { class: "row", style: "gap:8px" }, confirmBox,
+          h("button", { class: "danger", onclick: act(async () => {
+            if (confirmBox.value.trim().toLowerCase() !== "delete") throw new Error("Type delete in the box first.");
+            const r = await api("POST", "/api/epics/" + id + "/delete", { remove_files: files.checked });
+            location.hash = "#/epics";
+            return r;
+          }, (r) => "Deleted epic #" + r.epic + " and " + r.tasks + " tasks" + (r.kept.length ? "; kept " + r.kept.join(", ") : "")) }, "Delete epic")))));
 }
 
 // The epic's goal and notes, with Edit: a change is passed to the steps
