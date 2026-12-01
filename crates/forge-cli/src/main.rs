@@ -156,6 +156,17 @@ enum Command {
     /// Reference docs tasks can search, such as the Python guide
     #[command(subcommand)]
     Docs(DocsCommand),
+    /// Read a file the way tasks do (Word, Excel, PDF, scans, pictures,
+    /// recordings) and print its text and how it was read
+    Read {
+        file: Option<std::path::PathBuf>,
+        /// Set up speech to text first: whisper.cpp and a Whisper model
+        #[arg(long)]
+        setup_speech: bool,
+        /// Fetch Forge's OCR models now rather than on first use
+        #[arg(long)]
+        setup_ocr: bool,
+    },
     /// Pair, list and revoke devices that can reach this PC's Forge
     #[command(subcommand)]
     Devices(DeviceCommand),
@@ -1152,7 +1163,12 @@ async fn real_main() -> Result<()> {
         Command::Deny { id, note } => commands::decide(&cfg, id, false, note).await,
         Command::Serve => forge_daemon::serve(forge_daemon::Paths::from_env()?).await,
         Command::Rules(cmd) => commands::rules(&open_store()?, cmd),
-        Command::Docs(cmd) => commands::docs(&open_store()?, cmd).await,
+        Command::Docs(cmd) => commands::docs(&cfg, &open_store()?, cmd).await,
+        Command::Read {
+            file,
+            setup_speech,
+            setup_ocr,
+        } => commands::read(&cfg, &open_store()?, file, setup_speech, setup_ocr).await,
         Command::Devices(cmd) => commands::devices(&cfg, cmd).await,
         Command::Schedule(cmd) => commands::schedule(&open_store()?, &cfg, cmd),
         Command::Profiles => commands::profiles(&cfg),

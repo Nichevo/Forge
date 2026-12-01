@@ -200,6 +200,12 @@ pub fn router(shared: Arc<Shared>) -> Router {
             get(crate::grading_api::settings).post(crate::grading_api::save_settings),
         )
         .route("/api/grading/quality", get(crate::grading_api::quality))
+        .route(
+            "/api/reading",
+            get(crate::reading_api::settings).post(crate::reading_api::save_settings),
+        )
+        .route("/api/reading/setup", post(crate::reading_api::setup))
+        .route("/api/reading/try", post(crate::reading_api::try_file))
         .route("/api/grading/past", post(crate::grading_api::score_past))
         .route(
             "/api/tasks/:id/scores",
@@ -560,14 +566,20 @@ pub(crate) fn conversation(
             }
         }
         let why = events
-            .into_iter()
+            .iter()
             .find(|e| e.kind == "route")
             .map(|e| e.data["why"].clone());
+        // How each file was read (see forge_core::reading).
+        let read: Vec<&Value> = events
+            .iter()
+            .filter(|e| e.kind == "read")
+            .map(|e| &e.data)
+            .collect();
         let stats = json!({
             "run_id": r.id, "model": r.model, "backend": r.backend, "outcome": r.outcome,
             "total_ms": r.total_ms, "prompt_tokens": r.prompt_tokens,
             "completion_tokens": r.completion_tokens, "tokens_per_second": r.tokens_per_second,
-            "cost": costs.iter().find(|c| c.run_id == r.id), "why": why,
+            "cost": costs.iter().find(|c| c.run_id == r.id), "why": why, "read": read,
         });
         let Some(at) = r.finished_at else {
             out.push((

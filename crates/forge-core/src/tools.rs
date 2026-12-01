@@ -178,6 +178,10 @@ pub struct Toolbox {
     pub mcp: Option<Arc<crate::mcp_client::McpSet>>,
     /// Coding agents this task may hand work to.
     pub delegates: Vec<DelegateConfig>,
+    /// Reads Word, Excel, PDFs, scans, pictures and recordings.
+    pub reader: Option<crate::reading::Reader>,
+    /// How each file was read, for the runner to record.
+    pub readings: Arc<std::sync::Mutex<Vec<Value>>>,
 }
 
 /// Tools a code-mode script may call: they read, and send nothing out
@@ -185,6 +189,7 @@ pub struct Toolbox {
 pub const CODE_MODE_TOOLS: &[&str] = &[
     "list_dir",
     "read_file",
+    "read_document",
     "search_files",
     "web_search",
     "web_fetch",
@@ -348,6 +353,8 @@ impl Toolbox {
             docs: None,
             mcp: None,
             delegates: Vec::new(),
+            reader: None,
+            readings: Arc::default(),
         })
     }
 
@@ -407,6 +414,26 @@ impl Toolbox {
                 "Read a text file.",
                 json!({"type":"object","properties":{"path":path_param("File path, relative to the workspace.")},"required":["path"]}),
             ));
+            if self.reader.is_some() {
+                out.push(spec(
+                    "read_document",
+                    "Read a file that is not plain text and get its text: PDF (scanned ones too), Word, PowerPoint, Excel, CSV, OpenDocument, RTF, EPUB, email (.eml, .msg), ZIP, pictures (their text is read with OCR) and audio or video (transcribed). Says how the file was read; text read by OCR or transcription can have mistakes.",
+                    json!({"type":"object","properties":{"path":path_param("File path, relative to the workspace.")},"required":["path"]}),
+                ));
+                if self.vision || self.reader.as_ref().is_some_and(|r| r.vision.is_some()) {
+                    out.push(spec(
+                        "look_at",
+                        if self.vision {
+                            "Look at a picture (PNG, JPEG, WebP, GIF, BMP, TIFF): it is shown to you, with any text in it."
+                        } else {
+                            "Have a picture (PNG, JPEG, WebP, GIF, BMP, TIFF) described to you by a model that can see: what it shows, its layout and its text. Ask a question to get a more useful answer."
+                        },
+                        json!({"type":"object","properties":{
+                            "path":path_param("Picture file, relative to the workspace."),
+                            "question":{"type":"string","description":"What you want to know about it (optional)."}},"required":["path"]}),
+                    ));
+                }
+            }
             out.push(spec(
                 "search_files",
                 "Search text files for a regular expression. Returns matching lines with file and line number.",
@@ -661,6 +688,70 @@ impl Toolbox {
         }
     }
 
+    /// Read any kind of file with the reader, and note how it was read.
+    async fn read_document(&self, p: &Path) -> Result<ToolOutput> {
+        let reader = self
+            .reader
+            .as_ref()
+            .ok_or_else(|| anyhow!("reading documents is not available in this task"))?;
+        if !p.is_file() {
+            bail!("{} does not exist", rel(p, self.guard.workspace()));
+        }
+        let mut r = reader.read(p).await?;
+        r.file = rel(p, self.guard.workspace());
+        self.readings.lock().unwrap().push(r.summary());
+        Ok(ToolOutput {
+            text: r.for_model(),
+            from_web: false,
+            // A model that can see gets the pages it would want to check.
+            images: if self.vision {
+                r.images.into_iter().take(4).collect()
+            } else {
+                Vec::new()
+            },
+        })
+    }
+
+    /// Show a picture to a model that can see, or have it described.
+    async fn look_at(&self, p: &Path, question: &str) -> Result<ToolOutput> {
+        let reader = self
+            .reader
+            .as_ref()
+            .ok_or_else(|| anyhow!("looking at pictures is not available in this task"))?;
+        let shown = rel(p, self.guard.workspace());
+        if !p.is_file() {
+            bail!("{shown} does not exist");
+        }
+        if crate::reading::Kind::from_name(&p.to_string_lossy())
+            != Some(crate::reading::Kind::Picture)
+        {
+            bail!("{shown} is not a picture; use read_document for other files");
+        }
+        let started = std::time::Instant::now();
+        if self.vision {
+            self.readings.lock().unwrap().push(json!({
+                "file": shown, "kind": "picture", "how": "Shown to the model.",
+                "method": "direct", "seconds": 0.0, "problems": []}));
+            return Ok(ToolOutput {
+                text: format!("{shown} is attached; look at it."),
+                from_web: false,
+                images: vec![p.to_string_lossy().into_owned()],
+            });
+        }
+        let (text, model) = crate::ocr::describe(reader, &p.to_string_lossy(), question).await?;
+        self.readings.lock().unwrap().push(json!({
+            "file": shown, "kind": "picture",
+            "how": format!("Described by the vision model {model}."),
+            "method": "vision",
+            "seconds": (started.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+            "problems": []}));
+        Ok(ToolOutput {
+            text: format!("{shown}, as the vision model {model} describes it:\n\n{text}"),
+            from_web: false,
+            images: Vec::new(),
+        })
+    }
+
     /// Work out what a call would do, without doing it.
     pub fn plan(&self, call: &ToolCall) -> Result<Plan> {
         let a = &call.arguments;
@@ -675,7 +766,9 @@ impl Toolbox {
             "list_dir" => Plan::Act(vec![Action::ListDir(
                 path("path").unwrap_or_else(|_| self.guard.path(".")),
             )]),
-            "read_file" => Plan::Act(vec![Action::ReadFile(path("path")?)]),
+            "read_file" | "read_document" | "look_at" => {
+                Plan::Act(vec![Action::ReadFile(path("path")?)])
+            }
             "search_files" => {
                 let dir = s("path")
                     .map(|p| self.guard.path(&p))
@@ -989,7 +1082,21 @@ impl Toolbox {
                 let dir = self.guard.path(if raw.is_empty() { "." } else { &raw });
                 Ok(local(list_dir(&dir, &|p| self.guard.ignored(p))?))
             }
-            "read_file" => Ok(local(read_text(&self.guard.path(&s("path")))?)),
+            "read_file" => {
+                let p = self.guard.path(&s("path"));
+                let head = std::fs::read(&p)
+                    .map(|b| b.into_iter().take(8000).collect::<Vec<u8>>())
+                    .unwrap_or_default();
+                if self.reader.is_some() && p.is_file() && crate::reading::needs_reader(&p, &head) {
+                    return self.read_document(&p).await;
+                }
+                Ok(local(read_text(&p)?))
+            }
+            "read_document" => self.read_document(&self.guard.path(&s("path"))).await,
+            "look_at" => {
+                self.look_at(&self.guard.path(&s("path")), &s("question"))
+                    .await
+            }
             "screenshot_page" => {
                 let browser = self
                     .browser
@@ -2068,6 +2175,75 @@ mod tests {
         }
         let bad = call("create_schedule", json!({"when": "sometimes", "ask": "x"}));
         assert!(tb.plan(&bad).is_err());
+    }
+
+    #[tokio::test]
+    async fn office_files_are_read_through_the_reader() {
+        let (mut tb, dir) = toolbox("coder");
+        // A Word file and a CSV in the workspace.
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            use std::io::Write;
+            let mut z = zip::ZipWriter::new(&mut buf);
+            z.start_file(
+                "word/document.xml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            z.write_all(br#"<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>Claim the taxi</w:t></w:r></w:p></w:body></w:document>"#)
+                .unwrap();
+            z.finish().unwrap();
+        }
+        std::fs::write(dir.join("claim.docx"), buf.into_inner()).unwrap();
+        std::fs::write(dir.join("costs.csv"), "item,nzd\ntaxi,34\n").unwrap();
+        assert!(!tb.specs().iter().any(|s| s.name == "read_document"));
+        let out = tb
+            .execute(&call("read_file", json!({"path": "claim.docx"})))
+            .await;
+        assert!(
+            out.text.starts_with("Error:"),
+            "no reader yet: {}",
+            out.text
+        );
+
+        tb.reader = Some(crate::reading::Reader {
+            settings: Default::default(),
+            data_dir: dir.join("data"),
+            vision: None,
+            http: reqwest::Client::new(),
+        });
+        let names: Vec<String> = tb.specs().into_iter().map(|s| s.name).collect();
+        assert!(names.contains(&"read_document".to_string()));
+        // No model can see here, so there is nothing to look at pictures with.
+        assert!(!names.contains(&"look_at".to_string()));
+        let c = call("read_document", json!({"path": "claim.docx"}));
+        match tb.plan(&c).unwrap() {
+            Plan::Act(actions) => assert_eq!(tb.decide(&actions), Decision::Allow),
+            _ => panic!("expected an action"),
+        }
+        let out = tb.execute(&c).await;
+        assert!(out.text.contains("Claim the taxi"), "{}", out.text);
+        assert!(out.text.contains("Word document"), "{}", out.text);
+        // read_file on a binary file goes to the reader too.
+        let out = tb
+            .execute(&call("read_file", json!({"path": "claim.docx"})))
+            .await;
+        assert!(out.text.contains("Claim the taxi"), "{}", out.text);
+        // A CSV is plain text, but read as a table.
+        let out = tb
+            .execute(&call("read_document", json!({"path": "costs.csv"})))
+            .await;
+        assert!(out.text.contains("| taxi | 34 |"), "{}", out.text);
+        let read = tb.readings.lock().unwrap().clone();
+        assert_eq!(read.len(), 3);
+        assert_eq!(read[0]["file"], "claim.docx");
+        assert_eq!(read[0]["method"], "direct");
+        tb.vision = true;
+        assert!(tb.specs().iter().any(|s| s.name == "look_at"));
+        let out = tb
+            .execute(&call("look_at", json!({"path": "costs.csv"})))
+            .await;
+        assert!(out.text.contains("not a picture"), "{}", out.text);
     }
 
     #[tokio::test]

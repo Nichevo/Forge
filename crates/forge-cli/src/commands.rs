@@ -961,9 +961,16 @@ pub fn rules(store: &Store, cmd: RulesCommand) -> Result<()> {
 }
 
 /// `forge docs`: reference docs that tasks can search.
-pub async fn docs(store: &Store, cmd: DocsCommand) -> Result<()> {
+pub async fn docs(cfg: &ForgeConfig, store: &Store, cmd: DocsCommand) -> Result<()> {
     use forge_core::docs::{Library, Links, PackState, Source, SourceKind, CATALOG};
-    let lib = Library::new(&config::data_dir()?);
+    let env = env(cfg)?;
+    let lib = Library::new(&env.data_dir).with_reader(forge_core::reading::Reader::for_task(
+        store,
+        cfg,
+        &env.secrets,
+        &env.data_dir,
+        None,
+    )?);
     let mut links = Links::load(store)?;
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
@@ -1258,5 +1265,59 @@ pub async fn undo(cfg: &ForgeConfig, task: i64) -> Result<()> {
         "Undone: {} file(s) put back, {} added file(s) removed.",
         r["undone"]["restored"], r["undone"]["removed"]
     );
+    Ok(())
+}
+
+/// `forge read`: read a file the way tasks do.
+pub async fn read(
+    cfg: &ForgeConfig,
+    store: &Store,
+    file: Option<std::path::PathBuf>,
+    setup_speech: bool,
+    setup_ocr: bool,
+) -> Result<()> {
+    use forge_core::reading::Reader;
+    let env = env(cfg)?;
+    let reader = Reader::for_task(store, cfg, &env.secrets, &env.data_dir, None)?;
+    if setup_ocr {
+        println!("Fetching Forge's OCR models…");
+        forge_core::ocr::download_models(&reader.http, &env.data_dir).await?;
+        println!("OCR is ready.");
+    }
+    if setup_speech {
+        let model = reader.settings.whisper_model.clone();
+        println!("Setting up speech to text with Whisper {model}…");
+        forge_core::transcribe::setup(
+            &reader.http,
+            &env.data_dir,
+            &model,
+            reader.settings.whisper_program.as_deref(),
+            |what, done, total| {
+                if total > 0 {
+                    eprint!(
+                        "\r{what}: {} of {} MB   ",
+                        done / 1_048_576,
+                        total / 1_048_576
+                    );
+                }
+            },
+        )
+        .await?;
+        eprintln!();
+        println!("Speech to text is ready.");
+    }
+    let Some(file) = file else {
+        if !setup_speech && !setup_ocr {
+            anyhow::bail!("name a file to read, e.g. forge read scan.pdf");
+        }
+        return Ok(());
+    };
+    let r = reader.read(&file).await?;
+    eprintln!("{} ({}). {}", r.file, r.kind, r.how);
+    for p in &r.problems {
+        eprintln!("Not read: {p}");
+    }
+    eprintln!("Took {:.1} s.\n", r.seconds);
+    println!("{}", r.text);
     Ok(())
 }

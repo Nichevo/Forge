@@ -1072,7 +1072,8 @@ function chatView(t, conv, clamp) {
     const long = clamp && m.who === "model" && m.body.length > 420;
     const bubble = h("div", { class: "bubble" }, m.who === "model" ? markdown(m.body) : m.body);
     const el = h("div", { class: "event msg " + m.who + (long ? " clamp" : "") },
-      h("div", { class: "who" }, who + (m.at ? " · " + ago(m.at) : "")), bubble);
+      h("div", { class: "who" }, who + (m.at ? " · " + ago(m.at) : "")),
+      m.run && m.run.read && m.run.read.length ? readStep(m.run.read) : null, bubble);
     const links = h("div", { class: "msg-links" });
     if (long) links.append(h("button", { class: "link", onclick: (e) => { const on = el.classList.toggle("clamp"); e.currentTarget.textContent = on ? "Show full answer" : "Show less"; } }, "Show full answer"));
     if (m.run) {
@@ -1168,6 +1169,27 @@ function questionCard(t, m, open) {
         h("label", { class: "row small", style: "gap:6px;margin:0", title: "Saved to Forge's memory; models are told it, so they do not ask again" }, keep, "Remember my answers"))));
   note.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(false)(e); });
   return body;
+}
+
+const READ_BY = { direct: "Read directly", ocr: "OCR", "ocr+vision": "OCR, checked by the vision model", vision: "Vision model", tesseract: "Tesseract", whisper: "Whisper" };
+
+// How the files in a run were read: kind, method, and how sure OCR was, so
+// you know which numbers to check against the original.
+function readStep(read) {
+  const total = read.reduce((s, r) => s + (r.seconds || 0), 0);
+  const unsure = read.filter((r) => (r.sure != null && r.sure < 0.8) || (r.problems || []).length).length;
+  return h("details", { class: "read-step" },
+    h("summary", {}, "Read " + read.length + " file" + (read.length === 1 ? "" : "s"),
+      h("span", { class: "muted" }, " · " + (total >= 1 ? Math.round(total) + " s" : "under a second")),
+      unsure ? h("span", { class: "read-check" }, " · " + unsure + " to check") : null),
+    h("div", { class: "read-rows" }, read.map((r) => h("div", { class: "read-row" },
+      h("code", { class: "read-file" }, r.file),
+      h("div", { class: "read-how" },
+        h("div", {}, h("b", {}, r.kind), r.pages ? " · " + r.pages + (r.pages === 1 ? " page" : " pages") : ""),
+        h("div", { class: "muted" }, r.how),
+        (r.problems || []).map((p) => h("div", { class: "bad-text" }, "Not read: " + p))),
+      h("span", { class: "pill" + (r.sure != null && r.sure < 0.8 ? " waiting" : "") },
+        (READ_BY[r.method] || r.method) + (r.sure != null ? " · " + Math.round(r.sure * 100) + "% sure" : ""))))));
 }
 
 function secs(ms) { const s = ms / 1000; return s >= 90 ? (s / 60).toFixed(1) + " min" : Math.round(s) + " s"; }
@@ -2185,6 +2207,74 @@ async function gradingSettings() {
         trials: trials.checked, ab_tests: ab.checked, try_forge: tryF.checked, everything: all.checked,
         criteria: crit.filter((c) => c.name.trim()),
       }), "Saved") }, "Save")));
+}
+
+let readingTry = null;
+
+// Settings › Reading files.
+async function readingSettings() {
+  const r = await api("GET", "/api/reading");
+  const s = r.settings;
+  const st = r.setup || {};
+  if (st.running) setTimeout(() => { if (view.name === "settings") render(); }, 2000);
+  const ocr = select([
+    ["auto", "Forge's OCR, then the vision model for pages it is unsure of"],
+    ["builtin", "Forge's OCR only"],
+    ["vision", "The vision model only (slower; best with tables and handwriting)"],
+    ["tesseract", "Tesseract" + (r.tesseract ? "" : " (not installed)")],
+    ["off", "Off: pictures are passed on as they are"],
+  ], s.ocr, { "data-keep": "rd-ocr", "aria-label": "Read text in scans and photos" });
+  const auto = r.auto_vision ? "Automatic: the task's own model if it can see, else " + r.auto_vision.name : "Automatic (no vision model installed yet)";
+  const vis = select([["", auto], ...r.vision_models.map((m) => [m.backend + "\u0001" + m.name, m.name + " on " + m.backend])],
+    s.vision_model ? (s.vision_backend || r.vision_models.find((m) => m.name === s.vision_model)?.backend || "") + "\u0001" + s.vision_model : "",
+    { "data-keep": "rd-vision", "aria-label": "Vision model" });
+  const speechOn = h("input", { type: "checkbox", checked: s.speech });
+  const wm = select(r.speech.models.map((m) => [m.name, m.name + " (" + (m.mb >= 1000 ? (m.mb / 1024).toFixed(1) + " GB" : m.mb + " MB") + (m.ready ? ", downloaded" : "") + ")"]),
+    s.whisper_model, { "data-keep": "rd-wm", "aria-label": "Whisper model", style: "width:auto" });
+  const prog = h("input", { value: s.whisper_program || "", placeholder: "Leave empty to use the one Forge sets up", "data-keep": "rd-prog" });
+  const keep = h("input", { type: "checkbox", checked: s.keep });
+  const chosen = r.speech.models.find((m) => m.name === s.whisper_model) || {};
+  const speechReady = !!r.speech.program && chosen.ready;
+  const progress = st.what && (st.running || st.error || st.step === "ready") && h("div", { class: "small", style: "margin-top:6px" },
+    st.running ? "Setting up " + (st.what === "ocr" ? "OCR" : "speech to text") + ": " + st.step + (st.total_mb ? " · " + st.done_mb + " of " + st.total_mb + " MB" : "") + "…"
+      : st.error ? h("span", { class: "bad-text" }, "Setting up " + (st.what === "ocr" ? "OCR" : "speech to text") + " failed: " + st.error)
+      : h("span", { class: "ok-text" }, (st.what === "ocr" ? "OCR" : "Speech to text") + " is ready."));
+  const setupBtn = (what, label) => h("button", { class: "small", disabled: !!st.running, onclick: act(() => api("POST", "/api/reading/setup", { what }), "Started") }, label);
+  const row = (label, control, note, extra) => h("div", { class: "set-row" },
+    h("div", { class: "grow" }, h("div", {}, h("strong", {}, label)), note && h("div", { class: "muted small" }, note), extra || null), control);
+  const path = h("input", { placeholder: "A file on this PC, e.g. D:\\Scans\\receipt.pdf", "data-keep": "rd-try", style: "flex:1" });
+  const tried = readingTry && h("div", { style: "margin-top:10px" },
+    h("div", { class: "small" }, h("b", {}, readingTry.reading.file), " (" + readingTry.reading.kind + "). " + readingTry.reading.how + " Took " + readingTry.reading.seconds + " s."),
+    (readingTry.reading.problems || []).map((p) => h("div", { class: "small bad-text" }, "Not read: " + p)),
+    h("pre", { class: "read-try" }, readingTry.text || "(no text)"));
+  return h("div", { class: "card" },
+    row("Read text in scans and photos", ocr,
+      r.ocr_ready ? "Forge's OCR is set up." : "Forge's OCR fetches two small models (about 12 MB) the first time it is needed.",
+      !r.ocr_ready && h("div", { style: "margin-top:4px" }, setupBtn("ocr", "Fetch them now"))),
+    row("Vision model", vis, "Reads pages OCR is unsure of, and describes pictures to models that can't see. Only models on your own PCs are used, so your files never go to the cloud."),
+    row("Speech to text", h("label", { class: "row small", style: "gap:8px" }, speechOn, "Transcribe audio and video"),
+      speechReady ? "Whisper is set up: " + r.speech.program
+        : r.speech.windows ? "Set up downloads whisper.cpp (the GPU build when there is an NVIDIA card) and the model below, once."
+        : "Install whisper.cpp and put whisper-cli on the PATH, or give its path below.",
+      h("div", { class: "row", style: "margin-top:6px; gap:8px; flex-wrap:wrap" }, wm,
+        (!speechReady && (r.speech.windows || r.speech.program)) ? setupBtn("speech", "Set up speech to text") : null)),
+    h("details", { class: "small", style: "margin:8px 0" }, h("summary", {}, "whisper.cpp program"),
+      h("div", { style: "margin-top:6px" }, prog)),
+    row("Keep what was read", h("label", { class: "row small", style: "gap:8px" }, keep, "Keep"),
+      "Saves OCR and transcripts in Forge's data folder, so the same file is not read twice."),
+    progress,
+    h("div", { class: "row", style: "margin-top:12px" },
+      h("button", { class: "primary", onclick: act(() => {
+        const [vb, vm] = vis.value ? vis.value.split("\u0001") : [null, null];
+        return api("POST", "/api/reading", { ocr: ocr.value, vision_backend: vb, vision_model: vm, speech: speechOn.checked,
+          whisper_model: wm.value, whisper_program: prog.value.trim() || null, keep: keep.checked });
+      }, "Saved") }, "Save")),
+    h("h3", { style: "margin-top:18px" }, "Try a file"),
+    h("p", { class: "muted small" }, "Read a file the way a task would, to see what Forge makes of it. Save your changes first."),
+    h("div", { class: "row" }, path, h("button", { onclick: act(async () => {
+      readingTry = await api("POST", "/api/reading/try", { path: path.value });
+    }) }, "Read it")),
+    tried);
 }
 
 const SKILL_TEXT = { coding: "Coding", reasoning: "Planning and reasoning", writing: "Writing", research: "Research", vision: "Pictures", general: "Everything else" };
@@ -3413,6 +3503,9 @@ async function settings() {
     h("h2", {}, "Tools inside tasks"),
     h("p", { class: "muted small" }, "Extra tools a task can use, set in forge.toml. See the README's \"More tools inside tasks\" for how to add them."),
     await taskToolsCard(),
+    h("h2", {}, "Reading files"),
+    h("p", { class: "muted small" }, "How tasks read files that are not plain text: Word, Excel, PowerPoint, PDFs, scans, photos and recordings. Everything is read on this PC."),
+    await readingSettings(),
     h("h2", {}, "Scoring answers"),
     h("p", { class: "muted small" }, "A review model scores answers out of 10, so you can tell which models do your work well. Scores show on the Models page and each task's page."),
     await gradingSettings(),

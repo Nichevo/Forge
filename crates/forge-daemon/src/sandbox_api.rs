@@ -202,8 +202,16 @@ pub async fn save_profile(
     Json(b): Json<NewProfile>,
 ) -> ApiResult {
     require_local(&device)?;
+    let name = b.name.trim().to_ascii_lowercase();
+    // A built-in profile's apt packages stay when you change its pip ones.
+    let system_packages = forge_core::sandbox::builtin_profiles()
+        .into_iter()
+        .find(|p| p.name == name)
+        .map(|p| p.system_packages)
+        .unwrap_or_default();
     let p = SandboxProfile {
-        name: b.name.trim().to_ascii_lowercase(),
+        system_packages,
+        name,
         description: b.description.trim().chars().take(200).collect(),
         base: b
             .base
