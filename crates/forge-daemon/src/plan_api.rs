@@ -419,6 +419,22 @@ pub async fn approve_epic(
             store.set_epic_proposal(id, Some(&p))?;
         }
     }
+    // Steps still running that the new plan replaces are stopped first.
+    if let Some(p) = store
+        .get_epic(id)?
+        .and_then(|e| e.proposal)
+        .filter(|p| p.kind == "replan")
+    {
+        for t in &p.replaces {
+            if store
+                .get_task(*t)?
+                .is_some_and(|t| matches!(t.status, TaskStatus::Running | TaskStatus::Checking))
+            {
+                let _ =
+                    crate::worker::stop_task(&shared, *t, "replaced by the new plan you approved");
+            }
+        }
+    }
     let tasks = forge_core::epics::approve(
         &store,
         &shared.env.config.roles,
@@ -463,6 +479,27 @@ pub async fn replan_epic(
     };
     shared.wake.notify_one();
     Ok(Json(json!({"epic": id, "task": task})))
+}
+
+#[derive(Deserialize)]
+pub struct EpicGoal {
+    goal: String,
+    #[serde(default)]
+    spec: String,
+}
+
+/// Change an epic's goal and notes: its steps are told, and the rest is
+/// re-planned for you to approve.
+pub async fn change_goal(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<EpicGoal>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let c = forge_core::epics::change_goal(&store, &shared.env.config.roles, id, &b.goal, &b.spec)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    shared.wake.notify_one();
+    Ok(Json(json!({"epic": id, "change": c})))
 }
 
 /// Stop an epic: nothing more of it starts.

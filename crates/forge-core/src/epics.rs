@@ -27,6 +27,17 @@ pub const REPLAN: &str = "\n\nThis is a re-plan. Part of the work is done; plan 
 is covered again. Keep the requirement ids given; do not add or change requirements (you may leave \"requirements\" out). \
 Learn from what failed: do it a different way, split it smaller, or give the person a \"you\" step when only they can unblock it.";
 
+/// A re-plan's spec carries this line when you changed the goal.
+pub const GOAL_CHANGED: &str = "Goal changed: yes";
+
+/// Added to the planner's instructions for a re-plan after you changed the
+/// goal or its notes, in place of [`REPLAN`].
+pub const REPLAN_GOAL: &str = "\n\nThis is a re-plan because the person changed the goal or its notes. Part of the work may be done. \
+Read the new goal and notes, then give the full \"requirements\" list for the new goal: keep the id and wording of each one that still \
+applies, reword ones that changed, leave out ones that no longer apply, and add new ones with new ids (the next free R number). \
+Then plan only what is left so that every requirement not met by the done steps is covered, including redoing or undoing \
+anything the done steps made that no longer fits.";
+
 const ACTIVE: [TaskStatus; 2] = [TaskStatus::Running, TaskStatus::Checking];
 
 fn finished(s: TaskStatus) -> bool {
@@ -238,6 +249,17 @@ pub fn start_replan(
     why: &str,
     open: Option<Vec<String>>,
 ) -> Result<Task> {
+    replan_task(store, custom_roles, epic, why, open, false)
+}
+
+fn replan_task(
+    store: &Store,
+    custom_roles: &[Role],
+    epic: &Epic,
+    why: &str,
+    open: Option<Vec<String>>,
+    goal_changed: bool,
+) -> Result<Task> {
     let c = planner::coverage(store, epic.id)?;
     let open = open.unwrap_or_else(|| {
         c.requirements
@@ -246,17 +268,30 @@ pub fn start_replan(
             .map(|r| r.id.clone())
             .collect()
     });
-    let round = store.add_epic_round(epic.id)?;
+    // Your changes to the goal don't use up the re-plans it makes on its own.
+    let round = if goal_changed {
+        epic.rounds
+    } else {
+        store.add_epic_round(epic.id)?
+    };
     let mut spec = format!("Goal: {}", epic.goal);
     if !epic.spec.trim().is_empty() {
         spec.push_str(&format!("\n\nNotes:\n{}", epic.spec.trim()));
     }
     spec.push_str(&format!("\n\nWhy: {}", why.replace('\n', " ")));
     spec.push_str(&format!("\nOpen requirements: {}", open.join(", ")));
-    spec.push_str(&format!(
-        "\n\nRequirements (keep these ids):\n{}",
-        requirements_text(epic, Some(&open))
-    ));
+    if goal_changed {
+        spec.push_str(&format!("\n{GOAL_CHANGED}"));
+        spec.push_str(&format!(
+            "\n\nRequirements so far (keep the ids of those that still apply):\n{}",
+            requirements_text(epic, Some(&open))
+        ));
+    } else {
+        spec.push_str(&format!(
+            "\n\nRequirements (keep these ids):\n{}",
+            requirements_text(epic, Some(&open))
+        ));
+    }
     let mut done = Vec::new();
     let mut not_done = Vec::new();
     for t in planner::steps(&c.tasks) {
@@ -296,7 +331,11 @@ pub fn start_replan(
         .and_then(|id| store.get_task(id).ok().flatten());
     let task = store.add_task(&NewTask {
         project: epic.project.clone(),
-        title: format!("Re-plan {round}: {}", epic.goal),
+        title: if goal_changed {
+            format!("Re-plan for the new goal: {}", epic.goal)
+        } else {
+            format!("Re-plan {round}: {}", epic.goal)
+        },
         spec,
         kind: Some("replan".into()),
         profile: Some("chat".into()),
@@ -310,9 +349,128 @@ pub fn start_replan(
     store.add_epic_log(
         epic.id,
         "replan",
-        &format!("Re-planning the rest (round {round} of {MAX_ROUNDS}): {why}."),
+        &if goal_changed {
+            format!("Re-planning the rest for the new goal; you approve it before anything changes: {why}.")
+        } else {
+            format!("Re-planning the rest (round {round} of {MAX_ROUNDS}): {why}.")
+        },
     )?;
     Ok(task)
+}
+
+/// True if this re-plan task was made because you changed the goal.
+pub fn is_goal_replan(task: &Task) -> bool {
+    task.kind == "replan" && task.spec.lines().any(|l| l.trim() == GOAL_CHANGED)
+}
+
+/// What changing an epic's goal did.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GoalChange {
+    /// `replan` (a new plan for the rest, waiting for your OK), `plan`
+    /// (the first plan is written again), or `told` (its planner, still
+    /// writing, was told).
+    pub then: String,
+    /// The planning or re-planning task.
+    pub task: Option<i64>,
+    /// Steps told about the change.
+    pub told: Vec<i64>,
+}
+
+/// Change an epic's goal and notes. Steps still to finish are told at
+/// their next step; the rest of the work is re-planned for the new goal,
+/// and the new plan waits for your OK, with what it changes.
+pub fn change_goal(
+    store: &Store,
+    custom_roles: &[Role],
+    epic_id: i64,
+    goal: &str,
+    spec: &str,
+) -> Result<GoalChange> {
+    let epic = store
+        .get_epic(epic_id)?
+        .ok_or_else(|| anyhow!("there is no epic {epic_id}"))?;
+    let (goal, spec) = (goal.trim(), spec.trim());
+    if goal.is_empty() {
+        anyhow::bail!("the goal can't be empty");
+    }
+    if goal == epic.goal.trim() && spec == epic.spec.trim() {
+        anyhow::bail!("nothing changed: edit the goal or the notes first");
+    }
+    let what = match (goal != epic.goal.trim(), spec != epic.spec.trim()) {
+        (true, true) => "the goal and its notes",
+        (true, false) => "the goal",
+        _ => "the notes",
+    };
+    store.set_epic_goal(epic_id, goal, spec)?;
+    store.add_epic_log(epic_id, "goal", &format!("You changed {what}."))?;
+    let epic = store
+        .get_epic(epic_id)?
+        .ok_or_else(|| anyhow!("epic {epic_id} vanished"))?;
+    let mut message = format!("The epic's {what} changed. Goal now: {goal}");
+    if !spec.is_empty() {
+        message.push_str(&format!("\nNotes now:\n{spec}"));
+    }
+    let tasks = store.tasks_for_epic(epic_id)?;
+    // Steps still to finish read it at their next step.
+    let mut told = Vec::new();
+    for t in planner::steps(&tasks).filter(|t| !finished(t.status)) {
+        store.add_note(
+            t.id,
+            "you",
+            "message",
+            &format!("{message}\n\nFit what you do to it. If this step no longer makes sense, say so in your answer and stop."),
+        )?;
+        told.push(t.id);
+    }
+    // A planner still writing the plan is told too.
+    let writing = tasks
+        .iter()
+        .filter(|t| matches!(t.kind.as_str(), "plan" | "replan") && !finished(t.status))
+        .max_by_key(|t| t.id);
+    if let Some(p) = writing {
+        if p.kind == "replan" && !is_goal_replan(p) && !ACTIVE.contains(&p.status) {
+            // An old re-plan that has not started: plan for the new goal instead.
+            store.set_task_status(p.id, TaskStatus::Cancelled)?;
+        } else {
+            store.add_note(p.id, "you", "message", &message)?;
+            return Ok(GoalChange {
+                then: "told".into(),
+                task: Some(p.id),
+                told,
+            });
+        }
+    }
+    match &epic.proposal {
+        // The first plan, waiting for you: write it again for the new goal.
+        Some(p) if p.kind == "plan" && p.from_task.is_some() => {
+            let from = ask_again(
+                store,
+                epic_id,
+                &format!("The {what} changed; plan for this. {message}"),
+            )?;
+            Ok(GoalChange {
+                then: "plan".into(),
+                task: Some(from),
+                told,
+            })
+        }
+        _ => {
+            store.set_epic_proposal(epic_id, None)?;
+            let t = replan_task(
+                store,
+                custom_roles,
+                &epic,
+                &format!("you changed {what}"),
+                Some(epic.requirements.iter().map(|r| r.id.clone()).collect()),
+                true,
+            )?;
+            Ok(GoalChange {
+                then: "replan".into(),
+                task: Some(t.id),
+                told,
+            })
+        }
+    }
 }
 
 /// The requirements a re-plan must cover, from its task.
@@ -601,12 +759,20 @@ pub fn stop(store: &Store, epic_id: i64) -> Result<usize> {
     Ok(n)
 }
 
-/// What a re-plan changes: steps kept (done), dropped, and new.
+/// What a re-plan changes: steps kept (done), dropped, and new; and, after
+/// you changed the goal, the requirements it adds, rewords and drops.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct PlanDiff {
     pub kept: Vec<String>,
     pub dropped: Vec<String>,
     pub added: Vec<String>,
+    /// Steps still running that approving it stops.
+    #[serde(default)]
+    pub stops: Vec<String>,
+    pub goal_change: bool,
+    pub reqs_added: Vec<String>,
+    pub reqs_changed: Vec<String>,
+    pub reqs_dropped: Vec<String>,
 }
 
 pub fn diff(store: &Store, epic_id: i64) -> Result<Option<PlanDiff>> {
@@ -618,7 +784,33 @@ pub fn diff(store: &Store, epic_id: i64) -> Result<Option<PlanDiff>> {
     };
     let tasks = store.tasks_for_epic(epic_id)?;
     let steps: Vec<&Task> = planner::steps(&tasks).collect();
+    let (mut reqs_added, mut reqs_changed, mut reqs_dropped) = (Vec::new(), Vec::new(), Vec::new());
+    if p.goal_change {
+        for r in &p.plan.requirements {
+            match epic.requirements.iter().find(|o| o.id == r.id) {
+                None => reqs_added.push(format!("{}: {}", r.id, r.text)),
+                Some(o) if o.text.trim() != r.text.trim() => {
+                    reqs_changed.push(format!("{}: {} (was: {})", r.id, r.text, o.text))
+                }
+                _ => {}
+            }
+        }
+        for o in &epic.requirements {
+            if !p.plan.requirements.iter().any(|r| r.id == o.id) {
+                reqs_dropped.push(format!("{}: {}", o.id, o.text));
+            }
+        }
+    }
     Ok(Some(PlanDiff {
+        stops: steps
+            .iter()
+            .filter(|t| p.replaces.contains(&t.id) && ACTIVE.contains(&t.status))
+            .map(|t| format!("#{} {}", t.id, t.title))
+            .collect(),
+        goal_change: p.goal_change,
+        reqs_added,
+        reqs_changed,
+        reqs_dropped,
         kept: steps
             .iter()
             .filter(|t| !p.replaces.contains(&t.id))
@@ -779,5 +971,82 @@ mod tests {
         let e = store.get_epic(epic.id).unwrap().unwrap();
         assert_eq!(e.stage, "running");
         assert!(e.proposal.is_none());
+    }
+
+    #[test]
+    fn changing_the_goal_tells_the_steps_and_re_plans_for_your_ok() {
+        let store = Store::open_in_memory().unwrap();
+        let (epic, plan) =
+            start(&store, &[], "p", "Shopping", "", None, None, true, false).unwrap();
+        let Accepted::Started(steps) = accept(&store, &[], &plan, PLAN).unwrap() else {
+            panic!()
+        };
+        store.set_task_status(plan.id, TaskStatus::Done).unwrap();
+        store
+            .set_task_status(steps[0].id, TaskStatus::Done)
+            .unwrap();
+        store
+            .set_task_status(steps[1].id, TaskStatus::Running)
+            .unwrap();
+        assert!(change_goal(&store, &[], epic.id, "Shopping", "").is_err());
+        let c = change_goal(&store, &[], epic.id, "Shopping in euros", "Prices in EUR").unwrap();
+        assert_eq!(c.then, "replan");
+        assert_eq!(c.told, vec![steps[1].id]);
+        let note = store.list_notes(steps[1].id).unwrap().pop().unwrap();
+        assert!(
+            note.body.contains("Goal now: Shopping in euros"),
+            "{}",
+            note.body
+        );
+        let e = store.get_epic(epic.id).unwrap().unwrap();
+        assert_eq!(
+            (e.goal.as_str(), e.spec.as_str(), e.rounds),
+            ("Shopping in euros", "Prices in EUR", 0)
+        );
+        let replan = store.get_task(c.task.unwrap()).unwrap().unwrap();
+        assert!(is_goal_replan(&replan));
+        // The new plan rewords R1, drops R2 and adds R3; it waits for you
+        // even though this epic doesn't ask for review.
+        let again = r#"{"requirements": [{"id": "R1", "text": "A list in euros"}, {"id": "R3", "text": "A EUR total"}],
+          "tasks": [{"title": "Redo the list in euros", "spec": "x", "covers": ["R1"]},
+                    {"title": "Total in EUR", "spec": "x", "covers": ["R3"]}]}"#;
+        assert!(matches!(
+            accept(&store, &[], &replan, again).unwrap(),
+            Accepted::Proposed
+        ));
+        let d = diff(&store, epic.id).unwrap().unwrap();
+        assert!(d.goal_change);
+        assert_eq!(d.reqs_added, vec!["R3: A EUR total"]);
+        assert_eq!(d.reqs_changed, vec!["R1: A list in euros (was: A list)"]);
+        assert_eq!(d.reqs_dropped, vec!["R2: A total"]);
+        assert_eq!(d.stops, vec![format!("#{} Add the total", steps[1].id)]);
+        // Approving (the window stops the running step first).
+        store
+            .set_task_status(steps[1].id, TaskStatus::Cancelled)
+            .unwrap();
+        let new = approve(&store, &[], epic.id, &[], None).unwrap();
+        assert_eq!(new.len(), 2);
+        let e = store.get_epic(epic.id).unwrap().unwrap();
+        let ids: Vec<&str> = e.requirements.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["R1", "R3"]);
+        assert_eq!(
+            store.get_task(steps[1].id).unwrap().unwrap().kind,
+            "replaced"
+        );
+    }
+
+    #[test]
+    fn changing_the_goal_while_the_first_plan_waits_writes_it_again() {
+        let store = Store::open_in_memory().unwrap();
+        let (epic, plan) = start(&store, &[], "p", "Shopping", "", None, None, true, true).unwrap();
+        accept(&store, &[], &plan, PLAN).unwrap();
+        store.set_task_status(plan.id, TaskStatus::Done).unwrap();
+        let c = change_goal(&store, &[], epic.id, "Groceries", "").unwrap();
+        assert_eq!((c.then.as_str(), c.task), ("plan", Some(plan.id)));
+        assert_eq!(
+            store.get_task(plan.id).unwrap().unwrap().status,
+            TaskStatus::Queued
+        );
+        assert!(store.get_epic(epic.id).unwrap().unwrap().proposal.is_none());
     }
 }

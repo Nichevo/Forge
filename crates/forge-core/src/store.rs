@@ -2833,6 +2833,15 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Change an epic's goal and notes.
+    pub fn set_epic_goal(&self, id: i64, goal: &str, spec: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE epics SET goal = ?2, spec = ?3 WHERE id = ?1",
+            params![id, goal.trim(), spec.trim()],
+        )?;
+        Ok(())
+    }
+
     /// Where an epic works: empty for its project's folder, `own` for a
     /// folder of its own, or a folder on this PC.
     pub fn set_epic_space(&self, id: i64, space: &str) -> Result<()> {

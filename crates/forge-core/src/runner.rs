@@ -352,6 +352,8 @@ pub fn build_messages(
     // A planning task gets the planner's instructions and nothing else.
     let mut system = if task.kind == "plan" {
         prompts.planner.text.clone()
+    } else if crate::epics::is_goal_replan(task) {
+        format!("{}{}", prompts.planner.text, crate::epics::REPLAN_GOAL)
     } else if task.kind == "replan" {
         format!("{}{}", prompts.planner.text, crate::epics::REPLAN)
     } else if task.kind == "verify" {

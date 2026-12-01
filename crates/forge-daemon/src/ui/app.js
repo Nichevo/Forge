@@ -3068,13 +3068,13 @@ async function epic(id) {
   return h("div", {},
     h("div", { class: "row spread" }, h("h1", {}, "Epic #" + e.id + " " + e.goal), pill(c.status)),
     h("div", { class: "banner" + (c.status === "stuck" ? " warn" : "") },
-      e.proposal && e.proposal.kind === "replan" ? "A step could not be done, so the rest was re-planned. Approve the new steps to go on." : EPIC_STATUS[c.status] || c.status,
+      e.proposal && e.proposal.kind === "replan" ? (e.proposal.goal_change ? "You changed the goal, so the rest was re-planned. Approve the new steps to go on; until then the steps carry on as they were." : "A step could not be done, so the rest was re-planned. Approve the new steps to go on.") : EPIC_STATUS[c.status] || c.status,
       c.status === "stuck" && lastStuck ? " " + lastStuck.text : ""),
     approvals.length + waiting.length > 0 && h("div", { class: "epic-waiting" },
       h("h2", {}, "Waiting for you", h("span", { class: "h2-note" }, "answer here, or open the step")),
       approvals.map(approvalCard),
       waiting.map((t) => homeWaiting(t, splitOpts))),
-    e.spec && h("div", { class: "card" }, h("pre", {}, e.spec)),
+    goalCard(c),
     c.setup && e.proposal && e.proposal.kind !== "replan" && await epicSetup(c, byId, picks),
     e.proposal && (e.proposal.kind === "replan" ? replanReview(c) : planReview(c, picks)),
     c.status === "stuck" && replanBox,
@@ -3102,6 +3102,41 @@ async function epic(id) {
     live && c.status !== "stuck" && !e.proposal && c.total > 0 && h("details", { class: "card" },
       h("summary", {}, "Re-plan or stop"), replanBox),
     c.status !== "planning" && tasksMdCard(id));
+}
+
+// The epic's goal and notes, with Edit: a change is passed to the steps
+// still to finish, and the rest is re-planned for you to approve.
+const epicEditing = new Set();
+function goalCard(c) {
+  const e = c.epic;
+  const editing = epicEditing.has(e.id);
+  if (!editing) {
+    return h("div", { class: "card" },
+      h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "Goal"),
+        !["stopped"].includes(e.stage) && h("button", { class: "small", onclick: () => { epicEditing.add(e.id); render(); } }, "Edit goal")),
+      h("p", { style: "margin:6px 0 0" }, e.goal),
+      e.spec && h("pre", { style: "margin-top:8px" }, e.spec));
+  }
+  const goal = h("textarea", { rows: 3, "data-keep": "epic-goal-" + e.id, "aria-label": "Goal" });
+  goal.value = e.goal;
+  const spec = h("textarea", { rows: 5, "data-keep": "epic-spec-" + e.id, "aria-label": "Notes", placeholder: "Notes and instructions for every step (optional)" });
+  spec.value = e.spec || "";
+  const doneSteps = c.tasks.filter((t) => t.status === "done" && !["plan", "replan", "verify", "replaced"].includes(t.kind)).length;
+  return h("div", { class: "card review-plan" },
+    h("h3", { style: "margin-top:0" }, "Change the goal"),
+    field("Goal", goal),
+    h("div", { style: "margin-top:8px" }, field("Notes and instructions", spec)),
+    h("p", { class: "muted small" },
+      "Update plan tells the steps still to finish about the change (running ones read it at their next step), then has the planner re-plan the rest for the new goal",
+      doneSteps ? ", keeping the " + doneSteps + " done step" + (doneSteps === 1 ? "" : "s") : "",
+      ". You see what it would change and approve it before any step is added or dropped."),
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("button", { class: "primary", onclick: act(async () => {
+        const r = await api("POST", "/api/epics/" + e.id + "/goal", { goal: goal.value, spec: spec.value });
+        epicEditing.delete(e.id);
+        return r;
+      }, (r) => r.change.then === "told" ? "Saved; the planner still writing the plan was told" : "Saved; re-planning for the new goal") }, "Update plan"),
+      h("button", { onclick: () => { epicEditing.delete(e.id); render(); } }, "Cancel")));
 }
 
 function logPill(kind) {
@@ -3169,10 +3204,17 @@ function replanReview(c) {
   const list = (items, cls, label) => items.length > 0 && h("div", {},
     h("h3", {}, label), h("ul", { class: "diff-list" }, items.map((x) => h("li", { class: cls }, x))));
   return h("div", { class: "card review-plan" },
-    h("h2", { style: "margin-top:0" }, "Approve the re-plan"),
+    h("h2", { style: "margin-top:0" }, d.goal_change ? "Approve the plan for the new goal" : "Approve the re-plan"),
     p.reason && h("p", {}, "Why: " + p.reason),
+    d.goal_change && (d.reqs_added.length + d.reqs_changed.length + d.reqs_dropped.length === 0
+      ? h("p", { class: "muted small" }, "The requirements stay as they were.")
+      : h("div", {},
+        list(d.reqs_added, "added", "New requirements"),
+        list(d.reqs_changed, "kept", "Reworded requirements"),
+        list(d.reqs_dropped, "dropped", "Requirements dropped"))),
     list(d.kept, "kept", "Kept (done)"),
     list(d.dropped, "dropped", "Dropped"),
+    (d.stops || []).length > 0 && h("p", { class: "bad-text small" }, "Approving stops " + d.stops.join(", ") + ", which is still running."),
     list(d.added, "added", "New steps"),
     h("div", { class: "row", style: "margin-top:12px" },
       h("button", { class: "primary", onclick: act(() => api("POST", "/api/epics/" + c.epic.id + "/approve", {}), "Approved; the new steps are queued") }, "Approve the re-plan"),
