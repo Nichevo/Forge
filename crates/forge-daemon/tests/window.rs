@@ -573,3 +573,151 @@ async fn answer_scores_have_settings_a_quality_view_and_your_own_score() {
         "already scored"
     );
 }
+
+/// A finished task whose run read three files, as the reader records them.
+fn task_that_read_files(shared: &Shared) -> i64 {
+    let store = shared.store().unwrap();
+    let t = store
+        .add_task(&forge_core::store::NewTask {
+            project: "inbox".into(),
+            title: "Claim my October work expenses".into(),
+            spec: "Add the receipt and the voice note to my expenses sheet and tell me what I can claim.".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    for f in ["receipt-scan.pdf", "expenses-2026.xlsx", "taxi-note.m4a"] {
+        store
+            .add_note(t.id, "you", "attachment", &format!("D:\\Expenses\\{f}"))
+            .unwrap();
+    }
+    let run = store
+        .start_run(t.id, "main-pc", "gemma3:27b", None)
+        .unwrap();
+    for r in [
+        json!({"file": "receipt-scan.pdf", "kind": "scanned PDF", "pages": 1, "method": "ocr+vision", "sure": 0.74, "seconds": 21.4,
+               "how": "The page had no text inside (a scan), so it was read with OCR, checked by the vision model, 74% sure.", "problems": []}),
+        json!({"file": "expenses-2026.xlsx", "kind": "spreadsheet, 2 sheet(s)", "method": "direct", "seconds": 0.1,
+               "how": "Read 2 sheet(s): \"Claims\" (49 rows, 6 columns), \"Rates\" (12 rows, 3 columns).", "problems": []}),
+        json!({"file": "taxi-note.m4a", "kind": "recording, 0:42", "method": "whisper", "seconds": 9.8,
+               "how": "0:42 of sound, transcribed by Whisper large-v3-turbo on this PC.", "problems": []}),
+    ] {
+        store.add_event(run, "read", &r).unwrap();
+    }
+    store
+        .finish_run(
+            run,
+            forge_core::store::RunStatus::Succeeded,
+            "**Assumptions:** the receipt is a work lunch, and the taxi in your voice note was for the same trip. Say if not.\n\nI added two rows to *Claims*: the Hospitality lunch (NZ$86.50, GST NZ$11.28) and the taxi from your voice note (NZ$34.00). You can claim **NZ$120.50** in total; the receipt shows a NZ$4.00 tip, which your Rates sheet says is not claimable, so I left it out.",
+            None,
+            None,
+        )
+        .unwrap();
+    store
+        .set_task_status(t.id, forge_core::store::TaskStatus::Done)
+        .unwrap();
+    t.id
+}
+
+#[tokio::test]
+async fn reading_files_has_settings_a_try_box_and_shows_how_files_were_read() {
+    let paths = temp_paths("reading");
+    let (base, shared) = start(paths.clone()).await;
+    let c = local_client(base, &paths).await;
+    let (code, r) = c.get("/api/reading").await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["settings"]["ocr"], "auto");
+    assert_eq!(r["settings"]["whisper_model"], "large-v3-turbo");
+    assert_eq!(r["ocr_ready"], false);
+    assert_eq!(r["speech"]["models"].as_array().unwrap().len(), 4);
+
+    let (code, r) = c
+        .post(
+            "/api/reading",
+            json!({"ocr": "vision", "whisper_model": "huge"}),
+        )
+        .await;
+    assert_eq!(code, 400, "{r}");
+    let (code, r) = c
+        .post(
+            "/api/reading",
+            json!({"ocr": "builtin", "whisper_model": "small", "vision_model": "  ", "keep": false}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["settings"]["ocr"], "builtin");
+    assert!(r["settings"]["vision_model"].is_null());
+    let (_, r) = c.get("/api/reading").await;
+    assert_eq!(r["settings"]["whisper_model"], "small");
+
+    // Try a file the way a task would.
+    let csv = paths.data_dir.join("costs.csv");
+    std::fs::write(&csv, "item,nzd\ntaxi,34\nlunch,86.50\n").unwrap();
+    let (code, r) = c
+        .post(
+            "/api/reading/try",
+            json!({"path": csv.display().to_string()}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert!(
+        r["text"].as_str().unwrap().contains("| lunch | 86.50 |"),
+        "{r}"
+    );
+    assert!(
+        r["reading"]["how"].as_str().unwrap().contains("2 rows"),
+        "{r}"
+    );
+    let (code, r) = c
+        .post("/api/reading/try", json!({"path": "/no/such/file.pdf"}))
+        .await;
+    assert_eq!(code, 400, "{r}");
+
+    let (code, r) = c.post("/api/reading/setup", json!({"what": "fonts"})).await;
+    assert_eq!(code, 400, "{r}");
+
+    // The conversation says how each file was read.
+    let id = task_that_read_files(&shared);
+    let (code, r) = c.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(code, 200);
+    let answer = r["conversation"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["kind"] == "answer")
+        .unwrap()
+        .clone();
+    let read = answer["run"]["read"].as_array().unwrap();
+    assert_eq!(read.len(), 3);
+    assert_eq!(read[0]["method"], "ocr+vision");
+    assert_eq!(read[2]["file"], "taxi-note.m4a");
+}
+
+/// Serves a window with sample data for screenshots: run with
+/// `FORGE_DEMO_SECS=600 cargo test --test window demo -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore]
+async fn demo_window_for_screenshots() {
+    let paths = temp_paths("demo");
+    let (base, shared) = start(paths.clone()).await;
+    {
+        let store = shared.store().unwrap();
+        let facts = forge_core::ollama::ModelFacts {
+            capabilities: vec!["completion".into(), "vision".into(), "tools".into()],
+            ..Default::default()
+        };
+        store
+            .upsert_model("local", "qwen2.5vl:32b", Some(21_000), Some(&facts))
+            .unwrap();
+        store
+            .upsert_model("local", "gemma3:27b", Some(17_000), Some(&facts))
+            .unwrap();
+    }
+    let id = task_that_read_files(&shared);
+    let token = read_local_token(&paths.data_dir).unwrap();
+    println!("DEMO {base}/#token={token} task {id}");
+    let secs: u64 = std::env::var("FORGE_DEMO_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
+    tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+}

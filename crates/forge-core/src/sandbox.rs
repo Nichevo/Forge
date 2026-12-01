@@ -75,6 +75,9 @@ pub struct SandboxProfile {
     /// Python packages to install with pip.
     #[serde(default)]
     pub packages: Vec<String>,
+    /// Debian packages to install with apt first, such as tesseract-ocr.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub system_packages: Vec<String>,
     /// Use this image as it is instead of building one.
     #[serde(default)]
     pub image: Option<String>,
@@ -96,6 +99,7 @@ pub fn builtin_profiles() -> Vec<SandboxProfile> {
             description: "Plain Python with its standard library.".into(),
             base: default_base(),
             packages: Vec::new(),
+            system_packages: Vec::new(),
             image: None,
             cpus: None,
             memory_mb: None,
@@ -105,6 +109,36 @@ pub fn builtin_profiles() -> Vec<SandboxProfile> {
             description: "Data science: numbers, tables, charts and spreadsheets.".into(),
             base: default_base(),
             packages: ["numpy", "pandas", "scipy", "matplotlib", "openpyxl"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            system_packages: Vec::new(),
+            image: None,
+            cpus: None,
+            memory_mb: Some(6144),
+        },
+        SandboxProfile {
+            name: "files".into(),
+            description: "Files of every kind: PDFs, scans (OCR), Word, PowerPoint, Excel, email, audio and video.".into(),
+            base: default_base(),
+            packages: [
+                "pdfplumber",
+                "pypdf",
+                "pymupdf",
+                "python-docx",
+                "python-pptx",
+                "openpyxl",
+                "xlrd",
+                "pandas",
+                "pytesseract",
+                "pdf2image",
+                "extract-msg",
+                "Pillow",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+            system_packages: ["tesseract-ocr", "poppler-utils", "ffmpeg"]
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
@@ -189,7 +223,18 @@ pub fn check_profile(p: &SandboxProfile) -> Result<()> {
             bail!("'{pkg}' is not a package name pip would take");
         }
     }
-    if p.packages.len() > 100 {
+    for pkg in &p.system_packages {
+        let ok = !pkg.is_empty()
+            && pkg.len() <= 80
+            && pkg
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-.+".contains(c))
+            && !pkg.starts_with('-');
+        if !ok {
+            bail!("'{pkg}' is not a package name apt would take");
+        }
+    }
+    if p.packages.len() > 100 || p.system_packages.len() > 50 {
         bail!("a profile may list at most 100 packages");
     }
     Ok(())
@@ -207,12 +252,22 @@ pub fn image_name(p: &SandboxProfile) -> String {
         h.update(b"\n");
         h.update(pkg.as_bytes());
     }
+    for pkg in &p.system_packages {
+        h.update(b"\napt:");
+        h.update(pkg.as_bytes());
+    }
     let digest = format!("{:x}", h.finalize());
     format!("forge-sandbox-{}:{}", p.name, &digest[..12])
 }
 
 pub fn dockerfile(p: &SandboxProfile) -> String {
     let mut out = format!("FROM {}\n", p.base);
+    if !p.system_packages.is_empty() {
+        out.push_str(&format!(
+            "RUN apt-get update && apt-get install -y --no-install-recommends {} && rm -rf /var/lib/apt/lists/*\n",
+            p.system_packages.join(" ")
+        ));
+    }
     if !p.packages.is_empty() {
         out.push_str(&format!(
             "RUN pip install --no-cache-dir --disable-pip-version-check {}\n",
@@ -945,12 +1000,13 @@ mod tests {
             description: "mine".into(),
             base: "python:3.13-slim".into(),
             packages: vec![],
+            system_packages: vec![],
             image: None,
             cpus: None,
             memory_mb: None,
         };
         let all = profiles(&SandboxConfig::default(), &[mine]);
-        assert_eq!(all.len(), 2);
+        assert_eq!(all.len(), 3);
         assert_eq!(all[0].base, "python:3.13-slim");
     }
 }

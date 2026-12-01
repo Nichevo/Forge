@@ -25,6 +25,7 @@ mod models_api;
 mod pairing;
 mod plan_api;
 mod projects_api;
+mod reading_api;
 mod review_api;
 mod sandbox_api;
 mod schedule_api;
