@@ -1,6 +1,7 @@
 //! Try Forge: one-click test asks on Home, each showing a feature and
 //! saying what to expect. Turned off under Settings once you are done.
 
+use forge_core::quiet::NoWindow;
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
@@ -204,6 +205,7 @@ async fn practice_repo(data_dir: &std::path::Path) -> anyhow::Result<std::path::
         ],
     ] {
         let out = tokio::process::Command::new("git")
+            .no_window()
             .args(args)
             .current_dir(&dir)
             .output()

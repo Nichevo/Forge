@@ -15,6 +15,7 @@
 //! 5. Bitwarden Secrets Manager, through the `bws` CLI, when enabled.
 //!    Needs `BWS_ACCESS_TOKEN`.
 
+use crate::quiet::NoWindow;
 use std::collections::HashMap;
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
@@ -362,6 +363,7 @@ pub fn pick_bws_secret(list_json: &str, name: &str) -> Result<Option<String>> {
 
 fn run_cli(program: &str, args: &[&str]) -> Result<String> {
     let out = Command::new(program)
+        .no_window()
         .args(args)
         .output()
         .with_context(|| format!("running `{program}`; is it installed and on PATH?"))?;

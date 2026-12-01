@@ -4,6 +4,7 @@
 //! turned into an [`Action`] and checked by the [`Guard`] before anything
 //! happens; see `runner.rs` for the loop that asks for approval when needed.
 
+use crate::quiet::NoWindow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -2222,7 +2223,8 @@ fn search_files(
 /// Run git in `dir` with the given arguments.
 pub async fn run_git(dir: &Path, args: &[String], timeout: Duration) -> Result<String> {
     let mut cmd = tokio::process::Command::new("git");
-    cmd.args(args)
+    cmd.no_window()
+        .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .kill_on_drop(true);

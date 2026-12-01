@@ -9,6 +9,7 @@
 //! When a task finishes, its changes are committed, merged or left alone
 //! according to the profile's git freedom.
 
+use crate::quiet::NoWindow;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -32,7 +33,8 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 
 async fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let mut cmd = tokio::process::Command::new("git");
-    cmd.args(args)
+    cmd.no_window()
+        .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_AUTHOR_NAME", "Forge")
@@ -169,7 +171,7 @@ pub async fn run_check(dir: &Path, command: &str) -> Result<CheckResult> {
         c.arg("-c").arg(command);
         c
     };
-    cmd.current_dir(dir).kill_on_drop(true);
+    cmd.no_window().current_dir(dir).kill_on_drop(true);
     let out = tokio::time::timeout(Duration::from_secs(30 * 60), cmd.output())
         .await
         .context("the check took longer than 30 minutes")?
@@ -753,13 +755,14 @@ pub async fn open_pull_request(
 
     // The GitHub CLI, if it is installed and signed in.
     let mut cmd = tokio::process::Command::new("gh");
-    cmd.args([
-        "pr", "create", "--repo", &gh_repo, "--head", branch, "--base", &base, "--title", title,
-        "--body", body,
-    ])
-    .current_dir(repo)
-    .env("GH_PROMPT_DISABLED", "1")
-    .kill_on_drop(true);
+    cmd.no_window()
+        .args([
+            "pr", "create", "--repo", &gh_repo, "--head", branch, "--base", &base, "--title",
+            title, "--body", body,
+        ])
+        .current_dir(repo)
+        .env("GH_PROMPT_DISABLED", "1")
+        .kill_on_drop(true);
     if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(60), cmd.output()).await {
         let text = String::from_utf8_lossy(&out.stdout);
         let err = String::from_utf8_lossy(&out.stderr);

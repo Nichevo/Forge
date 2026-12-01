@@ -6,6 +6,7 @@
 //! WAV. On Windows, Settings > Reading files sets whisper.cpp and a model
 //! up with one click; the GPU build is used when there is an NVIDIA card.
 
+use crate::quiet::NoWindow;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -235,6 +236,7 @@ fn unpack(zip: &Path, to: &Path) -> Result<()> {
 
 async fn starts(program: &Path) -> bool {
     let run = tokio::process::Command::new(program)
+        .no_window()
         .arg("--help")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -435,7 +437,8 @@ pub async fn transcribe(reader: &Reader, name: &str, bytes: &[u8]) -> Result<Rea
         .map(|n| n.get().clamp(1, 8))
         .unwrap_or(4);
     let mut cmd = tokio::process::Command::new(&program);
-    cmd.arg("-m")
+    cmd.no_window()
+        .arg("-m")
         .arg(&model)
         .arg("-f")
         .arg(&wav)
