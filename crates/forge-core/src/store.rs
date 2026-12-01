@@ -12,7 +12,7 @@ use crate::monitor::Sample;
 use crate::ollama::ChatStats;
 
 /// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -281,6 +281,25 @@ CREATE TABLE mockup_comments (
 /// to a milestone.
 /// Schema 15: keys that let other tools and your other PCs reach memory,
 /// and a log of what each one read.
+/// Schema 16: answer scores from a review model (see `grading.rs`).
+const MIGRATION_16: &str = r#"
+CREATE TABLE grades (
+    id            INTEGER PRIMARY KEY,
+    run_id        INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    task_id       INTEGER NOT NULL,
+    at            TEXT NOT NULL,
+    judge_backend TEXT,
+    judge         TEXT NOT NULL,
+    score         REAL,
+    parts         TEXT NOT NULL DEFAULT '[]',
+    reason        TEXT NOT NULL DEFAULT '',
+    error         TEXT,
+    usd           REAL
+);
+CREATE INDEX grades_run ON grades(run_id);
+CREATE INDEX grades_task ON grades(task_id);
+"#;
+
 const MIGRATION_15: &str = r#"
 CREATE TABLE memory_keys (
     id           INTEGER PRIMARY KEY,
@@ -705,6 +724,9 @@ impl Store {
         if version < 15 {
             self.conn.execute_batch(MIGRATION_15)?;
         }
+        if version < 16 {
+            self.conn.execute_batch(MIGRATION_16)?;
+        }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(())
@@ -1100,6 +1122,9 @@ pub struct PromptResult {
     pub reviews_failed: i64,
     pub thumbs_up: i64,
     pub thumbs_down: i64,
+    /// Runs a review model scored, and their average score out of 10.
+    pub scored: i64,
+    pub avg_score: Option<f64>,
     /// The models that ran with it, since a version used only by a weaker
     /// model can look worse than it is.
     pub models: Vec<String>,
@@ -2327,7 +2352,8 @@ impl Store {
     /// so a change to a prompt can be judged by its results.
     pub fn prompt_results(&self, name: &str) -> Result<Vec<PromptResult>> {
         let mut stmt = self.conn.prepare(
-            "SELECT prompts, outcome, check_passed, review_accepted, rating, model
+            "SELECT prompts, outcome, check_passed, review_accepted, rating, model,
+                    (SELECT g.score FROM grades g WHERE g.run_id = runs.id ORDER BY g.id DESC LIMIT 1)
              FROM runs WHERE prompts IS NOT NULL AND outcome IS NOT NULL AND outcome NOT IN ('waiting', 'split')",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -2338,6 +2364,7 @@ impl Store {
                 r.get::<_, Option<i64>>(3)?,
                 r.get::<_, Option<i64>>(4)?,
                 r.get::<_, String>(5)?,
+                r.get::<_, Option<f64>>(6)?,
             ))
         })?;
         let prefix = format!("{name}@");
@@ -2346,7 +2373,7 @@ impl Store {
             (PromptResult, std::collections::BTreeSet<String>),
         > = Default::default();
         for row in rows {
-            let (label, outcome, check, review, rating, model) = row?;
+            let (label, outcome, check, review, rating, model, score) = row?;
             let Some(version) = label
                 .split_whitespace()
                 .find_map(|p| p.strip_prefix(&prefix)?.parse::<i64>().ok())
@@ -2386,6 +2413,11 @@ impl Store {
                 Some(1) => r.thumbs_up += 1,
                 Some(-1) => r.thumbs_down += 1,
                 _ => {}
+            }
+            if let Some(score) = score {
+                let total = r.avg_score.unwrap_or(0.0) * r.scored as f64 + score;
+                r.scored += 1;
+                r.avg_score = Some(total / r.scored as f64);
             }
             models.insert(model);
         }
@@ -2523,6 +2555,15 @@ impl Store {
         self.conn.execute(
             "UPDATE tasks SET model = ?2, updated_at = ?3 WHERE id = ?1",
             params![id, model, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Set or clear the place a task runs (none: Forge picks).
+    pub fn set_task_backend(&self, id: i64, backend: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tasks SET backend = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, backend, now()],
         )?;
         Ok(())
     }
@@ -2835,6 +2876,137 @@ impl ModelRecord {
     }
     pub fn has_vision(&self) -> bool {
         self.capabilities.iter().any(|c| c == "vision")
+    }
+}
+
+/// A review model's score for one run's answer, or why it could not score it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Grade {
+    pub id: i64,
+    pub run_id: i64,
+    pub task_id: i64,
+    pub at: DateTime<Utc>,
+    /// Where the review model ran; `None` for a score you gave.
+    pub judge_backend: Option<String>,
+    /// The review model, or `you`.
+    pub judge: String,
+    /// Out of 10, one decimal place. `None` when scoring failed.
+    pub score: Option<f64>,
+    pub parts: Vec<crate::grading::Part>,
+    pub reason: String,
+    pub error: Option<String>,
+    /// What a cloud review model charged, in US dollars.
+    pub usd: Option<f64>,
+}
+
+/// A score to record.
+#[derive(Debug, Clone, Default)]
+pub struct NewGrade {
+    pub run_id: i64,
+    pub task_id: i64,
+    pub judge_backend: Option<String>,
+    pub judge: String,
+    pub score: Option<f64>,
+    pub parts: Vec<crate::grading::Part>,
+    pub reason: String,
+    pub error: Option<String>,
+    pub usd: Option<f64>,
+}
+
+const GRADE_COLUMNS: &str =
+    "id, run_id, task_id, at, judge_backend, judge, score, parts, reason, error, usd";
+
+fn grade_row(r: &Row) -> rusqlite::Result<Grade> {
+    let at: String = r.get(3)?;
+    let parts: String = r.get(7)?;
+    Ok(Grade {
+        id: r.get(0)?,
+        run_id: r.get(1)?,
+        task_id: r.get(2)?,
+        at: parse_time(&at).map_err(to_sql_err)?,
+        judge_backend: r.get(4)?,
+        judge: r.get(5)?,
+        score: r.get(6)?,
+        parts: serde_json::from_str(&parts).unwrap_or_default(),
+        reason: r.get(8)?,
+        error: r.get(9)?,
+        usd: r.get(10)?,
+    })
+}
+
+impl Store {
+    /// Record a score (or a failed attempt at one).
+    pub fn add_grade(&self, g: &NewGrade) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO grades (run_id, task_id, at, judge_backend, judge, score, parts, reason, error, usd)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                g.run_id,
+                g.task_id,
+                now(),
+                g.judge_backend,
+                g.judge,
+                g.score,
+                serde_json::to_string(&g.parts)?,
+                g.reason,
+                g.error,
+                g.usd
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// A task's scores, oldest first.
+    pub fn grades_for_task(&self, task_id: i64) -> Result<Vec<Grade>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {GRADE_COLUMNS} FROM grades WHERE task_id = ?1 ORDER BY id"
+        ))?;
+        let rows = stmt.query_map(params![task_id], grade_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The newest score (or failed attempt) of every run that has one.
+    pub fn latest_grades(&self) -> Result<std::collections::HashMap<i64, Grade>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {GRADE_COLUMNS} FROM grades
+             WHERE id IN (SELECT MAX(id) FROM grades GROUP BY run_id)"
+        ))?;
+        let rows = stmt.query_map([], grade_row)?;
+        let mut out = std::collections::HashMap::new();
+        for g in rows {
+            let g = g?;
+            out.insert(g.run_id, g);
+        }
+        Ok(out)
+    }
+
+    /// Whether a run's check passed and the reviewer accepted it, where
+    /// those ran.
+    pub fn run_checks(&self, run_id: i64) -> Result<(Option<bool>, Option<bool>)> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT check_passed, review_accepted FROM runs WHERE id = ?1",
+                params![run_id],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<i64>>(0)?.map(|v| v == 1),
+                        r.get::<_, Option<i64>>(1)?.map(|v| v == 1),
+                    ))
+                },
+            )
+            .optional()?
+            .unwrap_or((None, None)))
+    }
+
+    /// The prompt versions each run used (`system@2 tools@0 …`), for runs
+    /// that recorded them.
+    pub fn run_prompt_labels(&self) -> Result<std::collections::HashMap<i64, String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, prompts FROM runs WHERE prompts IS NOT NULL")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }
 

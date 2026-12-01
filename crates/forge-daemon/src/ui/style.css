@@ -405,3 +405,27 @@ details.runs > summary { cursor: pointer; margin: 24px 0 10px; }
 .clash { padding: 8px 0; border-top: 1px solid var(--line); gap: 10px; align-items: flex-start; margin-top: 8px; }
 .export-preview { max-height: 360px; overflow: auto; white-space: pre-wrap; }
 .said { color: var(--muted); font-style: italic; margin: 2px 0; }
+
+/* Answer scores */
+.big-score { font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.big-score .out-of { font-size: 14px; font-weight: 400; }
+.big-score.ok, .score-bar .fill.ok { color: var(--ok); }
+.big-score.warn { color: var(--warn); }
+.big-score.bad { color: var(--bad); }
+.score-bar { display: flex; align-items: center; gap: 8px; min-width: 130px; }
+.score-bar .track { flex: 1; max-width: 120px; height: 8px; background: var(--panel-2); border-radius: 4px; overflow: hidden; }
+.score-bar .fill { height: 100%; border-radius: 4px; background: var(--info); }
+.score-bar .fill.warn { background: var(--warn); }
+.score-bar .fill.bad { background: var(--bad); }
+.score-bar .fill.ok { background: var(--ok); }
+.score-bar strong { font-variant-numeric: tabular-nums; width: 2.2em; text-align: right; }
+.score-part { display: grid; grid-template-columns: minmax(0, 180px) minmax(0, 1fr); gap: 10px; align-items: center; font-size: 13px; margin: 4px 0; }
+.score-why { background: var(--panel-2); border-radius: 8px; padding: 8px 12px; margin-top: 8px; overflow-wrap: anywhere; }
+.score-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 14px; align-items: start; }
+.score-grid > .card { margin: 0; }
+@media (max-width: 760px) { .score-grid { grid-template-columns: minmax(0, 1fr); } }
+a.sibling { display: flex; justify-content: space-between; gap: 8px; padding: 7px 10px; margin-top: 6px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); text-decoration: none; }
+a.sibling:hover { border-color: var(--accent); }
+a.sibling.this { background: var(--panel-2); }
+.pill.badge { background: #b7791f22; color: var(--warn); }
+.crit-row { margin-top: 6px; }

@@ -690,7 +690,7 @@ pub fn may_start(
         .saturating_sub(limits.vram_reserve_mb);
     if needed > free {
         return Err(format!(
-            "the model needs about {} of VRAM and only {} is free; something else is using the GPU",
+            "the model needs about {} of VRAM and only {} is free; another program (a game, a render, or a model loaded outside Forge) is using the GPU, and it starts once that frees up (see This PC for what uses it)",
             fmt_mb(needed),
             fmt_mb(free)
         ));

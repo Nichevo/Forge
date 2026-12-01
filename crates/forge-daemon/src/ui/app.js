@@ -495,7 +495,7 @@ async function home() {
   const running = (s.running || []).filter((r) => inProject(tp[String(r.task_id)]));
   const projects = await loadProjects();
   const here = currentProject ? projectInfo(currentProject) : null;
-  const queuedHere = here ? (await api("GET", "/api/tasks?project=" + encodeURIComponent(currentProject))).filter((t) => ["queued", "handed-back"].includes(t.status)).sort((a, b) => (b.bump - a.bump) || (a.id - b.id)) : [];
+  const queuedHere = (s.queued_tasks || []).filter((t) => !here || t.project === currentProject).sort((a, b) => (b.bump - a.bump) || (a.id - b.id));
   const prompt = h("textarea", { "data-keep": "new-prompt", spellcheck: "true", placeholder: "What do you want done? e.g. Compare SQLite and DuckDB for a small app. Start with @coder, @researcher or another role to pick who does it." });
   const role = select(here ? [["", "Project default" + (here.defaults.role ? " (" + here.defaults.role + ")" : "")], ...(await roleOptions()).slice(1)] : await roleOptions(), "", { "data-keep": "new-role" });
   const python = select(await pythonOptions(), "", { "data-keep": "new-python", title: "Where this task's Python runs" });
@@ -566,12 +566,12 @@ async function home() {
       r.paused ? h("div", { class: "muted small" }, "Paused while Forge steps aside.") :
       r.live ? h("pre", { class: "live" }, r.live) : h("div", { class: "muted small" }, "Starting..."),
       contextGauge(r.context)))
-      : empty(here ? (here.queued ? here.queued + " queued in this project, waiting for room on a GPU." : "Nothing is running in this project.") : s.queued ? s.queued + " queued, waiting for room on a GPU." : "Nothing is running."),
+      : empty(queuedSummary(queuedHere, here)),
     queuedHere.length ? h("div", {},
       h("h2", {}, "Queued"),
       queuedHere.slice(0, 20).map((t) => h("div", { class: "card clickable small row spread", onclick: () => (location.hash = "#/tasks/" + t.id) },
-        h("span", {}, "#" + t.id + " " + t.title),
-        h("span", { class: "muted" }, t.bump ? "starts next" : waitingReason(t) || "waiting for room")))) : "",
+        h("span", {}, !currentProject && projectTag(t.project), "#" + t.id + " " + t.title),
+        h("span", { class: "muted" }, t.bump ? "starts next" : t.why || waitingReason(t) || "waiting for room")))) : "",
     here && projectExtras(here),
     (s.missed_schedules || []).length ? h("div", {},
       h("h2", {}, "Caught up"),
@@ -1096,7 +1096,7 @@ function replyBox(t) {
   const asks = t.status === "waiting";
   const forYou = t.backend === "you";
   const box = h("textarea", { "data-keep": "reply-" + t.id, rows: 2, spellcheck: "true",
-    placeholder: asks ? "Your answer" : running ? "A message for it; it reads this at its next step" : t.status === "queued" ? "A note for when it starts" : forYou ? "Notes on what you did" : t.status === "failed" ? "Reply to carry on, e.g. \"allow web access\" or \"try a smaller file\"" : "Follow up on this answer" });
+    placeholder: asks && forYou ? "Your decision, changes to the defaults, or a question. A model picks it up from here." : asks ? "Your answer" : running ? "A message for it; it reads this at its next step" : t.status === "queued" ? "A note for when it starts" : forYou ? "Notes on what you did" : t.status === "failed" ? "Reply to carry on, e.g. \"allow web access\" or \"try a smaller file\"" : "Follow up on this answer" });
   const keep = h("input", { type: "checkbox" });
   const send = act(async () => {
     if (!box.value.trim()) throw new Error("Write something first.");
@@ -1104,12 +1104,13 @@ function replyBox(t) {
     const r = await api("POST", `/api/tasks/${t.id}/notes`, { kind: asks ? "answer" : "message", body: box.value, run: follow, remember: asks && keep.checked });
     box.value = "";
     return r;
-  }, (r) => r.remembered && r.remembered.error ? "Sent, but not remembered: " + r.remembered.error : r.remembered && r.remembered.id ? "Sent and remembered" : r.requeued ? "Sent; the task carries on" : "Sent");
+  }, (r) => r.remembered && r.remembered.error ? "Sent, but not remembered: " + r.remembered.error : r.remembered && r.remembered.id ? "Sent and remembered" : r.handed_to_model ? "Sent; a model takes it from here" : r.requeued ? "Sent; the task carries on" : "Sent");
   box.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(e); });
   return h("div", { class: "reply" },
     h("div", { class: "reply-row" }, box, h("button", { class: "primary", onclick: send }, asks ? "Answer" : "Send")),
     h("div", { class: "muted small" },
-      asks ? h("span", { class: "row", style: "gap:14px" },
+      asks && forYou ? "A model reads your reply, goes with what you said (defaults for anything you leave out) and finishes the step. Ctrl+Enter sends."
+      : asks ? h("span", { class: "row", style: "gap:14px" },
         h("label", { class: "row small", style: "gap:6px;margin:0", title: "Saved to Forge's memory; models are told it, so they do not ask again" }, keep, "Remember my answer"),
         h("span", {}, "Or ", h("button", { class: "link", onclick: act(() => api("POST", `/api/tasks/${t.id}/queue`), "Carrying on") }, "carry on without answering"), "; it says what it assumed."))
       : running || t.status === "queued" || forYou ? ""
@@ -1128,7 +1129,7 @@ async function task(id, fresh) {
   // The reply box under the conversation; "Mark done" sends what is in it.
   const message = { get value() { const b = document.querySelector('[data-keep="reply-' + id + '"]'); return b ? b.value : ""; } };
   const actions = h("div", { class: "row" },
-    !running && t.status !== "queued" && (d.waiting && d.waiting.kind === "question"
+    !running && t.status !== "queued" && t.backend !== "you" && (d.waiting && d.waiting.kind === "question"
       ? h("button", { title: "The model makes a sensible assumption, says what it assumed, and carries on", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Carrying on") }, "Carry on without answering")
       : h("button", { class: "primary", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Queued") }, t.status === "done" ? "Run again" : "Run")),
     running && h("button", { class: "danger", onclick: act(() => api("POST", `/api/tasks/${id}/stop`), "Stopped") }, "Stop"),
@@ -1142,7 +1143,8 @@ async function task(id, fresh) {
     t.epic_id && h("a", { href: "#/epics/" + t.epic_id, class: "small" }, "Epic #" + t.epic_id),
     !running && pythonPicker(id, t.sandbox, await pythonOptions()),
     !running && t.backend !== "you" && modelPicker(id, t.model, await modelOptions("Best model (automatic)")),
-    t.backend === "you" && t.status !== "done" && h("button", { onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: message.value }), "Marked done") }, "Mark done"));
+    t.backend === "you" && t.status !== "done" && h("button", { title: "Go ahead with the defaults written in this step", onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: "Go ahead with the defaults written in this step." }), "Going with the defaults") }, "Go with the defaults"),
+    t.backend === "you" && t.status !== "done" && h("button", { title: "You did it yourself; what is in the reply box is kept as what you did", onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: message.value }), "Marked done") }, "Mark done"));
   return h("div", {},
     h("div", { class: "row spread" },
       h("h1", {}, "#" + t.id + " " + t.title),
@@ -1168,6 +1170,7 @@ async function task(id, fresh) {
     (d.children || []).length ? childSteps(d.children) : "",
     !running && d.may_split && !["done", "cancelled"].includes(t.status) && splitBox(t),
     !running && latest && assumptionsCard(t, latest),
+    !running && await scoreSection(t, runs),
     d.live && h("div", {}, h("h2", {}, "Live"), h("pre", { class: "live" }, d.live),
       isLive(id) && contextGauge(status.running.find((r) => String(r.task_id) === String(id)).context)),
     h("h2", {}, "Conversation"),
@@ -1885,6 +1888,7 @@ async function models() {
   scores.sort((a, b) => a.key.localeCompare(b.key) || b.score - a.score);
   return h("div", {},
     h("h1", {}, "Models"),
+    await qualitySection(),
     installedSection(),
     await costSection(),
     await otherTools(),
@@ -1899,6 +1903,204 @@ async function models() {
         h("td", { class: "num" }, s.handed_back), h("td", { class: "num" }, s.thumbs_up + "/" + s.thumbs_down),
         h("td", { class: "num" }, s.tokens_per_second ? s.tokens_per_second.toFixed(1) : "")))))
       : empty("No finished runs yet. Scores appear as tasks finish."));
+}
+
+// ---------- Answer scores ----------
+// A review model scores answers out of 10 (see grading.rs), so trials,
+// bake-offs and A/B tests say how good the answers were.
+
+let qualityDays = 30;
+let qualitySkill = "all";
+
+function scoreTone(s) { return s >= 7.5 ? "ok" : s >= 5 ? "warn" : "bad"; }
+function bigScore(s) {
+  return h("span", { class: "big-score " + scoreTone(s) }, s.toFixed(1), h("span", { class: "muted out-of" }, " / 10"));
+}
+function scoreBar(s) {
+  const pct = Math.max(0, Math.min(100, s * 10));
+  return h("div", { class: "score-bar" },
+    h("div", { class: "track" }, h("div", { class: "fill " + scoreTone(s), style: `width:${Math.max(pct, 2)}%` })),
+    h("strong", {}, s.toFixed(1)));
+}
+function usd(v) { return v ? " · $" + v.toFixed(v >= 0.1 ? 2 : 4) : ""; }
+
+function testCard(t) {
+  const trial = t.batch.startsWith("trial-");
+  const title = trial ? "Trial of " + t.models.join(", ") : "Bake-off: " + t.models.join(" vs ");
+  return h("div", { class: "card" },
+    h("div", { class: "row spread" },
+      h("strong", {}, title, h("span", { class: "muted small" }, " · " + t.tasks + " past task" + (t.tasks === 1 ? "" : "s"))),
+      t.judges.length > 0 && h("span", { class: "muted small" }, "Scored by " + t.judges.join(", ") + usd(t.usd))),
+    t.avg_score === null || t.avg_score === undefined
+      ? h("div", { class: "muted small", style: "margin-top:6px" }, "Not scored yet: answers are scored as they finish.")
+      : h("div", { style: "margin-top:6px" },
+        trial || t.per_model.length < 2
+          ? h("div", { class: "row" }, bigScore(t.avg_score), h("span", { class: "muted" }, "average over " + t.scored + " answer" + (t.scored === 1 ? "" : "s")),
+            t.before !== null && t.before !== undefined && h("span", {}, "The first runs of the same tasks scored ", h("strong", {}, t.before.toFixed(1)),
+              `. Better on ${t.better}, the same on ${t.same}, worse on ${t.worse}.`))
+          : h("div", { class: "table-wrap" }, h("table", {},
+            h("tr", {}, h("th", {}, "Model"), h("th", {}, "Score"), h("th", { class: "num" }, "Answers")),
+            t.per_model.map((m) => h("tr", {}, h("td", {}, m.model), h("td", {}, scoreBar(m.avg_score)), h("td", { class: "num" }, m.scored))))),
+        t.weakest && t.scored > 1 && h("div", { class: "small", style: "margin-top:6px" },
+          h("strong", {}, "Weakest: "), t.weakest.score.toFixed(1) + " on ",
+          h("a", { href: "#/tasks/" + t.weakest.task_id }, t.weakest.title), t.weakest.reason ? ". " + t.weakest.reason : "")));
+}
+
+async function qualitySection() {
+  const q = await api("GET", `/api/grading/quality?days=${qualityDays}&skill=${encodeURIComponent(qualitySkill)}`);
+  const cur = q.currency;
+  const days = select([["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"], ["365", "Last year"]], String(qualityDays), { "aria-label": "Period", style: "width:auto" });
+  days.addEventListener("change", () => { qualityDays = Number(days.value); render(); });
+  const skills = [["all", "All work"], ...q.skills.map((k) => [k, SKILL_TEXT[k] || k])];
+  if (!skills.some(([k]) => k === qualitySkill)) skills.push([qualitySkill, SKILL_TEXT[qualitySkill] || qualitySkill]);
+  const skill = select(skills, qualitySkill, { "aria-label": "Kind of work", style: "width:auto" });
+  skill.addEventListener("change", () => { qualitySkill = skill.value; render(); });
+  const tests = q.tests.slice(0, 4);
+  return h("div", {},
+    h("h2", {}, "Answer scores"),
+    h("p", { class: "muted small" }, "A review model reads each task and its answer and scores it out of 10 for being correct, complete, following the instructions and clear. Trials, bake-offs, A/B tests and Try Forge asks are scored as they finish; anything else from its task's page. A model never scores its own answers, and a score never changes a task's outcome."),
+    !q.settings.model && h("div", { class: "banner attention" },
+      h("strong", {}, "No review model chosen yet. "), "Pick one under ", h("a", { href: "#/settings" }, "Settings › Scoring answers"),
+      ": a local model costs only power; Claude or Gemini give fairer scores of local models within your cloud spend cap."),
+    q.failed > 0 && h("div", { class: "banner attention small" },
+      h("strong", {}, q.failed + " answer" + (q.failed === 1 ? "" : "s") + " could not be scored. "), q.last_error || "",
+      " ", h("a", { href: "#/problems" }, "See problems")),
+    tests.map(testCard),
+    h("div", { class: "card" },
+      h("div", { class: "row spread" },
+        h("strong", {}, "Quality, cost and speed"),
+        h("div", { class: "row" }, days, skill,
+          q.settings.model && h("button", { class: "small", title: "Score finished answers from the last 30 days that have no score yet, a few at a time in the background", onclick: act(() => api("POST", "/api/grading/past", { days: 30, limit: 100 }), (r) => r.queued ? "Scoring " + r.queued + " past answers in the background" : "Every answer from the last 30 days is already scored") }, "Score past answers"))),
+      q.waiting > 0 && h("div", { class: "muted small", style: "margin-top:4px" }, q.waiting + " answer" + (q.waiting === 1 ? " is" : "s are") + " waiting to be scored. A local review model waits until no task is running."),
+      q.models.length ? h("div", { class: "table-wrap", style: "margin-top:8px" }, h("table", {},
+        h("tr", {}, h("th", {}, "Model"), h("th", {}, "Where"), h("th", {}, "Score"), h("th", { class: "num" }, "Scored"),
+          h("th", { class: "num" }, "Time per answer"), h("th", { class: "num" }, "Cost per answer"),
+          h("th", { class: "num", title: "Average score for each hundredth of your currency an answer cost" }, "Score per " + cur + " cent")),
+        q.models.map((m) => h("tr", {},
+          h("td", {}, h("strong", {}, m.model), m.badges.map((b) => h("span", { class: "pill badge", style: "margin-left:6px" }, b))),
+          h("td", { class: "muted small" }, (m.backend || "") + (m.cloud ? " (cloud)" : "")),
+          h("td", {}, scoreBar(m.avg_score)),
+          h("td", { class: "num" }, m.scored),
+          h("td", { class: "num" }, m.seconds ? secs(m.seconds * 1000) : "–"),
+          h("td", { class: "num" }, money(m.cost, cur)),
+          h("td", { class: "num" }, m.per_cent ? (m.per_cent >= 10 ? m.per_cent.toFixed(0) : m.per_cent.toFixed(1)) : "–")))))
+        : h("div", { class: "muted small", style: "margin-top:8px" }, "No scored answers in this period yet."),
+      q.models.length > 0 && h("div", { class: "muted small" }, "Scores by " + (q.judges.join(", ") || "–") + ". Local costs are electricity at your rate; cloud costs are the bill. A model needs " + 5 + " scored answers before it can get a badge.")));
+}
+
+// The score card on a task's page.
+async function scoreSection(t, runs) {
+  const answered = runs.filter((r) => r.status === "succeeded" && r.outcome === "done" && (r.output || "").trim());
+  if (!answered.length) return null;
+  let d;
+  try { d = await api("GET", `/api/tasks/${t.id}/scores`); } catch (e) { if (e instanceof NeedToken) throw e; return null; }
+  const run = answered[0];
+  const mine = d.grades.filter((g) => g.run_id === run.id);
+  const g = mine[mine.length - 1];
+  const scoring = d.scoring.includes(run.id);
+  const picker = h("div", {});
+  const yours = h("div", {});
+  const scoreNow = (body) => act(() => api("POST", `/api/runs/${run.id}/score`, body), (r) => "Scored " + r.grade.score.toFixed(1) + " / 10 by " + r.grade.judge);
+  const openPicker = async () => {
+    const r = await api("GET", "/api/grading");
+    const b = select([["", "Default backend"], ...r.backends.map((x) => [x.name, x.name + (x.cloud ? " (cloud)" : "")])], "", { "aria-label": "Backend", style: "width:auto" });
+    const listId = "score-models-" + t.id;
+    const m = h("input", { list: listId, placeholder: "review model, e.g. claude-sonnet-5-5", "aria-label": "Review model", style: "width:260px" });
+    picker.replaceChildren(h("div", { class: "row", style: "margin-top:8px" }, b, m,
+      h("datalist", { id: listId }, [...new Set([...r.models.map((x) => x.name), ...r.backends.map((x) => x.default_model).filter(Boolean)])].map((n) => h("option", { value: n }))),
+      h("button", { class: "small primary", onclick: (ev) => { if (!m.value.trim()) { toast("Write the review model's name first.", true); return; } scoreNow({ backend: b.value || null, model: m.value.trim() })(ev); } }, "Score")));
+  };
+  const openYours = () => {
+    const n = h("input", { type: "number", min: "0", max: "10", step: "0.5", "aria-label": "Your score out of 10", style: "width:80px", value: g && g.score !== null ? String(g.score) : "" });
+    const why = h("input", { placeholder: "why (optional)", "aria-label": "Why", style: "min-width:220px" });
+    yours.replaceChildren(h("div", { class: "row", style: "margin-top:8px" }, h("span", { class: "small" }, "Your score"), n, h("span", { class: "small muted" }, "/ 10"), h("div", { class: "grow" }, why),
+      h("button", { class: "small primary", onclick: act(() => {
+        const v = Number(n.value);
+        if (n.value === "" || !(v >= 0 && v <= 10)) throw new Error("A score is from 0 to 10.");
+        return api("POST", `/api/runs/${run.id}/your-score`, { score: v, reason: why.value });
+      }, "Your score is saved; it counts over the review model's") }, "Save")));
+  };
+  const judge = g && (g.judge === "you" ? "your score" : "by " + g.judge + (g.judge_backend ? " on " + g.judge_backend : "") + usd(g.usd));
+  const card = h("div", { class: "card" },
+    h("div", { class: "row spread" }, h("strong", {}, "Answer score", h("span", { class: "muted small" }, " · run " + run.id + ", " + run.model)),
+      g && h("span", { class: "muted small" }, judge + " · " + ago(g.at))),
+    g && g.score !== null
+      ? h("div", {},
+        h("div", { style: "margin:6px 0" }, bigScore(g.score)),
+        g.parts.map((p) => h("div", { class: "score-part" }, h("span", {}, p.name), scoreBar(p.score))),
+        g.reason && h("div", { class: "score-why small" }, h("strong", {}, "Why: "), g.reason))
+      : g && g.error
+        ? h("div", { class: "banner attention small", style: "margin:8px 0 0" }, h("strong", {}, "Could not score it: "), g.error)
+        : h("div", { class: "muted small", style: "margin-top:6px" }, scoring ? "Scoring now…" : d.on ? "Not scored yet." : "Not scored. Pick a review model under Settings › Scoring answers, or score it with one here."),
+    h("div", { class: "row", style: "margin-top:10px" },
+      !scoring && d.on && h("button", { class: "small", onclick: scoreNow({}) }, g ? "Score again" : "Score now"),
+      !scoring && h("button", { class: "small", onclick: openPicker }, "Score with…"),
+      h("button", { class: "small", onclick: openYours }, g && g.judge !== "you" ? "I disagree" : "Your score")),
+    picker, yours,
+    mine.length > 1 && h("details", { class: "small", style: "margin-top:8px" }, h("summary", {}, "Earlier scores of this answer"),
+      mine.slice(0, -1).reverse().map((x) => h("div", { class: "muted" }, (x.score !== null ? x.score.toFixed(1) + " / 10" : "failed") + " · " + x.judge + " · " + ago(x.at) + (x.reason ? " · " + x.reason : x.error ? " · " + x.error : "")))));
+  const sib = d.siblings || [];
+  return h("div", {},
+    h("h2", {}, "Score"),
+    sib.length > 1 ? h("div", { class: "score-grid" }, card,
+      h("div", { class: "card" },
+        h("strong", {}, "Same task, other models"),
+        sib.map((s) => h("a", { class: "sibling" + (s.task_id === t.id ? " this" : ""), href: "#/tasks/" + s.task_id },
+          h("span", {}, s.model || "–", h("span", { class: "muted small" }, " " + s.note)),
+          h("strong", {}, s.score !== null && s.score !== undefined ? s.score.toFixed(1) : h("span", { class: "muted small" }, s.status === "done" ? "not scored" : s.status)))),
+        h("div", { class: "muted small", style: "margin-top:6px" }, "Trials and bake-offs re-run a past task, so the answers can be compared.")))
+      : card);
+}
+
+// Settings › Scoring answers.
+async function gradingSettings() {
+  const r = await api("GET", "/api/grading");
+  const s = r.settings;
+  const backendOpts = [["", "Default backend"], ...r.backends.map((b) => [b.name, b.name + (b.cloud ? " (cloud)" : "")])];
+  const names = [...new Set([...r.models.map((m) => m.name), ...r.backends.map((b) => b.default_model).filter(Boolean)])];
+  const b1 = select(backendOpts, s.backend || "", { "aria-label": "Where the review model runs", style: "width:auto" });
+  const m1 = h("input", { list: "grading-models", value: s.model || "", placeholder: "e.g. claude-sonnet-5-5 or qwen3:32b", "aria-label": "Review model", style: "width:260px" });
+  const b2 = select(backendOpts, s.second_backend || "", { "aria-label": "Where the second choice runs", style: "width:auto" });
+  const m2 = h("input", { list: "grading-models", value: s.second_model || "", placeholder: "optional, e.g. gpt-oss:20b", "aria-label": "Second choice", style: "width:260px" });
+  const box = (label, on, tip) => { const c = h("input", { type: "checkbox", checked: on }); return [c, h("label", { class: "row small", style: "gap:8px", title: tip || null }, c, label)]; };
+  const [trials, trialsL] = box("Model trials and bake-offs (past tasks run again on other models)", s.trials);
+  const [ab, abL] = box("Prompt A/B tests, while one runs", s.ab_tests);
+  const [tryF, tryL] = box("Try Forge test asks", s.try_forge);
+  const [all, allL] = box("Every finished task", s.everything, "With a cloud review model this adds a little to every task's cost");
+  let crit = s.criteria.map((c) => ({ ...c }));
+  const critBox = h("div", {});
+  const drawCrit = () => critBox.replaceChildren(
+    ...crit.map((c, i) => h("div", { class: "row crit-row" },
+      h("input", { value: c.name, "aria-label": "Point", style: "width:180px", oninput: (e) => { c.name = e.target.value; } }),
+      h("div", { class: "grow" }, h("input", { value: c.about, "aria-label": "What it means", placeholder: "What it means, for the review model", oninput: (e) => { c.about = e.target.value; } })),
+      h("label", { class: "small muted row", style: "gap:4px" }, "Weight", h("input", { type: "number", min: "0.5", max: "10", step: "0.5", value: String(c.weight), "aria-label": "Weight of " + c.name, style: "width:64px", oninput: (e) => { c.weight = Number(e.target.value); } })),
+      h("button", { class: "small", "aria-label": "Remove " + c.name, onclick: () => { crit.splice(i, 1); drawCrit(); } }, "Remove"))),
+    h("div", { class: "row", style: "margin-top:6px" },
+      crit.length < 8 && h("button", { class: "small", onclick: () => { crit.push({ name: "", about: "", weight: 1 }); drawCrit(); } }, "Add a point"),
+      h("button", { class: "small", onclick: () => { crit = r.defaults.map((c) => ({ ...c })); drawCrit(); } }, "Back to Forge's points")));
+  drawCrit();
+  const sp = r.spend;
+  return h("div", { class: "card" },
+    h("datalist", { id: "grading-models" }, names.map((n) => h("option", { value: n }))),
+    h("h3", { style: "margin-top:0" }, "Review model"),
+    h("div", { class: "row" }, b1, m1),
+    h("p", { class: "muted small" }, "A local model costs only power and waits until no task is running. Claude or Gemini judge local models more fairly; each score costs about a cent and counts towards your cloud cap (" +
+      "$" + sp.month_usd.toFixed(2) + " of $" + sp.monthly_cap_usd.toFixed(2) + " this month). Cloud scoring sends the task and its answer to that service."),
+    h("div", { class: "small" }, "Second choice, for answers the first one wrote, or once the cloud cap is reached"),
+    h("div", { class: "row", style: "margin-top:4px" }, b2, m2),
+    h("h3", { style: "margin-top:18px" }, "Score automatically"),
+    trialsL, abL, tryL, allL,
+    h("p", { class: "muted small" }, "Anything else can be scored from its task's page, or with Score past answers on the Models page."),
+    h("h3", { style: "margin-top:18px" }, "What a good answer means"),
+    h("p", { class: "muted small" }, "Each point is scored 0 to 10; the overall score weighs them by their weight. For code, the review model also sees the file changes and whether the check passed. The scoring prompt itself is under Prompts below."),
+    critBox,
+    h("div", { class: "row", style: "margin-top:12px" },
+      h("button", { class: "primary", onclick: act(() => api("POST", "/api/grading", {
+        backend: b1.value || null, model: m1.value.trim() || null,
+        second_backend: b2.value || null, second_model: m2.value.trim() || null,
+        trials: trials.checked, ab_tests: ab.checked, try_forge: tryF.checked, everything: all.checked,
+        criteria: crit.filter((c) => c.name.trim()),
+      }), "Saved") }, "Save")));
 }
 
 const SKILL_TEXT = { coding: "Coding", reasoning: "Planning and reasoning", writing: "Writing", research: "Research", vision: "Pictures", general: "Everything else" };
@@ -2393,6 +2595,19 @@ function moveSelect(t) {
     return r;
   }, (r) => "Moved to " + r.project));
   return sel;
+}
+
+// One line on why nothing runs, counting the queued tasks by what holds
+// them up; each task's own reason is listed under Queued.
+function queuedSummary(list, here) {
+  const where = here ? " in this project" : "";
+  if (!list.length) return "Nothing is running" + where + ".";
+  const steps = list.filter((t) => (t.why || "").startsWith("not waiting for the GPU")).length;
+  const room = list.length - steps;
+  const parts = [];
+  if (steps) parts.push(steps + " wait for earlier steps");
+  if (room) parts.push(room + " wait for room to run");
+  return "Nothing is running" + where + ". " + list.length + " queued: " + parts.join(", ") + ". Why each one waits is under Queued.";
 }
 
 function waitingReason(t) {
@@ -3089,6 +3304,9 @@ async function settings() {
     h("h2", {}, "Tools inside tasks"),
     h("p", { class: "muted small" }, "Extra tools a task can use, set in forge.toml. See the README's \"More tools inside tasks\" for how to add them."),
     await taskToolsCard(),
+    h("h2", {}, "Scoring answers"),
+    h("p", { class: "muted small" }, "A review model scores answers out of 10, so you can tell which models do your work well. Scores show on the Models page and each task's page."),
+    await gradingSettings(),
     h("h2", {}, "Electricity and costs"),
     h("p", { class: "muted small" }, "Used to cost runs on this PC and compare them with cloud models, on the Models page."),
     await costSettings(),
@@ -3203,12 +3421,13 @@ function promptCompare(p) {
     trialBox,
     h("h3", {}, "How each version has done"),
     (p.results || []).length ? h("div", { class: "table-wrap" }, h("table", {},
-      h("tr", {}, h("th", {}, "Version"), h("th", { class: "num" }, "Runs"), h("th", { class: "num" }, "Finished"), h("th", { class: "num" }, "Checks passed"), h("th", { class: "num" }, "Reviews passed"), h("th", { class: "num" }, "👍 / 👎"), h("th", {}, "Models")),
+      h("tr", {}, h("th", {}, "Version"), h("th", { class: "num" }, "Runs"), h("th", { class: "num" }, "Finished"), h("th", { class: "num" }, "Checks passed"), h("th", { class: "num" }, "Reviews passed"), h("th", { class: "num", title: "Average answer score from the review model, and how many answers it scored" }, "Answer score"), h("th", { class: "num" }, "👍 / 👎"), h("th", {}, "Models")),
       p.results.map((r) => h("tr", {},
         h("td", {}, r.version === 0 ? "Forge's own" : "Version " + r.version, r.version === p.version && h("span", { class: "pill running", style: "margin-left:6px" }, "in use"),
           t && r.version === t.version && h("span", { class: "pill", style: "margin-left:6px" }, "testing")),
         h("td", { class: "num" }, r.runs), h("td", { class: "num" }, pct(r.done, r.runs)),
         h("td", { class: "num" }, pct(r.checks_passed, r.checks_run)), h("td", { class: "num" }, pct(r.reviews_passed, r.reviews_passed + r.reviews_failed)),
+        h("td", { class: "num" }, r.avg_score !== null && r.avg_score !== undefined ? r.avg_score.toFixed(1) + " (" + r.scored + ")" : "–"),
         h("td", { class: "num" }, r.thumbs_up + " / " + r.thumbs_down),
         h("td", { class: "small muted" }, r.models.join(", "))))))
       : h("p", { class: "muted small" }, "No finished runs yet."),

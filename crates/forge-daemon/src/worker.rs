@@ -122,12 +122,37 @@ async fn check_room(shared: &Shared, backend: &Backend, model: &str) -> Result<(
         };
         (busy, total)
     };
+    // What is running now, so a wait names what it waits for.
+    let running_now = {
+        let running = shared.running.lock().unwrap();
+        let mut list: Vec<String> = running
+            .values()
+            .map(|(t, _)| {
+                format!(
+                    "#{} \"{}\" with {} on {}",
+                    t.task_id, t.title, t.model, t.backend
+                )
+            })
+            .collect();
+        list.sort();
+        list
+    };
+    let frees = |why: String| -> String {
+        if running_now.is_empty() {
+            why
+        } else {
+            format!(
+                "{why}. Running now: {}; it can start when that finishes",
+                running_now.join(", ")
+            )
+        }
+    };
     let limit = backend.config().max_parallel.unwrap_or(1).max(1) as usize;
     if busy >= limit {
-        return Err(format!(
-            "{} is busy ({busy} of {limit} at a time; max_parallel in forge.toml)",
+        return Err(frees(format!(
+            "waits for {model}: {} is busy ({busy} of {limit} at a time; max_parallel in forge.toml)",
             backend.name()
-        ));
+        )));
     }
     let cfg = backend.config();
     let local_gpu = cfg.is_local() && cfg.kind == BackendKind::Ollama;
@@ -162,9 +187,13 @@ async fn check_room(shared: &Shared, backend: &Backend, model: &str) -> Result<(
     }
     let reading = shared.reading();
     if let Some(r) = &reading {
-        forge_core::resources::may_start(r, &shared.env.config.limits, total, &need)?;
+        forge_core::resources::may_start(r, &shared.env.config.limits, total, &need)
+            .map_err(|why| frees(format!("waits for {model} on {}: {why}", backend.name())))?;
     } else if total >= shared.env.config.limits.max_running.max(1) {
-        return Err("another task is running".into());
+        return Err(frees(format!(
+            "waits for {model} on {}: another task is running",
+            backend.name()
+        )));
     }
     // A GPU on another PC: ask its agent whether the model fits.
     if !cfg.is_local() && cfg.agent_url.is_some() && cfg.kind == BackendKind::Ollama && !need.loaded
@@ -413,7 +442,14 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
             }
         };
         if cfg.kind == BackendKind::Human {
-            store.add_note(task.id, "forge", "message", "This task is assigned to you.")?;
+            const YOURS: &str = "This task is assigned to you.";
+            let said = store
+                .list_notes(task.id)?
+                .iter()
+                .any(|n| n.author == "forge" && n.body == YOURS);
+            if !said {
+                store.add_note(task.id, "forge", "message", YOURS)?;
+            }
             store.set_task_status(task.id, TaskStatus::Waiting)?;
             shared
                 .notify(

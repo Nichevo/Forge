@@ -15,6 +15,7 @@ mod api;
 mod auth;
 pub mod desktop;
 pub(crate) mod docs_api;
+mod grading_api;
 mod gui_api;
 pub mod mcp;
 mod memory_api;
@@ -194,6 +195,8 @@ pub struct Shared {
     pub(crate) on_hold: Mutex<bool>,
     /// Model downloads, by "backend/model".
     pub(crate) pulls: Mutex<HashMap<String, models_api::Pull>>,
+    /// Runs whose answers are being scored now.
+    pub(crate) scoring: Mutex<std::collections::HashSet<i64>>,
     http: reqwest::Client,
 }
 
@@ -297,6 +300,7 @@ impl Shared {
             tray_report: Mutex::new(None),
             on_hold: Mutex::new(false),
             pulls: Mutex::new(HashMap::new()),
+            scoring: Mutex::new(std::collections::HashSet::new()),
             http: reqwest::Client::new(),
         }
     }
@@ -439,6 +443,7 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
         tokio::spawn(worker::watch_stepping_aside(shared.clone())),
         tokio::spawn(worker::run_queue(shared.clone())),
         tokio::spawn(worker::run_schedules(shared.clone())),
+        tokio::spawn(grading_api::run_scoring(shared.clone())),
         tokio::spawn(memory_api::keep_in_sync(shared.clone())),
         tokio::spawn(worker::check_updates(shared)),
     ]

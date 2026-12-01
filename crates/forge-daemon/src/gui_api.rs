@@ -826,6 +826,71 @@ pub async fn set_hold(State(shared): State<Arc<Shared>>, Json(b): Json<Hold>) ->
     Ok(Json(json!({"on_hold": b.on_hold})))
 }
 
+/// Why each queued task has not started, in plain words: the step or
+/// parts it waits for (and what those wait on), or why there is no room
+/// for it yet, as the worker last found.
+pub(crate) fn queue_reasons(
+    tasks: &[forge_core::store::Task],
+    reasons: &std::collections::HashMap<i64, String>,
+) -> std::collections::HashMap<i64, String> {
+    use forge_core::store::TaskStatus;
+    let find = |id: i64| tasks.iter().find(|t| t.id == id);
+    let open = |id: &i64| {
+        find(*id).is_some_and(|t| !matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled))
+    };
+    let describe = |id: i64| -> String {
+        let Some(t) = find(id) else {
+            return format!("#{id}");
+        };
+        let state = match t.status {
+            TaskStatus::Waiting if t.backend.as_deref() == Some("you") => {
+                "yours to do: reply on it or press Mark done".to_string()
+            }
+            TaskStatus::Waiting => "waiting for you".to_string(),
+            TaskStatus::Running | TaskStatus::Checking => "running".to_string(),
+            TaskStatus::Queued | TaskStatus::HandedBack => match reasons.get(&t.id) {
+                Some(r) => format!("queued: {r}"),
+                None => "queued".to_string(),
+            },
+            TaskStatus::Failed => "failed".to_string(),
+            TaskStatus::NeedsReview => "waiting for your review".to_string(),
+            other => format!("{other:?}").to_lowercase(),
+        };
+        format!("#{id} \"{}\" ({state})", t.title.trim())
+    };
+    let mut out = std::collections::HashMap::new();
+    for t in tasks
+        .iter()
+        .filter(|t| matches!(t.status, TaskStatus::Queued | TaskStatus::HandedBack))
+    {
+        let parts = tasks
+            .iter()
+            .filter(|c| c.parent_id == Some(t.id) && open(&c.id))
+            .count();
+        let before: Vec<String> = t
+            .wait_for
+            .iter()
+            .chain(t.after_task.iter())
+            .filter(|id| open(id) && find(**id).map_or(true, |c| c.parent_id != Some(t.id)))
+            .map(|id| describe(*id))
+            .collect();
+        let why = if parts > 0 {
+            format!("waits for its {parts} part(s) to finish, then puts them together")
+        } else if !before.is_empty() {
+            format!(
+                "not waiting for the GPU: it waits for {} to finish first",
+                before.join(", ")
+            )
+        } else if let Some(r) = reasons.get(&t.id) {
+            r.clone()
+        } else {
+            "about to start: Forge checks for room every few seconds".to_string()
+        };
+        out.insert(t.id, why);
+    }
+    out
+}
+
 /// Everything in motion, for the activity map: one lane per place a model
 /// runs, with what runs there now and what is queued for it; then what is
 /// queued for wherever has room, what waits for you, and what just ended.
@@ -861,40 +926,10 @@ pub async fn activity(State(shared): State<Arc<Shared>>) -> ApiResult {
         .filter(|t| matches!(t.status, TaskStatus::Queued | TaskStatus::HandedBack))
         .collect();
     queued.sort_by_key(|t| t.id);
-    // What a queued step still waits for: its parts, or earlier steps.
-    let open = |id: &i64| {
-        tasks
-            .iter()
-            .find(|t| t.id == *id)
-            .is_some_and(|t| !matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled))
-    };
+    let why_queued = queue_reasons(&tasks, &reasons);
     let queued_json = |t: &forge_core::store::Task| {
         let mut v = brief(t);
-        let parts = tasks
-            .iter()
-            .filter(|c| c.parent_id == Some(t.id) && open(&c.id))
-            .count();
-        let before: Vec<String> = t
-            .wait_for
-            .iter()
-            .chain(t.after_task.iter())
-            .filter(|id| {
-                open(id)
-                    && tasks
-                        .iter()
-                        .all(|c| c.id != **id || c.parent_id != Some(t.id))
-            })
-            .map(|id| format!("#{id}"))
-            .collect();
-        v["why"] = if parts > 0 {
-            json!(format!(
-                "waits for its {parts} part(s) to finish, then puts them together"
-            ))
-        } else if !before.is_empty() {
-            json!(format!("waits for {}", before.join(", ")))
-        } else {
-            json!(reasons.get(&t.id))
-        };
+        v["why"] = json!(why_queued.get(&t.id));
         v
     };
     let lanes: Vec<Value> = shared

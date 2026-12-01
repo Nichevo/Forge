@@ -38,6 +38,14 @@ Reply with only a JSON object: {\"verdict\": \"accept\" or \"hand_back\", \"reas
 \"unmet\": [each requirement that is not met]}. Hand back if any stated requirement is missing, wrong, \
 or only claimed but not shown. Accept if every requirement is met, even if you would have done it differently.";
 
+pub const SCORE: &str = "You score an answer that another AI model gave for Forge, so the person can tell \
+which models do their work well. Read the task, the person's notes and the answer, then score each point you are given \
+from 0 to 10: 10 is what a careful expert would hand over, 7 is good with small gaps, 5 is usable but with real gaps, \
+2 is mostly wrong or missing, 0 is wrong, empty or off-task. Judge only what the answer shows: work that is claimed but \
+not shown counts as not done. Do not reward length or confident wording, and do not redo the task. \
+Reply with only a JSON object: {\"scores\": {\"<point>\": <0-10>, ...}, \"reason\": \"one to three short sentences: \
+what is good and what is missing or wrong\"}";
+
 pub const PLANNER: &str = "You plan work for Forge, a job runner that hands tasks to AI models one at a time. \
 Split the goal into requirements and then into small tasks that together meet every requirement.\n\
 \n\
@@ -46,8 +54,9 @@ Cover everything the goal and the notes ask for, and nothing they do not.\n\
 \n\
 Tasks: each is small enough for one model to finish in under an hour, says exactly what to do and how to tell it is done, \
 and names the requirements it covers. List them in the order they must run: a task may use what earlier tasks made. \
-Give each a role from the list when one fits, or leave role empty. Use the role \"you\" for a step only the person can do \
-(a decision, a purchase, a sign-off).\n\
+Give each a role from the list when one fits, or leave role empty. Use the role \"you\" only for a step a model cannot do at all \
+(a purchase, plugging something in, signing in somewhere). Never make a step for the person to decide, confirm, approve or sign off: \
+put each decision in \"questions\" with a sensible default, and plan on it.\n\
 \n\
 Optional: tasks that do not depend on each other can run side by side; give such a task \"after\": the numbers (from 1) \
 of the earlier tasks it needs, or [] for none. Without \"after\" a task needs the one before it. For a big goal, group tasks \
@@ -72,6 +81,11 @@ pub const BUILT_IN: &[(&str, &str, &str)] = &[
         "planner",
         PLANNER,
         "For splitting a goal into an epic's tasks.",
+    ),
+    (
+        "score",
+        SCORE,
+        "For the review model that scores answers out of 10.",
     ),
 ];
 
@@ -173,9 +187,22 @@ pub fn trial(store: &Store, name: &str) -> Result<Option<Trial>> {
         .and_then(|v| serde_json::from_value(v).ok()))
 }
 
+/// True while any prompt has an A/B test running.
+pub fn any_trial(store: &Store) -> Result<bool> {
+    for (name, _, _) in BUILT_IN {
+        if trial(store, name)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Start testing `version` of a prompt on `share` percent of runs.
 pub fn start_trial(store: &Store, name: &str, version: i64, share: u32) -> Result<Trial> {
     built_in(name)?;
+    if name == "score" {
+        bail!("the scoring prompt cannot be A/B tested, since it is what scores the tests; save a new version and compare scores before and after instead");
+    }
     let now = current(store, name)?;
     if version == now.version {
         bail!("version {version} is the one in use; pick another to test against it");
@@ -234,8 +261,23 @@ pub fn for_run(store: &Store, name: &str, roll: u32) -> Result<Versioned> {
     }
 }
 
-/// How a test is going, in a sentence.
+/// How a test is going, in a sentence, with the review model's average
+/// answer scores once both versions have a few.
 pub fn verdict(in_use: &crate::store::PromptResult, tried: &crate::store::PromptResult) -> String {
+    let base = outcome_verdict(in_use, tried);
+    match (in_use.avg_score, tried.avg_score) {
+        (Some(a), Some(b)) if in_use.scored >= 3 && tried.scored >= 3 => format!(
+            "{base} Answer scores: version {} {a:.1}/10 over {} answers, version {} {b:.1}/10 over {}.",
+            in_use.version, in_use.scored, tried.version, tried.scored
+        ),
+        _ => base,
+    }
+}
+
+fn outcome_verdict(
+    in_use: &crate::store::PromptResult,
+    tried: &crate::store::PromptResult,
+) -> String {
     let need = |r: &crate::store::PromptResult| (TRIAL_MIN_RUNS - r.runs).max(0);
     if need(in_use) > 0 || need(tried) > 0 {
         return format!(
