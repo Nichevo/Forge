@@ -1284,7 +1284,7 @@ async function task(id, fresh) {
       h("a", { href: "#/system" }, "See this PC")),
     d.parent && h("div", { class: "muted small", style: "margin-top:10px" }, "Part of ", h("a", { href: "#/tasks/" + d.parent.id }, "#" + d.parent.id + " " + d.parent.title), ", which finishes up once all its parts are done."),
     (d.children || []).length ? childSteps(d.children) : "",
-    !running && d.may_split && !["done", "cancelled"].includes(t.status) && splitBox(t),
+    !running && d.may_split && !d.proposal && !["done", "cancelled"].includes(t.status) && splitBox(t),
     !running && latest && assumptionsCard(t, latest),
     !running && await scoreSection(t, runs),
     (() => {
@@ -1357,7 +1357,7 @@ function proposalCard(t, p, opts) {
         select(opts.roles.map(([v, l]) => [v, v ? v : "Same as now"]), part.role || "", { "aria-label": "Role", onchange: (e) => { part.role = e.target.value || null; } }),
         select(opts.models.map(([v, l]) => [v, v ? l : "Forge picks"]), part.model || "", { "aria-label": "Model", onchange: (e) => { part.model = e.target.value || null; } }),
         h("button", { class: "small", title: "Remove this part", "aria-label": "Remove part " + (i + 1), onclick: () => { editing.splice(i, 1); render(); } }, "×"))),
-      editing.length < 6 && h("button", { class: "small", onclick: () => { editing.push({ title: "", after: null }); render(); } }, "Add a part"));
+      editing.length < 6 && h("button", { class: "small", style: "justify-self:start", onclick: () => { editing.push({ title: "", after: null }); render(); } }, "Add a part"));
   } else if (parts.length) {
     rows = h("div", { class: "split-parts" }, parts.map((part, i) => h("div", { class: "split-part" },
       h("span", { class: "outline-num" }, String(i + 1)),
@@ -1366,7 +1366,7 @@ function proposalCard(t, p, opts) {
   }
   return h("div", { class: "proposal" },
     h("div", { class: "proposal-head" }, p.kind === "epic" ? "This looks like a project. Make it an epic?" : "This looks bigger than one go. Split it into " + parts.length + " parts?"),
-    p.reason && h("div", { class: "muted small" }, "Why: " + p.reason + (sideBySide && !editing ? " Parts that do not wait for each other run side by side." : "")),
+    p.reason && h("div", { class: "muted small" }, "Why: " + p.reason.trim().replace(/[.!]?$/, ".") + (sideBySide && !editing ? " Parts that do not wait for each other run side by side." : "")),
     p.kind === "epic" && h("div", { class: "small" }, "Goal: " + p.goal + ". The planner writes a plan with requirements and steps, which you approve before anything runs; this task ends."),
     rows,
     h("div", { class: "row wrap", style: "margin-top:10px" },
@@ -1868,7 +1868,7 @@ function taskTotals(costs) {
   const ms = 1000 * costs.reduce((a, c) => a + (c.model_seconds || 0), 0);
   const tokens = costs.reduce((a, c) => a + (c.prompt_tokens || 0) + (c.completion_tokens || 0), 0);
   const spent = costs.reduce((a, c) => a + (c.cost || 0), 0);
-  const bits = [costs.length + (costs.length === 1 ? " run" : " runs"), ms ? secs(ms) + " of model time" : "", tokens ? compact(tokens) + " tokens" : "", spent ? money(spent, cur) : ""].filter(Boolean);
+  const bits = [costs.length + (costs.length === 1 ? " run" : " runs"), ms >= 1000 ? secs(ms) + " of model time" : "", tokens ? compact(tokens) + " tokens" : "", spent ? money(spent, cur) : ""].filter(Boolean);
   return h("span", { class: "muted small chip-note" }, bits.join(" · "));
 }
 

@@ -2233,6 +2233,19 @@ fn quiet_step(tool: &str, args: &serde_json::Value) -> String {
         "read_doc" => format!("read {} in the docs", arg("ref")),
         "calculate" => format!("work out {}", arg("expression")),
         "current_time" => "check the date and time".into(),
+        // What it says it is doing now, from its checklist.
+        "update_checklist" => args
+            .get("items")
+            .and_then(|v| v.as_array())
+            .and_then(|items| {
+                items
+                    .iter()
+                    .find(|i| i.get("state").and_then(|s| s.as_str()) == Some("doing"))
+            })
+            .and_then(|i| i.get("text").and_then(|t| t.as_str()))
+            .map(|t| t.trim().to_string())
+            .unwrap_or_else(|| "update its checklist".into()),
+        "queue_task" => format!("suggest a follow-up task: {}", arg("title")),
         other => format!("use {}", other.replace('_', " ")),
     }
 }
