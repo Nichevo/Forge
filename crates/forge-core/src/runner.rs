@@ -333,6 +333,13 @@ where they said nothing, keep the defaults. If they asked a question, answer it 
 your answer is what later steps are told, so start it with \"Decided:\" and list every decision in full, one per line \
 starting with \"- \". Ask the person something only if their reply leaves a decision that cannot be defaulted.";
 
+/// Task kinds that plan or check work rather than do it.
+const PLANNING_KINDS: &[&str] = &["plan", "replan", "verify"];
+
+/// Tools that change things outside the task's folder. Planning never gets
+/// them: a plan that wants a schedule says so in a step.
+const ACTING_TOOLS: &[&str] = &["create_schedule", "update_schedule", "remember"];
+
 pub fn build_messages(
     task: &Task,
     notes: &[Note],
@@ -368,6 +375,15 @@ pub fn build_messages(
                 "\n\nYour workspace is {}. Paths are relative to it.",
                 ws.display()
             ));
+            // A new scratch folder: say so, so the model does not go
+            // looking for files that are not there.
+            let empty = std::fs::read_dir(ws).is_ok_and(|mut d| d.next().is_none());
+            if empty {
+                system.push_str(
+                    " It is empty: there are no files in it yet, so do not search it. \
+                     What earlier work handed over is in the task text.",
+                );
+            }
             // Where things are, so a small model need not search for them.
             if let Some(map) = crate::repomap::map(ws, crate::repomap::MAX_CHARS) {
                 system.push_str(
@@ -779,6 +795,11 @@ pub async fn run_task<H: RunHooks>(
     } else {
         Vec::new()
     };
+    // Planning and checking only read: they never add schedules or facts.
+    // The steps they plan do that.
+    if PLANNING_KINDS.contains(&task.kind.as_str()) {
+        specs.retain(|s| !ACTING_TOOLS.contains(&s.name.as_str()));
+    }
 
     // Opening messages: fresh, or carried over from an earlier run.
     let mut messages = match opts.resume_from {
@@ -1274,6 +1295,14 @@ pub async fn run_task<H: RunHooks>(
                         }
                         Ok(()) if call.name == "queue_task" => {
                             queue_task_from_call(store, &task, &opts.model, &call)
+                                .unwrap_or_else(|e| format!("Error: {e:#}"))
+                        }
+                        Ok(()) if call.name == "list_schedules" => store
+                            .list_schedules()
+                            .map(|l| crate::schedule::listing(&l))
+                            .unwrap_or_else(|e| format!("Error: {e:#}")),
+                        Ok(()) if call.name == "update_schedule" => {
+                            update_schedule_from_call(store, &call)
                                 .unwrap_or_else(|e| format!("Error: {e:#}"))
                         }
                         Ok(()) => {
@@ -1814,6 +1843,26 @@ fn add_schedule_from_call(store: &Store, task: &Task, call: &ToolCall) -> Result
         "Added schedule '{name}': {}. Next run {next}. The person can pause or delete it on the Schedules page.",
         crate::schedule::describe(&cron)
     ))
+}
+
+/// Change the schedule a model asked to change, once the person has said yes.
+fn update_schedule_from_call(store: &Store, call: &ToolCall) -> Result<String> {
+    let name = call
+        .arguments
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let change = crate::schedule::Change::from_args(&call.arguments)?;
+    store.update_schedule(&name, &change)?;
+    let now = store
+        .list_schedules()?
+        .into_iter()
+        .find(|s| s.name == name)
+        .map(|s| crate::schedule::listing(&[s]))
+        .unwrap_or_default();
+    Ok(format!("Changed schedule '{name}'. It is now:\n{now}"))
 }
 
 /// The outcome for the walkthrough: a waiting run says why and what to do.

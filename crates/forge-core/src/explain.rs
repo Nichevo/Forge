@@ -314,6 +314,16 @@ fn action(a: &Action, workspace: &Path) -> (String, String, Vec<Effect>) {
             ),
             vec![Changes],
         ),
+        Action::ListSchedules => (
+            "list schedules".into(),
+            "Lists the schedules Forge already has.".into(),
+            vec![Reads],
+        ),
+        Action::ChangeSchedule { name, change } => (
+            "change a schedule".into(),
+            format!("Changes the schedule '{name}': {change}."),
+            vec![Changes],
+        ),
         Action::Mcp {
             server,
             tool,

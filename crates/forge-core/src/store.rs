@@ -2089,6 +2089,33 @@ impl Store {
         Ok(())
     }
 
+    /// Change an existing schedule's time, what it asks, or whether it runs.
+    /// A new time counts from now, so it does not catch up runs it never had.
+    pub fn update_schedule(&self, name: &str, change: &crate::schedule::Change) -> Result<()> {
+        let Some(mut s) = self.list_schedules()?.into_iter().find(|s| s.name == name) else {
+            bail!("no schedule named '{name}'; list_schedules shows their names");
+        };
+        if let Some(cron) = &change.cron {
+            crate::schedule::parse_cron(cron)?;
+            self.conn.execute(
+                "UPDATE schedules SET cron = ?2, last_fired_at = ?3 WHERE id = ?1",
+                params![s.id, cron.trim(), now()],
+            )?;
+        }
+        if let Some(ask) = &change.ask {
+            s.template.title = ask.lines().next().unwrap_or(ask).chars().take(80).collect();
+            s.template.spec = ask.clone();
+            self.conn.execute(
+                "UPDATE schedules SET template = ?2 WHERE id = ?1",
+                params![s.id, serde_json::to_string(&s.template)?],
+            )?;
+        }
+        if let Some(paused) = change.paused {
+            self.set_schedule_enabled(name, !paused)?;
+        }
+        Ok(())
+    }
+
     pub fn delete_schedule(&self, name: &str) -> Result<()> {
         let n = self
             .conn
@@ -3201,6 +3228,41 @@ mod tests {
         assert_eq!(store.messages_until(run, Some(2)).unwrap(), vec![m1, m2]);
         assert_eq!(store.messages_until(run, None).unwrap().len(), 3);
         assert_eq!(store.list_events(run).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn schedules_can_be_changed_in_place() {
+        let s = Store::open_in_memory().unwrap();
+        s.add_schedule(
+            "daily",
+            "0 8 * * *",
+            &TaskTemplate {
+                project: "inbox".into(),
+                title: "placeholder".into(),
+                spec: "placeholder".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.update_schedule(
+            "daily",
+            &crate::schedule::Change {
+                cron: Some("30 9 * * *".into()),
+                ask: Some("Ask a new question\nthen log it".into()),
+                paused: Some(true),
+            },
+        )
+        .unwrap();
+        let all = s.list_schedules().unwrap();
+        assert_eq!(all.len(), 1, "changed, not added");
+        assert_eq!(all[0].cron, "30 9 * * *");
+        assert_eq!(all[0].template.title, "Ask a new question");
+        assert_eq!(all[0].template.spec, "Ask a new question\nthen log it");
+        assert_eq!(all[0].template.project, "inbox");
+        assert!(!all[0].enabled);
+        assert!(s
+            .update_schedule("nope", &crate::schedule::Change::default())
+            .is_err());
     }
 
     #[test]
