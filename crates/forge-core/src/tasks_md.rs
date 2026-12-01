@@ -146,6 +146,7 @@ pub fn parse(text: &str, custom_roles: &[Role]) -> Result<(Option<String>, Plan)
                         covers,
                         milestone: None,
                         after: None,
+                        profile: None,
                     },
                 ));
             }

@@ -294,12 +294,25 @@ pub enum Mode {
     Shared,
     /// A container of its own.
     Own,
+    /// One container for every step of an epic, on the folder they share.
+    Epic,
     /// No Python.
     Off,
 }
 
-/// A task's choice, as stored: `shared`, `own:data`, `off`. Empty means
-/// the default: its own container for an epic's task, else shared.
+/// A task's epic, for its container: steps that share the epic's folder
+/// share one container too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InEpic {
+    pub id: i64,
+    /// The step works in a folder every step shares (not its own copy of
+    /// a git repository, and not a scratch folder).
+    pub shared_folder: bool,
+}
+
+/// A task's choice, as stored: `shared`, `own:data`, `epic:data`, `off`.
+/// Empty means the default: the epic's container for an epic's task (or
+/// its own, where the steps cannot share one), else shared.
 pub fn parse_choice(choice: Option<&str>, in_epic: bool) -> (Mode, Option<String>) {
     let choice = choice.unwrap_or("").trim();
     let (mode, profile) = match choice.split_once(':') {
@@ -310,7 +323,8 @@ pub fn parse_choice(choice: Option<&str>, in_epic: bool) -> (Mode, Option<String
         "own" => Mode::Own,
         "off" => Mode::Off,
         "shared" => Mode::Shared,
-        _ if in_epic => Mode::Own,
+        "epic" => Mode::Epic,
+        _ if in_epic => Mode::Epic,
         _ => Mode::Shared,
     };
     (mode, profile)
@@ -336,6 +350,8 @@ pub struct Plan {
     pub memory_mb: u64,
     pub timeout: Duration,
     pub task_id: i64,
+    /// The epic whose steps share the container (`Mode::Epic`).
+    pub epic_id: Option<i64>,
     /// Where Forge notes each container's last use.
     pub data_dir: PathBuf,
 }
@@ -348,6 +364,10 @@ pub fn own_name(task_id: i64) -> String {
     format!("forge-task-{task_id}")
 }
 
+pub fn epic_name(epic_id: i64) -> String {
+    format!("forge-epic-{epic_id}")
+}
+
 /// Work out a task's container. `workspace` is the task's folder, if it
 /// has one; tasks without get a folder under `sandbox/`.
 #[allow(clippy::too_many_arguments)]
@@ -357,19 +377,27 @@ pub fn plan(
     data_dir: &Path,
     task_id: i64,
     choice: Option<&str>,
-    in_epic: bool,
+    epic: Option<InEpic>,
     workspace: Option<&Path>,
     may_write: bool,
 ) -> Result<Option<Plan>> {
     if !cfg.enabled {
         return Ok(None);
     }
-    let (mut mode, profile) = parse_choice(choice, in_epic);
+    let (mut mode, profile) = parse_choice(choice, epic.is_some());
     if mode == Mode::Off {
         return Ok(None);
     }
+    // One container for the epic only where its steps share a folder and
+    // may change it: a step that may only read gets its folder read-only
+    // in a container of its own.
+    if mode == Mode::Epic
+        && !(epic.is_some_and(|e| e.shared_folder || workspace.is_none()) && may_write)
+    {
+        mode = Mode::Own;
+    }
     // A task with files of its own needs them mounted, so it gets its own.
-    if workspace.is_some() {
+    if workspace.is_some() && mode == Mode::Shared {
         mode = Mode::Own;
     }
     let name = profile.unwrap_or_else(|| cfg.default_profile.clone());
@@ -389,6 +417,20 @@ pub fn plan(
                 mount.clone(),
                 format!("/work/{sub}"),
                 mount.join(sub),
+                false,
+            )
+        }
+        Mode::Epic => {
+            let id = epic.map(|e| e.id).unwrap_or_default();
+            let host = match workspace {
+                Some(w) => w.to_path_buf(),
+                None => crate::space::epic_folder(data_dir, id),
+            };
+            (
+                epic_name(id),
+                host.clone(),
+                "/work".to_string(),
+                host,
                 false,
             )
         }
@@ -423,6 +465,7 @@ pub fn plan(
         host_dir,
         timeout: Duration::from_secs(cfg.timeout_seconds.clamp(5, 3600)),
         task_id,
+        epic_id: epic.map(|e| e.id),
         data_dir: data_dir.to_path_buf(),
     }))
 }
@@ -447,10 +490,12 @@ pub struct ContainerInfo {
     pub image: String,
     pub running: bool,
     pub status: String,
-    /// "shared" or "own".
+    /// "shared", "own" or "epic".
     pub kind: String,
     pub profile: String,
     pub task_id: Option<i64>,
+    /// The epic whose steps share it.
+    pub epic_id: Option<i64>,
     pub cpu_percent: Option<f64>,
     pub memory: Option<String>,
     /// Minutes since a task last ran code in it.
@@ -637,10 +682,10 @@ pub fn run_args(p: &Plan) -> Vec<String> {
         "--label".into(),
         format!(
             "forge.kind={}",
-            if p.mode == Mode::Shared {
-                "shared"
-            } else {
-                "own"
+            match p.mode {
+                Mode::Shared => "shared",
+                Mode::Epic => "epic",
+                _ => "own",
             }
         ),
         "--label".into(),
@@ -666,6 +711,10 @@ pub fn run_args(p: &Plan) -> Vec<String> {
     if p.mode == Mode::Own {
         args.push("--label".into());
         args.push(format!("forge.task={}", p.task_id));
+    }
+    if let (Mode::Epic, Some(e)) = (p.mode, p.epic_id) {
+        args.push("--label".into());
+        args.push(format!("forge.epic={e}"));
     }
     // Files made in /work belong to you, not root, on Linux and macOS.
     #[cfg(unix)]
@@ -807,7 +856,7 @@ pub async fn containers(bin: &str, data_dir: &Path) -> Result<Vec<ContainerInfo>
             "--filter",
             "label=forge.sandbox=container",
             "--format",
-            "{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}\t{{.Label \"forge.kind\"}}\t{{.Label \"forge.profile\"}}\t{{.Label \"forge.task\"}}",
+            "{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}\t{{.Label \"forge.kind\"}}\t{{.Label \"forge.profile\"}}\t{{.Label \"forge.task\"}}\t{{.Label \"forge.epic\"}}",
         ],
         Duration::from_secs(20),
     )
@@ -826,6 +875,7 @@ pub async fn containers(bin: &str, data_dir: &Path) -> Result<Vec<ContainerInfo>
                 kind: get(4),
                 profile: get(5),
                 task_id: get(6).parse().ok(),
+                epic_id: get(7).parse().ok(),
                 cpu_percent: None,
                 memory: None,
                 idle_minutes: idle_minutes(data_dir, &get(0)),
@@ -861,13 +911,14 @@ pub async fn containers(bin: &str, data_dir: &Path) -> Result<Vec<ContainerInfo>
     Ok(list)
 }
 
-/// Tidy up: stop shared containers idle longer than `idle_minutes`, and
-/// remove task containers whose task is no longer running. Returns what it
-/// did, for the log.
+/// Tidy up: stop shared and epic containers idle longer than
+/// `idle_minutes`, remove task containers whose task is no longer running,
+/// and epic containers whose epic is over. Returns what it did, for the log.
 pub async fn tidy(
     cfg: &SandboxConfig,
     data_dir: &Path,
     running_tasks: &[i64],
+    live_epics: &[i64],
 ) -> Result<Vec<String>> {
     if !status(&cfg.docker).await.running {
         return Ok(Vec::new());
@@ -879,7 +930,11 @@ pub async fn tidy(
                 remove(&cfg.docker, &c.name).await?;
                 done.push(format!("removed {} (task {t} finished)", c.name));
             }
-            ("shared", _)
+            ("epic", _) if c.epic_id.is_some_and(|e| !live_epics.contains(&e)) => {
+                remove(&cfg.docker, &c.name).await?;
+                done.push(format!("removed {} (its epic is over)", c.name));
+            }
+            ("shared" | "epic", _)
                 if c.running && c.idle_minutes.map_or(true, |m| m >= cfg.idle_minutes) =>
             {
                 stop(&cfg.docker, &c.name).await?;
@@ -899,18 +954,57 @@ mod tests {
     fn tasks_share_a_container_unless_they_are_epics_or_have_files() {
         let cfg = SandboxConfig::default();
         let dir = Path::new("/data");
-        let p = plan(&cfg, &[], dir, 7, None, false, None, false)
+        let p = plan(&cfg, &[], dir, 7, None, None, None, false)
             .unwrap()
             .unwrap();
         assert_eq!(p.container, "forge-shared-python");
         assert_eq!(p.workdir, "/work/task-7");
         assert_eq!(p.mount, dir.join("sandbox").join("shared-python"));
 
-        let p = plan(&cfg, &[], dir, 7, None, true, None, false)
+        // An epic's step with no folder of its own: the epic's container.
+        let e = InEpic {
+            id: 3,
+            shared_folder: false,
+        };
+        let p = plan(&cfg, &[], dir, 7, None, Some(e), None, true)
             .unwrap()
             .unwrap();
-        assert_eq!(p.container, "forge-task-7");
+        assert_eq!(p.container, "forge-epic-3");
+        assert_eq!(p.mode, Mode::Epic);
+        assert_eq!(p.mount, crate::space::epic_folder(dir, 3));
+        // Steps that share the epic's folder share its container.
+        let shared = Path::new("/data/epics/epic-3");
+        let e = InEpic {
+            id: 3,
+            shared_folder: true,
+        };
+        let p = plan(&cfg, &[], dir, 8, None, Some(e), Some(shared), true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.container, "forge-epic-3");
+        assert_eq!(p.mount, shared);
+        assert!(run_args(&p).contains(&"forge.epic=3".to_string()));
+        // Each in its own copy of a repository: a container each.
+        let copy = Path::new("/data/worktrees/p-task-9");
+        let e = InEpic {
+            id: 3,
+            shared_folder: false,
+        };
+        let p = plan(&cfg, &[], dir, 9, None, Some(e), Some(copy), true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.container, "forge-task-9");
         assert_eq!(p.mode, Mode::Own);
+        // One that may only read gets its own, read-only.
+        let e = InEpic {
+            id: 3,
+            shared_folder: true,
+        };
+        let p = plan(&cfg, &[], dir, 10, None, Some(e), Some(shared), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.container, "forge-task-10");
+        assert!(p.read_only);
 
         let ws = Path::new("/data/workspaces/p/7");
         let p = plan(
@@ -919,7 +1013,7 @@ mod tests {
             dir,
             7,
             Some("shared:data"),
-            false,
+            None,
             Some(ws),
             false,
         )
@@ -934,17 +1028,17 @@ mod tests {
         assert_eq!(p.profile.name, "data");
         assert_eq!(p.memory_mb, 6144);
 
-        assert!(plan(&cfg, &[], dir, 7, Some("off"), false, None, false)
+        assert!(plan(&cfg, &[], dir, 7, Some("off"), None, None, false)
             .unwrap()
             .is_none());
         let off = SandboxConfig {
             enabled: false,
             ..Default::default()
         };
-        assert!(plan(&off, &[], dir, 7, None, false, None, false)
+        assert!(plan(&off, &[], dir, 7, None, None, None, false)
             .unwrap()
             .is_none());
-        assert!(plan(&cfg, &[], dir, 7, Some("own:nope"), false, None, false).is_err());
+        assert!(plan(&cfg, &[], dir, 7, Some("own:nope"), None, None, false).is_err());
     }
 
     #[test]
@@ -955,7 +1049,7 @@ mod tests {
             Path::new("/data"),
             3,
             Some("own"),
-            false,
+            None,
             None,
             false,
         )

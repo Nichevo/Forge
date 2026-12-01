@@ -110,7 +110,7 @@ pub async fn start_shared(
         &shared.paths.data_dir,
         0,
         Some(&choice),
-        false,
+        None,
         None,
         true,
     )

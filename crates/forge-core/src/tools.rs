@@ -149,6 +149,10 @@ pub struct Toolbox {
     pub memory: Option<crate::memory::Memory>,
     /// The task, for the source of facts it adds.
     pub task_id: Option<i64>,
+    /// The task's epic, if it is a step of one.
+    pub epic_id: Option<i64>,
+    /// It works in a scratch folder and may ask for a real one.
+    pub may_ask_space: bool,
     /// The model can look at images (screenshots are shown to it).
     pub vision: bool,
     /// The task may be split into child steps (see `steps::model_may_split`).
@@ -425,6 +429,8 @@ impl Toolbox {
             command_timeout: Duration::from_secs(300),
             memory: None,
             task_id: None,
+            epic_id: None,
+            may_ask_space: false,
             vision: false,
             can_split: false,
             can_make_epic: false,
@@ -718,6 +724,18 @@ impl Toolbox {
         out.push(schedule_spec());
         out.push(update_schedule_spec());
         out.push(ask_human_spec());
+        if self.may_ask_space {
+            out.push(spec(
+                "ask_for_space",
+                "Ask the person for a real folder to keep your work in, instead of your scratch folder \
+                 that later steps and the person cannot see. Use it before writing files that later \
+                 steps or the person need. The person picks a folder of its own, a folder they name, \
+                 or no; the task waits for the answer, and what you already wrote is copied over.",
+                json!({"type":"object","properties":{
+                    "reason":{"type":"string","description":"What you will keep there and who needs it, in one short sentence."}},
+                    "required":["reason"]}),
+            ));
+        }
         out.push(checklist_spec());
         if self.can_queue {
             out.push(spec(
@@ -1013,6 +1031,10 @@ impl Toolbox {
                 }])
             }
             "ask_human" => Plan::AskHuman(crate::question::Asked::from_args(a)?),
+            "ask_for_space" => Plan::AskHuman(crate::space::question(
+                a.get("reason").and_then(Value::as_str).unwrap_or(""),
+                self.epic_id,
+            )),
             "hand_back" => {
                 let kind = a
                     .get("kind")

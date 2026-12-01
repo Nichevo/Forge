@@ -109,6 +109,10 @@ pub struct PlannedTask {
     /// first task of its milestone, in its own lane.
     #[serde(default)]
     pub after: Option<Vec<usize>>,
+    /// The permission profile you picked for it before approving; left
+    /// out, it uses its role's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -160,6 +164,12 @@ pub struct Epic {
     pub milestones: Vec<String>,
     /// The planner's questions and the answers the work goes ahead on.
     pub assumptions: Vec<Question>,
+    /// Where it works: empty for its project's folder, `own` for a folder
+    /// of its own that every step shares, or a folder on this PC.
+    pub space: String,
+    /// The container profile its steps share: empty for the default,
+    /// `off` for no Python.
+    pub python: String,
 }
 
 /// Read the planner's JSON answer.
@@ -717,6 +727,11 @@ fn create_tasks(
                 role.clone().unwrap_or_else(|| "general".into())
             }),
             backend: if human { Some("you".into()) } else { None },
+            profile: if human {
+                None
+            } else {
+                p.profile.clone().filter(|x| !x.trim().is_empty())
+            },
             role: if human { None } else { role },
             after_task: deps.first().copied(),
             wait_for: deps.iter().skip(1).copied().collect(),
