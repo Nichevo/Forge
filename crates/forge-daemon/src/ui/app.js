@@ -2603,7 +2603,7 @@ async function epics() {
       h("tr", {}, h("th", {}, "Goal"), h("th", {}, "Status"), h("th", { class: "num" }, "Tasks done"), h("th", { class: "num" }, "Requirements met"), h("th", {}, "Started")),
       list.map((e) => h("tr", { class: "clickable", onclick: () => (location.hash = "#/epics/" + e.id) },
         h("td", {}, "#" + e.id + " " + e.goal, h("div", { class: "muted small" }, e.project)),
-        h("td", {}, pill(e.status)),
+        h("td", {}, pill(e.status), waitsIn(e.id) ? h("span", { class: "pill attention", style: "margin-left:6px" }, waitsIn(e.id) + " for you") : ""),
         h("td", { class: "num" }, e.done + " / " + e.total),
         h("td", { class: "num" }, e.requirements_met + " / " + e.requirements),
         h("td", { class: "muted" }, ago(e.created_at))))))
@@ -2645,6 +2645,15 @@ async function spaceChooser(now, folderNow, pythonNow, projectFolder) {
     return { space: v === "folder" ? folder.value.trim() : v, python: usePy.checked ? pyProfile.value : "off" };
   };
   return { el, value };
+}
+
+// How many of an epic's steps wait for your answer or OK.
+function waitsIn(epicId) {
+  if (!status) return 0;
+  const steps = new Set((status.waiting || []).filter((t) => t.epic_id === epicId).map((t) => t.id));
+  const tp = status.task_epics || {};
+  const asks = (status.pending_approvals || []).filter((a) => steps.has(a.task_id) || tp[String(a.task_id)] === epicId).length;
+  return steps.size + asks;
 }
 
 // Bring in a plan written elsewhere (by you, Claude or another tool) as a
@@ -2718,6 +2727,12 @@ async function epic(id) {
   const live = !["done", "stopped"].includes(e.stage);
   // The freedom picked for each planned step, read when you approve.
   const picks = [];
+  // Its steps' questions, approvals and splits, answered right here.
+  const mine = new Set(c.tasks.map((t) => t.id));
+  const te = (status && status.task_epics) || {};
+  const approvals = ((status && status.pending_approvals) || []).filter((a) => mine.has(a.task_id) || te[String(a.task_id)] === e.id);
+  const waiting = ((status && status.waiting) || []).filter((t) => t.epic_id === e.id || mine.has(t.id));
+  const splitOpts = waiting.some((t) => t.proposal) ? { roles: await roleOptions(), models: await modelOptions() } : null;
   const note = h("textarea", { "data-keep": "epic-note-" + id, placeholder: "What to change (optional)" });
   const replanBox = h("div", { class: "card" },
     h("h3", {}, "Re-plan the rest"),
@@ -2731,6 +2746,10 @@ async function epic(id) {
     h("div", { class: "banner" + (c.status === "stuck" ? " warn" : "") },
       e.proposal && e.proposal.kind === "replan" ? "A step could not be done, so the rest was re-planned. Approve the new steps to go on." : EPIC_STATUS[c.status] || c.status,
       c.status === "stuck" && lastStuck ? " " + lastStuck.text : ""),
+    approvals.length + waiting.length > 0 && h("div", { class: "epic-waiting" },
+      h("h2", {}, "Waiting for you", h("span", { class: "h2-note" }, "answer here, or open the step")),
+      approvals.map(approvalCard),
+      waiting.map((t) => homeWaiting(t, splitOpts))),
     e.spec && h("div", { class: "card" }, h("pre", {}, e.spec)),
     c.setup && e.proposal && e.proposal.kind !== "replan" && await epicSetup(c, byId, picks),
     e.proposal && (e.proposal.kind === "replan" ? replanReview(c) : planReview(c, picks)),

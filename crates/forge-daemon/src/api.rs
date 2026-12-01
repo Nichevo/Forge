@@ -377,6 +377,8 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
     // Which project each running task and each approval belongs to, so
     // the window can show one project at a time.
     let mut task_projects = serde_json::Map::new();
+    // And which epic, so an epic's page and list show what waits for you.
+    let mut task_epics = serde_json::Map::new();
     let ids = running
         .iter()
         .map(|r| r.task_id)
@@ -390,6 +392,9 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
     for id in ids {
         if let Some(t) = store.get_task(id)? {
             task_projects.insert(id.to_string(), json!(t.project));
+            if let Some(e) = t.epic_id {
+                task_epics.insert(id.to_string(), json!(e));
+            }
         }
     }
     // Every queued task, with why it has not started.
@@ -439,6 +444,7 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         // Which project each running task and each approval belongs to,
         // so the window can show one project at a time.
         "task_projects": task_projects,
+        "task_epics": task_epics,
         "backends": shared.env.config.backends.iter().map(|b| json!({"name": b.name, "cloud": b.cloud})).collect::<Vec<_>>(),
         "quiet_hours": match store.get_setting("quiet_hours")? {
             Some(Value::String(h)) if !h.is_empty() => Some(h),
