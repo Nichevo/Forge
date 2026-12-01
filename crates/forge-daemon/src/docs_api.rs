@@ -15,7 +15,21 @@ use crate::api::ApiResult;
 use crate::Shared;
 
 fn library(shared: &Shared) -> Library {
-    Library::new(&shared.env.data_dir)
+    let lib = Library::new(&shared.env.data_dir);
+    // Word, PowerPoint and scanned PDFs need the reader.
+    let reader = shared.store().and_then(|store| {
+        forge_core::reading::Reader::for_task(
+            &store,
+            &shared.env.config,
+            &shared.env.secrets,
+            &shared.env.data_dir,
+            None,
+        )
+    });
+    match reader {
+        Ok(r) => lib.with_reader(r),
+        Err(_) => lib,
+    }
 }
 
 fn http() -> reqwest::Client {

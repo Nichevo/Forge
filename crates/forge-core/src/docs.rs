@@ -32,7 +32,10 @@ const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
 /// Most files read from one folder.
 const MAX_FOLDER_FILES: usize = 5000;
 /// Files a folder pack reads.
-const DOC_EXTENSIONS: &[&str] = &["md", "markdown", "txt", "rst", "html", "htm", "pdf"];
+const DOC_EXTENSIONS: &[&str] = &[
+    "md", "markdown", "txt", "rst", "html", "htm", "pdf", "docx", "pptx", "odt", "odp", "rtf",
+    "epub",
+];
 const SETTING: &str = "docs_links";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,13 +204,23 @@ pub fn slugify(name: &str) -> String {
 #[derive(Debug, Clone)]
 pub struct Library {
     dir: PathBuf,
+    /// Reads Word, PowerPoint and scanned PDFs (see `reading.rs`).
+    reader: Option<crate::reading::Reader>,
 }
 
 impl Library {
     pub fn new(data_dir: &Path) -> Self {
         Self {
             dir: data_dir.join("docs"),
+            reader: None,
         }
+    }
+
+    /// Read Word, PowerPoint, OpenDocument, RTF and EPUB files, and scanned
+    /// PDFs, with this reader.
+    pub fn with_reader(mut self, reader: crate::reading::Reader) -> Self {
+        self.reader = Some(reader);
+        self
     }
 
     fn pack_dir(&self, slug: &str) -> PathBuf {
@@ -416,7 +429,7 @@ impl Library {
                                 &format!("reading file {} of {}", i + 1, files.len()),
                             );
                         }
-                        match read_file(f).await {
+                        match read_file(f, self.reader.as_ref()).await {
                             Ok(Some(d)) => docs.push(d),
                             Ok(None) => {}
                             Err(e) => skipped.push(format!("{}: {e:#}", f.display())),
@@ -424,7 +437,8 @@ impl Library {
                     }
                 }
                 SourceKind::File => {
-                    if let Some(d) = read_file(Path::new(&s.location)).await? {
+                    if let Some(d) = read_file(Path::new(&s.location), self.reader.as_ref()).await?
+                    {
                         docs.push(d);
                     }
                 }
@@ -785,7 +799,12 @@ fn is_doc_file(p: &Path) -> bool {
 }
 
 /// Read one file as a document. `None` for a file that is not a document.
-async fn read_file(path: &Path) -> Result<Option<Document>> {
+/// Word, PowerPoint and other office files, and scanned PDFs, need a
+/// reader.
+async fn read_file(
+    path: &Path,
+    reader: Option<&crate::reading::Reader>,
+) -> Result<Option<Document>> {
     if !is_doc_file(path) {
         return Ok(None);
     }
@@ -806,18 +825,46 @@ async fn read_file(path: &Path) -> Result<Option<Document>> {
     let (title, text) = match ext.as_str() {
         "html" | "htm" => html_to_text(&String::from_utf8_lossy(&bytes)),
         "pdf" => {
-            let text =
-                tokio::task::spawn_blocking(move || pdf_extract::extract_text_from_mem(&bytes))
-                    .await
-                    .map_err(|_| anyhow!("this PDF could not be read"))?
-                    .map_err(|e| anyhow!("this PDF could not be read: {e}"))?;
-            (String::new(), text)
+            let b = bytes.clone();
+            let text = tokio::task::spawn_blocking(move || pdf_extract::extract_text_from_mem(&b))
+                .await
+                .map_err(|_| anyhow!("this PDF could not be read"))?
+                .unwrap_or_default();
+            // Little or no text inside: a scan, read with OCR.
+            if text.split_whitespace().count() < 20 {
+                match reader {
+                    Some(r) => {
+                        let name = format!("{stem}.pdf");
+                        (
+                            String::new(),
+                            r.read_bytes(&name, bytes, Some(path), 0).await?.text,
+                        )
+                    }
+                    None if text.trim().is_empty() => {
+                        bail!("this PDF has no text inside (a scan); OCR is not available here")
+                    }
+                    None => (String::new(), text),
+                }
+            } else {
+                (String::new(), text)
+            }
         }
         "rst" => (
             String::new(),
             rst_headings(&String::from_utf8_lossy(&bytes)),
         ),
-        _ => (String::new(), String::from_utf8_lossy(&bytes).into_owned()),
+        "md" | "markdown" | "txt" => (String::new(), String::from_utf8_lossy(&bytes).into_owned()),
+        _ => {
+            let r = reader.ok_or_else(|| anyhow!("Forge can't read .{ext} files here"))?;
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            (
+                String::new(),
+                r.read_bytes(&name, bytes, Some(path), 0).await?.text,
+            )
+        }
     };
     let title = if title.is_empty() {
         first_heading(&text).unwrap_or(stem)
