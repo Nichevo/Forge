@@ -1,0 +1,1272 @@
+//! What an action that needs your OK will do, in plain words.
+//!
+//! The approval card shows three things besides the action itself: why the
+//! model wants it (its own one-line reason, the `why` argument every tool
+//! that changes things takes), what it will do and where (worked out here,
+//! from the command or action itself, so it is right even when the model's
+//! reason is vague), and what happens after you answer.
+//!
+//! Commands are read, never run: common Windows (cmd.exe) and Unix
+//! commands get a description and tags such as "Reads only", "Deletes
+//! files" or "Uses the internet". Anything Forge does not know is said so
+//! plainly ("Forge can't tell what this does").
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::permissions::Action;
+
+/// What a tag says about an action. The order is how bad it is: the card
+/// is coloured by the worst one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Effect {
+    /// Only looks at things.
+    Reads,
+    /// Sends or fetches something over the internet.
+    Network,
+    /// Creates or changes files.
+    Changes,
+    /// Runs a program or script, which can do anything it is written to.
+    RunsCode,
+    /// Installs software.
+    Installs,
+    /// Uses one of your saved keys.
+    Secret,
+    /// Forge can't tell what it does.
+    Unknown,
+    /// Deletes files or throws away work.
+    Deletes,
+    /// Changes the PC itself: services, the registry, users, power.
+    System,
+}
+
+impl Effect {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Reads => "Reads only",
+            Self::Network => "Uses the internet",
+            Self::Changes => "Changes files",
+            Self::RunsCode => "Runs a program",
+            Self::Installs => "Installs software",
+            Self::Secret => "Uses a saved key",
+            Self::Unknown => "Forge can't tell",
+            Self::Deletes => "Deletes files",
+            Self::System => "Changes this PC",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Tag {
+    pub kind: Effect,
+    pub label: String,
+}
+
+/// Everything the approval card shows besides the buttons.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Details {
+    /// Short form for the card's title: "run a command", "use git"…
+    pub headline: String,
+    /// The command, git arguments or code, shown as it is.
+    pub command: String,
+    /// The model's own reason, in its words.
+    pub why: String,
+    /// Which model gave the reason.
+    pub why_by: String,
+    /// What it will do, in Forge's words.
+    pub what: String,
+    pub tags: Vec<Tag>,
+    /// The folder it runs in.
+    pub folder: String,
+    /// What happens if you allow it, and if you refuse.
+    pub then: String,
+    /// A screening model's second opinion, if one is set.
+    pub opinion: String,
+}
+
+impl Details {
+    /// The worst effect, for colouring the card.
+    pub fn worst(&self) -> Option<Effect> {
+        self.tags.iter().map(|t| t.kind).max()
+    }
+
+    /// A few lines for a notification or the terminal.
+    pub fn lines(&self) -> String {
+        let mut out = Vec::new();
+        if !self.why.is_empty() {
+            out.push(format!("Why: {}", self.why));
+        }
+        if !self.what.is_empty() {
+            out.push(format!("What it does: {}", self.what));
+        }
+        if !self.tags.is_empty() || !self.folder.is_empty() {
+            let mut t: Vec<String> = self.tags.iter().map(|t| t.label.clone()).collect();
+            if !self.folder.is_empty() {
+                t.push(format!("in {}", self.folder));
+            }
+            out.push(t.join(" · "));
+        }
+        if !self.opinion.is_empty() {
+            out.push(self.opinion.clone());
+        }
+        out.join("\n")
+    }
+}
+
+/// How changes in the task's folder can be undone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Undo {
+    /// A git project: the task works on its own branch.
+    Branch,
+    /// A folder without git: Forge keeps copies first.
+    Snapshot,
+    None,
+}
+
+/// Explain the actions of one tool call.
+pub fn details(actions: &[Action], workspace: &Path, undo: Undo) -> Details {
+    let mut d = Details {
+        folder: workspace.display().to_string(),
+        ..Default::default()
+    };
+    let mut whats: Vec<String> = Vec::new();
+    let mut effects: Vec<Effect> = Vec::new();
+    let mut runs = false;
+    for a in actions {
+        let (headline, what, fx) = action(a, workspace);
+        if d.headline.is_empty() {
+            d.headline = headline;
+        }
+        match a {
+            Action::Run(c) => {
+                d.command = c.clone();
+                runs = true;
+            }
+            Action::Git(args) => d.command = format!("git {}", args.join(" ")),
+            Action::Python(first) => d.command = first.clone(),
+            _ => {}
+        }
+        if !what.is_empty() {
+            whats.push(what);
+        }
+        effects.extend(fx);
+    }
+    // "Reads only" means nothing else happens.
+    if effects.iter().any(|e| *e != Effect::Reads) {
+        effects.retain(|e| *e != Effect::Reads);
+    }
+    effects.sort();
+    effects.dedup();
+    effects.reverse();
+    d.tags = effects
+        .iter()
+        .map(|&kind| Tag {
+            kind,
+            label: kind.label().to_string(),
+        })
+        .collect();
+    d.what = whats.join(" ");
+    d.then = then(&effects, undo, runs);
+    d
+}
+
+/// What happens after you answer.
+fn then(effects: &[Effect], undo: Undo, runs: bool) -> String {
+    let mut s = if runs {
+        "If you allow, it runs once and what it prints goes back to the model, which carries on."
+            .to_string()
+    } else {
+        "If you allow, it goes ahead and the model carries on with the result.".to_string()
+    };
+    let touches = effects.iter().any(|e| {
+        matches!(
+            e,
+            Effect::Changes | Effect::Deletes | Effect::RunsCode | Effect::Unknown
+        )
+    });
+    if touches {
+        match undo {
+            Undo::Branch => s.push_str(
+                " Changes in the task folder stay on the task's own branch until you merge them.",
+            ),
+            Undo::Snapshot => s.push_str(
+                " Forge keeps a copy of the folder first, so Undo on the task page can put files back.",
+            ),
+            Undo::None => {}
+        }
+    }
+    if effects
+        .iter()
+        .any(|e| matches!(e, Effect::Installs | Effect::System))
+    {
+        s.push_str(" Installs and changes to this PC can't be undone by Forge.");
+    } else if effects.contains(&Effect::Network) && !runs {
+        s.push_str(" Anything sent over the internet can't be taken back.");
+    }
+    s.push_str(" If you refuse, the model is told no and tries another way or asks you.");
+    s
+}
+
+fn short(s: &str, n: usize) -> String {
+    crate::tools::truncate_middle(s.trim(), n)
+}
+
+/// `(headline, what it does, effects)` for one action.
+fn action(a: &Action, workspace: &Path) -> (String, String, Vec<Effect>) {
+    use Effect::*;
+    let rel = |p: &Path| -> String {
+        p.strip_prefix(workspace)
+            .map(|r| r.display().to_string())
+            .ok()
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| p.display().to_string())
+    };
+    match a {
+        Action::Run(c) => {
+            let (what, fx) = command(c);
+            ("run a command".into(), what, fx)
+        }
+        Action::Git(args) => {
+            let (what, fx) = git(args);
+            ("use git".into(), what, fx)
+        }
+        Action::ListDir(p) => (
+            "look in a folder".into(),
+            format!("Lists what is in {}.", rel(p)),
+            vec![Reads],
+        ),
+        Action::ReadFile(p) => (
+            "read a file".into(),
+            format!("Reads {}.", rel(p)),
+            vec![Reads],
+        ),
+        Action::WriteFile(p) => {
+            let verb = if p.exists() {
+                "Overwrites"
+            } else {
+                "Creates"
+            };
+            (
+                "write a file".into(),
+                format!("{verb} {}.", rel(p)),
+                vec![Changes],
+            )
+        }
+        Action::WebSearch(q) => (
+            "search the web".into(),
+            format!("Searches the web for \"{}\".", short(q, 120)),
+            vec![Network],
+        ),
+        Action::WebFetch(u) => (
+            "open a web page".into(),
+            format!("Opens {} and reads the page.", short(u, 160)),
+            vec![Network],
+        ),
+        Action::Act { method, url } => (
+            "act on a website".into(),
+            if method == "use" {
+                format!(
+                    "Clicks and types on {}, which can change things there, such as sending a form.",
+                    short(url, 160)
+                )
+            } else {
+                format!(
+                    "Sends a {method} request to {}, which can change things on that site.",
+                    short(url, 160)
+                )
+            },
+            vec![Network, Changes],
+        ),
+        Action::UseSecret(n) => (
+            "use a saved key".into(),
+            format!("Uses your saved key '{n}'. The model never sees its value."),
+            vec![Secret],
+        ),
+        Action::Recall(q) => (
+            "look in memory".into(),
+            format!("Looks up \"{}\" in Forge's memory.", short(q, 120)),
+            vec![Reads],
+        ),
+        Action::Remember(f) => (
+            "remember a fact".into(),
+            format!("Adds \"{}\" to Forge's memory.", short(f, 160)),
+            vec![Changes],
+        ),
+        Action::GenerateImage(p) => (
+            "make a picture".into(),
+            format!("Makes a picture of \"{}\".", short(p, 120)),
+            vec![RunsCode],
+        ),
+        Action::Python(_) => (
+            "run Python".into(),
+            "Runs Python in the task's own container. It can change files in the folder the container is given."
+                .into(),
+            vec![RunsCode],
+        ),
+        Action::Schedule { when, ask } => (
+            "add a schedule".into(),
+            format!(
+                "Adds a schedule that asks \"{}\" {when}.",
+                short(ask, 120)
+            ),
+            vec![Changes],
+        ),
+        Action::Mcp {
+            server,
+            tool,
+            read_only,
+            ..
+        } => (
+            format!("use {tool} on {server}"),
+            if *read_only {
+                format!("Uses {tool} on your {server} MCP server, listed as read-only.")
+            } else {
+                format!("Uses {tool} on your {server} MCP server, which can change things there.")
+            },
+            vec![if *read_only { Reads } else { Changes }],
+        ),
+    }
+}
+
+/// Explain a shell command: what each part does, and its effects.
+pub fn command(cmd: &str) -> (String, Vec<Effect>) {
+    let mut parts: Vec<String> = Vec::new();
+    let mut fx: Vec<Effect> = Vec::new();
+    let pieces = split(cmd);
+    if pieces.is_empty() {
+        return ("Runs an empty command.".into(), vec![Effect::Unknown]);
+    }
+    for (i, (piece, piped)) in pieces.iter().enumerate() {
+        let (body, out_file) = redirect(piece);
+        let words = words(&body);
+        if words.is_empty() {
+            continue;
+        }
+        let (mut what, mut e) = program(&words);
+        if *piped && i > 0 {
+            what = format!("passes the output to {}", short(&words[0], 40));
+        }
+        if let Some(f) = out_file {
+            if f.eq_ignore_ascii_case("nul") || f == "/dev/null" {
+                // Output thrown away: nothing written.
+            } else {
+                what = format!(
+                    "{} and writes the output to {f}",
+                    what.trim_end_matches('.')
+                );
+                e.push(Effect::Changes);
+            }
+        }
+        parts.push(what);
+        fx.extend(e);
+    }
+    let mut text = String::new();
+    for (i, p) in parts.iter().enumerate() {
+        let p = p.trim_end_matches('.');
+        if i == 0 {
+            text.push_str(p);
+        } else if p.starts_with("passes the output") {
+            text.push_str(", and ");
+            text.push_str(p);
+        } else {
+            text.push_str(". Then it ");
+            text.push_str(&lower_first(p));
+        }
+    }
+    text.push('.');
+    fx.sort();
+    fx.dedup();
+    (text, fx)
+}
+
+fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_lowercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+/// Split on `&&`, `||`, `;`, `&` and `|`, outside quotes. Each piece says
+/// whether it is fed by a pipe.
+fn split(cmd: &str) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut piped = false;
+    let chars: Vec<char> = cmd.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        let prev = if i > 0 { Some(chars[i - 1]) } else { None };
+        match (quote, c) {
+            (Some(q), _) if c == q => {
+                quote = None;
+                cur.push(c);
+            }
+            (Some(_), _) => cur.push(c),
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                cur.push(c);
+            }
+            // 2>&1 and >&2 are redirections, not separators.
+            (None, '&') if prev == Some('>') => cur.push(c),
+            (None, '&' | '|' | ';') => {
+                let pipe = c == '|' && next != Some('|');
+                if (c == '&' || c == '|') && next == Some(c) {
+                    i += 1;
+                }
+                if !cur.trim().is_empty() {
+                    out.push((cur.trim().to_string(), piped));
+                }
+                cur.clear();
+                piped = pipe;
+            }
+            _ => cur.push(c),
+        }
+        i += 1;
+    }
+    if !cur.trim().is_empty() {
+        out.push((cur.trim().to_string(), piped));
+    }
+    out
+}
+
+/// Take a `> file` or `>> file` off a piece, and `2>&1`-style bits.
+fn redirect(piece: &str) -> (String, Option<String>) {
+    let ws = words(piece);
+    let mut body = Vec::new();
+    let mut file = None;
+    let mut i = 0;
+    while i < ws.len() {
+        let w = &ws[i];
+        let bare = w.trim_start_matches(|c: char| c.is_ascii_digit());
+        if bare.starts_with('>') {
+            let target = bare.trim_start_matches('>');
+            if target.starts_with('&') {
+                // 2>&1
+            } else if !target.is_empty() {
+                file = Some(target.to_string());
+            } else if let Some(t) = ws.get(i + 1) {
+                file = Some(t.clone());
+                i += 1;
+            }
+            // 2> file is errors only; still a file written.
+        } else if w == "<" {
+            i += 1;
+        } else {
+            body.push(w.clone());
+        }
+        i += 1;
+    }
+    (body.join(" "), file)
+}
+
+/// Words, with quotes taken off.
+fn words(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut any = false;
+    for c in s.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => cur.push(c),
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                any = true;
+            }
+            None if c.is_whitespace() => {
+                if !cur.is_empty() || any {
+                    out.push(std::mem::take(&mut cur));
+                }
+                any = false;
+            }
+            None => cur.push(c),
+        }
+    }
+    if !cur.is_empty() || any {
+        out.push(cur);
+    }
+    out
+}
+
+/// Arguments that are not switches (`/b`, `-la`).
+fn plain(args: &[String]) -> Vec<&str> {
+    args.iter()
+        .map(String::as_str)
+        .filter(|a| !a.starts_with('-') && !(a.starts_with('/') && a.len() <= 3))
+        .collect()
+}
+
+fn has(args: &[String], flags: &[&str]) -> bool {
+    args.iter().any(|a| {
+        let l = a.to_ascii_lowercase();
+        flags.iter().any(|f| l == *f)
+    })
+}
+
+fn list(xs: &[&str]) -> String {
+    match xs.len() {
+        0 => String::new(),
+        1 => xs[0].to_string(),
+        _ => format!("{} and {}", xs[..xs.len() - 1].join(", "), xs[xs.len() - 1]),
+    }
+}
+
+fn or_here(xs: &[&str], here: &str) -> String {
+    if xs.is_empty() {
+        here.to_string()
+    } else {
+        list(xs)
+    }
+}
+
+/// One program and its arguments.
+fn program(words: &[String]) -> (String, Vec<Effect>) {
+    use Effect::*;
+    let raw = &words[0];
+    let name = raw
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(raw)
+        .to_ascii_lowercase();
+    let name = name
+        .strip_suffix(".exe")
+        .or_else(|| name.strip_suffix(".com"))
+        .unwrap_or(&name)
+        .to_string();
+    let args = &words[1..];
+    let p = plain(args);
+    let sub = p
+        .first()
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    match name.as_str() {
+        "dir" | "ls" | "gci" | "get-childitem" => {
+            let deep = has(args, &["/s", "-r", "-recurse"]);
+            let what = match p.as_slice() {
+                [] => "the task folder".to_string(),
+                [one] if one.contains('*') || one.contains('?') => {
+                    format!("the files matching {one} in the task folder")
+                }
+                xs => list(xs),
+            };
+            (
+                format!(
+                    "Lists the names of {what}{}",
+                    if deep {
+                        ", and in every folder under it."
+                    } else {
+                        "."
+                    }
+                ),
+                vec![Reads],
+            )
+        }
+        "tree" => ("Shows the folder tree.".into(), vec![Reads]),
+        "type" | "cat" | "more" | "less" | "head" | "tail" | "get-content" | "gc" => (
+            format!("Shows what is in {}.", or_here(&p, "the input")),
+            vec![Reads],
+        ),
+        "findstr" | "grep" | "rg" | "select-string" | "ag" => {
+            let (pat, rest) = p.split_first().map(|(a, b)| (*a, b)).unwrap_or(("", &[]));
+            (
+                format!(
+                    "Searches {} for \"{pat}\" and shows the lines that match.",
+                    or_here(rest, "the input")
+                ),
+                vec![Reads],
+            )
+        }
+        "find" if args.iter().any(|a| a == "-delete" || a == "-exec") => (
+            format!(
+                "Finds files under {} and {} each one it finds.",
+                or_here(&p, "the task folder"),
+                if args.iter().any(|a| a == "-delete") {
+                    "deletes"
+                } else {
+                    "runs a command on"
+                }
+            ),
+            vec![if args.iter().any(|a| a == "-delete") {
+                Deletes
+            } else {
+                RunsCode
+            }],
+        ),
+        "find" | "where" | "which" | "fd" | "locate" => {
+            (format!("Looks for {}.", or_here(&p, "files")), vec![Reads])
+        }
+        "wc" | "sort" | "uniq" | "fc" | "diff" | "comp" | "cmp" | "measure-object" => (
+            format!("Compares or counts {}.", or_here(&p, "the input")),
+            vec![Reads],
+        ),
+        "echo" | "write-output" | "printf" => ("Prints some text.".into(), vec![Reads]),
+        "cd" | "chdir" | "set-location" | "pushd" if !p.is_empty() => {
+            (format!("Goes into the folder {}.", p[0]), vec![Reads])
+        }
+        "cd" | "chdir" | "pwd" | "set-location" | "pushd" | "popd" => {
+            ("Shows or changes the current folder.".into(), vec![Reads])
+        }
+        "whoami" | "hostname" | "ver" | "systeminfo" | "uname" | "date" | "time" | "nvidia-smi"
+        | "tasklist" | "ps" | "env" | "printenv" | "ipconfig" => {
+            ("Shows information about this PC.".into(), vec![Reads])
+        }
+        "set" if p.is_empty() || !args.iter().any(|a| a.contains('=')) => {
+            ("Shows environment settings.".into(), vec![Reads])
+        }
+        "set" | "export" => (
+            "Sets an environment value for this command only.".into(),
+            vec![Reads],
+        ),
+        "mkdir" | "md" | "new-item" | "ni" => (
+            format!("Creates the folder {}.", or_here(&p, "named")),
+            vec![Changes],
+        ),
+        "touch" => (format!("Creates or touches {}.", list(&p)), vec![Changes]),
+        "copy" | "cp" | "xcopy" | "robocopy" | "copy-item" => {
+            let mirror = has(args, &["/mir", "/purge"]);
+            let (srcs, dst) = p.split_at(p.len().saturating_sub(1));
+            (
+                format!(
+                    "Copies {} to {}{}",
+                    or_here(srcs, "files"),
+                    dst.first().copied().unwrap_or("another place"),
+                    if mirror {
+                        ", deleting files there that are not in the source."
+                    } else {
+                        ", replacing files with the same name."
+                    }
+                ),
+                if mirror {
+                    vec![Changes, Deletes]
+                } else {
+                    vec![Changes]
+                },
+            )
+        }
+        "move" | "mv" | "ren" | "rename" | "move-item" | "rename-item" => {
+            let (srcs, dst) = p.split_at(p.len().saturating_sub(1));
+            (
+                format!(
+                    "Moves or renames {} to {}.",
+                    or_here(srcs, "files"),
+                    dst.first().copied().unwrap_or("another name")
+                ),
+                vec![Changes],
+            )
+        }
+        "del" | "erase" | "rm" | "remove-item" | "ri" | "rmdir" | "rd" | "unlink" => {
+            let deep = has(args, &["/s", "-r", "-rf", "-fr", "-recurse"]);
+            let quiet = has(args, &["/q", "-f", "-rf", "-fr", "-force"]);
+            let mut s = format!("Deletes {}", or_here(&p, "files"));
+            if deep {
+                s.push_str(" and everything in the folders under it");
+            }
+            if quiet {
+                s.push_str(", without asking");
+            }
+            s.push('.');
+            (s, vec![Deletes])
+        }
+        "attrib" | "chmod" | "chown" | "icacls" | "takeown" => (
+            format!(
+                "Changes the permissions or attributes of {}.",
+                or_here(&p, "files")
+            ),
+            vec![Changes],
+        ),
+        "sed" if has(args, &["-i"]) || args.iter().any(|a| a.starts_with("-i")) => (
+            format!("Edits {} in place.", or_here(&p[1.min(p.len())..], "files")),
+            vec![Changes],
+        ),
+        "sed" | "awk" | "cut" | "tr" | "jq" => {
+            ("Reshapes text and prints the result.".into(), vec![Reads])
+        }
+        "curl" | "wget" | "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm" => {
+            let url = p
+                .iter()
+                .find(|a| a.contains("://"))
+                .copied()
+                .unwrap_or("a web address");
+            let saves = has(args, &["-o", "-O", "--output", "-outfile"]) || name == "wget";
+            let sends = has(
+                args,
+                &["-d", "--data", "-x", "-f", "--form", "-method", "-body"],
+            );
+            let mut fx = vec![Network];
+            if saves {
+                fx.push(Changes);
+            }
+            (
+                format!(
+                    "{} {url}{}",
+                    if sends { "Sends data to" } else { "Downloads" },
+                    if saves {
+                        " and saves it to a file."
+                    } else {
+                        "."
+                    }
+                ),
+                fx,
+            )
+        }
+        "ping" | "tracert" | "traceroute" | "nslookup" => (
+            format!(
+                "Checks the network connection to {}.",
+                or_here(&p, "a host")
+            ),
+            vec![Network],
+        ),
+        "ssh" | "scp" | "rsync" | "sftp" => (
+            format!(
+                "Connects to another computer ({}).",
+                or_here(&p, "a remote host")
+            ),
+            vec![Network, RunsCode],
+        ),
+        "git" => git(args),
+        "pip" | "pip3" | "uv" | "poetry" | "conda" | "pipx" => match sub.as_str() {
+            "install" | "add" | "sync" => {
+                let pkgs: Vec<&str> = p.iter().skip(1).copied().filter(|a| *a != "pip").collect();
+                (
+                    format!(
+                        "Downloads and installs the Python package{} {}.",
+                        if pkgs.len() == 1 { "" } else { "s" },
+                        or_here(&pkgs, "listed")
+                    ),
+                    vec![Network, Installs],
+                )
+            }
+            "uninstall" | "remove" => (
+                format!("Removes the Python package {}.", list(&p[1..])),
+                vec![Installs],
+            ),
+            "list" | "show" | "freeze" | "--version" => {
+                ("Lists the installed Python packages.".into(), vec![Reads])
+            }
+            "run" if args.len() > 1 => program(&args[1..]),
+            _ => (format!("Runs {name} {sub}."), vec![Unknown]),
+        },
+        "npm" | "pnpm" | "yarn" | "bun" => match sub.as_str() {
+            "install" | "i" | "ci" | "add" | "" => (
+                format!(
+                    "Downloads and installs the JavaScript packages {}.",
+                    if p.len() > 1 {
+                        list(&p[1..])
+                    } else {
+                        "the project lists".into()
+                    }
+                ),
+                vec![Network, Installs],
+            ),
+            "run" | "test" | "start" | "exec" | "x" => (
+                format!(
+                    "Runs the project's \"{}\" script from package.json.",
+                    if sub == "run" {
+                        p.get(1).copied().unwrap_or("")
+                    } else {
+                        &sub
+                    }
+                ),
+                vec![RunsCode],
+            ),
+            "ls" | "list" | "outdated" | "view" => {
+                ("Lists the JavaScript packages.".into(), vec![Reads])
+            }
+            _ => (format!("Runs {name} {sub}."), vec![Unknown]),
+        },
+        "npx" => (
+            format!("Downloads if needed and runs {}.", or_here(&p, "a package")),
+            vec![Network, RunsCode],
+        ),
+        "cargo" => match sub.as_str() {
+            "build" | "check" | "clippy" => (
+                "Builds the Rust project; it may download its crates first.".into(),
+                vec![RunsCode],
+            ),
+            "test" | "run" | "bench" => (
+                format!(
+                    "Builds and runs the Rust project's {}.",
+                    if sub == "run" { "program" } else { "tests" }
+                ),
+                vec![RunsCode],
+            ),
+            "fmt" => ("Reformats the Rust code.".into(), vec![Changes]),
+            "install" | "add" => (
+                "Downloads and installs Rust crates.".into(),
+                vec![Network, Installs],
+            ),
+            "clean" => ("Deletes the Rust build folder.".into(), vec![Deletes]),
+            _ => (format!("Runs cargo {sub}."), vec![Unknown]),
+        },
+        "python" | "python3" | "py" | "pythonw" => python(args),
+        "pytest" | "unittest" | "tox" | "nox" => ("Runs the Python tests.".into(), vec![RunsCode]),
+        "node" | "deno" | "ruby" | "perl" | "php" | "java" | "dotnet" | "go" | "make" | "cmake"
+        | "gradle" | "mvn" | "msbuild" | "ninja" => (
+            format!(
+                "Runs {name}{}. It can do whatever that program or script does.",
+                p.first().map(|f| format!(" with {f}")).unwrap_or_default()
+            ),
+            vec![RunsCode],
+        ),
+        "powershell" | "pwsh" | "cmd" | "bash" | "sh" | "zsh" | "wsl" => {
+            // The inner command, if given with -c / /c / -Command.
+            let inner = args
+                .iter()
+                .position(|a| {
+                    let l = a.to_ascii_lowercase();
+                    l == "-c" || l == "/c" || l == "/k" || l == "-command"
+                })
+                .map(|i| args[i + 1..].join(" "))
+                .filter(|s| !s.trim().is_empty());
+            match inner {
+                Some(c) => {
+                    let (w, fx) = command(&c);
+                    (format!("Starts {name} to run: {}", lower_first(&w)), fx)
+                }
+                None => (
+                    format!(
+                        "Starts {name}{}.",
+                        p.first()
+                            .map(|f| format!(" to run {f}"))
+                            .unwrap_or_default()
+                    ),
+                    vec![RunsCode],
+                ),
+            }
+        }
+        "winget" | "choco" | "scoop" | "apt" | "apt-get" | "brew" | "msiexec" => (
+            format!(
+                "Installs or changes software on this PC ({name} {}).",
+                list(&p)
+            ),
+            vec![Network, Installs, System],
+        ),
+        "shutdown"
+        | "reg"
+        | "regedit"
+        | "sc"
+        | "net"
+        | "netsh"
+        | "setx"
+        | "taskkill"
+        | "kill"
+        | "format"
+        | "diskpart"
+        | "bcdedit"
+        | "schtasks"
+        | "sudo"
+        | "runas"
+        | "stop-process"
+        | "set-executionpolicy" => (
+            format!("Changes settings of this PC itself ({name})."),
+            vec![System],
+        ),
+        "start" | "explorer" | "open" | "xdg-open" | "start-process" => (
+            format!("Opens {} in its own window.", or_here(&p, "a program")),
+            vec![RunsCode],
+        ),
+        "timeout" | "sleep" | "pause" | "cls" | "clear" | "title" | "rem" | "true" | "exit" => (
+            "Waits or tidies the console; changes nothing.".into(),
+            vec![Reads],
+        ),
+        _ if name.ends_with(".bat")
+            || name.ends_with(".cmd")
+            || name.ends_with(".ps1")
+            || name.ends_with(".sh") =>
+        {
+            (
+                format!("Runs the script {raw}. Forge can't see what it does."),
+                vec![RunsCode, Unknown],
+            )
+        }
+        _ if name.ends_with(".py") => python(words),
+        _ => (
+            format!("Runs {raw}, a program Forge does not know, so it can't say what it does."),
+            vec![RunsCode, Unknown],
+        ),
+    }
+}
+
+fn python(args: &[String]) -> (String, Vec<Effect>) {
+    use Effect::*;
+    let p = plain(args);
+    if has(args, &["--version", "-v", "-V"]) && p.is_empty() {
+        return ("Shows the Python version.".into(), vec![Reads]);
+    }
+    if let Some(i) = args.iter().position(|a| a == "-m") {
+        let module = args.get(i + 1).map(String::as_str).unwrap_or("");
+        return match module {
+            "pip" => {
+                let (w, fx) = program(&args[i + 1..]);
+                (w, fx)
+            }
+            "pytest" | "unittest" => ("Runs the Python tests.".into(), vec![RunsCode]),
+            "venv" => (
+                "Creates a Python virtual environment folder.".into(),
+                vec![Changes],
+            ),
+            "http.server" => (
+                "Starts a small web server for this folder.".into(),
+                vec![RunsCode],
+            ),
+            m => (
+                format!("Runs the Python module {m}. It can do whatever that module does."),
+                vec![RunsCode],
+            ),
+        };
+    }
+    if has(args, &["-c"]) {
+        return (
+            "Runs a line of Python code. It can do whatever that code does.".into(),
+            vec![RunsCode],
+        );
+    }
+    match p.iter().find(|a| a.ends_with(".py")) {
+        Some(script) => (
+            format!("Runs the Python script {script}. It can read and change files, as the script is written to."),
+            vec![RunsCode],
+        ),
+        None => ("Starts Python.".into(), vec![RunsCode]),
+    }
+}
+
+/// Explain git arguments.
+pub fn git(args: &[String]) -> (String, Vec<Effect>) {
+    use Effect::*;
+    let sub = args
+        .iter()
+        .find(|a| !a.starts_with('-'))
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let rest: Vec<&str> = args
+        .iter()
+        .skip_while(|a| a.to_ascii_lowercase() != sub)
+        .skip(1)
+        .map(String::as_str)
+        .collect();
+    let named: Vec<&str> = rest
+        .iter()
+        .copied()
+        .filter(|a| !a.starts_with('-'))
+        .collect();
+    let flag = |f: &str| rest.contains(&f);
+    match sub.as_str() {
+        "status" | "log" | "diff" | "show" | "blame" | "shortlog" | "describe" | "rev-parse"
+        | "ls-files" | "grep" => (
+            format!("Shows the project's git {sub}; changes nothing."),
+            vec![Reads],
+        ),
+        "branch" if named.is_empty() => ("Lists the git branches.".into(), vec![Reads]),
+        "branch" if flag("-D") || flag("-d") => (
+            format!("Deletes the branch {}.", list(&named)),
+            vec![Deletes],
+        ),
+        "branch" => (
+            format!("Creates the branch {}.", list(&named)),
+            vec![Changes],
+        ),
+        "add" => (
+            format!(
+                "Marks {} to go in the next commit.",
+                or_here(&named, "changes")
+            ),
+            vec![Changes],
+        ),
+        "commit" => {
+            let msg = rest
+                .iter()
+                .position(|a| *a == "-m")
+                .and_then(|i| rest.get(i + 1))
+                .map(|m| format!(" with the message \"{}\"", short(m, 100)))
+                .unwrap_or_default();
+            (
+                format!("Saves the marked changes as a commit{msg}."),
+                vec![Changes],
+            )
+        }
+        "checkout" | "switch" | "restore" if flag("--") || sub == "restore" => (
+            format!(
+                "Throws away uncommitted changes to {}.",
+                or_here(&named, "files")
+            ),
+            vec![Deletes],
+        ),
+        "checkout" | "switch" => (
+            format!("Switches to {}.", or_here(&named, "another branch")),
+            vec![Changes],
+        ),
+        "merge" | "rebase" | "cherry-pick" | "revert" | "am" | "apply" => (
+            format!(
+                "Brings changes from {} into this branch.",
+                or_here(&named, "another commit")
+            ),
+            vec![Changes],
+        ),
+        "reset" if flag("--hard") => (
+            "Throws away every uncommitted change and moves the branch back.".into(),
+            vec![Deletes],
+        ),
+        "reset" => (
+            "Unmarks changes or moves the branch back, keeping files.".into(),
+            vec![Changes],
+        ),
+        "clean" => ("Deletes files git is not tracking.".into(), vec![Deletes]),
+        "rm" => (
+            format!("Deletes {} and records it in git.", list(&named)),
+            vec![Deletes],
+        ),
+        "mv" => (
+            format!("Moves {} and records it in git.", list(&named)),
+            vec![Changes],
+        ),
+        "stash" => match named.first().copied() {
+            Some("drop") | Some("clear") => ("Throws away stashed changes.".into(), vec![Deletes]),
+            Some("list") | Some("show") => ("Lists stashed changes.".into(), vec![Reads]),
+            _ => (
+                "Puts uncommitted changes aside, or brings them back.".into(),
+                vec![Changes],
+            ),
+        },
+        "tag" if named.is_empty() => ("Lists the tags.".into(), vec![Reads]),
+        "tag" => (format!("Adds the tag {}.", list(&named)), vec![Changes]),
+        "push" => {
+            let force = flag("--force") || flag("-f") || flag("--force-with-lease");
+            (
+                format!(
+                    "Sends this branch's commits to {}{}",
+                    or_here(&named, "the remote"),
+                    if force {
+                        ", overwriting what is there."
+                    } else {
+                        ", where other people and services can see them."
+                    }
+                ),
+                if force {
+                    vec![Network, Deletes]
+                } else {
+                    vec![Network, Changes]
+                },
+            )
+        }
+        "pull" => (
+            "Downloads new commits and merges them into this branch.".into(),
+            vec![Network, Changes],
+        ),
+        "fetch" => (
+            "Downloads new commits without changing your files.".into(),
+            vec![Network],
+        ),
+        "clone" => (
+            format!("Downloads a copy of {}.", or_here(&named, "a repository")),
+            vec![Network, Changes],
+        ),
+        "remote" if named.is_empty() || named[0] == "-v" => {
+            ("Lists the remotes.".into(), vec![Reads])
+        }
+        "config" if rest.len() <= 1 || flag("--get") || flag("--list") || flag("-l") => {
+            ("Shows git settings.".into(), vec![Reads])
+        }
+        "config" | "remote" => (format!("Changes git's {sub} settings."), vec![Changes]),
+        "" => ("Runs git with no command.".into(), vec![Reads]),
+        _ => (format!("Runs git {sub}."), vec![Unknown]),
+    }
+}
+
+/// The model's reason for a call: its `why` argument, or else what it
+/// wrote just before the call.
+pub fn reason(arguments: &serde_json::Value, said_before: &str) -> String {
+    let why = arguments
+        .get("why")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let pick = if why.is_empty() {
+        said_before.trim()
+    } else {
+        why
+    };
+    let one: String = pick.split_whitespace().collect::<Vec<_>>().join(" ");
+    crate::tools::truncate_middle(&one, 300)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn run(c: &str) -> Details {
+        details(
+            &[Action::Run(c.into())],
+            &PathBuf::from("/work/reports"),
+            Undo::Snapshot,
+        )
+    }
+
+    fn kinds(d: &Details) -> Vec<Effect> {
+        d.tags.iter().map(|t| t.kind).collect()
+    }
+
+    #[test]
+    fn listing_python_files_only_reads() {
+        let d = run("dir /b *.py");
+        assert_eq!(d.headline, "run a command");
+        assert_eq!(d.command, "dir /b *.py");
+        assert_eq!(
+            d.what,
+            "Lists the names of the files matching *.py in the task folder."
+        );
+        assert_eq!(kinds(&d), vec![Effect::Reads]);
+        assert_eq!(d.tags[0].label, "Reads only");
+        assert_eq!(d.folder, "/work/reports");
+        assert!(d.then.starts_with("If you allow, it runs once"));
+        assert!(!d.then.contains("Undo"), "nothing to undo: {}", d.then);
+        assert!(d.then.contains("If you refuse"));
+    }
+
+    #[test]
+    fn deleting_says_so_and_how_to_undo() {
+        let d = run("del /s /q build\\*");
+        assert_eq!(
+            d.what,
+            "Deletes build\\* and everything in the folders under it, without asking."
+        );
+        assert_eq!(d.worst(), Some(Effect::Deletes));
+        assert!(d.then.contains("Undo on the task page"));
+        let d = run("rm -rf target");
+        assert_eq!(kinds(&d), vec![Effect::Deletes]);
+    }
+
+    #[test]
+    fn installs_use_the_internet_and_cannot_be_undone() {
+        let d = run("pip install openpyxl");
+        assert_eq!(
+            d.what,
+            "Downloads and installs the Python package openpyxl."
+        );
+        assert_eq!(kinds(&d), vec![Effect::Installs, Effect::Network]);
+        assert!(d.then.contains("can't be undone"));
+        let (w, _) = command("python -m pip install -r requirements.txt");
+        assert!(w.starts_with("Downloads and installs"), "{w}");
+    }
+
+    #[test]
+    fn compound_commands_and_redirects() {
+        let (w, fx) = command("cd src && findstr /s \"TODO\" *.py > todo.txt");
+        assert_eq!(
+            w,
+            "Goes into the folder src. Then it searches *.py for \"TODO\" and shows the lines that match and writes the output to todo.txt."
+        );
+        assert!(fx.contains(&Effect::Changes));
+        let (w, fx) = command("type notes.txt | findstr error 2>&1");
+        assert_eq!(
+            w,
+            "Shows what is in notes.txt, and passes the output to findstr."
+        );
+        assert_eq!(fx, vec![Effect::Reads]);
+        let (_, fx) = command("dir > nul");
+        assert_eq!(fx, vec![Effect::Reads]);
+    }
+
+    #[test]
+    fn unknown_programs_are_said_to_be_unknown() {
+        let d = run("frobnicate --all");
+        assert!(d.what.contains("Forge does not know"));
+        assert_eq!(d.worst(), Some(Effect::Unknown));
+        let (w, fx) = command("powershell -Command Remove-Item -Recurse old");
+        assert!(
+            w.starts_with("Starts powershell to run: deletes old"),
+            "{w}"
+        );
+        assert!(fx.contains(&Effect::Deletes));
+    }
+
+    #[test]
+    fn git_commands() {
+        let g = |a: &[&str]| git(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(g(&["status"]).1, vec![Effect::Reads]);
+        assert_eq!(g(&["reset", "--hard", "HEAD~1"]).1, vec![Effect::Deletes]);
+        assert_eq!(
+            g(&["commit", "-m", "Fix the report"]).0,
+            "Saves the marked changes as a commit with the message \"Fix the report\"."
+        );
+        assert_eq!(
+            g(&["push", "origin", "main"]).1,
+            vec![Effect::Network, Effect::Changes]
+        );
+        assert_eq!(
+            g(&["push", "--force"]).1,
+            vec![Effect::Network, Effect::Deletes]
+        );
+        let d = details(
+            &[Action::Git(vec![
+                "checkout".into(),
+                "-b".into(),
+                "fix".into(),
+            ])],
+            &PathBuf::from("/w"),
+            Undo::Branch,
+        );
+        assert_eq!(d.headline, "use git");
+        assert_eq!(d.command, "git checkout -b fix");
+        assert!(d.then.contains("task's own branch"));
+    }
+
+    #[test]
+    fn other_actions_and_secrets() {
+        let d = details(
+            &[
+                Action::Run(
+                    "curl -H \"Authorization: {{secret:gh}}\" https://api.example.com".into(),
+                ),
+                Action::UseSecret("gh".into()),
+            ],
+            &PathBuf::from("/w"),
+            Undo::None,
+        );
+        assert_eq!(d.headline, "run a command");
+        assert!(
+            d.what.contains("Downloads https://api.example.com."),
+            "{}",
+            d.what
+        );
+        assert!(d.what.contains("saved key 'gh'"));
+        assert_eq!(kinds(&d), vec![Effect::Secret, Effect::Network]);
+        let d = details(
+            &[Action::WriteFile(PathBuf::from("/w/out/report.md"))],
+            &PathBuf::from("/w"),
+            Undo::Snapshot,
+        );
+        assert_eq!(d.what, "Creates out/report.md.");
+        assert!(d.then.starts_with("If you allow, it goes ahead"));
+        assert!(d.then.contains("Undo on the task page"));
+    }
+
+    #[test]
+    fn reason_comes_from_why_or_the_text_before() {
+        let args = serde_json::json!({"command": "dir", "why": "  To find\n the scripts. "});
+        assert_eq!(reason(&args, "ignored"), "To find the scripts.");
+        let args = serde_json::json!({"command": "dir"});
+        assert_eq!(
+            reason(&args, "Let me look at the files."),
+            "Let me look at the files."
+        );
+        assert_eq!(reason(&args, ""), "");
+    }
+
+    #[test]
+    fn lines_for_notifications() {
+        let mut d = run("dir /b *.py");
+        d.why = "To find the scripts.".into();
+        assert_eq!(
+            d.lines(),
+            "Why: To find the scripts.\nWhat it does: Lists the names of the files matching *.py in the task folder.\nReads only · in /work/reports"
+        );
+    }
+}

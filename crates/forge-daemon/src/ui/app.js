@@ -988,12 +988,39 @@ function tryForge(examples) {
   return card;
 }
 
+// Why the model wants an action, what it does and where, and what happens
+// next: the body of an approval card. Older approvals have no details and
+// show only why Forge asks.
+function approvalExplained(d, reason) {
+  if (!d) return reason ? h("div", { class: "muted" }, reason) : "";
+  const row = (label, ...body) => [h("dt", {}, label), h("dd", {}, ...body)];
+  return h("div", { class: "explain" },
+    d.command && h("pre", { class: "cmd" }, d.command),
+    h("dl", {},
+      row("Why", d.why
+        ? [d.why, d.why_by && h("span", { class: "muted small" }, " said " + d.why_by)]
+        : h("span", { class: "muted" }, "It did not say why. Refuse with a note if you want it to explain first.")),
+      d.what && row("What it does", d.what,
+        h("div", { class: "tags" },
+          (d.tags || []).map((t) => h("span", { class: "tag fx-" + t.kind }, t.label)),
+          d.folder && h("span", { class: "tag" }, "In " + d.folder))),
+      d.then && row("Then", d.then)),
+    d.opinion && h("div", { class: "opinion small" }, d.opinion),
+    reason && h("div", { class: "muted small", style: "margin-top:6px" }, "Asking because " + reason + "."));
+}
+
+// Deleting, changing the PC or something Forge can't read gets a red edge.
+function approvalRisky(d) {
+  return !!d && (d.tags || []).some((t) => ["deletes", "system", "unknown"].includes(t.kind));
+}
+
 function approvalCard(a) {
-  return h("div", { class: "card attention" },
+  const d = a.details;
+  return h("div", { class: "card attention" + (approvalRisky(d) ? " risky" : "") },
     h("div", { class: "row spread" },
-      h("h3", {}, "Task #" + a.task_id + " wants to " + a.action),
+      h("h3", {}, "Task #" + a.task_id + " wants to " + (d && d.headline ? d.headline : a.action)),
       h("span", { class: "muted small" }, ago(a.created_at))),
-    a.reason && h("div", { class: "muted" }, a.reason),
+    approvalExplained(d, a.reason),
     h("div", { class: "row", style: "margin-top:8px" },
       h("button", { class: "primary", onclick: act(() => api("POST", "/api/approvals/" + a.id, { allow: true }), "Allowed") }, "Allow"),
       h("button", { class: "danger", onclick: act(() => api("POST", "/api/approvals/" + a.id, { allow: false }), "Refused") }, "Refuse"),
@@ -1491,9 +1518,10 @@ function waitingBanner(w, t) {
         h("label", { class: "row small", style: "gap:6px;margin:0", title: "Saved to Forge's memory; models are told it, so they do not ask again" }, keep, "Remember my answer"),
         h("span", { class: "muted small" }, "Or press Carry on without answering, and it will assume and say what it assumed.")));
   }
-  return h("div", { class: "banner attention", style: "margin-top:14px" },
-    h("div", {}, h("strong", {}, "Waiting for you: "), w.why),
-    h("div", { class: "small", style: "margin-top:4px" }, h("strong", {}, "What to do: "), w.todo),
+  const d = w.details;
+  return h("div", { class: "banner attention" + (approvalRisky(d) ? " risky" : ""), style: "margin-top:14px" },
+    h("div", {}, h("strong", {}, "Waiting for you: "), d && d.headline ? "it wants to " + d.headline + "." : w.why),
+    d ? approvalExplained(d, "") : h("div", { class: "small", style: "margin-top:4px" }, h("strong", {}, "What to do: "), w.todo),
     w.approval && h("div", { class: "row", style: "margin-top:8px" },
       h("button", { class: "primary", onclick: act(() => api("POST", "/api/approvals/" + w.approval, { allow: true }), "Allowed") }, "Allow"),
       h("button", { class: "danger", onclick: act(() => api("POST", "/api/approvals/" + w.approval, { allow: false }), "Refused") }, "Refuse")));
