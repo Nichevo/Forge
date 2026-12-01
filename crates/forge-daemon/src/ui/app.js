@@ -210,6 +210,7 @@ function drawProjectSwitch() {
 
 async function refreshStatus() {
   status = await api("GET", "/api/status");
+  announceUpdate();
   try { await loadProjects(); } catch (e) { if (e instanceof NeedToken) throw e; }
   drawSidebar();
   drawProjectSwitch();
@@ -311,7 +312,7 @@ function drawSidebar() {
   drawMeters();
   const v = document.getElementById("version");
   v.replaceChildren("Forge " + status.version,
-    status.update_available ? h("div", {}, h("a", { href: "#/settings" }, "Update to " + status.update_available.version)) : "");
+    status.update_available && !updateWatch ? h("div", {}, h("a", { href: "#/settings" }, "Update to " + status.update_available.version)) : "");
   const waiting = (status.pending_approvals || []).length + (status.waiting || []).length;
   const home = document.querySelector('#nav a[data-view="home"]');
   home.replaceChildren("Home", waiting ? h("span", { class: "count" }, waiting) : "");
@@ -523,9 +524,11 @@ async function home() {
     s.problems_unseen > 0 && h("div", { class: "banner problems row spread" },
       h("span", {}, s.problems_unseen === 1 ? "1 new problem was logged." : s.problems_unseen + " new problems were logged."),
       h("a", { href: "#/problems" }, "Problems")),
-    s.update_available && h("div", { class: "banner row spread" },
+    s.update_available && !updateWatch && h("div", { class: "banner row spread" },
       h("span", {}, "Forge " + s.update_available.version + " is out."),
-      h("a", { href: "#/settings" }, "Update")),
+      h("div", { class: "row" },
+        h("a", { href: s.update_available.page, target: "_blank", rel: "noopener" }, "What's new"),
+        h("button", { class: "small primary", onclick: act(startUpdate) }, "Update now"))),
     h("div", { class: "card" },
       askChips(prompt, role, python),
       prompt,
@@ -3121,6 +3124,126 @@ async function backupSettings() {
       : h("p", { class: "muted small" }, "No backups yet."));
 }
 
+// ---------- Updates ----------
+
+// An update started from this window: { from, to, stage, message, log }.
+// It is followed through GET /api/update/progress while Forge restarts.
+let updateWatch = null;
+const UPDATED_KEY = "forge-updated-from";
+
+function updateCard(s) {
+  const u = s.update_available;
+  const c = s.update_checked;
+  const checkBtn = h("button", { onclick: act(() => api("POST", "/api/update/check", {}), (r) =>
+    r.found === "available" ? "Forge " + r.update_available.version + " is available." :
+    r.found === "still_building" ? "A new version is out but its download is still being built. Try again in a few minutes." :
+    "Forge " + r.version + " is up to date.") }, "Check for updates");
+  const checked = c && h("div", { class: "muted small", style: "margin-top:8px" },
+    c.error ? h("span", { class: "warn-text" }, "The last check (" + ago(c.at) + ") didn't reach GitHub: " + c.error + ". Check the internet connection and try again.") :
+    c.building ? "Forge " + c.building + " was just published and its download is still being built. Forge looks again in half an hour, or check again in a few minutes." :
+    "Last checked " + ago(c.at) + ".");
+  return h("div", { class: "card" },
+    u ? h("div", {},
+      h("h3", {}, "Forge " + u.version + " is available"),
+      h("p", { class: "muted small" }, "You have " + s.version + ". Update now downloads it, restarts Forge and the tray icon, and this window reconnects by itself. Running tasks start again afterwards."),
+      u.notes && h("pre", {}, u.notes.slice(0, 2000)),
+      h("div", { class: "row" },
+        h("button", { class: "primary", disabled: !!updateWatch, onclick: act(startUpdate) }, "Update now"),
+        checkBtn,
+        h("a", { href: u.page, target: "_blank", rel: "noopener" }, "What's new")))
+    : h("div", { class: "row spread" },
+      h("span", {}, "Forge " + s.version + " is up to date. It checks once a day."),
+      checkBtn),
+    checked);
+}
+
+async function startUpdate() {
+  const busy = (status.running || []).length;
+  if (busy && !confirm(busy + " task(s) are running. Update now? They stop and run again after the update.")) return;
+  const r = await api("POST", "/api/update/install", { now: busy > 0 });
+  updateWatch = { from: status.version, to: r.to, stage: "starting", message: "Starting the update", started: Date.now() };
+  drawUpdatePanel();
+  setTimeout(followUpdate, 1000);
+}
+
+async function followUpdate() {
+  const w = updateWatch;
+  if (!w) return;
+  let r = null;
+  // A request caught by the service stopping can hang, so give up on each
+  // one after a few seconds and ask again.
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), 4000);
+  try {
+    const res = await fetch("/api/update/progress", { headers: { Authorization: "Bearer " + token }, signal: stop.signal });
+    r = res.ok ? await res.json() : null;
+  } catch (e) { r = null; }
+  clearTimeout(timer);
+  if (!r) {
+    w.message = "Forge is restarting. This window reconnects by itself.";
+  } else if (r.version !== w.from || (r.progress && r.progress.stage === "done")) {
+    // The new version is answering: load its page.
+    w.stage = "done";
+    w.message = "Forge " + r.version + " is in. Reloading this window.";
+    writeSession(UPDATED_KEY, w.from);
+    drawUpdatePanel();
+    setTimeout(() => location.reload(), 1200);
+    return;
+  } else if (r.progress) {
+    w.stage = r.progress.stage;
+    w.message = r.progress.message;
+    w.log = r.log;
+    if (r.progress.to) w.to = r.progress.to;
+  }
+  if (w.stage === "failed" || w.stage === "up_to_date") return drawUpdatePanel();
+  if (Date.now() - w.started > 10 * 60 * 1000) {
+    w.stage = "slow";
+    w.message = "The update is taking longer than it should. What it did is in update.log in Forge's data folder (forge where shows it).";
+    return drawUpdatePanel();
+  }
+  drawUpdatePanel();
+  setTimeout(followUpdate, 1500);
+}
+
+function readSession(key) { try { return sessionStorage.getItem(key) || ""; } catch { return ""; } }
+function writeSession(key, value) {
+  try { value ? sessionStorage.setItem(key, value) : sessionStorage.removeItem(key); } catch {}
+}
+
+// After the reload, say what happened once.
+function announceUpdate() {
+  const from = readSession(UPDATED_KEY);
+  if (!from || !status) return;
+  writeSession(UPDATED_KEY, "");
+  if (from !== status.version) toast("Updated from Forge " + from + " to " + status.version + ".");
+}
+
+function drawUpdatePanel() {
+  let panel = document.getElementById("update-panel");
+  const w = updateWatch;
+  if (!w) { if (panel) panel.remove(); return; }
+  if (!panel) {
+    panel = h("div", { id: "update-panel", class: "card", role: "status", "aria-live": "polite" });
+    document.body.append(panel);
+  }
+  const close = h("button", { class: "small", onclick: () => { updateWatch = null; drawUpdatePanel(); render(); } }, "Close");
+  const ended = ["failed", "up_to_date", "slow"].includes(w.stage);
+  const title = w.stage === "failed" ? "The update didn't finish" :
+    w.stage === "up_to_date" ? "Nothing to update" :
+    w.stage === "done" ? "Updated" :
+    "Updating Forge" + (w.to ? " to " + w.to : "");
+  panel.replaceChildren(...[
+    h("h3", {}, title),
+    h("div", { class: "small" }, w.message || ""),
+    !ended && w.stage !== "done" && h("div", { class: "bar busy" }, h("div", {})),
+    w.stage === "failed" && h("p", { class: "small muted" }, "Forge is still on " + w.from + " and nothing was changed. Try again, or run forge update in PowerShell to see every step."),
+    w.log && h("pre", { class: "small" }, w.log),
+    ended && h("div", { class: "row", style: "margin-top:8px" },
+      w.stage === "failed" && h("button", { class: "small primary", onclick: act(async () => { updateWatch = null; drawUpdatePanel(); await startUpdate(); }) }, "Try again"),
+      close),
+  ].filter(Boolean));
+}
+
 // ---------- Settings ----------
 
 let pairedToken = null;
@@ -3151,19 +3274,7 @@ async function settings() {
     h("h2", {}, "Backups"),
     await backupSettings(),
     h("h2", {}, "Updates"),
-    h("div", { class: "card" },
-      u ? h("div", {},
-        h("h3", {}, "Forge " + u.version + " is available"),
-        u.notes && h("pre", {}, u.notes.slice(0, 2000)),
-        h("div", { class: "row" },
-          h("button", { class: "primary", onclick: act(async () => {
-            const busy = (status.running || []).length;
-            if (busy && !confirm(busy + " task(s) are running. Update now? They run again afterwards.")) return;
-            await api("POST", "/api/update/install", { now: busy > 0 });
-            toast("Updating. This window reconnects in a minute.");
-          }) }, "Install update"),
-          h("a", { href: u.page, target: "_blank", rel: "noopener" }, "What's new")))
-      : h("div", {}, "Forge " + s.version + " is up to date. It checks once a day.")),
+    updateCard(s),
     h("h2", {}, "Devices"),
     h("p", { class: "muted small" }, "A phone or iPad can open Forge through Tailscale. Pair it here, then scan the QR code with its camera and choose Add to Home Screen."),
     tailscaleNote(ts),
