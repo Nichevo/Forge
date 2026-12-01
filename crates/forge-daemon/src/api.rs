@@ -372,9 +372,32 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
             task_projects.insert(id.to_string(), json!(t.project));
         }
     }
+    // Every queued task, with why it has not started.
+    let mut queued_list = store.tasks_with_status(TaskStatus::Queued)?;
+    queued_list.extend(store.tasks_with_status(TaskStatus::HandedBack)?);
+    queued_list.sort_by_key(|t| t.id);
+    let queue_why = {
+        let reasons = shared.waiting_reasons.lock().unwrap().clone();
+        let all = store.list_tasks(None)?;
+        crate::gui_api::queue_reasons(&all, &reasons)
+    };
+    let queued_tasks: Vec<Value> = queued_list
+        .iter()
+        .map(|t| {
+            json!({
+                "id": t.id,
+                "title": t.title,
+                "project": t.project,
+                "status": t.status,
+                "bump": t.bump,
+                "not_before": t.not_before,
+                "why": queue_why.get(&t.id),
+            })
+        })
+        .collect();
     Ok(Json(json!({
         "running": running,
-        "queued": store.tasks_with_status(TaskStatus::Queued)?.len() + store.tasks_with_status(TaskStatus::HandedBack)?.len(),
+        "queued": queued_list.len(),
         "waiting": store
             .tasks_with_status(TaskStatus::Waiting)?
             .into_iter()
@@ -397,7 +420,8 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         },
         "gpus": gpus,
         "reading": reading,
-        "waiting_reasons": *shared.waiting_reasons.lock().unwrap(),
+        "waiting_reasons": queue_why,
+        "queued_tasks": queued_tasks,
         "limits": shared.env.config.limits,
         "cloud_ready": shared.env.config.cloud.backend.is_some(),
         "stepping_aside": *shared.stepping_aside.lock().unwrap(),
@@ -904,6 +928,27 @@ async fn add_note(
         };
     }
     let mut requeued = false;
+    // A reply on a step that was yours to do: a model picks it up, takes
+    // your reply as your decision (or answers your question) and finishes
+    // the step, so an epic carries on instead of waiting for Mark done.
+    let yours = task.backend.as_deref() == Some("you");
+    if yours
+        && task.status == TaskStatus::Waiting
+        && matches!(b.kind.as_str(), "message" | "answer" | "correction")
+    {
+        store.set_task_backend(id, None)?;
+        store.add_note(
+            id,
+            "forge",
+            "message",
+            "You replied, so a model takes this step from here: it goes with what you said, answers any question, and finishes the step.",
+        )?;
+        store.set_task_status(id, TaskStatus::Queued)?;
+        shared.wake.notify_one();
+        return Ok(Json(
+            json!({"note": note, "requeued": true, "remembered": remembered, "handed_to_model": true}),
+        ));
+    }
     let finished = matches!(
         task.status,
         TaskStatus::Done

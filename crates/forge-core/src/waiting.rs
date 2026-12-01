@@ -103,7 +103,7 @@ pub fn for_task(store: &Store, task: &Task) -> Result<Option<Waiting>> {
         return Ok(Some(w(
             "you",
             "This step is yours to do.".into(),
-            "Do it, write what you did in the message box if you like, then press Mark done.",
+            "Reply below with your decision or a question: a model picks it up from there and finishes the step. If you did it yourself, press Mark done. Or press Go with the defaults.",
         )));
     }
     if let Some(a) = store

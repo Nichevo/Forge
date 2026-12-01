@@ -54,8 +54,9 @@ Cover everything the goal and the notes ask for, and nothing they do not.\n\
 \n\
 Tasks: each is small enough for one model to finish in under an hour, says exactly what to do and how to tell it is done, \
 and names the requirements it covers. List them in the order they must run: a task may use what earlier tasks made. \
-Give each a role from the list when one fits, or leave role empty. Use the role \"you\" for a step only the person can do \
-(a decision, a purchase, a sign-off).\n\
+Give each a role from the list when one fits, or leave role empty. Use the role \"you\" only for a step a model cannot do at all \
+(a purchase, plugging something in, signing in somewhere). Never make a step for the person to decide, confirm, approve or sign off: \
+put each decision in \"questions\" with a sensible default, and plan on it.\n\
 \n\
 Optional: tasks that do not depend on each other can run side by side; give such a task \"after\": the numbers (from 1) \
 of the earlier tasks it needs, or [] for none. Without \"after\" a task needs the one before it. For a big goal, group tasks \

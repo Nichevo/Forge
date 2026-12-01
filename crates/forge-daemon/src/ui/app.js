@@ -494,7 +494,7 @@ async function home() {
   const running = (s.running || []).filter((r) => inProject(tp[String(r.task_id)]));
   const projects = await loadProjects();
   const here = currentProject ? projectInfo(currentProject) : null;
-  const queuedHere = here ? (await api("GET", "/api/tasks?project=" + encodeURIComponent(currentProject))).filter((t) => ["queued", "handed-back"].includes(t.status)).sort((a, b) => (b.bump - a.bump) || (a.id - b.id)) : [];
+  const queuedHere = (s.queued_tasks || []).filter((t) => !here || t.project === currentProject).sort((a, b) => (b.bump - a.bump) || (a.id - b.id));
   const prompt = h("textarea", { "data-keep": "new-prompt", spellcheck: "true", placeholder: "What do you want done? e.g. Compare SQLite and DuckDB for a small app. Start with @coder, @researcher or another role to pick who does it." });
   const role = select(here ? [["", "Project default" + (here.defaults.role ? " (" + here.defaults.role + ")" : "")], ...(await roleOptions()).slice(1)] : await roleOptions(), "", { "data-keep": "new-role" });
   const python = select(await pythonOptions(), "", { "data-keep": "new-python", title: "Where this task's Python runs" });
@@ -563,12 +563,12 @@ async function home() {
       r.paused ? h("div", { class: "muted small" }, "Paused while Forge steps aside.") :
       r.live ? h("pre", { class: "live" }, r.live) : h("div", { class: "muted small" }, "Starting..."),
       contextGauge(r.context)))
-      : empty(here ? (here.queued ? here.queued + " queued in this project, waiting for room on a GPU." : "Nothing is running in this project.") : s.queued ? s.queued + " queued, waiting for room on a GPU." : "Nothing is running."),
+      : empty(queuedSummary(queuedHere, here)),
     queuedHere.length ? h("div", {},
       h("h2", {}, "Queued"),
       queuedHere.slice(0, 20).map((t) => h("div", { class: "card clickable small row spread", onclick: () => (location.hash = "#/tasks/" + t.id) },
-        h("span", {}, "#" + t.id + " " + t.title),
-        h("span", { class: "muted" }, t.bump ? "starts next" : waitingReason(t) || "waiting for room")))) : "",
+        h("span", {}, !currentProject && projectTag(t.project), "#" + t.id + " " + t.title),
+        h("span", { class: "muted" }, t.bump ? "starts next" : t.why || waitingReason(t) || "waiting for room")))) : "",
     here && projectExtras(here),
     (s.missed_schedules || []).length ? h("div", {},
       h("h2", {}, "Caught up"),
@@ -1093,7 +1093,7 @@ function replyBox(t) {
   const asks = t.status === "waiting";
   const forYou = t.backend === "you";
   const box = h("textarea", { "data-keep": "reply-" + t.id, rows: 2, spellcheck: "true",
-    placeholder: asks ? "Your answer" : running ? "A message for it; it reads this at its next step" : t.status === "queued" ? "A note for when it starts" : forYou ? "Notes on what you did" : t.status === "failed" ? "Reply to carry on, e.g. \"allow web access\" or \"try a smaller file\"" : "Follow up on this answer" });
+    placeholder: asks && forYou ? "Your decision, changes to the defaults, or a question. A model picks it up from here." : asks ? "Your answer" : running ? "A message for it; it reads this at its next step" : t.status === "queued" ? "A note for when it starts" : forYou ? "Notes on what you did" : t.status === "failed" ? "Reply to carry on, e.g. \"allow web access\" or \"try a smaller file\"" : "Follow up on this answer" });
   const keep = h("input", { type: "checkbox" });
   const send = act(async () => {
     if (!box.value.trim()) throw new Error("Write something first.");
@@ -1101,12 +1101,13 @@ function replyBox(t) {
     const r = await api("POST", `/api/tasks/${t.id}/notes`, { kind: asks ? "answer" : "message", body: box.value, run: follow, remember: asks && keep.checked });
     box.value = "";
     return r;
-  }, (r) => r.remembered && r.remembered.error ? "Sent, but not remembered: " + r.remembered.error : r.remembered && r.remembered.id ? "Sent and remembered" : r.requeued ? "Sent; the task carries on" : "Sent");
+  }, (r) => r.remembered && r.remembered.error ? "Sent, but not remembered: " + r.remembered.error : r.remembered && r.remembered.id ? "Sent and remembered" : r.handed_to_model ? "Sent; a model takes it from here" : r.requeued ? "Sent; the task carries on" : "Sent");
   box.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(e); });
   return h("div", { class: "reply" },
     h("div", { class: "reply-row" }, box, h("button", { class: "primary", onclick: send }, asks ? "Answer" : "Send")),
     h("div", { class: "muted small" },
-      asks ? h("span", { class: "row", style: "gap:14px" },
+      asks && forYou ? "A model reads your reply, goes with what you said (defaults for anything you leave out) and finishes the step. Ctrl+Enter sends."
+      : asks ? h("span", { class: "row", style: "gap:14px" },
         h("label", { class: "row small", style: "gap:6px;margin:0", title: "Saved to Forge's memory; models are told it, so they do not ask again" }, keep, "Remember my answer"),
         h("span", {}, "Or ", h("button", { class: "link", onclick: act(() => api("POST", `/api/tasks/${t.id}/queue`), "Carrying on") }, "carry on without answering"), "; it says what it assumed."))
       : running || t.status === "queued" || forYou ? ""
@@ -1125,7 +1126,7 @@ async function task(id, fresh) {
   // The reply box under the conversation; "Mark done" sends what is in it.
   const message = { get value() { const b = document.querySelector('[data-keep="reply-' + id + '"]'); return b ? b.value : ""; } };
   const actions = h("div", { class: "row" },
-    !running && t.status !== "queued" && (d.waiting && d.waiting.kind === "question"
+    !running && t.status !== "queued" && t.backend !== "you" && (d.waiting && d.waiting.kind === "question"
       ? h("button", { title: "The model makes a sensible assumption, says what it assumed, and carries on", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Carrying on") }, "Carry on without answering")
       : h("button", { class: "primary", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Queued") }, t.status === "done" ? "Run again" : "Run")),
     running && h("button", { class: "danger", onclick: act(() => api("POST", `/api/tasks/${id}/stop`), "Stopped") }, "Stop"),
@@ -1139,7 +1140,8 @@ async function task(id, fresh) {
     t.epic_id && h("a", { href: "#/epics/" + t.epic_id, class: "small" }, "Epic #" + t.epic_id),
     !running && pythonPicker(id, t.sandbox, await pythonOptions()),
     !running && t.backend !== "you" && modelPicker(id, t.model, await modelOptions("Best model (automatic)")),
-    t.backend === "you" && t.status !== "done" && h("button", { onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: message.value }), "Marked done") }, "Mark done"));
+    t.backend === "you" && t.status !== "done" && h("button", { title: "Go ahead with the defaults written in this step", onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: "Go ahead with the defaults written in this step." }), "Going with the defaults") }, "Go with the defaults"),
+    t.backend === "you" && t.status !== "done" && h("button", { title: "You did it yourself; what is in the reply box is kept as what you did", onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: message.value }), "Marked done") }, "Mark done"));
   return h("div", {},
     h("div", { class: "row spread" },
       h("h1", {}, "#" + t.id + " " + t.title),
@@ -2590,6 +2592,19 @@ function moveSelect(t) {
     return r;
   }, (r) => "Moved to " + r.project));
   return sel;
+}
+
+// One line on why nothing runs, counting the queued tasks by what holds
+// them up; each task's own reason is listed under Queued.
+function queuedSummary(list, here) {
+  const where = here ? " in this project" : "";
+  if (!list.length) return "Nothing is running" + where + ".";
+  const steps = list.filter((t) => (t.why || "").startsWith("not waiting for the GPU")).length;
+  const room = list.length - steps;
+  const parts = [];
+  if (steps) parts.push(steps + " wait for earlier steps");
+  if (room) parts.push(room + " wait for room to run");
+  return "Nothing is running" + where + ". " + list.length + " queued: " + parts.join(", ") + ". Why each one waits is under Queued.";
 }
 
 function waitingReason(t) {

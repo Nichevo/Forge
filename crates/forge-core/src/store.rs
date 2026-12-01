@@ -2559,6 +2559,15 @@ impl Store {
         Ok(())
     }
 
+    /// Set or clear the place a task runs (none: Forge picks).
+    pub fn set_task_backend(&self, id: i64, backend: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tasks SET backend = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, backend, now()],
+        )?;
+        Ok(())
+    }
+
     /// Set or clear the role a task is handed to.
     pub fn set_task_role(&self, id: i64, role: Option<&str>) -> Result<()> {
         self.conn.execute(

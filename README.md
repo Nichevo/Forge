@@ -287,7 +287,7 @@ forge playbook run new-feature "Add a dark mode" --project app
 forge playbook show <batch>
 ```
 
-Steps for `you` wait in your list until you run `forge done <id>`. `forge mockup "A settings page with dark mode"` is a short playbook: the designer makes an HTML mockup, with a screenshot, for you to look at before anything is built.
+Steps for `you` wait in your list until you run `forge done <id>`, press Mark done or Go with the defaults, or reply on them: a reply hands the step to a model, which goes with what you said and finishes it. The planner does not make steps for you to decide or sign off; it lists those as questions with the answer it assumed, shown on the epic page; reply on any step to change one. `forge mockup "A settings page with dark mode"` is a short playbook: the designer makes an HTML mockup, with a screenshot, for you to look at before anything is built.
 
 ### Choosing models
 
