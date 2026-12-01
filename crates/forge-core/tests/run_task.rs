@@ -737,7 +737,10 @@ async fn done_when_lines_need_evidence_and_missing_tools_are_noted() {
         "evidence":"read_file hello.txt returned: hi from forge"}]});
     let (url, seen) = scripted_server(vec![
         ("application/x-ndjson", tool_chunk("update_checklist", open)),
-        ("application/x-ndjson", tool_chunk("list_widgets", serde_json::json!({}))),
+        (
+            "application/x-ndjson",
+            tool_chunk("list_widgets", serde_json::json!({})),
+        ),
         (
             "application/x-ndjson",
             tool_chunk(
@@ -829,14 +832,21 @@ async fn a_hand_back_tells_the_next_try_what_the_last_one_did() {
     )
     .await
     .unwrap();
-    assert!(matches!(report.outcome, Outcome::HandedBack(_)), "{report:?}");
+    assert!(
+        matches!(report.outcome, Outcome::HandedBack(_)),
+        "{report:?}"
+    );
     let note = store
         .list_notes(task.id)
         .unwrap()
         .into_iter()
         .find(|n| n.kind == forge_core::feedback::LAST_TRY_NOTE)
         .expect("a last-try note");
-    assert!(note.body.contains("The last try (m) was handed back"), "{}", note.body);
+    assert!(
+        note.body.contains("The last try (m) was handed back"),
+        "{}",
+        note.body
+    );
     assert!(note.body.contains("list_dir"), "{}", note.body);
     assert!(note.body.contains("different approach"));
 }

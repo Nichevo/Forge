@@ -15,6 +15,7 @@ mod api;
 mod auth;
 pub mod desktop;
 pub(crate) mod docs_api;
+mod feedback_api;
 mod grading_api;
 mod gui_api;
 pub mod mcp;
@@ -449,6 +450,7 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
         tokio::spawn(worker::run_queue(shared.clone())),
         tokio::spawn(worker::run_schedules(shared.clone())),
         tokio::spawn(grading_api::run_scoring(shared.clone())),
+        tokio::spawn(feedback_api::run_lookback(shared.clone())),
         tokio::spawn(memory_api::keep_in_sync(shared.clone())),
         tokio::spawn(worker::check_updates(shared)),
     ]
