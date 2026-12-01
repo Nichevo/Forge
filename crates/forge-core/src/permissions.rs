@@ -348,6 +348,13 @@ pub enum Action {
         when: String,
         ask: String,
     },
+    /// Read Forge's list of schedules.
+    ListSchedules,
+    /// Change an existing schedule: its name and the change in words.
+    ChangeSchedule {
+        name: String,
+        change: String,
+    },
     /// Call a tool on one of your MCP servers.
     Mcp {
         server: String,
@@ -395,6 +402,10 @@ impl Action {
                 "add a schedule, {when}: \"{}\"",
                 crate::tools::truncate_middle(ask, 120)
             ),
+            Self::ListSchedules => "list Forge's schedules".into(),
+            Self::ChangeSchedule { name, change } => {
+                format!("change schedule '{name}': {change}")
+            }
             Self::Mcp {
                 server, tool, args, ..
             } => format!(
@@ -601,6 +612,10 @@ impl Guard {
             // A schedule keeps making tasks, so you always confirm it.
             Action::Schedule { .. } => {
                 Decision::Ask("a new schedule needs your OK before it is added".into())
+            }
+            Action::ListSchedules => Decision::Allow,
+            Action::ChangeSchedule { .. } => {
+                Decision::Ask("changing a schedule needs your OK".into())
             }
             Action::Recall(_) | Action::Remember(_) => match p.memory {
                 Mode::Off => Decision::Deny("memory is off for this task".into()),

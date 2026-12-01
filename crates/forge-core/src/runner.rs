@@ -1118,6 +1118,14 @@ pub async fn run_task<H: RunHooks>(
                             add_schedule_from_call(store, &task, &call)
                                 .unwrap_or_else(|e| format!("Error: {e:#}"))
                         }
+                        Ok(()) if call.name == "list_schedules" => store
+                            .list_schedules()
+                            .map(|l| crate::schedule::listing(&l))
+                            .unwrap_or_else(|e| format!("Error: {e:#}")),
+                        Ok(()) if call.name == "update_schedule" => {
+                            update_schedule_from_call(store, &call)
+                                .unwrap_or_else(|e| format!("Error: {e:#}"))
+                        }
                         Ok(()) => {
                             let out = toolbox.execute(&call).await;
                             images = out.images;
@@ -1491,6 +1499,26 @@ fn add_schedule_from_call(store: &Store, task: &Task, call: &ToolCall) -> Result
         "Added schedule '{name}': {}. Next run {next}. The person can pause or delete it on the Schedules page.",
         crate::schedule::describe(&cron)
     ))
+}
+
+/// Change the schedule a model asked to change, once the person has said yes.
+fn update_schedule_from_call(store: &Store, call: &ToolCall) -> Result<String> {
+    let name = call
+        .arguments
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let change = crate::schedule::Change::from_args(&call.arguments)?;
+    store.update_schedule(&name, &change)?;
+    let now = store
+        .list_schedules()?
+        .into_iter()
+        .find(|s| s.name == name)
+        .map(|s| crate::schedule::listing(&[s]))
+        .unwrap_or_default();
+    Ok(format!("Changed schedule '{name}'. It is now:\n{now}"))
 }
 
 /// The outcome for the walkthrough: a waiting run says why and what to do.

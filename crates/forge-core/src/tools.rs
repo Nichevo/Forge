@@ -261,13 +261,41 @@ const MAX_RESPONSE_BYTES: u64 = 5_000_000;
 pub fn schedule_spec() -> ToolSpec {
     spec(
         "create_schedule",
-        "Set up a task that Forge runs again and again on a timetable, when the person asks for \
-         something regular (\"every weekday at 7am …\", \"each Monday …\"). The person confirms \
-         it before it is added. Use it only when they ask for something repeating.",
+        "Set up a task that Forge runs again and again on a timetable, when the person or this task \
+         asks for something regular (\"every weekday at 7am …\", \"each Monday …\"). Forge keeps its \
+         schedules itself: they are not files. The person confirms it before it is added. Call \
+         list_schedules first so you do not add one that already exists; change an existing one \
+         with update_schedule instead.",
         json!({"type":"object","properties":{
             "when":{"type":"string","description":"When, in plain words: \"every weekday at 7am\", \"daily at 18:30\", \"every monday and thursday at 9am\", \"every 30 minutes\", \"on the 1st of every month at 9am\"."},
             "ask":{"type":"string","description":"What Forge should do each time, written as a full request that makes sense on its own."}},
             "required":["when","ask"]}),
+    )
+}
+
+/// The tool that shows Forge's schedules. It changes nothing.
+pub fn list_schedules_spec() -> ToolSpec {
+    spec(
+        "list_schedules",
+        "List the schedules Forge already has: each one's name, when it runs, whether it is paused, \
+         and what it asks. Forge keeps schedules itself, not in files, so use this (never a file search \
+         or a shell command) to find one.",
+        json!({"type":"object","properties":{}}),
+    )
+}
+
+/// The tool that changes an existing schedule. It always asks the person first.
+pub fn update_schedule_spec() -> ToolSpec {
+    spec(
+        "update_schedule",
+        "Change a schedule Forge already has, found with list_schedules: when it runs, what it asks, \
+         or pause and resume it. Give only what changes. The person confirms the change first.",
+        json!({"type":"object","properties":{
+            "name":{"type":"string","description":"The schedule's name, exactly as list_schedules shows it."},
+            "when":{"type":"string","description":"Optional: the new time in plain words, e.g. \"every day at 8am\"."},
+            "ask":{"type":"string","description":"Optional: what Forge should do each time, written as a full request that makes sense on its own."},
+            "paused":{"type":"boolean","description":"Optional: true to pause it, false to resume it."}},
+            "required":["name"]}),
     )
 }
 
@@ -597,7 +625,9 @@ impl Toolbox {
         }
         // The date and time, a calculator, date sums and this PC: every task.
         out.extend(crate::everyday::specs());
+        out.push(list_schedules_spec());
         out.push(schedule_spec());
+        out.push(update_schedule_spec());
         out.push(ask_human_spec());
         if self.can_split {
             out.push(spec(
@@ -782,6 +812,15 @@ impl Toolbox {
                 Plan::Act(vec![Action::Schedule {
                     when: crate::schedule::describe(&cron),
                     ask: s("ask")?,
+                }])
+            }
+            "list_schedules" => Plan::Act(vec![Action::ListSchedules]),
+            "update_schedule" => {
+                let name = s("name")?;
+                let change = crate::schedule::Change::from_args(a)?;
+                Plan::Act(vec![Action::ChangeSchedule {
+                    name,
+                    change: change.describe(),
                 }])
             }
             "ask_human" => Plan::AskHuman(crate::question::Asked::from_args(a)?),
@@ -2038,7 +2077,9 @@ mod tests {
                 "calculate",
                 "date_math",
                 "system_info",
+                "list_schedules",
                 "create_schedule",
+                "update_schedule",
                 "ask_human",
                 "hand_back"
             ]
@@ -2068,6 +2109,36 @@ mod tests {
         }
         let bad = call("create_schedule", json!({"when": "sometimes", "ask": "x"}));
         assert!(tb.plan(&bad).is_err());
+    }
+
+    #[test]
+    fn schedules_are_listed_freely_but_changed_only_with_an_ok() {
+        let (tb, _dir) = toolbox("builder");
+        match tb.plan(&call("list_schedules", json!({}))).unwrap() {
+            Plan::Act(actions) => assert_eq!(tb.decide(&actions), Decision::Allow),
+            _ => panic!("expected an action"),
+        }
+        let c = call(
+            "update_schedule",
+            json!({"name": "news", "when": "daily at 8am", "paused": false}),
+        );
+        match tb.plan(&c).unwrap() {
+            Plan::Act(actions) => {
+                assert_eq!(
+                    actions[0].describe(),
+                    "change schedule 'news': run every day at 08:00, resume it"
+                );
+                assert!(matches!(tb.decide(&actions), Decision::Ask(_)));
+            }
+            _ => panic!("expected an action"),
+        }
+        assert!(tb
+            .plan(&call("update_schedule", json!({"name": "news"})))
+            .is_err());
+        let names: Vec<String> = tb.specs().into_iter().map(|s| s.name).collect();
+        for t in ["list_schedules", "create_schedule", "update_schedule"] {
+            assert!(names.contains(&t.to_string()), "{t}");
+        }
     }
 
     #[tokio::test]

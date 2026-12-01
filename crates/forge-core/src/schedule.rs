@@ -352,6 +352,83 @@ pub fn name_for(ask: &str) -> String {
     format!("{base}-{}", Local::now().format("%H%M%S"))
 }
 
+/// A change a task asks for to an existing schedule. Only what is set
+/// changes.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Change {
+    /// The new cron time, already read from plain words.
+    pub cron: Option<String>,
+    pub ask: Option<String>,
+    pub paused: Option<bool>,
+}
+
+impl Change {
+    /// Read the arguments of an update_schedule call.
+    pub fn from_args(a: &serde_json::Value) -> Result<Self> {
+        let text = |k: &str| {
+            a.get(k)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+        };
+        let change = Self {
+            cron: text("when").map(|w| from_words(&w)).transpose()?,
+            ask: text("ask"),
+            paused: a.get("paused").and_then(serde_json::Value::as_bool),
+        };
+        if change == Self::default() {
+            bail!("say what to change: when, ask or paused");
+        }
+        Ok(change)
+    }
+
+    /// One line for the approval card.
+    pub fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(c) = &self.cron {
+            parts.push(format!("run {}", describe(c)));
+        }
+        if let Some(a) = &self.ask {
+            parts.push(format!("ask \"{}\"", crate::tools::truncate_middle(a, 120)));
+        }
+        match self.paused {
+            Some(true) => parts.push("pause it".into()),
+            Some(false) => parts.push("resume it".into()),
+            None => {}
+        }
+        parts.join(", ")
+    }
+}
+
+/// What a task sees from list_schedules.
+pub fn listing(schedules: &[crate::store::Schedule]) -> String {
+    if schedules.is_empty() {
+        return "Forge has no schedules yet.".into();
+    }
+    schedules
+        .iter()
+        .map(|s| {
+            format!(
+                "- {}: {}{}, in project {}. Asks: {}",
+                s.name,
+                describe(&s.cron),
+                if s.enabled { "" } else { " (paused)" },
+                s.template.project,
+                crate::tools::truncate_middle(
+                    if s.template.spec.trim().is_empty() {
+                        &s.template.title
+                    } else {
+                        &s.template.spec
+                    },
+                    300
+                )
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// A window of hours such as "18-23", or "22-6" over midnight.
 pub fn parse_hours(spec: &str) -> Option<(u32, u32)> {
     let (a, b) = spec.split_once('-')?;
