@@ -420,6 +420,89 @@ async fn running_again_without_an_answer_carries_on_with_an_assumption() {
 }
 
 #[tokio::test]
+async fn questions_come_with_answers_to_pick_and_a_recommended_one() {
+    let ollama = fake_ollama(vec![
+        call_tool(
+            "ask_human",
+            json!({"intro": "Two things decide how it works.", "questions": [
+                {"question": "Remove deleted photos from the backup?", "why": "Mirror or safety net.",
+                 "options": [{"answer": "Keep them 30 days", "leads_to": "Mistakes can be undone for a month."},
+                             {"answer": "Remove them", "leads_to": "An exact mirror."}],
+                 "recommended": 0},
+                {"question": "When should it run?", "options": ["2am", "When the PC is idle"], "recommended": 1}]}),
+        ),
+        say("Done, keeping 30 days and running when idle."),
+    ])
+    .await;
+    let paths = temp_paths("choices");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (_, task) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Back up photos"}),
+        )
+        .await;
+    let id = task["id"].as_i64().unwrap();
+    let t = wait_for_status(&c, id, "waiting").await;
+    // The note is readable text, with the recommended answer marked.
+    let q = t["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["kind"] == "question")
+        .unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        q.contains("a) Keep them 30 days (recommended): Mistakes can be undone"),
+        "{q}"
+    );
+    assert!(q.contains("b) When the PC is idle (recommended)"), "{q}");
+    // The conversation carries the options for the window to show.
+    let ask = t["conversation"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["who"] == "ask")
+        .cloned()
+        .unwrap();
+    assert_eq!(ask["asked"]["questions"][0]["recommended"], 0, "{ask}");
+    assert_eq!(
+        ask["asked"]["questions"][1]["options"][1]["answer"],
+        "When the PC is idle"
+    );
+    assert_eq!(ask["asked"]["intro"], "Two things decide how it works.");
+
+    // Carrying on without answering goes with the recommended answers.
+    let (code, _) = c.post(&format!("/api/tasks/{id}/queue"), json!({})).await;
+    assert_eq!(code, 200);
+    let t = wait_for_status(&c, id, "done").await;
+    let said = t["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["author"] == "forge")
+        .unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(said.contains("recommended answers"), "{said}");
+    assert!(
+        said.contains("2. When should it run? -> When the PC is idle"),
+        "{said}"
+    );
+}
+
+#[tokio::test]
 async fn questions_wait_for_your_answer_then_resume() {
     let ollama = fake_ollama(vec![
         call_tool("ask_human", json!({"question": "Blue or green?"})),
