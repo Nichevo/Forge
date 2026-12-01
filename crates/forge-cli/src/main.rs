@@ -275,6 +275,9 @@ enum Command {
     },
     /// Show which model the router would pick for a task, and why
     Route { task: i64 },
+    /// Score answers with a review model, and compare models by score, cost and speed
+    #[command(subcommand)]
+    Grade(GradeCommand),
     /// Run the same past tasks on several models to compare them
     Bakeoff {
         /// Kind or role of past tasks to use, e.g. code-edit
@@ -426,6 +429,45 @@ enum AgentCommand {
         /// This PC (127.0.0.1) or its Tailscale address
         #[arg(long, default_value = "127.0.0.1:7172")]
         listen: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum GradeCommand {
+    /// Score a task's latest answer now
+    Task {
+        id: i64,
+        /// Review model to use instead of the one in Settings
+        #[arg(long)]
+        model: Option<String>,
+        /// Backend the review model runs on
+        #[arg(long)]
+        on: Option<String>,
+    },
+    /// Each model's average score, time and cost per answer
+    Compare {
+        #[arg(long, default_value_t = 30)]
+        days: i64,
+        /// Only this kind of work, e.g. coding
+        #[arg(long)]
+        kind: Option<String>,
+    },
+    /// Queue unscored past answers for the background service to score
+    Past {
+        #[arg(long, default_value_t = 30)]
+        days: i64,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Choose the review model (and a second choice for its own answers)
+    Use {
+        model: String,
+        #[arg(long)]
+        on: Option<String>,
+        #[arg(long)]
+        second: Option<String>,
+        #[arg(long)]
+        second_on: Option<String>,
     },
 }
 
@@ -853,6 +895,7 @@ async fn real_main() -> Result<()> {
             phase2::rate(&open_store()?, run, &verdict, note.as_deref())
         }
         Command::Route { task } => phase2::route(&mut open_store()?, &cfg, wanted, task).await,
+        Command::Grade(cmd) => phase2::grade(&open_store()?, &config::db_path()?, &cfg, cmd).await,
         Command::Bakeoff {
             kind,
             models,

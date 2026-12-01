@@ -14,6 +14,7 @@ pub mod docs;
 pub mod epics;
 pub mod everyday;
 pub mod forgeignore;
+pub mod grading;
 pub mod images;
 pub mod mcp_client;
 pub mod memory;

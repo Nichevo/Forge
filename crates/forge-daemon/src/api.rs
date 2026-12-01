@@ -195,6 +195,21 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/problems/seen", post(plan_api::problems_seen))
         .route("/api/diagnostics", get(plan_api::diagnostics))
         .route("/api/scores", get(gui_api::scores))
+        .route(
+            "/api/grading",
+            get(crate::grading_api::settings).post(crate::grading_api::save_settings),
+        )
+        .route("/api/grading/quality", get(crate::grading_api::quality))
+        .route("/api/grading/past", post(crate::grading_api::score_past))
+        .route(
+            "/api/tasks/:id/scores",
+            get(crate::grading_api::task_scores),
+        )
+        .route("/api/runs/:id/score", post(crate::grading_api::score_now))
+        .route(
+            "/api/runs/:id/your-score",
+            post(crate::grading_api::your_score),
+        )
         .route("/api/models", get(gui_api::models))
         .route("/api/roles", get(gui_api::roles))
         .route("/api/playbooks", get(gui_api::playbooks))
