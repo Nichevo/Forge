@@ -27,7 +27,7 @@ To keep Forge's database, memory and settings somewhere other than `%APPDATA%\Fo
 
 The window is a page served by the background service, shown in an Edge or Chrome app window with no tabs or address bar. Its pages are:
 
-- **Home:** start a task, answer what is waiting for you (approvals, questions, steps assigned to you), and watch running tasks write live.
+- **Home:** start a task, answer what is waiting for you right there (approvals, questions with answers to pick, a split to decide on, steps assigned to you), start or drop follow-up tasks your tasks suggested, and watch running tasks work, with the step each one is on.
 - **Activity:** a live map of everything in motion. Each place models run (this PC, the second PC, the cloud) is a lane, with its GPU, what runs there now (the last lines it wrote and how full its context is) and what is queued for it; below are work queued for wherever has room, with why it waits, what waits for you, and what ended in the last day.
 - **Tasks:** every task, with its conversation, runs, walkthroughs and what each run cost. Rate a run with 👍 or 👎. For a coding task, **Changes** lists the files it changed with their diff; **Merge into main** brings them into your copy (a merge that would conflict is undone; tick **Squash** to put them on main as one commit and delete the task's branch) and **Throw away** deletes the task's branch and folder. Click any line of the diff to comment on it; **Send to the task** sends all your comments back together and the task works on them. For a project on GitHub, **Open a pull request** pushes the branch and opens one (with the GitHub CLI if it is signed in, else a token saved as the `github` secret, else it opens GitHub's page for you to finish).
 - **Epics:** give a big goal, and follow its requirements and planned tasks to the end.
@@ -194,6 +194,20 @@ Every run is stored as an append-only event log. `forge fork` rewinds a run to a
 **Rules.** A correction you would otherwise repeat can become a rule: **Save as rule** on a message in a task's conversation lets you reword it and choose this project or every project. Every task it covers is told to follow it. Rules are listed, added and removed in a project's settings and in Settings (for every project), or with `forge rules add "Show money in NZD" [--project myapp]`, `forge rules list` and `forge rules remove`.
 
 **Notifications from anything.** `forge notify "Backup finished"` sends a notification the way Forge's own arrive (tray, window and phone through ntfy). `forge notify -- cargo build --release` runs the command and notifies you when it ends, with how long it took and whether it worked; the command's exit code is passed on.
+
+### Splitting, epics and follow-ups from inside a task
+
+A task that turns out too big can be broken down while it runs, and you choose what happens (**Settings › Tasks**):
+
+- **Ask me first** (the default). When a model calls `split_task`, the task waits and shows its parts, with which parts each waits for and its role. **Split it**, **Edit parts** (rename, reorder what waits for what, pick a role or a model per part, add or remove parts), **Make it an epic**, or **Keep going as one** (it is not offered a split again). You can decide on Home without opening the task. Steps of an epic split on their own, since you approved the epic's plan.
+- **Split on its own.** The parts start straight away.
+- **Never.** Models do each task in one go; you can still split one yourself.
+
+**A task that is really a project.** A task of its own (not a step of an epic) has a `make_epic` tool: the planner writes a plan with requirements and steps from what you asked and what you said since, which you approve on Epics before anything runs, and the task ends pointing at the epic. Under **Ask me first** it asks you first, like a split.
+
+**Its checklist, live.** Models keep a short checklist of their plan with `update_checklist`. While a task runs, a **Working now** panel beside the conversation shows the step it is on, how many steps so far, how full its context is, and its checklist with how much is done.
+
+**Follow-ups it noticed.** A model that spots something outside its task (a bug in another file, a clean-up) can save it with `queue_task`, at most 3 per task. It waits under **Suggested by your tasks** on Home: **Start** or **Drop**. Nothing runs until you start it.
 
 ### Questions and assumptions
 
@@ -543,7 +557,7 @@ Then it **finishes on its own**:
 - **Lanes and milestones.** Steps that do not need each other run side by side; a step can wait for several others. A big goal is split into milestones, and each starts when the one before it is done. You get a notice at each milestone.
 - **Retries and re-plans.** A failed step is tried once more. If it fails again, the planner re-plans what is left, keeping what is done, up to 2 times. With review on, you approve the re-plan first and see what it keeps, drops and adds.
 - **A final check.** When every step is done, a model checks what the steps reported against each requirement. What is unmet is re-planned; when all are met the epic is done and you get a notice.
-- **Steps that split.** A step that turns out bigger than one model can finish in one go is split into 2 to 6 smaller steps, by the model (it has a `split_task` tool) or by you (**Split into steps** on the task's page, one step per line, `Title: what to do`). The parts run one after another in the step's folder and branch, each building on the one before; then the step runs again with what they handed back, to put it together. A part can split once more, no deeper. Splitting does not count against a model's score.
+- **Steps that split.** A step that turns out bigger than one model can finish in one go is split into 2 to 6 smaller steps, by the model (it has a `split_task` tool) or by you (**Split into steps** on the task's page, one step per line, `Title: what to do`). The parts run in the step's folder and branch, one after another unless a part says which parts it waits for: parts that do not need each other run side by side. A part can have its own role and model. Then the step runs again with what they handed back, to put it together. A part can split once more, no deeper. Splitting does not count against a model's score. Models are told the signs of a step that is too big (several different things to make, more than about 5 files or items, well over 20 tool calls), and Forge reminds a model once when its context passes 60% while it could still split.
 - **Numbered as an outline.** Steps are numbered 1.1, 1.2 under milestones (1, 2 without them), and split parts 1.2.1, 1.2.2, shown under the step they came from.
 - **When it is stuck** (out of re-plans), it says why and waits for you: **Re-plan** with a note, or **Stop the epic**. Each epic's page has a log of what happened.
 
@@ -693,3 +707,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | 24 Measure and compare (done) | Prompt A/B tests, a Prometheus metrics page, cloud fallback for pictures | You can prove a change helped |
 | 25 Answer scores (done) | A review model (local, Claude or Gemini) scores answers out of 10 on weighted points with a reason; trials, bake-offs, A/B tests and Try Forge scored by themselves; quality against cost and speed per model; your own score | You can tell whether a model's answers were good, not only whether it finished |
 | 26 Read anything (done) | Word, PowerPoint, Excel, CSV, OpenDocument, RTF, EPUB, email and ZIP files read directly, scanned PDFs and photos read with built-in OCR and a local vision model, pictures shown or described, audio and video transcribed with Whisper, a Read N files step on each answer, Settings › Reading files, a `files` container | Tasks can work from whatever files you have, on this PC |
+| 27 Smarter splitting and live view (done) | Splits that wait for your OK with parts you can edit, parts side by side with their own role and model, a reminder to split as the context fills, tasks that become epics, a live checklist and Working now panel, follow-up tasks suggested by tasks, answering questions and splits on Home, task settings as chips | Big tasks get broken down the way you want, and you see where each one is |
