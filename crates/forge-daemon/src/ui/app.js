@@ -147,6 +147,7 @@ async function start() {
   refreshTimer = setInterval(async () => {
     try {
       await refreshStatus();
+      if (busyOnPage()) return;
       if (view.name === "home" || view.name === "activity" || view.name === "system" || (view.name === "task" && isLive(view.arg))) render();
       else if (view.name === "noticed" && noticedLooking) render();
       else if (view.name === "epic" && (status.running || []).length) render();
@@ -352,17 +353,121 @@ async function render(fresh) {
     if (seq !== renderSeq || !node) return;
     const main = document.getElementById("main");
     // Keep what the person is typing when the page refreshes itself.
-    const keep = [...main.querySelectorAll("[data-keep]")].map((el) => [el.dataset.keep, el.value]);
+    const keep = [...main.querySelectorAll("[data-keep]")].map((el) => [el.dataset.keep, el.type === "checkbox" ? el.checked : el.value]);
     const focused = document.activeElement && document.activeElement.dataset.keep;
+    const before = keepPlace(main);
     main.replaceChildren(node);
     for (const [k, v] of keep) {
       const el = main.querySelector(`[data-keep="${k}"]`);
-      if (el && v) el.value = v;
+      if (el && el.type === "checkbox") el.checked = v;
+      else if (el && v) el.value = v;
     }
-    if (focused) { const el = main.querySelector(`[data-keep="${focused}"]`); if (el) el.focus(); }
+    putPlace(main, before);
+    if (focused) { const el = main.querySelector(`[data-keep="${focused}"]`); if (el) el.focus({ preventScroll: true }); }
   } catch (e) {
     handleError(e);
   }
+}
+
+// ---------- keeping your place when a page redraws ----------
+
+// Pages that follow a running task redraw every 2 seconds. What you had
+// scrolled, opened or were following is put back afterwards: a box you
+// scrolled up in stays where you left it (with a "New output" button when
+// more arrives), one you were at the bottom of follows the new output, and
+// sections you opened stay open.
+let placeView = "";
+function placeKey(el, root) {
+  if (el.dataset.keep) return "k:" + el.dataset.keep;
+  const parts = [];
+  for (let e = el; e && e !== root; e = e.parentElement) {
+    const sibs = [...e.parentElement.children].filter((c) => c.tagName === e.tagName && c.className === e.className);
+    parts.push(e.tagName + "." + e.className + ":" + sibs.indexOf(e));
+  }
+  return parts.reverse().join(">");
+}
+const FOLLOW = ".live, .act-live, .follow";
+function atBottom(el) { return el.scrollHeight - el.scrollTop - el.clientHeight < 8; }
+function pageAtBottom() { const d = document.documentElement; return d.scrollHeight - window.scrollY - window.innerHeight < 24; }
+function keepPlace(main) {
+  const here = view.name + "/" + (view.arg || "");
+  const same = here === placeView;
+  placeView = here;
+  if (!same) return null;
+  const boxes = new Map();
+  for (const el of main.querySelectorAll("*")) {
+    if (el.scrollHeight > el.clientHeight + 4 && el.tagName !== "TEXTAREA" && /auto|scroll/.test(getComputedStyle(el).overflowY)) {
+      boxes.set(placeKey(el, main), { top: el.scrollTop, bottom: atBottom(el), height: el.scrollHeight, unseen: el.dataset.unseen === "1" });
+    }
+  }
+  const open = new Map();
+  for (const d of main.querySelectorAll("details")) open.set(placeKey(d, main), d.open);
+  const d = document.documentElement;
+  return { boxes, open, y: window.scrollY, bottom: pageAtBottom() && window.scrollY > 0, height: d.scrollHeight };
+}
+function putPlace(main, was) {
+  // A box that follows output starts at its newest line.
+  for (const el of main.querySelectorAll(FOLLOW)) {
+    if (!was || !was.boxes.has(placeKey(el, main))) el.scrollTop = el.scrollHeight;
+  }
+  if (!was) return;
+  for (const d of main.querySelectorAll("details")) {
+    const o = was.open.get(placeKey(d, main));
+    if (o !== undefined && o !== d.open) d.open = o;
+  }
+  for (const el of main.querySelectorAll("*")) {
+    const b = was.boxes.get(placeKey(el, main));
+    if (!b || el.tagName === "TEXTAREA") continue;
+    if (b.bottom) { el.scrollTop = el.scrollHeight; continue; }
+    el.scrollTop = b.top;
+    if (b.unseen || el.scrollHeight > b.height + 4) newOutputButton(el);
+  }
+  const d = document.documentElement;
+  if (was.bottom) window.scrollTo(0, d.scrollHeight);
+  else {
+    if (Math.abs(window.scrollY - was.y) > 1) window.scrollTo(0, was.y);
+    if (view.name === "task" && (pageNew || d.scrollHeight > was.height + 4) && !pageAtBottom()) showPageNew();
+  }
+}
+// "New output" under a box you scrolled up in; it goes when you reach the end.
+function newOutputButton(el) {
+  el.dataset.unseen = "1";
+  if (el.nextElementSibling && el.nextElementSibling.classList.contains("new-output")) return;
+  const btn = h("button", { type: "button", class: "new-output small", onclick: () => { el.scrollTop = el.scrollHeight; } }, "New output \u2193");
+  el.after(btn);
+  el.addEventListener("scroll", () => { if (atBottom(el)) { delete el.dataset.unseen; btn.remove(); } });
+}
+// The same for the page itself, on a task's page.
+let pageNew = false;
+function showPageNew() {
+  pageNew = true;
+  let btn = document.getElementById("page-new");
+  if (!btn) {
+    btn = h("button", { id: "page-new", type: "button", class: "new-output page", onclick: () => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" }) }, "New output \u2193");
+    document.body.append(btn);
+  }
+  btn.hidden = false;
+}
+window.addEventListener("scroll", () => {
+  if (pageNew && pageAtBottom()) { pageNew = false; const b = document.getElementById("page-new"); if (b) b.hidden = true; }
+});
+window.addEventListener("hashchange", () => { pageNew = false; const b = document.getElementById("page-new"); if (b) b.hidden = true; });
+
+// While you are using the page (a list is open, you are typing, picking,
+// or selecting text), the 2-second redraw waits so nothing closes or moves
+// under you.
+let pointerHeld = false;
+document.addEventListener("pointerdown", () => { pointerHeld = true; }, true);
+document.addEventListener("pointerup", () => { pointerHeld = false; }, true);
+document.addEventListener("pointercancel", () => { pointerHeld = false; }, true);
+function busyOnPage() {
+  const main = document.getElementById("main");
+  if (!main) return false;
+  if (pointerHeld) return true;
+  const a = document.activeElement;
+  if (a && main.contains(a) && (a.tagName === "SELECT" || ((a.tagName === "INPUT" || a.tagName === "TEXTAREA") && !a.dataset.keep && a.type !== "checkbox" && a.type !== "radio"))) return true;
+  const sel = window.getSelection && window.getSelection();
+  return !!(sel && !sel.isCollapsed && main.contains(sel.anchorNode));
 }
 
 // ---------- Forge noticed ----------
@@ -3028,8 +3133,8 @@ function planQuestion(q, input) {
 // The plan waiting for approval: questions, requirements, steps.
 function planReview(c, picks) {
   const p = c.epic.proposal.plan;
-  const answers = p.questions.map((q) => h("input", { value: q.answer || q.assume, "aria-label": q.q }));
-  const reqs = p.requirements.map((r) => h("input", { value: r.text, "aria-label": r.id }));
+  const answers = p.questions.map((q, i) => h("input", { value: q.answer || q.assume, "aria-label": q.q, "data-keep": "plan-ans-" + c.epic.id + "-" + i }));
+  const reqs = p.requirements.map((r) => h("input", { value: r.text, "aria-label": r.id, "data-keep": "plan-req-" + c.epic.id + "-" + r.id }));
   const note = h("textarea", { placeholder: "What should be different?" });
   return h("div", { class: "card review-plan" },
     h("h2", { style: "margin-top:0" }, "Approve the plan"),
