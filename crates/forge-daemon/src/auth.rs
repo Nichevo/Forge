@@ -31,8 +31,18 @@ fn token_path(data_dir: &Path) -> PathBuf {
     data_dir.join(LOCAL_TOKEN_FILE)
 }
 
-/// Make a fresh token for this PC's CLI and save it in the data folder.
+/// Make sure this PC's CLI and window have a token, saved in the data
+/// folder. The one already there is kept while it is still valid, so a
+/// window left open across a restart (an update, say) stays signed in.
 pub fn write_local_token(store: &Store, data_dir: &Path) -> Result<()> {
+    if let Some(existing) = read_local_token(data_dir) {
+        let still_valid = store
+            .device_for_token(&hash_token(&existing))?
+            .is_some_and(|d| d.name == LOCAL_DEVICE);
+        if still_valid {
+            return Ok(());
+        }
+    }
     let token = new_token()?;
     store.set_device_token(LOCAL_DEVICE, &hash_token(&token), "local")?;
     let path = token_path(data_dir);
@@ -65,5 +75,29 @@ mod tests {
         assert!(a.starts_with("forge_") && a.len() == 70);
         assert_eq!(hash_token(&a), hash_token(&format!(" {a}\n")));
         assert_eq!(hash_token(&a).len(), 64);
+    }
+
+    #[test]
+    fn this_pcs_token_survives_a_restart_but_not_a_bad_file() {
+        let dir = std::env::temp_dir().join(format!("forge-auth-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("forge.db")).unwrap();
+        write_local_token(&store, &dir).unwrap();
+        let first = read_local_token(&dir).unwrap();
+        write_local_token(&store, &dir).unwrap();
+        assert_eq!(
+            read_local_token(&dir).unwrap(),
+            first,
+            "kept across a restart"
+        );
+        std::fs::write(token_path(&dir), "forge_madeup").unwrap();
+        write_local_token(&store, &dir).unwrap();
+        let fresh = read_local_token(&dir).unwrap();
+        assert_ne!(fresh, "forge_madeup");
+        assert!(store
+            .device_for_token(&hash_token(&fresh))
+            .unwrap()
+            .is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
