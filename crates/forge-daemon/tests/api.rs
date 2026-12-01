@@ -515,6 +515,47 @@ async fn questions_come_with_answers_to_pick_and_a_recommended_one() {
 }
 
 #[tokio::test]
+async fn a_task_waiting_on_you_can_be_cancelled() {
+    let ollama = fake_ollama(vec![call_tool(
+        "ask_human",
+        json!({"question": "Delete it another way?"}),
+    )])
+    .await;
+    let paths = temp_paths("cancel-waiting");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (_, task) = c
+        .post("/api/tasks", json!({"project": "p", "title": "Tidy up"}))
+        .await;
+    let id = task["id"].as_i64().unwrap();
+    wait_for_status(&c, id, "waiting").await;
+    // Saying no: it stops, and no longer waits for you.
+    let (code, r) = c.post(&format!("/api/tasks/{id}/drop"), json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    let (_, t) = c.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(t["task"]["status"], "cancelled", "{t}");
+    let (_, s) = c.get("/api/status").await;
+    assert!(
+        !s["waiting"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["id"] == id),
+        "{s}"
+    );
+    // Already cancelled: nothing more to do.
+    let (code, _) = c.post(&format!("/api/tasks/{id}/drop"), json!({})).await;
+    assert_eq!(code, 400);
+}
+
+#[tokio::test]
 async fn questions_wait_for_your_answer_then_resume() {
     let ollama = fake_ollama(vec![
         call_tool("ask_human", json!({"question": "Blue or green?"})),

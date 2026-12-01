@@ -1476,6 +1476,7 @@ function questionCard(t, m, open) {
       h("div", { class: "row", style: "margin-top:8px;gap:10px;flex-wrap:wrap" },
         h("button", { class: "primary", onclick: send(false) }, qs.length > 1 ? "Send answers" : "Send answer"),
         recommended && h("button", { title: "Sends the answer marked Recommended for every question", onclick: send(true) }, qs.length > 1 ? "Use the recommended answers" : "Use the recommended answer"),
+        h("button", { class: "danger", title: "Answer no: the task stops here and nothing more runs", onclick: act(() => api("POST", `/api/tasks/${t.id}/drop`), "Cancelled; nothing more runs") }, "No, stop the task"),
         h("label", { class: "row small", style: "gap:6px;margin:0", title: "Saved to Forge's memory; models are told it, so they do not ask again" }, keep, "Remember my answers"))));
   note.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(false)(e); });
   return body;
@@ -1549,6 +1550,8 @@ async function task(id, fresh) {
       ? h("button", { title: "The model goes with its recommended answers (or makes a sensible assumption), says what it went with, and carries on", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Carrying on") }, "Carry on without answering")
       : h("button", { class: "primary", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Queued") }, t.status === "done" ? "Run again" : "Run")),
     running && h("button", { class: "danger", onclick: act(() => api("POST", `/api/tasks/${id}/stop`), "Stopped") }, "Stop"),
+    !running && ["waiting", "failed", "handed-back", "ready", "queued", "draft"].includes(t.status) &&
+      h("button", { class: "danger", title: "Stop here: nothing more runs, and anything it was asking you is dropped. Run it again later if you change your mind.", onclick: act(() => api("POST", `/api/tasks/${id}/drop`), "Cancelled") }, "Cancel task"),
     !running && t.backend !== "you" && ["waiting", "failed", "handed-back", "ready", "queued"].includes(t.status) &&
       (status.cloud_backends || []).filter((b) => b !== t.backend).map((b) =>
         h("button", { title: "Within the cloud spend caps", onclick: act(() => api("POST", `/api/tasks/${id}/escalate`, { to: b }), (r) => "Queued for " + r.model + " on " + r.backend) }, "Send to " + b)),

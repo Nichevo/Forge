@@ -1098,23 +1098,45 @@ async fn stop_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> Ap
     Ok(Json(json!({"stopped": id})))
 }
 
-/// Drop a task that has not started, such as a follow-up a model suggested.
+/// Cancel a task that is not running: one that has not started (such as a
+/// follow-up a model suggested), or one waiting on you, handed back or
+/// failed. A running task is stopped instead.
 async fn drop_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
     let store = shared.store()?;
     let task = store
         .get_task(id)?
         .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
-    if !matches!(
+    let started = !matches!(
         task.status,
         TaskStatus::Ready | TaskStatus::Draft | TaskStatus::Queued
-    ) {
+    );
+    if matches!(task.status, TaskStatus::Running | TaskStatus::Checking) {
+        drop(store);
+        crate::worker::stop_task(&shared, id, "cancelled by you")?;
+        return Ok(Json(json!({"dropped": id})));
+    }
+    if matches!(task.status, TaskStatus::Done | TaskStatus::Cancelled) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "only a task that has not started can be dropped; stop it instead".into(),
+            format!("task {id} is already {}", task.status.as_str()),
         ));
     }
+    // Its questions and approvals are no longer waiting for you.
+    for run in store.list_runs(Some(id))? {
+        store.expire_approvals(Some(run.id))?;
+    }
     store.set_task_status(id, TaskStatus::Cancelled)?;
-    store.add_note(id, "forge", "message", "Dropped by you.")?;
+    shared.set_waiting_reason(id, None);
+    store.add_note(
+        id,
+        "forge",
+        "message",
+        if started {
+            "Cancelled by you."
+        } else {
+            "Dropped by you."
+        },
+    )?;
     Ok(Json(json!({"dropped": id})))
 }
 
