@@ -141,10 +141,23 @@ async fn install(
 }
 
 async fn wait_until_stopped(cfg: &ForgeConfig) {
+    let data = config::data_dir().ok();
+    let mut answering = true;
     for _ in 0..60 {
-        if api(cfg, reqwest::Method::GET, "/api/health", None)
-            .await
-            .is_err()
+        if answering
+            && api(cfg, reqwest::Method::GET, "/api/health", None)
+                .await
+                .is_err()
+        {
+            answering = false;
+        }
+        // It stops answering first, then finishes up and removes its
+        // marker. Starting the new service before then made it report the
+        // old one as not shut down cleanly.
+        if !answering
+            && data
+                .as_deref()
+                .map_or(true, forge_core::problems::service_stopped)
         {
             // Give the process a moment to exit and let go of its files.
             tokio::time::sleep(Duration::from_secs(1)).await;

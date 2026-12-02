@@ -65,7 +65,9 @@ pub async fn stop_service(paths: &Paths, cfg: &ForgeConfig) -> Result<()> {
         .error_for_status()?;
     for _ in 0..30 {
         tokio::time::sleep(Duration::from_millis(500)).await;
-        if !healthy(&base).await {
+        // Wait until it has finished too (its marker is gone), not only
+        // stopped answering, so whatever comes next finds it fully stopped.
+        if !healthy(&base).await && forge_core::problems::service_stopped(&paths.data_dir) {
             break;
         }
     }
