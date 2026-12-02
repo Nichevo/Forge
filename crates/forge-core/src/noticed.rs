@@ -233,6 +233,41 @@ pub struct Candidate {
     pub estimate: String,
     /// How much it is worth showing, 0 to 1, before learning.
     pub weight: f64,
+    /// What it actually saw: the tasks, files, log lines or numbers behind
+    /// the finding, each with where to see it when there is a place.
+    pub evidence: Vec<Evidence>,
+    /// In plain words, what pressing the main button does for you: what
+    /// the task does, where, what it leaves alone and what you get back.
+    pub outcome: String,
+}
+
+/// One thing a look saw that backs up a finding.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Evidence {
+    pub text: String,
+    /// A page in the window (`#/tasks/12`) or on the web.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    /// When it happened, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<DateTime<Utc>>,
+}
+
+impl Evidence {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ..Default::default()
+        }
+    }
+    pub fn link(mut self, link: impl Into<String>) -> Self {
+        self.link = Some(link.into());
+        self
+    }
+    pub fn at(mut self, at: DateTime<Utc>) -> Self {
+        self.at = Some(at);
+        self
+    }
 }
 
 /// Something Forge noticed and kept for you.
@@ -249,13 +284,21 @@ pub struct Finding {
     pub link: Option<String>,
     pub estimate: String,
     pub score: f64,
-    /// new, later, done, dropped.
+    /// new, later, done, dropped, or gone (a later look no longer saw it).
     pub status: String,
     pub found_at: DateTime<Utc>,
     /// When a finding put off with "Later" shows again.
     pub until: Option<DateTime<Utc>>,
     /// The task "Do it" started.
     pub task_id: Option<i64>,
+    pub evidence: Vec<Evidence>,
+    pub outcome: String,
+    /// When a later look last changed what it says, or found it gone.
+    pub updated_at: Option<DateTime<Utc>>,
+    /// How many looks have seen it, the first one included.
+    pub looks: u32,
+    /// Its title before the last change, so you can see what moved.
+    pub was: Option<String>,
 }
 
 impl Finding {
@@ -438,6 +481,9 @@ pub struct LastLook {
     /// Started by you rather than at night.
     #[serde(default)]
     pub by_hand: bool,
+    /// What it did to the findings already showing.
+    #[serde(default)]
+    pub refreshed: Refreshed,
 }
 
 pub fn last_look(store: &Store) -> Result<LastLook> {
@@ -506,6 +552,8 @@ pub fn keep(
         let before = store.findings_with_key(&c.key)?;
         let blocked = before.iter().any(|f| match f.status.as_str() {
             "dropped" | "new" | "later" => true,
+            // Gone and back: show it again, but not every other night.
+            "gone" => now - f.updated_at.unwrap_or(f.found_at) < Duration::days(2),
             _ => now - f.found_at < Duration::days(7),
         });
         if blocked {
@@ -530,6 +578,78 @@ pub fn keep(
             news += 1;
         }
         out.push(store.add_finding(&c, score)?);
+    }
+    Ok(out)
+}
+
+/// What a look did to the findings already showing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refreshed {
+    /// Seen again with something new to say (a count, a file, a date).
+    pub updated: usize,
+    /// No longer seen, so moved to "Dealt with lately".
+    pub gone: usize,
+}
+
+/// Findings about something that is either still so or not. A look that
+/// ran cleanly and did not see one again means it is gone. News and
+/// suggestions from your day are not like that: they stay until you deal
+/// with them, except that a newer summary of your day replaces the old.
+fn closes_when_unseen(f: &Finding, found: &[Candidate]) -> bool {
+    match f.source.as_str() {
+        "news" => false,
+        "day" => f.kind == "day-note" && found.iter().any(|c| c.kind == "day-note"),
+        _ => true,
+    }
+}
+
+/// The part of what a finding says that matters when deciding whether it
+/// changed: numbers in the evidence move every day ("not confirmed in 31
+/// days"), so they are left out; the title keeps them.
+fn gist(evidence: &[Evidence]) -> Vec<String> {
+    let numbers = regex::Regex::new(r"\d+").expect("regex");
+    evidence
+        .iter()
+        .map(|e| numbers.replace_all(&e.text, "N").into_owned())
+        .collect()
+}
+
+/// Bring the findings still showing up to date with this look: the same
+/// thing seen again takes what this look found (its counts, files and
+/// dates), and something a source no longer sees is marked gone. Call it
+/// before `keep`. Sources that were off, or that could not finish
+/// (`Checked::note`), close nothing.
+pub fn refresh(
+    store: &Store,
+    found: &[Candidate],
+    checked: &[Checked],
+    now: DateTime<Utc>,
+) -> Result<Refreshed> {
+    let mut by_key: HashMap<&str, &Candidate> = HashMap::new();
+    for c in found {
+        by_key.entry(c.key.as_str()).or_insert(c);
+    }
+    let clean: HashSet<&str> = checked
+        .iter()
+        .filter(|c| c.note.is_none())
+        .map(|c| c.source.as_str())
+        .collect();
+    let mut out = Refreshed::default();
+    for f in store.list_findings(now - Duration::days(60))? {
+        if !matches!(f.status.as_str(), "new" | "later") {
+            continue;
+        }
+        if let Some(c) = by_key.get(f.key.as_str()) {
+            let changed = c.title != f.title || gist(&c.evidence) != gist(&f.evidence);
+            let was = (c.title != f.title).then_some(f.title.as_str());
+            store.refresh_finding(f.id, c, changed, was)?;
+            if changed {
+                out.updated += 1;
+            }
+        } else if clean.contains(f.source.as_str()) && closes_when_unseen(&f, found) {
+            store.finding_gone(f.id)?;
+            out.gone += 1;
+        }
     }
     Ok(out)
 }
@@ -579,8 +699,16 @@ pub fn from_history(
     checked
         .looked_at
         .push(format!("{} problems from the last week", problems.len()));
+    let tasks = store.list_tasks(None)?;
+    let titles: HashMap<i64, &str> = tasks.iter().map(|t| (t.id, t.title.as_str())).collect();
+    let task_line = |id: i64, what: &str| {
+        let title = titles.get(&id).copied().unwrap_or("(task removed)");
+        let title: String = title.chars().take(70).collect();
+        Evidence::new(format!("#{id} {title}: {what}")).link(format!("#/tasks/{id}"))
+    };
     // Tasks that stopped at the same error.
-    let mut by_shape: BTreeMap<String, (String, Vec<i64>)> = BTreeMap::new();
+    type Failed = Vec<(i64, DateTime<Utc>)>;
+    let mut by_shape: BTreeMap<String, (String, Failed)> = BTreeMap::new();
     for p in problems.iter().filter(|p| p.source == "task") {
         let Some(task) = p.task_id else { continue };
         let e = by_shape.entry(error_shape(&p.summary)).or_insert_with(|| {
@@ -589,17 +717,26 @@ pub fn from_history(
                 vec![],
             )
         });
-        if !e.1.contains(&task) {
-            e.1.push(task);
+        match e.1.iter_mut().find(|x| x.0 == task) {
+            Some(x) => x.1 = x.1.max(p.last_at),
+            None => e.1.push((task, p.last_at)),
         }
     }
-    for (shape, (summary, mut tasks)) in by_shape {
-        if tasks.len() < 2 {
+    for (shape, (summary, mut failed)) in by_shape {
+        if failed.len() < 2 {
             continue;
         }
-        tasks.sort_unstable();
+        failed.sort_unstable();
+        let tasks: Vec<i64> = failed.iter().map(|x| x.0).collect();
         let summary: String = summary.chars().take(160).collect();
         let shown = list_ids(&tasks[..tasks.len().min(5)]);
+        let mut evidence = vec![Evidence::new(format!("The error: {summary}")).link("#/problems")];
+        evidence.extend(
+            failed
+                .iter()
+                .take(8)
+                .map(|(id, at)| task_line(*id, "stopped at this error").at(*at)),
+        );
         out.push(Candidate {
             key: format!("forge:repeat:{}", short_key(&shape)),
             source: "forge".into(),
@@ -612,6 +749,8 @@ pub fn from_history(
             link: Some("#/problems".into()),
             estimate: "About 5 min".into(),
             weight: 0.6 + 0.1 * (tasks.len().min(4) as f64),
+            evidence,
+            outcome: "Starts a task that works out why these tasks hit the same error. If the cause is in Forge's setup (a missing package in the shared container, a tool, a setting) it fixes that and tells you what it changed. It does not rerun your tasks; it tells you which ones to run again.".into(),
             ..Default::default()
         });
     }
@@ -637,20 +776,37 @@ pub fn from_history(
             ),
             link: Some("#/problems".into()),
             weight: 0.6,
+            evidence: vec![
+                Evidence::new(format!(
+                    "{} times, first {}, last {}",
+                    p.count,
+                    p.first_at.with_timezone(&zone).format("%a %-d %b %H:%M"),
+                    p.last_at.with_timezone(&zone).format("%a %-d %b %H:%M")
+                ))
+                .link("#/problems")
+                .at(p.last_at),
+                Evidence::new(format!(
+                    "The problem: {}",
+                    p.summary.lines().next().unwrap_or_default().chars().take(200).collect::<String>()
+                )),
+            ],
+            outcome: format!(
+                "Starts a task that reads this problem's log and works out why Forge's {} keeps failing. It suggests a fix and changes nothing outside Forge's own settings without asking you.",
+                p.source
+            ),
             ..Default::default()
         });
     }
-    let tasks = store.list_tasks(None)?;
     checked.looked_at.push(format!("{} tasks", tasks.len()));
     // Tasks waiting on you for days.
-    let stuck: Vec<i64> = tasks
+    let waiting: Vec<&crate::store::Task> = tasks
         .iter()
         .filter(|t| t.status == TaskStatus::Waiting && now - t.updated_at > Duration::days(2))
-        .map(|t| t.id)
         .collect();
+    let stuck: Vec<i64> = waiting.iter().map(|t| t.id).collect();
     if !stuck.is_empty() {
         out.push(Candidate {
-            key: format!("forge:stuck:{}", list_ids(&stuck)),
+            key: "forge:stuck".into(),
             source: "forge".into(),
             kind: "waiting-on-you".into(),
             title: if stuck.len() == 1 {
@@ -664,6 +820,12 @@ pub fn from_history(
             ),
             link: Some("#/".into()),
             weight: 0.5,
+            evidence: waiting
+                .iter()
+                .take(8)
+                .map(|t| task_line(t.id, "waiting for you since").at(t.updated_at))
+                .collect(),
+            outcome: "Nothing to run. Show me opens Home, where these tasks wait for your answer; this card goes away once none has waited for days.".into(),
             ..Default::default()
         });
     }
@@ -705,6 +867,11 @@ pub fn from_history(
         hours.sort_unstable();
         let hour = hours[hours.len() / 2];
         let example = list[0];
+        let evidence = list
+            .iter()
+            .take(8)
+            .map(|t| task_line(t.id, "asked").at(t.created_at))
+            .collect();
         out.push(Candidate {
             key: format!("forge:habit:{}", short_key(&words)),
             source: "forge".into(),
@@ -720,6 +887,11 @@ pub fn from_history(
             project: Some(example.project.clone()),
             estimate: "About 1 min".into(),
             weight: 0.55,
+            evidence,
+            outcome: format!(
+                "Makes a schedule in {} that runs this ask every day at {hour}:00, the way you last asked it. Nothing else changes; you can edit or stop it on the Schedules page.",
+                example.project
+            ),
             ..Default::default()
         });
     }
@@ -766,16 +938,45 @@ pub fn from_projects(store: &Store, now: DateTime<Utc>) -> Result<(Vec<Candidate
                 .filter_map(|l| l.get(3..))
                 .filter(|f| !f.is_empty())
                 .collect();
-            let newest = files
-                .iter()
-                .filter_map(|f| std::fs::metadata(root.join(f.trim_matches('"'))).ok())
-                .filter_map(|m| m.modified().ok())
-                .max();
+            let changed: Vec<(&str, &str, Option<DateTime<Utc>>)> = status
+                .lines()
+                .filter(|l| l.len() > 3)
+                .map(|l| {
+                    let file = &l[3..];
+                    let at = std::fs::metadata(root.join(file.trim_matches('"')))
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .map(DateTime::<Utc>::from);
+                    (l[..2].trim(), file, at)
+                })
+                .collect();
+            let newest = changed.iter().filter_map(|c| c.2).max();
             if let Some(newest) = newest {
-                let age = now - DateTime::<Utc>::from(newest);
+                let age = now - newest;
                 if files.len() >= 3 && age > Duration::days(3) {
+                    let mut evidence: Vec<Evidence> = changed
+                        .iter()
+                        .take(10)
+                        .map(|(code, file, at)| {
+                            let what = match *code {
+                                "??" => "new, never committed",
+                                "D" => "deleted",
+                                "A" => "added",
+                                "R" => "renamed",
+                                _ => "changed",
+                            };
+                            let e = Evidence::new(format!("{file}: {what}"));
+                            match at {
+                                Some(t) => e.at(*t),
+                                None => e,
+                            }
+                        })
+                        .collect();
+                    if changed.len() > 10 {
+                        evidence.push(Evidence::new(format!("and {} more", changed.len() - 10)));
+                    }
                     out.push(Candidate {
-                        key: format!("projects:uncommitted:{}:{}", p.name, files.len()),
+                        key: format!("projects:uncommitted:{}", p.name),
                         source: "projects".into(),
                         kind: "uncommitted".into(),
                         title: format!("{}: {} files changed and not committed for {} days", p.name, files.len(), age.num_days()),
@@ -787,6 +988,11 @@ pub fn from_projects(store: &Store, now: DateTime<Utc>) -> Result<(Vec<Candidate
                         project: Some(p.name.clone()),
                         estimate: "About 5 min".into(),
                         weight: 0.45,
+                        evidence,
+                        outcome: format!(
+                            "Starts a task in {} that reads the uncommitted changes, groups them into sensible commits with a message for each, and points out anything that looks unfinished or accidental. It commits nothing and discards nothing; you get the list to act on.",
+                            p.name
+                        ),
                         ..Default::default()
                     });
                 }
@@ -796,6 +1002,24 @@ pub fn from_projects(store: &Store, now: DateTime<Utc>) -> Result<(Vec<Candidate
         if let Some(todos) = git(&root, &["grep", "-I", "-n", "-E", r"\b(TODO|FIXME)\b"]) {
             let n = todos.lines().count();
             if n >= 5 {
+                let mut evidence: Vec<Evidence> = todos
+                    .lines()
+                    .take(10)
+                    .map(|l| {
+                        // file:line:text
+                        let mut parts = l.splitn(3, ':');
+                        let (f, n, text) = (
+                            parts.next().unwrap_or_default(),
+                            parts.next().unwrap_or_default(),
+                            parts.next().unwrap_or_default().trim(),
+                        );
+                        let text: String = text.chars().take(100).collect();
+                        Evidence::new(format!("{f}:{n}: {text}"))
+                    })
+                    .collect();
+                if n > 10 {
+                    evidence.push(Evidence::new(format!("and {} more", n - 10)));
+                }
                 out.push(Candidate {
                     key: format!("projects:todo:{}", p.name),
                     source: "projects".into(),
@@ -809,6 +1033,11 @@ pub fn from_projects(store: &Store, now: DateTime<Utc>) -> Result<(Vec<Candidate
                     project: Some(p.name.clone()),
                     estimate: "About 15 min · on a branch, nothing merged".into(),
                     weight: 0.35,
+                    evidence,
+                    outcome: format!(
+                        "Starts a task in {} that fixes the small, clear TODO notes on a new branch and runs the project's checks. Nothing is merged: you review the changes, and it lists the bigger ones with what each needs.",
+                        p.name
+                    ),
                     ..Default::default()
                 });
             }
@@ -832,8 +1061,24 @@ pub fn from_projects(store: &Store, now: DateTime<Utc>) -> Result<(Vec<Candidate
                     t.status,
                     TaskStatus::Running | TaskStatus::Queued | TaskStatus::HandedBack
                 ) {
+                    let mut evidence = vec![Evidence::new(format!(
+                        "#{} {}: checks failed on its last run",
+                        t.id, t.title
+                    ))
+                    .link(format!("#/tasks/{}", t.id))
+                    .at(r.started_at)];
+                    if let Some(c) = &p.check_cmd {
+                        evidence.push(Evidence::new(format!("The check: {c}")));
+                    }
+                    let since = tasks
+                        .iter()
+                        .filter(|x| x.project == p.name && x.id > t.id)
+                        .count();
+                    if since == 0 {
+                        evidence.push(Evidence::new("No newer task in this project yet"));
+                    }
                     out.push(Candidate {
-                        key: format!("projects:checks:{}:{}", p.name, r.id),
+                        key: format!("projects:checks:{}", p.name),
                         source: "projects".into(),
                         kind: "failing-checks".into(),
                         title: format!("{}: checks fail since task #{}", p.name, t.id),
@@ -852,6 +1097,11 @@ pub fn from_projects(store: &Store, now: DateTime<Utc>) -> Result<(Vec<Candidate
                         project: Some(p.name.clone()),
                         estimate: "About 15 min · on a branch, nothing merged".into(),
                         weight: 0.75,
+                        evidence,
+                        outcome: format!(
+                            "Starts a task in {} that runs the checks, finds why they fail and fixes only that, on a new branch. Nothing is merged: you get the diff to review on the task page.",
+                            p.name
+                        ),
                         ..Default::default()
                     });
                 }
@@ -891,6 +1141,22 @@ pub fn from_pc(
         .filter(|m| m.first_seen < month && last_used.get(&m.name).map_or(true, |t| *t < month))
         .filter_map(|m| m.size_mb.map(|s| (m.name, s)))
         .collect();
+    let model_line = |(name, mb): &(String, u64)| {
+        let e = Evidence::new(format!(
+            "{name}: {}, {}",
+            crate::resources::fmt_mb(*mb),
+            if last_used.contains_key(name) {
+                "last ran"
+            } else {
+                "never ran in Forge"
+            }
+        ))
+        .link("#/models");
+        match last_used.get(name) {
+            Some(t) => e.at(*t),
+            None => e,
+        }
+    };
     unused.sort_by_key(|u| std::cmp::Reverse(u.1));
     checked
         .looked_at
@@ -916,6 +1182,16 @@ pub fn from_pc(
             d.available_space() >> 30,
             total >> 30
         );
+        let mut evidence = vec![Evidence::new(format!(
+            "{name}: {} GB used, {} GB free, {} GB in all",
+            used >> 30,
+            d.available_space() >> 30,
+            total >> 30
+        ))];
+        if holds_data {
+            evidence.push(Evidence::new("Forge's data and models are on this drive"));
+            evidence.extend(unused.iter().take(5).map(model_line));
+        }
         if holds_data && unused_mb > 0 {
             detail.push_str(&format!(
                 " {} models unused for 30+ days take {}. Remove them from the Models page; it shows the list first.",
@@ -924,20 +1200,26 @@ pub fn from_pc(
             ));
         }
         out.push(Candidate {
-            key: format!("pc:disk:{name}:{}", pct / 5),
+            key: format!("pc:disk:{name}"),
             source: "pc".into(),
             kind: "disk".into(),
             title: format!("{name} is {pct}% full"),
             detail,
             link: Some(if holds_data { "#/models" } else { "#/system" }.into()),
             weight: if pct >= 95 { 0.85 } else { 0.6 },
+            evidence,
+            outcome: if holds_data && unused_mb > 0 {
+                "Nothing to run. Show me opens the Models page, which lists what each unused model takes before you remove any. Forge deletes nothing by itself.".into()
+            } else {
+                "Nothing to run. Show me opens This PC with the drives. Forge deletes nothing by itself.".into()
+            },
             ..Default::default()
         });
     }
     if !unused.is_empty() && unused_mb >= 4096 {
         let names: Vec<String> = unused.iter().take(5).map(|u| u.0.clone()).collect();
         out.push(Candidate {
-            key: format!("pc:unused-models:{}", names.join(",")),
+            key: "pc:unused-models".into(),
             source: "pc".into(),
             kind: "unused-models".into(),
             title: format!(
@@ -951,6 +1233,8 @@ pub fn from_pc(
             ),
             link: Some("#/models".into()),
             weight: 0.35,
+            evidence: unused.iter().take(10).map(model_line).collect(),
+            outcome: "Nothing to run. Show me opens the Models page, which lists these with their sizes; you choose what to remove there.".into(),
             ..Default::default()
         });
     }
@@ -1172,6 +1456,7 @@ pub fn from_apps(data_dir: &Path, now: DateTime<Utc>) -> Result<(Vec<Candidate>,
     let mut crashes = crash_dumps(now);
     let mut hangs: HashMap<String, usize> = HashMap::new();
     let mut modules: HashMap<String, HashMap<String, usize>> = HashMap::new();
+    let dumps = crashes.clone();
     let mut codes: HashMap<String, String> = HashMap::new();
     let mut from_log: HashMap<String, usize> = HashMap::new();
     for e in &events {
@@ -1192,9 +1477,9 @@ pub fn from_apps(data_dir: &Path, now: DateTime<Utc>) -> Result<(Vec<Candidate>,
         }
     }
     // A crash is usually both logged and dumped; count the larger.
-    for (app, n) in from_log {
-        let e = crashes.entry(app).or_insert(0);
-        *e = (*e).max(n);
+    for (app, n) in &from_log {
+        let e = crashes.entry(app.clone()).or_insert(0);
+        *e = (*e).max(*n);
     }
     for (app, n) in crashes {
         if n < 2 {
@@ -1217,8 +1502,29 @@ pub fn from_apps(data_dir: &Path, now: DateTime<Utc>) -> Result<(Vec<Candidate>,
         } else {
             format!(" ({})", what.join(", "))
         };
+        let mut evidence = Vec::new();
+        if let Some(n) = from_log.get(&app) {
+            evidence.push(Evidence::new(format!(
+                "Windows event log: {n} \u{201c}Application Error\u{201d} events (ID 1000) in the last 7 days"
+            )));
+        }
+        if let Some(n) = dumps.get(&app) {
+            evidence.push(Evidence::new(format!(
+                "{n} crash dump file(s) in %LOCALAPPDATA%\\CrashDumps from the last 7 days"
+            )));
+        }
+        if let Some(m) = modules.get(&app) {
+            let mut m: Vec<_> = m.iter().collect();
+            m.sort_by_key(|x| std::cmp::Reverse(*x.1));
+            for (part, k) in m.into_iter().take(3) {
+                evidence.push(Evidence::new(format!("Failing part {part}: {k} time(s)")));
+            }
+        }
+        if let Some(c) = &code {
+            evidence.push(Evidence::new(format!("Last exception code {c}")));
+        }
         out.push(Candidate {
-            key: format!("apps:crash:{}:{}", app.to_lowercase(), now.format("%G-%V")),
+            key: format!("apps:crash:{}", app.to_lowercase()),
             source: "apps".into(),
             kind: "app-crash".into(),
             title: format!("{app} crashed {n} times this week"),
@@ -1228,6 +1534,8 @@ pub fn from_apps(data_dir: &Path, now: DateTime<Utc>) -> Result<(Vec<Candidate>,
             ),
             estimate: "About 5 min · reads the web".into(),
             weight: 0.5 + 0.05 * (n.min(6) as f64),
+            evidence,
+            outcome: format!("Starts a task that searches the web for known causes of {app} crashing this way and lists safe fixes, most likely first. It changes nothing on the PC; you pick what to try."),
             ..Default::default()
         });
     }
@@ -1236,7 +1544,7 @@ pub fn from_apps(data_dir: &Path, now: DateTime<Utc>) -> Result<(Vec<Candidate>,
             continue;
         }
         out.push(Candidate {
-            key: format!("apps:hang:{}:{}", app.to_lowercase(), now.format("%G-%V")),
+            key: format!("apps:hang:{}", app.to_lowercase()),
             source: "apps".into(),
             kind: "app-hang".into(),
             title: format!("{app} stopped responding {n} times this week"),
@@ -1246,6 +1554,10 @@ pub fn from_apps(data_dir: &Path, now: DateTime<Utc>) -> Result<(Vec<Candidate>,
             ),
             estimate: "About 5 min · reads the web".into(),
             weight: 0.45,
+            evidence: vec![Evidence::new(format!(
+                "Windows event log: {n} \u{201c}Application Hang\u{201d} events (ID 1002) in the last 7 days"
+            ))],
+            outcome: format!("Starts a task that searches the web for why {app} freezes and lists what usually helps, most likely first. It changes nothing on the PC."),
             ..Default::default()
         });
     }
@@ -1258,8 +1570,21 @@ pub fn from_apps(data_dir: &Path, now: DateTime<Utc>) -> Result<(Vec<Candidate>,
         .looked_at
         .push(format!("busy programs on {} day(s)", log.days.len()));
     let mut totals: BTreeMap<String, (u32, u32, u64, usize)> = BTreeMap::new();
-    for day in log.days.values() {
+    let mut per_day: BTreeMap<String, Vec<Evidence>> = BTreeMap::new();
+    for (date, day) in &log.days {
         for (app, b) in day {
+            let mut parts = Vec::new();
+            if b.cpu_minutes > 0 {
+                parts.push(format!("{} min above a quarter of the CPU", b.cpu_minutes));
+            }
+            if b.ram_minutes > 0 {
+                parts.push(format!("{} min holding over 8 GB of RAM", b.ram_minutes));
+            }
+            parts.push(format!("peak {}", crate::resources::fmt_mb(b.peak_ram_mb)));
+            per_day
+                .entry(app.clone())
+                .or_default()
+                .push(Evidence::new(format!("{date}: {}", parts.join(", "))));
             let t = totals.entry(app.clone()).or_default();
             t.0 += b.cpu_minutes;
             t.1 += b.ram_minutes;
@@ -1283,7 +1608,7 @@ pub fn from_apps(data_dir: &Path, now: DateTime<Utc>) -> Result<(Vec<Candidate>,
             )
         };
         out.push(Candidate {
-            key: format!("apps:busy:{}:{}", app.to_lowercase(), now.format("%G-%V")),
+            key: format!("apps:busy:{}", app.to_lowercase()),
             source: "apps".into(),
             kind: "app-busy".into(),
             title: format!("{app} {what} this week"),
@@ -1293,6 +1618,8 @@ pub fn from_apps(data_dir: &Path, now: DateTime<Utc>) -> Result<(Vec<Candidate>,
             ),
             estimate: "About 5 min · reads the web".into(),
             weight: 0.4,
+            evidence: per_day.remove(&app).unwrap_or_default(),
+            outcome: format!("Starts a task that finds out what {app} does in the background, whether this much is normal, and which safe settings make it use less. It changes nothing on the PC."),
             ..Default::default()
         });
     }
@@ -1314,6 +1641,7 @@ pub fn from_folders(folders: &[String], now: DateTime<Utc>) -> (Vec<Candidate>, 
         };
         checked.looked_at.push(f.clone());
         let (mut all, mut new, mut bytes) = (0usize, 0usize, 0u64);
+        let mut files: Vec<(String, u64, Option<DateTime<Utc>>)> = Vec::new();
         for e in read.flatten().take(5000) {
             let Ok(m) = e.metadata() else { continue };
             if !m.is_file() {
@@ -1321,6 +1649,11 @@ pub fn from_folders(folders: &[String], now: DateTime<Utc>) -> (Vec<Candidate>, 
             }
             all += 1;
             bytes += m.len();
+            files.push((
+                e.file_name().to_string_lossy().into_owned(),
+                m.len(),
+                m.modified().ok().map(DateTime::<Utc>::from),
+            ));
             let recent = m
                 .modified()
                 .map(|t| now - DateTime::<Utc>::from(t) < Duration::days(7))
@@ -1330,8 +1663,23 @@ pub fn from_folders(folders: &[String], now: DateTime<Utc>) -> (Vec<Candidate>, 
             }
         }
         if all >= 40 || new >= 15 {
+            let mut evidence = vec![Evidence::new(format!(
+                "{all} files, {} in all; {new} arrived in the last 7 days",
+                crate::resources::fmt_mb(bytes >> 20)
+            ))];
+            files.sort_by_key(|x| std::cmp::Reverse(x.1));
+            evidence.extend(files.iter().take(5).map(|(name, size, at)| {
+                let e = Evidence::new(format!(
+                    "Big: {name} ({})",
+                    crate::resources::fmt_mb(size >> 20)
+                ));
+                match at {
+                    Some(t) => e.at(*t),
+                    None => e,
+                }
+            }));
             out.push(Candidate {
-                key: format!("folders:{}:{}", f.to_lowercase(), all / 25),
+                key: format!("folders:{}", f.to_lowercase()),
                 source: "folders".into(),
                 kind: "folder-pile".into(),
                 title: format!("{f} has {all} files ({})", crate::resources::fmt_mb(bytes >> 20)),
@@ -1341,6 +1689,8 @@ pub fn from_folders(folders: &[String], now: DateTime<Utc>) -> (Vec<Candidate>, 
                 ),
                 estimate: "About 5 min".into(),
                 weight: 0.3,
+                evidence,
+                outcome: format!("Starts a task that looks through {f} and suggests folders and clearer names, and lists duplicates and old installers with their sizes. It moves, renames and deletes nothing; you choose."),
                 ..Default::default()
             });
         }
@@ -1363,7 +1713,7 @@ pub fn from_memory(
     let stale = memory.stale(models)?;
     if stale.len() >= 2 {
         out.push(Candidate {
-            key: format!("memory:stale:{}", stale.len()),
+            key: "memory:stale".into(),
             source: "memory".into(),
             kind: "memory-stale".into(),
             title: format!("{} memory facts may be out of date", stale.len()),
@@ -1381,19 +1731,52 @@ pub fn from_memory(
                 .join("\n"),
             link: Some("#/memory".into()),
             weight: 0.35,
+            evidence: stale
+                .iter()
+                .take(8)
+                .map(|(f, why)| {
+                    Evidence::new(format!(
+                        "\u{201c}{}\u{201d}: {}",
+                        f.body.chars().take(100).collect::<String>(),
+                        why.join("; ")
+                    ))
+                    .link("#/memory")
+                })
+                .collect(),
+            outcome:
+                "Nothing to run. Show me opens Memory, where you confirm, fix or retire each fact."
+                    .into(),
             ..Default::default()
         });
     }
     let clashes = memory.conflicts();
     if !clashes.is_empty() {
         out.push(Candidate {
-            key: format!("memory:clash:{}", clashes.len()),
+            key: "memory:clash".into(),
             source: "memory".into(),
             kind: "memory-clash".into(),
             title: format!("{} memory facts disagree", clashes.len() * 2),
             detail: "Tasks may get mixed messages until you settle which is right.".into(),
             link: Some("#/memory".into()),
             weight: 0.45,
+            evidence: clashes
+                .iter()
+                .take(5)
+                .map(|(c, facts)| {
+                    let said: Vec<String> = facts
+                        .iter()
+                        .map(|f| {
+                            format!(
+                                "\u{201c}{}\u{201d}",
+                                f.body.chars().take(70).collect::<String>()
+                            )
+                        })
+                        .collect();
+                    Evidence::new(format!("{} {}", c.question, said.join(" vs "))).link("#/memory")
+                })
+                .collect(),
+            outcome: "Nothing to run. Show me opens Memory, where you pick which fact is right."
+                .into(),
             ..Default::default()
         });
     }
@@ -1699,6 +2082,18 @@ pub async fn from_news(
                 } else {
                     String::new()
                 },
+                evidence: vec![{
+                    let e = Evidence::new(format!("{}: {}", i.from, i.title)).link(i.link.clone());
+                    match i.when {
+                        Some(t) => e.at(t),
+                        None => e,
+                    }
+                }],
+                outcome: if release {
+                    "Starts a task that reads the release notes and tells you in a few lines what changed that matters to you, and whether to update now. It installs nothing.".into()
+                } else {
+                    "Nothing to run. Open goes to the article.".into()
+                },
                 link: Some(i.link),
                 weight: score.min(1.0) * 0.8,
                 ..Default::default()
@@ -1850,6 +2245,7 @@ pub fn finish(
     found: usize,
     kept: usize,
     by_hand: bool,
+    refreshed: Refreshed,
 ) -> Result<LastLook> {
     let last = LastLook {
         at: Some(Utc::now()),
@@ -1858,6 +2254,7 @@ pub fn finish(
         found,
         kept,
         by_hand,
+        refreshed,
     };
     store.set_setting(LAST, &serde_json::to_value(&last)?)?;
     Ok(last)
@@ -2178,6 +2575,83 @@ mod tests {
         assert!(f.detail.contains(&format!("#{}", ids[0])), "{}", f.detail);
         assert!(f.fix.contains("openpyxl"));
         assert_eq!(checked.found, found.len());
+        // What it saw: the error, then each task with a link to it.
+        assert!(f.evidence[0].text.contains("openpyxl"));
+        assert_eq!(f.evidence.len(), 4);
+        assert_eq!(
+            f.evidence[1].link.as_deref(),
+            Some(&*format!("#/tasks/{}", ids[0]))
+        );
+        assert!(f.evidence[1].text.contains("Report 0") && f.evidence[1].at.is_some());
+        assert!(f.outcome.contains("does not rerun"), "{}", f.outcome);
+    }
+
+    #[test]
+    fn a_look_updates_what_is_showing_and_closes_what_is_gone() {
+        let store = Store::open_in_memory().unwrap();
+        let s = Settings::default();
+        let now = Utc::now();
+        let ok = |source: &str| Checked {
+            source: source.into(),
+            ..Default::default()
+        };
+        let mut a = cand("forge:repeat:x", "repeat-failure", "forge", 0.8);
+        a.title = "2 tasks failed the same way this week".into();
+        a.evidence = vec![Evidence::new("#1 A"), Evidence::new("#2 B")];
+        let b = cand("projects:todo:p", "todos", "projects", 0.5);
+        let news = cand("news:1", "news", "news", 0.5);
+        let kept = keep(&store, &s, vec![a.clone(), b.clone(), news], now, Tz::UTC).unwrap();
+        assert_eq!(kept.len(), 3);
+        assert!(kept.iter().all(|f| f.looks == 1 && f.updated_at.is_none()));
+
+        // Next night: a third task failed, the TODOs are gone, and the news
+        // source did not run.
+        a.title = "3 tasks failed the same way this week".into();
+        a.evidence.push(Evidence::new("#3 C"));
+        let r = refresh(&store, &[a.clone()], &[ok("forge"), ok("projects")], now).unwrap();
+        assert_eq!(
+            r,
+            Refreshed {
+                updated: 1,
+                gone: 1
+            }
+        );
+        let all = store.list_findings(now - Duration::days(1)).unwrap();
+        let fa = all.iter().find(|f| f.key == a.key).unwrap();
+        assert_eq!(fa.title, a.title);
+        assert_eq!(
+            fa.was.as_deref(),
+            Some("2 tasks failed the same way this week")
+        );
+        assert_eq!((fa.looks, fa.evidence.len()), (2, 3));
+        assert!(fa.updated_at.is_some() && fa.status == "new");
+        assert_eq!(all.iter().find(|f| f.key == b.key).unwrap().status, "gone");
+        assert_eq!(
+            all.iter().find(|f| f.key == "news:1").unwrap().status,
+            "new"
+        );
+        // Showing: the updated one and the news, not a duplicate.
+        assert_eq!(showing(&store, now).unwrap().len(), 2);
+
+        // Seen again with only a day count moved: counted, not "updated".
+        let r = refresh(&store, &[a.clone()], &[ok("forge")], now).unwrap();
+        assert_eq!(r, Refreshed::default());
+        let fa = store.findings_with_key(&a.key).unwrap().remove(0);
+        assert_eq!(fa.looks, 3);
+
+        // A source that could not finish closes nothing.
+        let broken = Checked {
+            note: Some("could not read".into()),
+            ..ok("forge")
+        };
+        assert_eq!(refresh(&store, &[], &[broken], now).unwrap().gone, 0);
+
+        // Something gone that comes back waits a couple of days.
+        assert!(keep(&store, &s, vec![b.clone()], now, Tz::UTC)
+            .unwrap()
+            .is_empty());
+        let later = now + Duration::days(3);
+        assert_eq!(keep(&store, &s, vec![b], later, Tz::UTC).unwrap().len(), 1);
     }
 
     #[test]

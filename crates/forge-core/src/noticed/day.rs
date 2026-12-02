@@ -495,6 +495,13 @@ pub fn note_for_yesterday(
         detail,
         link: Some("#/noticed".into()),
         weight: 0.5,
+        evidence: vec![super::Evidence::new(format!(
+            "{} minute samples and {} half-hour notes from {}, kept on this PC",
+            list.len(),
+            halves.len(),
+            yesterday.format("%a %-d %b")
+        ))],
+        outcome: "Nothing to run: a summary of yesterday from what was in front of you. Got it puts it away; the next day's summary replaces it.".into(),
         ..Default::default()
     }];
     checked.found = 1;
@@ -543,6 +550,15 @@ pub fn candidate(s: &Suggestion, at: DateTime<Utc>) -> Candidate {
         detail: format!("From watching your day, {}.", at.format("%H:%M UTC")),
         fix: s.fix.clone(),
         weight: 0.5,
+        evidence: vec![super::Evidence::new(
+            "A small local model's suggestion from the half hour of programs and window titles before it",
+        )
+        .at(at)],
+        outcome: if s.fix.trim().is_empty() {
+            String::new()
+        } else {
+            "Starts a task that does what the title suggests. Edit first shows its exact instructions and lets you change them.".into()
+        },
         ..Default::default()
     }
 }
