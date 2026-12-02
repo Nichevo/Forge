@@ -574,6 +574,7 @@ async fn shutdown(
         )));
     }
     let requeued = crate::worker::requeue_running(&shared, "Forge stopped to update")?;
+    forge_core::problems::mark_stopping(&shared.paths.data_dir);
     shared.shutdown.notify_one();
     Ok(Json(json!({ "stopping": true, "requeued": requeued })))
 }

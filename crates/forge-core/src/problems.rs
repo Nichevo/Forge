@@ -276,22 +276,69 @@ pub fn import_crashes(store: &Store, secrets: &Secrets, data_dir: &Path) -> Resu
 
 /// The marker the service leaves while it runs. Finding it at start means
 /// the last run ended without shutting down: it was killed, crashed hard, or
-/// the PC lost power.
+/// the PC lost power. It holds the service's process id on its first line,
+/// and `stopping` on a later line once a planned stop (an update, Quit, or
+/// Ctrl+C) has begun.
 pub fn running_marker(data_dir: &Path) -> PathBuf {
     data_dir.join("forged.running")
 }
 
+const STOPPING: &str = "stopping";
+
+/// What the marker says: whose it is, and whether a planned stop began.
+fn read_marker(data_dir: &Path) -> Option<(Option<u32>, bool)> {
+    let text = std::fs::read_to_string(running_marker(data_dir)).ok()?;
+    let mut lines = text.lines();
+    let pid = lines.next().and_then(|l| l.trim().parse().ok());
+    let stopping = lines.any(|l| l.trim() == STOPPING);
+    Some((pid, stopping))
+}
+
 /// Note the service has started. Returns true if the last run did not shut
-/// down cleanly.
+/// down cleanly. A run that was asked to stop counts as clean even if this
+/// start came before it had quite finished (as during an update).
 pub fn mark_started(data_dir: &Path) -> bool {
-    let marker = running_marker(data_dir);
-    let unclean = marker.exists();
-    let _ = std::fs::write(&marker, Utc::now().to_rfc3339());
+    let unclean = matches!(read_marker(data_dir), Some((_, false)));
+    let _ = std::fs::write(
+        running_marker(data_dir),
+        format!("{}\n{}\n", std::process::id(), Utc::now().to_rfc3339()),
+    );
     unclean
 }
 
+/// Note that a planned stop has begun, so the next start does not report it
+/// as a crash even if this process is slow to finish.
+pub fn mark_stopping(data_dir: &Path) {
+    if !is_ours(data_dir) {
+        return;
+    }
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .append(true)
+        .open(running_marker(data_dir))
+    {
+        let _ = writeln!(f, "{STOPPING}");
+    }
+}
+
+/// Remove the marker, unless a newer service has already taken it over.
 pub fn mark_stopped(data_dir: &Path) {
-    let _ = std::fs::remove_file(running_marker(data_dir));
+    if is_ours(data_dir) {
+        let _ = std::fs::remove_file(running_marker(data_dir));
+    }
+}
+
+fn is_ours(data_dir: &Path) -> bool {
+    match read_marker(data_dir) {
+        Some((Some(pid), _)) => pid == std::process::id(),
+        // An old-style marker (just a time) or none: treat it as ours.
+        _ => true,
+    }
+}
+
+/// True once the service has finished stopping: its marker is gone.
+pub fn service_stopped(data_dir: &Path) -> bool {
+    !running_marker(data_dir).exists()
 }
 
 // ---------------------------------------------------------------------------
@@ -559,6 +606,21 @@ mod tests {
         );
         mark_stopped(&dir);
         assert!(!mark_started(&dir));
+
+        // A planned stop that has not finished yet (an update starting the
+        // new service early) is not a crash.
+        mark_stopping(&dir);
+        assert!(!mark_started(&dir), "a planned stop is clean");
+        assert!(mark_started(&dir), "but the new run's own marker is not");
+
+        // A slow old service finishing late leaves the new run's marker.
+        std::fs::write(running_marker(&dir), "4294967000\nstarted\n").unwrap();
+        mark_stopped(&dir);
+        mark_stopping(&dir);
+        assert!(running_marker(&dir).exists());
+        assert!(mark_started(&dir), "the other run's marker was left alone");
+        mark_stopped(&dir);
+        assert!(service_stopped(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
