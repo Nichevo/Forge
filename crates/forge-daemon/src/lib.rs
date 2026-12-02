@@ -503,6 +503,9 @@ fn start_log_afresh_if_big(data_dir: &std::path::Path, max_mb: u64) {
     }
 }
 
+/// How long open requests get to finish once a stop is asked for.
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Run the service until Ctrl+C.
 pub async fn serve(paths: Paths) -> Result<()> {
     let config = ForgeConfig::load(&paths.config)?;
@@ -540,20 +543,36 @@ pub async fn serve(paths: Paths) -> Result<()> {
 
     let workers = spawn_workers(shared.clone());
     let app = api::router(shared.clone());
-    axum::serve(
+    let stop_asked = Arc::new(tokio::sync::Notify::new());
+    let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown({
         let shared = shared.clone();
+        let stop_asked = stop_asked.clone();
         async move {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {}
                 _ = wait_for_shutdown(&shared) => {}
             }
+            // A planned stop: the next start should not call it a crash,
+            // even if it comes before this process has quite finished.
+            forge_core::problems::mark_stopping(&shared.paths.data_dir);
+            stop_asked.notify_one();
         }
-    })
-    .await?;
+    });
+    // Open requests get a few seconds to finish; one that hangs must not
+    // keep the old service alive while an update starts the new one.
+    tokio::select! {
+        r = server => r?,
+        _ = async {
+            stop_asked.notified().await;
+            tokio::time::sleep(SHUTDOWN_GRACE).await;
+        } => {
+            eprintln!("Some requests were still open after {SHUTDOWN_GRACE:?}; stopping anyway.");
+        }
+    }
     for w in workers {
         w.abort();
     }
