@@ -535,6 +535,12 @@ pre.request { white-space: pre-wrap; font-size: 12px; max-height: 14em; overflow
 /* Forge noticed */
 .label-caps { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
 .noticed-detail { white-space: pre-line; margin-top: 2px; }
+.noticed-found { margin-top: 8px; font-size: 13px; }
+.noticed-found > summary { cursor: pointer; color: var(--muted); font-size: 12px; letter-spacing: .04em; text-transform: uppercase; }
+ul.evidence { margin: 4px 0 0 18px; padding: 0; }
+ul.evidence li { margin: 2px 0; overflow-wrap: anywhere; }
+ul.evidence li.more { list-style: none; margin-left: -18px; }
+.noticed-outcome { margin: 8px 0 2px; padding: 6px 10px; border-left: 3px solid var(--accent); background: var(--panel-2); border-radius: 0 8px 8px 0; }
 .noticed-aside { display: flex; flex-direction: column; gap: 12px; }
 .noticed-aside .card { margin: 0; }
 .noticed-aside textarea { font-size: 13px; }
