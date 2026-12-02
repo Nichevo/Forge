@@ -619,6 +619,27 @@ impl Backend {
         }
     }
 
+    /// Turn texts into vectors with an embedding model, one per text.
+    pub async fn embed(&self, model: &str, input: &[String]) -> Result<Vec<Vec<f32>>> {
+        let out = match &self.client {
+            Client::Ollama(c) => c.embed(model, input).await?,
+            Client::OpenAi(c) => c.embed(model, input).await?,
+            Client::Anthropic(_) => bail!(
+                "'{}' has no embedding models; use an Ollama backend for the variety map",
+                self.config.name
+            ),
+            Client::Human => bail!("'{}' is a person, not a model", self.config.name),
+        };
+        if out.len() != input.len() {
+            bail!(
+                "{model} gave {} vectors for {} texts",
+                out.len(),
+                input.len()
+            );
+        }
+        Ok(out)
+    }
+
     pub async fn chat(
         &self,
         model: &str,

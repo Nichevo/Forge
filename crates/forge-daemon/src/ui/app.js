@@ -2520,6 +2520,7 @@ async function models() {
   scores.sort((a, b) => a.key.localeCompare(b.key) || b.score - a.score);
   return h("div", {},
     h("h1", {}, "Models"),
+    await varietySection(),
     await qualitySection(),
     installedSection(),
     await costSection(),
@@ -2535,6 +2536,117 @@ async function models() {
         h("td", { class: "num" }, s.handed_back), h("td", { class: "num" }, s.thumbs_up + "/" + s.thumbs_down),
         h("td", { class: "num" }, s.tokens_per_second ? s.tokens_per_second.toFixed(1) : "")))))
       : empty("No finished runs yet. Scores appear as tasks finish."));
+}
+
+// ---------- Variety map ----------
+// How differently the models answer (see variety.rs): close dots make the
+// same mistakes, so asking both adds little.
+
+let varietySkill = "all";
+const MAKER_COLOURS = { Qwen: "#2f7de1", Google: "#d9a400", Mistral: "#e4572e", DeepSeek: "#7a5cd6", OpenAI: "#00a37a",
+  Meta: "#1aa3b8", Microsoft: "#8a8f98", Anthropic: "#c46a3c", IBM: "#3f5fa8", Zhipu: "#a0527a", Other: "#9a8f86" };
+
+function svgEl(tag, attrs, ...children) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v !== null && v !== undefined && v !== false) el.setAttribute(k, v);
+  for (const c of children.flat(Infinity)) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+function varietyScatter(map) {
+  const W = 640, H = 420, pad = 70;
+  const X = (v) => pad + (v + 1) / 2 * (W - 2 * pad), Y = (v) => pad + (1 - (v + 1) / 2) * (H - 2 * pad);
+  const pos = {};
+  map.dots.forEach((d) => { pos[d.model] = [X(d.x), Y(d.y)]; });
+  const lines = map.twins.filter((p) => pos[p.a] && pos[p.b]).map((p) => svgEl("line", {
+    x1: pos[p.a][0], y1: pos[p.a][1], x2: pos[p.b][0], y2: pos[p.b][1], class: "vm-twin" }));
+  const dots = map.dots.map((d) => {
+    const [x, y] = pos[d.model];
+    const r = 6 + Math.sqrt((d.size_mb || 4000) / 1024) * 1.6;
+    const right = x < W - 170;
+    const tip = [d.model + " (" + d.maker + (d.built_on !== d.maker ? ", built on " + d.built_on : "") + ")",
+      d.nearest ? "Nearest: " + d.nearest[0] + " (" + Math.round(d.nearest[1]) + ")" : "Nearest: not measured yet",
+      d.furthest ? "Furthest: " + d.furthest[0] + " (" + Math.round(d.furthest[1]) + ")" : "",
+      d.quality !== null && d.quality !== undefined ? "Quality: " + d.quality.toFixed(1) + " / 10" : "",
+      d.answers + " answer" + (d.answers === 1 ? "" : "s") + " kept"].filter(Boolean).join("\n");
+    return svgEl("g", { class: "vm-dot" }, svgEl("title", {}, tip),
+      svgEl("circle", { cx: x, cy: y, r, fill: MAKER_COLOURS[d.maker] || MAKER_COLOURS.Other, "fill-opacity": (0.3 + 0.65 * d.confidence).toFixed(2) }),
+      svgEl("text", { x: right ? x + r + 6 : x - r - 6, y: y + 4, "text-anchor": right ? "start" : "end" }, d.model));
+  });
+  const makers = [...new Set(map.dots.map((d) => d.maker))];
+  const legend = makers.map((m, i) => svgEl("g", {},
+    svgEl("circle", { cx: 16 + i * 92, cy: H - 16, r: 6, fill: MAKER_COLOURS[m] || MAKER_COLOURS.Other }),
+    svgEl("text", { x: 26 + i * 92, y: H - 12, class: "vm-small" }, m)));
+  return svgEl("svg", { viewBox: `0 0 ${W} ${H}`, class: "vm-svg", role: "img", "aria-label": "Scatter of models: closer dots answer more alike" },
+    svgEl("text", { x: 12, y: 20, class: "vm-small" }, "Closer = answer more alike · bigger = more VRAM · faded = little data yet"),
+    lines, dots, legend);
+}
+
+function pairLine(p, cls) {
+  const bits = [];
+  if (p.mistakes !== null && p.mistakes !== undefined) bits.push("mistakes " + Math.round(p.mistakes));
+  if (p.approach !== null && p.approach !== undefined) bits.push("approach " + Math.round(p.approach));
+  return h("div", { class: "vm-pair " + cls },
+    h("strong", {}, p.a + " + " + p.b), " ", h("span", { class: "num" }, Math.round(p.distance)),
+    h("div", { class: "muted small" }, bits.join(" · ") + " · " + p.items + " answer" + (p.items === 1 ? "" : "s") + " in common"));
+}
+
+async function varietySection() {
+  const v = await api("GET", "/api/variety?skill=" + encodeURIComponent(varietySkill));
+  const m = v.map, s = v.settings;
+  const skills = [["all", "All work"], ...["coding", "reasoning", "writing", "research", "general"].map((k) => [k, SKILL_TEXT[k]])];
+  const skill = select(skills, varietySkill, { "aria-label": "Kind of work", style: "width:auto" });
+  skill.addEventListener("change", () => { varietySkill = skill.value; render(); });
+  const since = m.last_answer ? new Date(m.last_answer).toLocaleString() : "never";
+  const gaps = m.gaps.filter((g) => g.state !== "ok");
+  const table = m.dots.length > 1 && h("details", {}, h("summary", {}, "Distance table (0 = answer the same, 100 = nothing in common)"),
+    h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}), m.dots.map((d) => h("th", { class: "num" }, d.model.split(":")[0]))),
+      m.dots.map((a) => h("tr", {}, h("th", {}, a.model), m.dots.map((b) => {
+        if (a.model === b.model) return h("td", { class: "num muted" }, "·");
+        const p = m.pairs.find((p) => (p.a === a.model && p.b === b.model) || (p.a === b.model && p.b === a.model));
+        const d = p && p.distance;
+        return h("td", { class: "num" + (d !== null && d !== undefined && d < m.twin_below ? " vm-hot" : "") }, d === null || d === undefined ? "–" : Math.round(d));
+      }))))));
+  const on = h("input", { type: "checkbox", checked: s.on });
+  const below = h("input", { type: "number", min: 5, max: 60, step: 1, value: s.twin_below, style: "width:5em" });
+  const embed = h("input", { type: "text", value: s.embed_model, style: "width:14em" });
+  return h("div", {},
+    h("h2", {}, "How differently your models answer"),
+    h("p", { class: "muted small" }, "Forge compares how often two models make the same mistakes (counts most) and how alike their answers read. It starts with " +
+      m.probes + " probe questions asked while the PC is idle, then learns from every task two models answer. Close dots add little as second opinions of each other, so scoring, reviews and Two minds keep them apart."),
+    v.warnings.map((w) => h("div", { class: "banner attention" }, w)),
+    v.unreachable && h("div", { class: "banner attention" }, "Could not list the models: " + v.unreachable),
+    h("div", { class: "row" }, skill,
+      h("button", { onclick: act(() => api("POST", "/api/variety/now"), "Mapping started: probes run one model at a time.") }, "Map now"),
+      h("span", { class: "muted small" }, "Learned from " + m.probes + " probes + " + m.task_items + " real task" + (m.task_items === 1 ? "" : "s") + " · last answer " + since +
+        (v.doing ? " · now " + v.doing : ""))),
+    m.waiting.length > 0 && h("p", { class: "muted small" }, "Not mapped yet: " + m.waiting.join(", ") + ". Their probes run while the PC is idle, or press Map now."),
+    m.dots.length === 0 ? empty("No chat models found to map yet.") :
+      h("div", { class: "vm-grid" },
+        h("div", { class: "card vm-plot" }, varietyScatter(m)),
+        h("div", { class: "vm-side" },
+          h("h3", {}, "Near twins"),
+          h("p", { class: "muted small" }, "Closer than " + m.twin_below + ": not used as second opinions of each other."),
+          m.twins.length ? m.twins.map((p) => pairLine(p, "twin")) : h("p", { class: "muted small" }, "None measured on this kind of work."),
+          h("h3", {}, "Best pairs"),
+          h("p", { class: "muted small" }, "Far apart and both score well: what Two minds picks."),
+          m.best_pairs.length ? m.best_pairs.map((p) => pairLine(p, "far")) : h("p", { class: "muted small" }, "Needs scored answers from at least two good models."),
+          h("h3", {}, "Gaps"),
+          gaps.length === 0 ? h("p", { class: "muted small" }, "Every kind of work has a model that does it well.") :
+            gaps.map((g) => h("div", { class: "vm-pair " + (g.state === "gap" ? "twin" : "") },
+              h("strong", {}, SKILL_TEXT[g.skill] || g.skill), g.state === "gap" ? " · weak" : " · not known yet",
+              h("div", { class: "muted small" }, g.what_to_do))))),
+    table,
+    h("details", {}, h("summary", {}, "Variety map settings"),
+      h("div", { class: "card" },
+        h("label", { class: "row" }, on, "Run the probes while the PC is idle, and learn from tasks two models did"),
+        h("label", { class: "row" }, "Near twins are closer than ", below),
+        h("label", { class: "row" }, "Embedding model ", embed, h("span", { class: "muted small" }, "downloaded on first use; changing it measures answers again")),
+        h("button", { onclick: act(() => api("POST", "/api/variety", Object.assign({}, s, { on: on.checked, twin_below: Number(below.value), embed_model: embed.value })), "Saved.") }, "Save"))));
 }
 
 // ---------- Answer scores ----------

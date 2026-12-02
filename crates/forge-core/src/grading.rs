@@ -407,7 +407,7 @@ pub fn strip_test_prefix(title: &str) -> &str {
 }
 
 /// Re-runs of the same task (trials, bake-offs, the original) share this.
-fn same_task_key(t: &Task) -> (String, String) {
+pub(crate) fn same_task_key(t: &Task) -> (String, String) {
     (
         strip_test_prefix(&t.title).trim().to_lowercase(),
         t.spec.trim().to_string(),

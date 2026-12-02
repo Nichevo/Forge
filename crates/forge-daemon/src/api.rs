@@ -243,6 +243,12 @@ pub fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/grading/quality", get(crate::grading_api::quality))
         .route(
+            "/api/variety",
+            get(crate::variety_api::map).post(crate::variety_api::save_settings),
+        )
+        .route("/api/variety/now", post(crate::variety_api::map_now))
+        .route("/api/variety/twins", get(crate::variety_api::twins))
+        .route(
             "/api/reading",
             get(crate::reading_api::settings).post(crate::reading_api::save_settings),
         )

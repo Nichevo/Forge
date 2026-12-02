@@ -418,6 +418,24 @@ impl OllamaClient {
         Ok(())
     }
 
+    /// Turn texts into vectors with an embedding model (`/api/embed`).
+    pub async fn embed(&self, model: &str, input: &[String]) -> Result<Vec<Vec<f32>>> {
+        #[derive(serde::Deserialize)]
+        struct EmbedResponse {
+            embeddings: Vec<Vec<f32>>,
+        }
+        let resp = self
+            .http
+            .post(self.url("/api/embed"))
+            .json(&serde_json::json!({ "model": model, "input": input, "truncate": true }))
+            .timeout(Duration::from_secs(300))
+            .send()
+            .await
+            .with_context(|| format!("could not reach Ollama at {}", self.base))?;
+        let resp = check_status(resp).await?;
+        Ok(resp.json::<EmbedResponse>().await?.embeddings)
+    }
+
     /// Unload a model from memory now (used before an image job needs the GPU).
     pub async fn unload(&self, model: &str) -> Result<()> {
         let resp = self

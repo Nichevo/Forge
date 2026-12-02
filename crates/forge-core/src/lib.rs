@@ -62,6 +62,7 @@ pub mod tasks_md;
 pub mod tools;
 pub mod transcribe;
 pub mod update;
+pub mod variety;
 pub mod waiting;
 pub mod walkthrough;
 pub mod workspace;
