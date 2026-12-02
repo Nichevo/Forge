@@ -366,6 +366,11 @@ async fn route(
                 if t.id < task.id {
                     if let Some(r) = store.list_runs(Some(t.id))?.first() {
                         need.avoid.push(r.model.clone());
+                        // Nor on a near twin of it, which would miss the
+                        // same mistakes.
+                        let names: Vec<String> = models.iter().map(|m| m.name.clone()).collect();
+                        need.avoid
+                            .extend(crate::variety::twins_of(store, &r.model, &names)?);
                     }
                 }
             }

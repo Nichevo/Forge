@@ -532,6 +532,29 @@ pub fn twins_of(store: &Store, model: &str, others: &[String]) -> Result<Vec<Str
     Ok(out)
 }
 
+/// A review model for `author`'s answers when the chosen ones are its
+/// near twins: the best-scoring mapped model that is not.
+pub fn far_judge(store: &Store, author: &str) -> Result<Option<String>> {
+    let answers = store.variety_answers()?;
+    let scores = run_scores(&store.latest_grades()?);
+    let q = quality(&answers, &scores, None);
+    let mut options: Vec<(String, f64)> = q
+        .into_iter()
+        .filter(|(_, (_, n))| *n >= 5)
+        .map(|(m, (v, _))| (m, v))
+        .collect();
+    options.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    for (m, v) in options {
+        if v < GAP_BELOW {
+            break;
+        }
+        if too_alike(store, author, &m)?.is_none() {
+            return Ok(Some(m));
+        }
+    }
+    Ok(None)
+}
+
 /// The models an epic may use.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
