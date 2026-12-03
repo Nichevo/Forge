@@ -444,8 +444,100 @@ pub fn report(
     })
 }
 
+/// What Forge did lately, for the forge_activity tool: the tasks asked for
+/// in the last `days` days with how each went, and what the runs cost.
+pub fn activity_text(
+    store: &Store,
+    cfg: &crate::backend::ForgeConfig,
+    days: i64,
+) -> Result<String> {
+    let days = days.clamp(1, 90);
+    let since = Utc::now() - chrono::Duration::days(days);
+    let mut tasks: Vec<_> = store
+        .list_tasks(None)?
+        .into_iter()
+        .filter(|t| t.created_at >= since && t.parent_id.is_none())
+        .collect();
+    tasks.sort_by_key(|t| t.id);
+    let mut out = format!("Forge in the last {days} days: {} tasks.\n", tasks.len());
+    for t in tasks.iter().take(80) {
+        let from = match t.batch.as_deref() {
+            Some(b) if b.starts_with("schedule:") => format!(" (schedule {})", &b[9..]),
+            _ => String::new(),
+        };
+        out.push_str(&format!(
+            "- #{} {}{} [{}{}]\n",
+            t.id,
+            t.title,
+            from,
+            t.status.as_str(),
+            t.model
+                .as_deref()
+                .map(|m| format!(", {m}"))
+                .unwrap_or_default()
+        ));
+    }
+    if tasks.len() > 80 {
+        out.push_str(&format!("…and {} more.\n", tasks.len() - 80));
+    }
+    let r = report(store, cfg, since)?;
+    let cur = &r.settings.currency;
+    out.push_str(&format!(
+        "\nRuns: {} ({} on cloud models). Tokens written: {}. GPU energy measured: {:.2} kWh.\n\
+         Cost: {:.2} {cur} in all (electricity on this PC at {} {cur}/kWh, plus any cloud bill).\n",
+        r.total.runs,
+        r.models
+            .iter()
+            .filter(|m| m.cloud)
+            .map(|m| m.runs)
+            .sum::<usize>(),
+        r.total.completion_tokens,
+        r.total.energy_wh / 1000.0,
+        r.total.cost,
+        r.settings.electricity_per_kwh,
+    ));
+    for (model, cost) in &r.total.would_cost {
+        out.push_str(&format!(
+            "The same tokens on {model} would have cost {cost:.2} {cur}.\n"
+        ));
+    }
+    for m in r.models.iter().take(8) {
+        out.push_str(&format!(
+            "- {}{}: {} runs, {:.2} {cur}{}\n",
+            m.model,
+            m.backend
+                .as_deref()
+                .map(|b| format!(" on {b}"))
+                .unwrap_or_default(),
+            m.runs,
+            m.cost,
+            m.tokens_per_second
+                .map(|t| format!(", {t:.0} tokens/s"))
+                .unwrap_or_default()
+        ));
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn activity_lists_recent_tasks_and_costs() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .add_task(&crate::store::NewTask {
+                project: "p".into(),
+                title: "Sum the receipts".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let cfg = crate::backend::ForgeConfig::parse("").unwrap();
+        let text = super::activity_text(&store, &cfg, 7).unwrap();
+        assert!(text.contains("1 tasks"), "{text}");
+        assert!(text.contains("Sum the receipts"), "{text}");
+        assert!(text.contains("Cost:"), "{text}");
+    }
+
     use super::*;
     use crate::monitor::{Sample, SystemSnapshot};
     use crate::store::NewTask;

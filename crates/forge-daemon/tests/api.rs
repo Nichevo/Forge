@@ -3937,3 +3937,44 @@ async fn tasks_can_be_paused_resumed_closed_and_reopened() {
     let (_, d) = c.get(&format!("/api/tasks/{id}")).await;
     assert_eq!(d["closed"], false);
 }
+
+#[tokio::test]
+async fn starter_schedules_are_added_and_removed_together() {
+    let paths = temp_paths("starters");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths, "[update]\nrepo = \"owner/forge\"\n").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (code, r) = c.get("/api/schedules/starters").await;
+    assert_eq!(code, 200, "{r}");
+    let list = r["starters"].as_array().unwrap();
+    assert_eq!(list.len(), 8, "{r}");
+    assert!(list.iter().all(|s| s["added"] == false));
+    assert!(
+        list.iter()
+            .any(|s| s["ask"].as_str().unwrap().contains("owner/forge")),
+        "{r}"
+    );
+    // One picked, then the rest.
+    let (code, a) = c
+        .post(
+            "/api/schedules/starters",
+            json!({"names": ["starter-disk-check"]}),
+        )
+        .await;
+    assert_eq!(code, 200, "{a}");
+    assert_eq!(a["added"], json!(["starter-disk-check"]));
+    let (_, a) = c.post("/api/schedules/starters", json!({})).await;
+    assert_eq!(a["added"].as_array().unwrap().len(), 7, "{a}");
+    let (_, all) = c.get("/api/schedules").await;
+    assert_eq!(all.as_array().unwrap().len(), 8);
+    let (_, r) = c.get("/api/schedules/starters").await;
+    assert_eq!(r["added"], 8);
+    let (_, gone) = c.post("/api/schedules/starters/remove", json!({})).await;
+    assert_eq!(gone["removed"].as_array().unwrap().len(), 8);
+    let (_, all) = c.get("/api/schedules").await;
+    assert!(all.as_array().unwrap().is_empty());
+}

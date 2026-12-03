@@ -1761,11 +1761,41 @@ function newScheduleForm() {
       }, (r) => "Added: " + r.summary) }, "Add schedule")));
 }
 
+// Ready-made schedules to see Forge at work: tick the ones you want, or add
+// them all. They run on your local models, read-only or reading the web, and
+// can all be removed in one go.
+let ideasOpen = null;
+const ideaPicks = new Set();
+function ideasToTry(r) {
+  const left = r.starters.filter((x) => !x.added);
+  if (ideasOpen === null) ideasOpen = r.added === 0;
+  const pickAll = left.length > 0 && left.every((x) => ideaPicks.has(x.name));
+  return h("details", { class: "card ideas", open: ideasOpen || null, ontoggle: (e) => { ideasOpen = e.currentTarget.open; } },
+    h("summary", {}, h("strong", {}, "Ideas to try"), " ",
+      h("span", { class: "muted small" }, r.added ? r.added + " of " + (r.added + left.length) + " added" : left.length + " ready-made schedules, to see Forge working")),
+    h("p", { class: "muted small" }, "Each runs on your local models with safe permissions: reading the web (🌐) or nothing but Forge's own tools. Their tasks show in the Inbox like any other. Change or pause one from its row above."),
+    h("div", { class: "idea-list" }, r.starters.map((x) => h("label", { class: "idea" + (x.added ? " added" : "") },
+      x.added ? h("span", { class: "pill done" }, "added")
+        : h("input", { type: "checkbox", checked: ideaPicks.has(x.name) || null, onchange: (e) => { if (e.target.checked) ideaPicks.add(x.name); else ideaPicks.delete(x.name); render(); } }),
+      h("span", { class: "idea-body" },
+        h("b", {}, x.title), " ", h("span", { class: "muted small" }, x.when + (x.web ? " · 🌐" : "")),
+        h("span", { class: "idea-ask small muted" }, x.ask))))),
+    h("div", { class: "row", style: "margin-top:10px" },
+      left.length > 0 && h("button", { class: "primary", onclick: act(async () => {
+        const names = ideaPicks.size ? [...ideaPicks] : [];
+        const res = await api("POST", "/api/schedules/starters", { names });
+        ideaPicks.clear();
+        return res;
+      }, (res) => res.added.length === 1 ? "Added 1 schedule" : "Added " + res.added.length + " schedules") }, ideaPicks.size ? "Add " + ideaPicks.size + " picked" : "Add starter pack (" + left.length + ")"),
+      left.length > 1 && !pickAll && ideaPicks.size > 0 && h("button", { class: "small", onclick: () => { left.forEach((x) => ideaPicks.add(x.name)); render(); } }, "Pick all"),
+      r.added > 0 && h("button", { class: "small danger", title: "Removes every schedule added from here. Their past tasks stay.", onclick: act(() => api("POST", "/api/schedules/starters/remove"), (res) => "Removed " + res.removed.length) }, "Remove all starters")));
+}
+
 async function schedules(arg) {
   if (arg) return scheduleDetail(arg);
   const view = readStore("forge-sched-view") === "week" ? "week" : "day";
-  const [all, up, day] = await Promise.all([api("GET", "/api/schedules"), api("GET", "/api/schedules/upcoming?days=" + (view === "week" ? 7 : 1)),
-    view === "day" ? api("GET", "/api/schedules/day") : null]);
+  const [all, up, day, ideas] = await Promise.all([api("GET", "/api/schedules"), api("GET", "/api/schedules/upcoming?days=" + (view === "week" ? 7 : 1)),
+    view === "day" ? api("GET", "/api/schedules/day") : null, currentProject ? null : api("GET", "/api/schedules/starters").catch(() => null)]);
   const list = all.filter((sc) => inProject(sc.template.project));
   up.items = up.items.filter((it) => inProject(it.project));
   const filt = SCHED_FILTERS.find((f) => f[0] === schedFilter) || SCHED_FILTERS[0];
@@ -1794,6 +1824,7 @@ async function schedules(arg) {
       h("span", { class: "grow" }),
       h("span", { class: "small muted" }, "Last runs: ", h("span", { class: "dot ok" }), " worked ", h("span", { class: "dot warn" }), " not yet ", h("span", { class: "dot bad" }), " failed ", h("span", { class: "dot none" }), " skipped")),
     shown.length ? shown.map(schedRow) : empty(list.length ? "Nothing here with this filter." : "No schedules yet. Press New schedule, or ask: “every weekday at 7am, summarise …”."),
+    ideas && ideasToTry(ideas),
     h("h2", {}, "Quiet hours"),
     h("div", { class: "card" },
       h("p", { class: "small muted", style: "margin-top:0" }, "Nothing new starts during these hours; a running task finishes. Give two hours, such as 18-23, or 22-6 over midnight. Schedules that fall in them wait until the hours end, and say so on their row."),

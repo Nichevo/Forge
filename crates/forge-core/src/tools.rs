@@ -385,6 +385,17 @@ pub fn list_schedules_spec() -> ToolSpec {
     )
 }
 
+/// What Forge did lately and what it cost. It changes nothing.
+pub fn forge_activity_spec() -> ToolSpec {
+    spec(
+        "forge_activity",
+        "What Forge did lately: the tasks asked for in the last few days (default 7) with how each went and \
+         which model did it, and what the runs cost: electricity on this PC, any cloud bill, and what the same \
+         work would have cost on cloud models, in the person's currency.",
+        json!({"type":"object","properties":{"days":{"type":"integer","description":"How many days back, 1 to 90. Default 7."}}}),
+    )
+}
+
 /// The tool that changes an existing schedule. It always asks the person first.
 pub fn update_schedule_spec() -> ToolSpec {
     spec(
@@ -841,6 +852,7 @@ impl Toolbox {
         // The date and time, a calculator, date sums and this PC: every task.
         out.extend(crate::everyday::specs());
         out.push(list_schedules_spec());
+        out.push(forge_activity_spec());
         out.push(schedule_spec());
         out.push(update_schedule_spec());
         if self.schedule_run {
@@ -1171,6 +1183,7 @@ impl Toolbox {
                 Plan::Act(Vec::new())
             }
             "list_schedules" => Plan::Act(vec![Action::ListSchedules]),
+            "forge_activity" => Plan::Act(Vec::new()),
             "update_schedule" => {
                 let name = s("name")?;
                 let change = crate::schedule::Change::from_args(a)?;
@@ -2920,6 +2933,7 @@ mod tests {
                 "date_math",
                 "system_info",
                 "list_schedules",
+                "forge_activity",
                 "create_schedule",
                 "update_schedule",
                 "ask_human",

@@ -91,6 +91,22 @@ const GROUPS: &[(&[&str], &[&str])] = &[
         ],
     ),
     (
+        &["forge_activity"],
+        &[
+            "this week",
+            "last week",
+            "what i asked",
+            "my tasks",
+            "power",
+            "electricity",
+            "cost",
+            "spend",
+            "wrap-up",
+            "wrap up",
+            "recap",
+        ],
+    ),
+    (
         &[
             "list_schedules",
             "create_schedule",

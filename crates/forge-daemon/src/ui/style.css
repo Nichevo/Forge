@@ -842,3 +842,10 @@ tr.clickable { cursor: pointer; }
 .msg.working .bubble { border-style: dashed; }
 .live-tools { margin-bottom: 6px; }
 .live-reply { max-height: 320px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+/* Ideas to try, on Schedules. */
+.ideas summary { cursor: pointer; }
+.idea-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 8px; }
+.idea { display: flex; gap: 8px; align-items: flex-start; padding: 8px; border: 1px solid var(--line); border-radius: 8px; margin: 0; font-weight: normal; }
+.idea.added { opacity: .75; }
+.idea-body { display: flex; flex-direction: column; gap: 2px; }
+.idea-ask { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

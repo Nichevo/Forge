@@ -1986,6 +1986,15 @@ pub async fn run_task<H: RunHooks>(
                                 .list_schedules()
                                 .map(|l| crate::schedule::listing(&l))
                                 .unwrap_or_else(|e| format!("Error: {e:#}")),
+                            Ok(()) if call.name == "forge_activity" => {
+                                let days = call
+                                    .arguments
+                                    .get("days")
+                                    .and_then(Value::as_i64)
+                                    .unwrap_or(7);
+                                crate::costs::activity_text(store, &env.config, days)
+                                    .unwrap_or_else(|e| format!("Error: {e:#}"))
+                            }
                             Ok(()) if call.name == "update_schedule" => {
                                 update_schedule_from_call(store, &call)
                                     .unwrap_or_else(|e| format!("Error: {e:#}"))

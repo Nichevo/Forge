@@ -126,6 +126,10 @@ From a terminal, `forge read scan.pdf` prints a file's text and how it was read;
 
 For files the reader can't handle (JBIG2 or JPEG 2000 scans, unusual formats), the built-in `files` container profile has Tesseract, poppler, ffmpeg, pdfplumber, PyMuPDF, python-docx, python-pptx, openpyxl and extract-msg.
 
+### Ideas to try
+
+**Schedules › Ideas to try** has eight ready-made schedules, so the list is busy from the start and you can see Forge working: local AI news (7 AM), a check of Forge's own repository (8 AM), power against cloud prices (Mondays), a disk check (Sundays), what you asked this week with 3 automation ideas (Fridays, 4 PM), a watch on the Ollama releases page (hourly on weekday working hours), NZ tech news (6 PM) and a week wrap-up (Fridays, 5 PM). Tick the ones you want or add them all. They run on your local models with safe permissions (reading the web, or only Forge's own tools), their names start with `starter-`, and **Remove all starters** takes them away together. Two tools help them: `forge_activity` (the tasks of the last few days and what they cost) and `system_info`, which now lists each drive's free space.
+
 ### Asks that need the web
 
 An ask that names no role or permissions gets the `chat` permissions, which have no web. When the ask has a link, names a repository (github.com/…), or asks to search or look something up, Forge gives it the `research` permissions instead (search and read the web, write notes in its own folder) and says so under the ask box and on the task. Pick a role to choose differently.

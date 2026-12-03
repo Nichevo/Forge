@@ -80,6 +80,14 @@ pub fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/schedules/day", get(crate::schedule_api::day))
         .route(
+            "/api/schedules/starters",
+            get(crate::schedule_api::starters).post(crate::schedule_api::add_starters),
+        )
+        .route(
+            "/api/schedules/starters/remove",
+            post(crate::schedule_api::remove_starters),
+        )
+        .route(
             "/api/schedule-tools",
             get(crate::schedule_tools_api::summary),
         )
