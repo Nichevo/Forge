@@ -58,6 +58,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/minds", get(minds_settings).post(save_minds_settings))
         .route("/api/tasks/:id/queue", post(queue_task))
         .route("/api/tasks/:id/allow-web", post(allow_web))
+        .route("/api/tasks/:id/pause", post(pause_task))
+        .route("/api/tasks/:id/resume", post(resume_task))
+        .route("/api/tasks/:id/close", post(close_task))
+        .route("/api/tasks/:id/reopen", post(reopen_task))
         .route("/api/tasks/:id/notes", post(add_note))
         .route("/api/tasks/:id/stop", post(stop_task))
         .route("/api/tasks/:id/drop", post(drop_task))
@@ -579,6 +583,12 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
                 v["waiting"] = json!(why);
                 v
             })
+            .collect::<Vec<_>>(),
+        // Paused by you, waiting for Resume.
+        "paused": store
+            .tasks_with_status(TaskStatus::Paused)?
+            .into_iter()
+            .map(|t| json!({"id": t.id, "title": t.title, "project": t.project, "updated_at": t.updated_at}))
             .collect::<Vec<_>>(),
         "pending_approvals": store.list_approvals(Some(ApprovalStatus::Pending))?,
         "suggested": suggested_tasks(&store)?,
@@ -1102,6 +1112,7 @@ async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> Api
         "skill": skill,
         "why_model": why_model,
         "web_offer": web_offer(&shared, &task, &notes),
+        "closed": is_closed(&notes),
         "notes": notes,
         "runs": runs,
         "costs": forge_core::costs::runs(
@@ -1440,6 +1451,129 @@ async fn add_note(
 async fn stop_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
     crate::worker::stop_task(&shared, id, "stopped by you")?;
     Ok(Json(json!({"stopped": id})))
+}
+
+/// Pause a task: a running one stops where it is, a queued or waiting one
+/// does not start. Nothing is lost; Resume carries on.
+async fn pause_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    match task.status {
+        TaskStatus::Running | TaskStatus::Checking => {
+            drop(store);
+            crate::worker::pause_running(&shared, id)?;
+        }
+        TaskStatus::Queued
+        | TaskStatus::Ready
+        | TaskStatus::Draft
+        | TaskStatus::HandedBack
+        | TaskStatus::Waiting
+        | TaskStatus::Blocked
+        | TaskStatus::Failed => {
+            store.set_task_status(id, TaskStatus::Paused)?;
+            drop(store);
+        }
+        s => {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!("task {id} is {}, so there is nothing to pause", s.as_str()),
+            ))
+        }
+    }
+    shared.set_waiting_reason(id, None);
+    shared.store()?.add_note(
+        id,
+        "forge",
+        "message",
+        "Paused by you. What it has done so far is kept; Resume carries on from there.",
+    )?;
+    Ok(Json(json!({"paused": id})))
+}
+
+#[derive(Deserialize, Default)]
+struct Resume {
+    /// "tonight", "tomorrow at 8am"…; empty for now.
+    #[serde(default)]
+    at: Option<String>,
+}
+
+async fn resume_task(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    body: Option<Json<Resume>>,
+) -> ApiResult {
+    let b = body.map(|b| b.0).unwrap_or_default();
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    if task.status != TaskStatus::Paused {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("task {id} is {}, not paused", task.status.as_str()),
+        ));
+    }
+    let at = crate::schedule_api::parse_at(b.at.as_deref().filter(|a| !a.trim().is_empty()))?;
+    store.set_not_before(id, at)?;
+    store.add_note(
+        id,
+        "you",
+        "message",
+        "Carry on from where you stopped before the pause.",
+    )?;
+    store.set_task_status(id, TaskStatus::Queued)?;
+    shared.wake.notify_one();
+    Ok(Json(json!({"resumed": id, "not_before": at})))
+}
+
+/// Close a conversation: it is finished, leaves the Inbox, and a waiting
+/// question or a retry is dropped. Reply, or Reopen, to carry on.
+async fn close_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    if matches!(task.status, TaskStatus::Running | TaskStatus::Checking) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "it is still working: pause or cancel it first".into(),
+        ));
+    }
+    if !task.status.is_finished() {
+        for run in store.list_runs(Some(id))? {
+            store.expire_approvals(Some(run.id))?;
+        }
+        store.set_task_status(id, TaskStatus::Done)?;
+        shared.set_waiting_reason(id, None);
+    }
+    store.add_note(id, "forge", "closed", "Closed by you.")?;
+    drop(store);
+    crate::gui_api::mark_read(&shared, &[id])?;
+    Ok(Json(json!({"closed": id})))
+}
+
+async fn reopen_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let store = shared.store()?;
+    store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    store.add_note(
+        id,
+        "forge",
+        "message",
+        "Reopened by you. Reply to carry on.",
+    )?;
+    Ok(Json(json!({"reopened": id})))
+}
+
+/// Closed: the last note is "Closed by you", with nothing after it.
+fn is_closed(notes: &[forge_core::store::Note]) -> bool {
+    notes
+        .iter()
+        .max_by_key(|n| n.id)
+        .is_some_and(|n| n.kind == "closed")
 }
 
 /// Cancel a task that is not running: one that has not started (such as a

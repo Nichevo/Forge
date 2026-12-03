@@ -93,7 +93,12 @@ function ago(iso) {
   return Math.floor(s / 86400) + " d ago";
 }
 
-function pill(s) { return h("span", { class: "pill " + s }, String(s).replace("-", " ")); }
+// Task statuses in words that say who it waits on.
+const STATUS_WORDS = { running: "working", "handed-back": "will try again", waiting: "waiting for you", paused: "paused", done: "finished", "needs-review": "needs review" };
+function pill(s, closed) {
+  if (closed) return h("span", { class: "pill closed" }, "closed");
+  return h("span", { class: "pill " + s }, STATUS_WORDS[s] || String(s).replace("-", " "));
+}
 function gb(mb) { return (mb / 1024).toFixed(1); }
 function empty(text) { return h("div", { class: "empty" }, text); }
 
@@ -1169,7 +1174,8 @@ async function home() {
     ["To read", toRead.map((t) => ({ key: "r:" + t.id, tag: [t.status === "done" ? "Done" : t.status === "failed" ? "Failed" : "Check", t.status === "done" ? "ok" : "risky"], title: "#" + t.id + " " + t.title, sub: "Finished " + ago(t.updated_at), at: t.updated_at, project: t.project, t }))],
     ["Forge noticed", noticed.map((f) => ({ key: "n:" + f.id, tag: ["Noticed", "plain"], title: f.title, sub: f.detail || f.fix || "", at: f.found_at, f }))],
     ["Suggested", suggested.map((t) => ({ key: "s:" + t.id, tag: ["Suggested", "plain"], title: "#" + t.id + " " + t.title, sub: t.why || "", project: t.project, t }))],
-    ["Working", running.map((r) => ({ key: "run:" + r.task_id, tag: [r.backend, "work"], title: "#" + r.task_id + " " + r.title, sub: r.paused ? "Paused while Forge steps aside" : r.step ? r.step + (r.steps ? " · step " + r.steps : "") : "Starting…", at: r.started_at, project: tp[String(r.task_id)], r })),
+    ["Working", [...running.map((r) => ({ key: "run:" + r.task_id, tag: [r.backend, "work"], title: "#" + r.task_id + " " + r.title, sub: r.paused ? "Paused while Forge steps aside" : r.step ? r.step + (r.steps ? " · step " + r.steps : "") : "Starting…", at: r.started_at, project: tp[String(r.task_id)], r })),
+      ...(s.paused || []).filter((t) => inProject(t.project)).map((t) => ({ key: "p:" + t.id, tag: ["Paused", "plain"], title: "#" + t.id + " " + t.title, sub: "Paused by you", at: t.updated_at, project: t.project, paused: t }))],
       queuedSummary(queuedHere, here)],
     ["Queued", queuedHere.slice(0, 8).map((t) => ({ key: "q:" + t.id, tag: ["Queued", "plain"], title: "#" + t.id + " " + t.title, sub: t.bump ? "starts next" : t.why || waitingReason(t) || "waiting for room", project: t.project, t }))],
   ];
@@ -1266,7 +1272,15 @@ async function inboxPane(it, ctx) {
       r.live ? h("pre", { class: "live" }, r.live) : h("div", { class: "muted small" }, "Starting..."),
       contextGauge(r.context),
       h("div", { class: "row", style: "margin-top:8px" }, open(r.task_id),
-        h("button", { class: "danger", onclick: act(() => api("POST", `/api/tasks/${r.task_id}/stop`), "Stopped") }, "Stop")));
+        h("button", { title: "Stop for now and keep what it has done", onclick: act(() => api("POST", `/api/tasks/${r.task_id}/pause`), "Paused") }, "Pause"),
+        h("button", { class: "danger", onclick: act(() => api("POST", `/api/tasks/${r.task_id}/stop`), "Cancelled") }, "Cancel")));
+  }
+  if (it.paused) {
+    const t = it.paused;
+    return h("div", { class: "card" },
+      h("h3", {}, "#" + t.id + " " + t.title),
+      h("div", { class: "muted small" }, "Paused by you " + ago(t.updated_at) + ". It carries on from where it stopped."),
+      h("div", { class: "row", style: "margin-top:10px" }, resumeButtons(t.id), open(t.id)));
   }
   if (it.key.startsWith("q:")) {
     const t = it.t;
@@ -1291,6 +1305,7 @@ async function inboxPane(it, ctx) {
     d.data.web_offer && allowWebBanner(t),
     h("div", { class: "row", style: "margin-top:10px" },
       keyed(h("button", { onclick: act(() => markRead([t.id]), "Filed away") }, "File away"), "e"),
+      h("button", { title: "Finished with it: it stops waiting for you and won't try again. Reply on its page to carry on.", onclick: act(() => api("POST", `/api/tasks/${t.id}/close`), "Closed") }, "Close"),
       open(t.id)));
 }
 
@@ -2446,6 +2461,29 @@ function replyBox(t) {
       : "Carries this task on, with everything it already knows. Ctrl+Enter sends."));
 }
 
+// Resume now, tonight or tomorrow morning.
+function resumeButtons(id) {
+  return h("span", { class: "row", style: "gap:6px" },
+    h("button", { class: "primary", onclick: act(() => api("POST", `/api/tasks/${id}/resume`, {}), "Carrying on") }, "Resume"),
+    h("button", { title: "Carry on tonight, when you are not using the PC", onclick: act(() => api("POST", `/api/tasks/${id}/resume`, { at: "tonight" }), (r) => "Carries on " + localTime(r.not_before)) }, "Resume tonight"),
+    h("button", { onclick: act(() => api("POST", `/api/tasks/${id}/resume`, { at: "tomorrow at 8am" }), (r) => "Carries on " + localTime(r.not_before)) }, "Resume tomorrow"));
+}
+
+// One plain line under the title: what it is doing and who it waits on.
+function statusLine(t, d, running) {
+  const words = d.closed ? "Closed. Reply below, or Reopen, to carry it on."
+    : running ? "Working now. Pause keeps what it has done; Cancel stops for good."
+    : t.status === "paused" ? "Paused by you. Nothing runs until you resume it; it carries on from where it stopped."
+    : t.status === "queued" ? "Waiting for its turn to start."
+    : t.status === "handed-back" ? "It will try again by itself. Pause or Close it if you don't want that."
+    : t.status === "waiting" ? "Waiting for you: " + (d.waiting && d.waiting.why ? d.waiting.why : "see below") + "."
+    : t.status === "done" ? "Finished. Reply below to carry on, or Close it if you are done with it."
+    : t.status === "failed" ? "Failed. Run it again, reply with what to change, or Close it."
+    : t.status === "cancelled" ? "Cancelled. Run it again if you change your mind."
+    : "";
+  return words ? h("div", { class: "small status-line", style: "margin:-6px 0 12px" }, words) : "";
+}
+
 let openRun = null;
 let runsOpen = false;
 async function task(id, fresh) {
@@ -2461,8 +2499,14 @@ async function task(id, fresh) {
     !running && t.status !== "queued" && t.backend !== "you" && (d.waiting && d.waiting.kind === "question"
       ? h("button", { title: "The model goes with its recommended answers (or makes a sensible assumption), says what it went with, and carries on", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Carrying on") }, "Carry on without answering")
       : h("button", { class: "primary", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Queued") }, t.status === "done" ? "Run again" : "Run")),
-    running && h("button", { class: "danger", onclick: act(() => api("POST", `/api/tasks/${id}/stop`), "Stopped") }, "Stop"),
-    !running && ["waiting", "failed", "handed-back", "ready", "queued", "draft"].includes(t.status) &&
+    (running || ["queued", "handed-back", "waiting", "ready"].includes(t.status)) && t.backend !== "you" &&
+      h("button", { title: "Stop for now and keep what it has done. Resume carries on from there.", onclick: act(() => api("POST", `/api/tasks/${id}/pause`), "Paused") }, "Pause"),
+    t.status === "paused" && resumeButtons(id),
+    running && h("button", { class: "danger", title: "Stop for good. Run it again later if you change your mind.", onclick: act(() => api("POST", `/api/tasks/${id}/stop`), "Cancelled") }, "Cancel"),
+    !running && !d.closed && ["done", "failed", "waiting", "handed-back"].includes(t.status) &&
+      h("button", { title: "This conversation is finished: it leaves the Inbox and stops waiting for you. Reply or Reopen to carry on.", onclick: act(() => api("POST", `/api/tasks/${id}/close`), "Closed") }, "Close"),
+    d.closed && h("button", { title: "Carry this conversation on", onclick: act(() => api("POST", `/api/tasks/${id}/reopen`), "Reopened: reply below to carry on") }, "Reopen"),
+    !running && ["waiting", "failed", "handed-back", "ready", "queued", "draft", "paused"].includes(t.status) &&
       h("button", { class: "danger", title: "Stop here: nothing more runs, and anything it was asking you is dropped. Run it again later if you change your mind.", onclick: act(() => api("POST", `/api/tasks/${id}/drop`), "Cancelled") }, "Cancel task"),
     !running && t.backend !== "you" && ["waiting", "failed", "handed-back", "ready", "queued"].includes(t.status) &&
       (status.cloud_backends || []).filter((b) => b !== t.backend).map((b) =>
@@ -2478,7 +2522,8 @@ async function task(id, fresh) {
   return h("div", {},
     h("div", { class: "row spread" },
       h("h1", {}, "#" + t.id + " " + t.title),
-      pill(t.status)),
+      pill(t.status, d.closed)),
+    statusLine(t, d, running),
     h("div", { class: "muted small", style: "margin:-8px 0 14px" },
       [t.project, d.skill && d.skill !== "general" && d.skill + " work", t.role && "role " + t.role, d.docs && d.docs.packs && d.docs.packs.length && "docs: " + d.docs.packs.map((p) => p.slug).join(", "), t.model && "model " + t.model, t.backend && "on " + t.backend, t.batch && "playbook " + t.batch, "Python: " + describeSandbox(t.sandbox, !!t.epic_id)]
         .filter(Boolean).join(" · ")),

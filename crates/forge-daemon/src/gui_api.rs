@@ -1358,12 +1358,17 @@ pub struct InboxRead {
 /// Mark results as read: they leave the Inbox's "To read" until they finish
 /// again. Marks older than the Inbox looks back are dropped.
 pub async fn inbox_read(State(shared): State<Arc<Shared>>, Json(b): Json<InboxRead>) -> ApiResult {
+    mark_read(&shared, &b.ids)?;
+    Ok(Json(json!({ "read": b.ids })))
+}
+
+pub fn mark_read(shared: &Shared, ids: &[i64]) -> anyhow::Result<()> {
     let store = shared.store()?;
     let now = chrono::Utc::now();
     let keep_after = now - chrono::Duration::days(TO_READ_DAYS + 1);
     let mut marks = read_marks(&store)?;
     marks.retain(|_, at| *at > keep_after);
-    for id in &b.ids {
+    for id in ids {
         marks.insert(*id, now);
     }
     let map: serde_json::Map<String, Value> = marks
@@ -1371,5 +1376,5 @@ pub async fn inbox_read(State(shared): State<Arc<Shared>>, Json(b): Json<InboxRe
         .map(|(id, at)| (id.to_string(), json!(at)))
         .collect();
     store.set_setting(INBOX_READ, &Value::Object(map))?;
-    Ok(Json(json!({ "read": b.ids })))
+    Ok(())
 }

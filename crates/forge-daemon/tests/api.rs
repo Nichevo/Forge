@@ -3883,3 +3883,57 @@ async fn asks_with_a_link_may_read_the_web_and_web_can_be_allowed_later() {
     assert_eq!(d["task"]["profile"], "research", "{d}");
     assert_eq!(d["web_offer"], false);
 }
+
+#[tokio::test]
+async fn tasks_can_be_paused_resumed_closed_and_reopened() {
+    let paths = temp_paths("pause-close");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (_, t) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Sort my notes", "queue": false}),
+        )
+        .await;
+    let id = t["id"].as_i64().unwrap();
+    let (code, r) = c.post(&format!("/api/tasks/{id}/pause"), json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    let (_, d) = c.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(d["task"]["status"], "paused");
+    let (_, s) = c.get("/api/status").await;
+    assert!(
+        s["paused"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == id),
+        "{s}"
+    );
+    // Resume tomorrow: queued, not before then, and told to carry on.
+    let (code, r) = c
+        .post(
+            &format!("/api/tasks/{id}/resume"),
+            json!({"at": "tomorrow at 8am"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert!(r["not_before"].is_string(), "{r}");
+    let (_, d) = c.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(d["task"]["status"], "queued");
+    let (code, _) = c.post(&format!("/api/tasks/{id}/resume"), json!({})).await;
+    assert_eq!(code, 400, "only a paused task resumes");
+    // Close: finished, and closed until reopened.
+    let (code, r) = c.post(&format!("/api/tasks/{id}/close"), json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    let (_, d) = c.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(d["task"]["status"], "done");
+    assert_eq!(d["closed"], true);
+    c.post(&format!("/api/tasks/{id}/reopen"), json!({})).await;
+    let (_, d) = c.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(d["closed"], false);
+}

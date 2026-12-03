@@ -279,6 +279,7 @@ If the review model under Scoring answers is a local one, it then reads up to fi
 Each task reads as a conversation: what you asked on the right, the model's answers, questions and errors on the left. The model, time, tokens, cost and why that model was picked sit behind **Details** under each answer, and each run's full steps and checks are under **Runs** further down.
 
 - **Reply** in the box under the conversation. If the task has finished, your reply runs it again and the model sees what it said before, so you can follow up ("now add tax") without starting a new task. If it is working, it reads your message at its next step. If it asked you something, your reply is the answer. Ctrl+Enter sends.
+- **Pause, Close and Cancel.** A line under the title says what the task is doing and who it waits on (working, paused, waiting for you, will try again, finished, closed). **Pause** stops it for now and keeps what it has done; **Resume**, **Resume tonight** or **Resume tomorrow** carries on from there. **Close** says you are done with a conversation: it leaves the Inbox, stops waiting for you and won't try again; reply or **Reopen** to carry on. **Cancel** stops it for good.
 - **Tasks → Expanded** shows the newest 40 tasks as conversations you can reply to straight from the list, with **Expand all** and **Collapse all**; long answers are cut short with **Show full answer**. Forge remembers whether you like the List or the Expanded view.
 
 From the command line:
