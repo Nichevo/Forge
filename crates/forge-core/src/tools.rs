@@ -1952,11 +1952,11 @@ impl Toolbox {
         let command = command.as_str();
         let cmd = if cfg!(windows) {
             let mut c = tokio::process::Command::new("cmd");
-            c.arg("/C").arg(command);
+            c.no_window().arg("/C").arg(command);
             c
         } else {
             let mut c = tokio::process::Command::new("sh");
-            c.arg("-c").arg(command);
+            c.no_window().arg("-c").arg(command);
             c
         };
         self.run_process(cmd, &env, self.command_timeout).await
@@ -1976,6 +1976,7 @@ impl Toolbox {
         self.check_no_secret(instructions)?;
         self.keep_folder()?;
         let mut cmd = tokio::process::Command::new(&d.command);
+        cmd.no_window();
         let mut placed = false;
         for a in &d.args {
             if a.contains("{instructions}") {

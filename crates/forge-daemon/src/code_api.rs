@@ -321,8 +321,10 @@ fn run_editor(args: &[String]) -> Result<(), ApiError> {
     #[cfg(windows)]
     let mut cmd = {
         // `code` is a .cmd file on Windows, so it runs through cmd.
+        // No console window of its own: VS Code opens its own window.
+        use forge_core::quiet::NoWindow;
         let mut c = std::process::Command::new("cmd");
-        c.args(["/C", "code"]);
+        c.no_window().args(["/C", "code"]);
         c
     };
     #[cfg(not(windows))]

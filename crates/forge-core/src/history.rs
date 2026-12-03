@@ -22,6 +22,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
+
+use crate::quiet::NoWindow;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -210,6 +212,7 @@ impl History {
 
     fn command(&self, args: &[&str], index: Option<&Path>) -> tokio::process::Command {
         let mut cmd = tokio::process::Command::new("git");
+        cmd.no_window();
         cmd.args(["-c", "core.autocrlf=false", "-c", "core.quotepath=false"])
             .args(args)
             .env("GIT_DIR", &self.git_dir)
@@ -306,6 +309,7 @@ impl History {
         let git_dir = dir_for(data_dir, folder);
         std::fs::create_dir_all(&git_dir)?;
         let out = tokio::process::Command::new("git")
+            .no_window()
             .args(["init", "--bare", "-q"])
             .arg(&git_dir)
             .env_remove("GIT_DIR")
@@ -713,6 +717,7 @@ pub async fn diff_texts(a: Option<&[u8]>, b: Option<&[u8]>, path: &str) -> Resul
     std::fs::write(&pa, a.unwrap_or_default())?;
     std::fs::write(&pb, b.unwrap_or_default())?;
     let out = tokio::process::Command::new("git")
+        .no_window()
         .args(["diff", "--no-index", "--no-color", "--no-ext-diff"])
         .arg(&pa)
         .arg(&pb)
