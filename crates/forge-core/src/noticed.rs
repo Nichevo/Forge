@@ -67,6 +67,9 @@ pub struct Sources {
     pub memory: bool,
     pub news: bool,
     pub day: bool,
+    /// Connections you let Noticed use (Connections page): their feeds
+    /// join News for you, and a link that stopped working is shown.
+    pub connections: bool,
 }
 
 impl Default for Sources {
@@ -80,6 +83,7 @@ impl Default for Sources {
             memory: false,
             news: false,
             day: false,
+            connections: true,
         }
     }
 }
@@ -1784,6 +1788,47 @@ pub fn from_memory(
     Ok((out, checked))
 }
 
+// ---------- connections ----------
+
+/// A connection Noticed read on its look that did not work: the link
+/// changed, the key expired or the service is down.
+pub fn from_connection_reads(
+    reads: &[(
+        crate::connections::Connection,
+        std::result::Result<usize, String>,
+    )],
+) -> (Vec<Candidate>, Checked) {
+    let mut checked = Checked::new("connections");
+    let mut out = Vec::new();
+    for (c, r) in reads {
+        checked
+            .looked_at
+            .push(format!("{} ({})", c.title(), c.kind.label()));
+        let Err(why) = r else { continue };
+        let fix_hint = match &c.kind {
+            crate::connections::Kind::WebApi { secret, .. } if why.contains("refused") => format!(
+                "The key in {secret} may have expired: make a new one and save it with forge secrets set {}.",
+                secret.trim_start_matches("secret:")
+            ),
+            _ => "Open it on the Connections page and press Test it; if the address changed, paste the new one.".into(),
+        };
+        out.push(Candidate {
+            key: format!("connections:broken:{}", c.name),
+            source: "connections".into(),
+            kind: "connection-broken".into(),
+            title: format!("Your {} connection stopped working", c.title()),
+            detail: format!("Tasks and Noticed that use it get nothing from it until it is fixed. {fix_hint}"),
+            link: Some("#/connections".into()),
+            weight: 0.65,
+            evidence: vec![Evidence::new(format!("Tonight's read: {why}")).link("#/connections")],
+            outcome: "Nothing to run. Show me opens the Connections page, where Test it tries again and shows what came back.".into(),
+            ..Default::default()
+        });
+    }
+    checked.found = out.len();
+    (out, checked)
+}
+
 // ---------- news ----------
 
 /// A headline from a feed, a release page or a search.
@@ -2343,6 +2388,10 @@ pub fn source_names() -> Value {
         ["memory", "Memory (stale or clashing facts)"],
         ["news", "News for you (releases, feeds, topics)"],
         ["day", "Watch my day (app in front, once a minute)"],
+        [
+            "connections",
+            "Connections you let it use (Connections page)"
+        ],
     ])
 }
 
