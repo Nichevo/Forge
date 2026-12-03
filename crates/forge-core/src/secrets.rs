@@ -161,10 +161,7 @@ impl Secrets {
             // A failed cache write only means Bitwarden is asked again next time.
             let _ = credential_manager::set(name, &value);
         }
-        self.known
-            .lock()
-            .unwrap()
-            .insert(name.to_string(), value.clone());
+        self.known.locked().insert(name.to_string(), value.clone());
         Ok((value, source))
     }
 

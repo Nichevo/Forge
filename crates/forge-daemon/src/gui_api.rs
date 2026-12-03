@@ -542,12 +542,7 @@ pub async fn install_update(
     }
     let dir = forge_core::update::install_dir()?;
     let [forge, _, _] = forge_core::update::program_names();
-    let to = shared
-        .update
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|u| u.version.clone());
+    let to = shared.update.locked().as_ref().map(|u| u.version.clone());
     // Written now so the window never sees the last update's result.
     forge_core::update::write_progress(
         &shared.paths.data_dir,
@@ -584,8 +579,7 @@ pub async fn install_update(
 pub async fn resources(State(shared): State<Arc<Shared>>) -> ApiResult {
     let history: Vec<Value> = shared
         .readings
-        .lock()
-        .unwrap()
+        .locked()
         .iter()
         .map(|r| {
             let gpu = r.gpus.iter().max_by_key(|g| g.vram_total_mb);
@@ -629,8 +623,7 @@ pub async fn resources(State(shared): State<Arc<Shared>>) -> ApiResult {
     }
     let running: Vec<Value> = shared
         .running
-        .lock()
-        .unwrap()
+        .locked()
         .values()
         .map(|(t, _)| {
             let t = t.snapshot();
@@ -1022,8 +1015,7 @@ pub async fn activity(State(shared): State<Arc<Shared>>) -> ApiResult {
     let store = shared.store()?;
     let running: Vec<crate::RunningTask> = shared
         .running
-        .lock()
-        .unwrap()
+        .locked()
         .values()
         .map(|(t, _)| t.snapshot())
         .collect();

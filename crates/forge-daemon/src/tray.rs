@@ -409,8 +409,7 @@ unsafe extern "system" fn window_proc(
                 WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
                 NIN_BALLOONUSERCLICK => {
                     let link = STATE
-                        .lock()
-                        .unwrap()
+                        .locked()
                         .as_ref()
                         .map(|s| s.last_link.clone())
                         .unwrap_or_default();
@@ -502,8 +501,7 @@ async fn poll(paths: Paths, cfg: ForgeConfig, mut rx: mpsc::UnboundedReceiver<Co
                 wake_icon();
                 // Tell the service how the last notification went.
                 let delivered = STATE
-                    .lock()
-                    .unwrap()
+                    .locked()
                     .as_mut()
                     .and_then(|s| s.delivered.take());
                 if let Some((shown, windows, title, error)) = delivered {

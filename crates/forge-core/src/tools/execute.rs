@@ -331,8 +331,7 @@ impl Toolbox {
                 let made = c.generate(&req, &self.image_dir()).await?;
                 let usd = c.usd_per_image * made.len() as f64;
                 self.spent
-                    .lock()
-                    .unwrap()
+                    .locked()
                     .push((c.backend.clone(), c.model.clone(), usd));
                 note = format!(
                     "\nComfyUI wasn't running, so {} in the cloud made it (${usd:.2}).",

@@ -80,8 +80,7 @@ impl RunHooks for DaemonHooks {
         let clock = self
             .shared
             .running
-            .lock()
-            .unwrap()
+            .locked()
             .get(&self.task_id)
             .map(|(t, _)| t.clock.clone());
         let shared = self.shared.clone();
@@ -180,8 +179,7 @@ async fn check_room(shared: &Shared, backend: &Backend, model: &str) -> Result<(
         if let Ok(Some(loaded)) = backend.loaded_models().await {
             let in_use: Vec<String> = shared
                 .running
-                .lock()
-                .unwrap()
+                .locked()
                 .values()
                 .filter(|(t, _)| t.backend == backend.name())
                 .map(|(t, _)| t.model.clone())
@@ -619,8 +617,7 @@ fn start(
 ) -> Result<()> {
     shared
         .last_start
-        .lock()
-        .unwrap()
+        .locked()
         .insert(task.project.clone(), Utc::now());
     if task.bump {
         shared.store()?.set_task_bump(task.id, false)?;
@@ -784,8 +781,7 @@ async fn run_job(
         Outcome::Failed(e) => {
             let info = shared
                 .running
-                .lock()
-                .unwrap()
+                .locked()
                 .get(&task.id)
                 .map(|(t, _)| t.clone());
             let mut p = forge_core::problems::NewProblem::new(
@@ -896,8 +892,7 @@ pub(crate) async fn watch_stepping_aside(shared: Arc<Shared>) {
         }
         let all_paused = shared
             .running
-            .lock()
-            .unwrap()
+            .locked()
             .values()
             .all(|(t, _)| t.paused.is_some());
         if !unloaded && all_paused && shared.env.config.limits.unload_when_stepping_aside {
@@ -943,8 +938,7 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                 let r = sampler.read(&list, limits.lower_model_priority);
                 let generating = shared
                     .running
-                    .lock()
-                    .unwrap()
+                    .locked()
                     .values()
                     .any(|(t, _)| t.paused.is_none());
                 let why = r.step_aside(limits, generating);

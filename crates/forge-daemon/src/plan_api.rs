@@ -990,8 +990,7 @@ pub async fn diagnostics(
     let store = shared.store()?;
     let running: Vec<_> = shared
         .running
-        .lock()
-        .unwrap()
+        .locked()
         .values()
         .map(|(t, _)| t.snapshot())
         .collect();

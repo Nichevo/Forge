@@ -244,8 +244,7 @@ pub async fn remove(
     require_local(&device)?;
     let busy = shared
         .running
-        .lock()
-        .unwrap()
+        .locked()
         .values()
         .any(|(r, _)| r.model == b.model && r.backend == b.backend);
     if busy {

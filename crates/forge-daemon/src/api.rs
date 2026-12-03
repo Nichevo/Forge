@@ -510,8 +510,7 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
     let store = shared.store()?;
     let running: Vec<_> = shared
         .running
-        .lock()
-        .unwrap()
+        .locked()
         .values()
         .map(|(t, _)| t.snapshot())
         .collect();
@@ -1103,8 +1102,7 @@ async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> Api
         .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
     let (live, now) = shared
         .running
-        .lock()
-        .unwrap()
+        .locked()
         .get(&id)
         .map(|(t, _)| {
             (

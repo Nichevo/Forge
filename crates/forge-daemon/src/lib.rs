@@ -385,8 +385,7 @@ impl Shared {
     /// seconds, so the window leaves notifying to it.
     pub(crate) fn tray_running(&self) -> bool {
         self.tray_seen
-            .lock()
-            .unwrap()
+            .locked()
             .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(30))
     }
 
