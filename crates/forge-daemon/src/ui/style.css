@@ -666,3 +666,49 @@ a.button.primary { background: var(--accent); border-color: var(--accent); color
 pre.brief { white-space: pre-wrap; font-family: var(--mono); font-size: 12px; background: var(--panel-2); padding: 10px; border-radius: 8px; max-height: 360px; overflow: auto; }
 @media (max-width: 700px) { .sched-row { flex-wrap: wrap; } .sched-next { align-items: flex-start; text-align: left; } }
 .strip-mark.flip { transform: translateX(-100%); flex-direction: row-reverse; padding: 1px 4px 1px 6px; }
+/* Code view */
+.code-link { margin: 14px 0 0; }
+.ctool { margin: 12px 0 10px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; background: var(--panel); color: var(--text); }
+.seg button[aria-pressed="true"] { background: var(--text); color: var(--bg); }
+.cview { display: grid; grid-template-columns: 250px 230px minmax(0, 1fr); padding: 0; min-height: 520px; }
+.cview > * { min-width: 0; }
+.crail, .ctree { border-right: 1px solid var(--line); padding: 8px; font-size: 13px; max-height: 78vh; overflow: auto; }
+.cstep { display: flex; gap: 8px; padding: 7px 6px; border-radius: 7px; cursor: pointer; border: 1px solid transparent; }
+.cstep:hover { background: var(--panel-2); }
+.cstep.sel { border-color: var(--accent); background: var(--panel-2); }
+.cstep.start { cursor: default; opacity: .75; }
+.cstep .ct { font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.cdot { width: 10px; height: 10px; border-radius: 50%; margin-top: 5px; flex: none; }
+.cdir { color: var(--muted); font-size: 12px; padding: 6px 6px 2px; overflow-wrap: anywhere; }
+.cfile { display: flex; gap: 6px; align-items: center; padding: 4px 6px; border-radius: 6px; cursor: pointer; }
+.cfile:hover { background: var(--panel-2); }
+.cfile.sel { background: var(--panel-2); outline: 1px solid var(--line); }
+.cname { font-size: 12px; overflow-wrap: anywhere; }
+.cdiff { display: flex; flex-direction: column; min-width: 0; }
+.cfhead { padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.ccode { overflow: auto; max-height: 72vh; font-family: var(--mono); font-size: 12px; line-height: 1.5; }
+table.dt { border-collapse: collapse; width: 100%; min-width: 560px; }
+table.dt td { padding: 0 8px; white-space: pre; vertical-align: top; border: 0; }
+table.dt td.ln { color: var(--muted); text-align: right; width: 1%; user-select: none; font-size: 11px; }
+table.dt td.cwho { width: 6px; min-width: 6px; padding: 0; }
+table.dt td.cwho.pending { background: repeating-linear-gradient(45deg, var(--muted) 0 2px, transparent 2px 4px); }
+table.dt tr.add td.c, table.dt td.sadd { background: #2f8a4c22; }
+table.dt tr.del td.c, table.dt td.sdel { background: #c0392b22; }
+table.dt td.sempty { background: var(--panel-2); }
+table.dt tr.hunk td { color: var(--info); background: #2f6fb014; padding-top: 2px; padding-bottom: 2px; }
+table.dt tr:not(.hunk):not(.line-edit-row) { cursor: pointer; }
+table.dt tr:not(.hunk):not(.line-edit-row):hover td.c { outline: 1px solid var(--accent); }
+table.dt.split { table-layout: fixed; min-width: 760px; }
+table.dt.split td.c { overflow: hidden; text-overflow: ellipsis; }
+.clegend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--muted); padding: 8px 10px; border-top: 1px solid var(--line); }
+.clegend span { display: inline-flex; gap: 5px; align-items: center; }
+.clegend i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+.clegend i.pending { background: repeating-linear-gradient(45deg, var(--muted) 0 2px, transparent 2px 4px); }
+.clog { display: flex; gap: 10px; align-items: flex-start; padding: 8px 4px; border-bottom: 1px solid var(--line); }
+.clog .cdot { margin-top: 6px; }
+@media (max-width: 1100px) { .cview { grid-template-columns: 220px minmax(0, 1fr); } .ctree { grid-column: 1; border-top: 1px solid var(--line); } .crail { grid-row: 1; } .cdiff { grid-column: 2; grid-row: 1 / span 2; } }
+@media (max-width: 720px) { .cview { grid-template-columns: minmax(0, 1fr); } .crail, .ctree { border-right: 0; border-bottom: 1px solid var(--line); max-height: 260px; } .cdiff { grid-column: 1; grid-row: auto; } }
+.ctool select { width: auto; max-width: 320px; }
+.cfhead .cname { min-width: 120px; }

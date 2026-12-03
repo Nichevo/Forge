@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::auth::{hash_token, new_token};
-use crate::{gui_api, models_api, plan_api, review_api, sandbox_api, Shared};
+use crate::{code_api, gui_api, models_api, plan_api, review_api, sandbox_api, Shared};
 
 pub struct ApiError(pub(crate) StatusCode, pub(crate) String);
 
@@ -208,6 +208,19 @@ pub fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/tasks/:id/sandbox", post(sandbox_api::set_task))
         .route("/api/tasks/:id/changes", get(review_api::changes))
+        .route("/api/tasks/:id/code", get(code_api::overview))
+        .route("/api/tasks/:id/code/files", get(code_api::files))
+        .route("/api/tasks/:id/code/diff", get(code_api::diff))
+        .route("/api/tasks/:id/code/patch", get(code_api::patch))
+        .route("/api/tasks/:id/code/revert", post(code_api::revert))
+        .route("/api/tasks/:id/code/open", post(code_api::open))
+        .route("/api/tasks/:id/code/take", post(code_api::take))
+        .route("/api/tasks/:id/code/compare/:other", get(code_api::compare))
+        .route(
+            "/api/tasks/:id/code/compare/:other/diff",
+            get(code_api::compare_diff),
+        )
+        .route("/api/epics/:id/code", get(code_api::epic_log))
         .route("/api/tasks/:id/changes/merge", post(review_api::accept))
         .route("/api/tasks/:id/changes/discard", post(review_api::discard))
         .route("/api/tasks/:id/snapshot", get(review_api::snapshot))
