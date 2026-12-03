@@ -532,6 +532,16 @@ a.sibling.this { background: var(--panel-2); }
 .ask-claude .opt strong { display: block; }
 pre.request { white-space: pre-wrap; font-size: 12px; max-height: 14em; overflow: auto; }
 
+/* Connections */
+.card.conn { cursor: pointer; }
+.card.conn.picked { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent); }
+.conn-chip { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; font-size: 12px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+.conn-add { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.conn-add .card { margin: 0; }
+table.conn-access { width: 100%; border-collapse: collapse; margin: 6px 0; font-size: 14px; }
+table.conn-access td, table.conn-access th { padding: 6px 4px; border-bottom: 1px solid var(--line); text-align: left; }
+table.conn-access th { font-weight: 500; color: var(--muted); font-size: 12px; }
+
 /* Forge noticed */
 .label-caps { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
 .noticed-detail { white-space: pre-line; margin-top: 2px; }

@@ -10,6 +10,7 @@ pub mod chat;
 pub mod clarify;
 pub mod cloud;
 pub mod config;
+pub mod connections;
 pub mod costs;
 pub mod docs;
 pub mod epics;

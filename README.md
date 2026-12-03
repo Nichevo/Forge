@@ -740,6 +740,18 @@ A task handed back twice on this PC then goes to Claude (`claude-opus-5-5` unles
 
 Gemini works the same way and is also off until you add it: put your Google AI Studio key in the secret `gemini` and add the `gemini` backend from `forge backends --example`. Every cloud backend gets its own **Send to** button on a task (or `forge escalate <task> --to gemini`). Gemini uses `gemini-3.5-flash` unless the task names a model, and Forge knows the list prices of the current Gemini models, so the same spend caps apply. Cost comparisons now include Gemini 3.5 Flash.
 
+### Connections: your other tools, linked once
+
+The **Connections** page links the other tools you use, once, and then says who may use each one: **Forge noticed**, tasks in **every project**, or only **some projects** (set per project), and whether **cloud models** may see what it returns (off by default, so only models on your PCs are told about it).
+
+- **Calendar**: any iCal link (Google, Outlook, iCloud). Gives events for the next 14 days, daily and weekly repeats included. A private address can live in Forge's secrets: write `secret:NAME`.
+- **Weather**: Open-Meteo, free and with no key. Pick the place with Find; only its position is sent.
+- **News feed**: an RSS or Atom feed, or your news reader's. Feeds you let Noticed use join **News for you**.
+- **Web API**: an address, the header and secret that carry the key, the paths tasks may read, and a few lines on how to use it. Ready-made for **Todoist** and **Home Assistant** (sensors, solar, plugs, and TAPO cameras through its TP-Link integration).
+- **MCP server**: a `[[mcp_servers]]` entry from forge.toml. A server with no connection is offered to every task, as before; add one to choose which projects get it.
+
+Tasks are told, in their instructions, which connections they have and what each gives (the page shows the exact words under **What a task is told**), and read them with `read_connection`. Reading never asks. A web API set to **Read + change** in a project also offers `change_connection` there, and every change asks you first with an approval card, whatever the task's profile allows. Planning steps never change anything. Every read is logged under **What it read lately**, with the task that asked, and **Test it** shows exactly what a task would get. Keys are kept in Forge's secrets (`forge secrets set NAME`) and taken out of anything a connection returns. Each night Noticed tries the connections it may use and shows a card when one stops working.
+
 ### Forge noticed: problems it could solve for you
 
 Once a night (after 3:00 by default), when the PC has been idle for 10 minutes and no task runs, Forge looks around for things it could fix or you would want to know. It only looks; it never changes anything. What it finds waits on the **Noticed** page, with the best two on Home, at most 5 new a day. Each one says where it came from and, when Forge can fix it, what a task would do and roughly how long it takes:

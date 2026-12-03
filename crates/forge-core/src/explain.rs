@@ -343,6 +343,24 @@ fn action(a: &Action, workspace: &Path) -> (String, String, Vec<Effect>) {
             format!("Changes the schedule '{name}': {change}."),
             vec![Changes],
         ),
+        Action::Connection {
+            title,
+            change: None,
+            ..
+        } => (
+            format!("read {title}"),
+            format!("Reads your {title} connection."),
+            vec![Reads],
+        ),
+        Action::Connection {
+            title,
+            change: Some(what),
+            ..
+        } => (
+            format!("change {title}"),
+            format!("Changes something in your {title} connection: {what}"),
+            vec![Changes],
+        ),
         Action::Mcp {
             server,
             tool,

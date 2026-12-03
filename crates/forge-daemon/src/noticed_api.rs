@@ -106,10 +106,49 @@ async fn look_inner(shared: &Arc<Shared>, by_hand: bool) -> Result<noticed::Last
         })
         .await??
     };
-    if settings.sources.news {
+    // Connections you let Noticed use: try each, so a broken link shows up,
+    // and add their feeds to the news.
+    let mut conn_feeds: Vec<String> = Vec::new();
+    if settings.sources.connections {
+        let list: Vec<_> = forge_core::connections::load(&shared.store()?)?
+            .into_iter()
+            .filter(|c| c.access.noticed && !c.disabled)
+            .filter(|c| !matches!(c.kind, forge_core::connections::Kind::Mcp { .. }))
+            .collect();
+        if !list.is_empty() {
+            let http = reqwest::Client::builder()
+                .user_agent(concat!("Forge/", env!("CARGO_PKG_VERSION")))
+                .connect_timeout(Duration::from_secs(10))
+                .build()?;
+            let ctx = forge_core::connections::Ctx::new(&http, &shared.env.secrets, zone);
+            let mut reads = Vec::new();
+            for c in list {
+                let r = forge_core::connections::read(&c, "", &ctx).await;
+                forge_core::connections::record(
+                    &shared.store()?,
+                    &c.name,
+                    "noticed",
+                    "nightly look",
+                    &r,
+                )?;
+                // A feed at a private (secret) address is checked but not
+                // ranked as news, so its address never shows on a card.
+                if let forge_core::connections::Kind::Feed { url } = &c.kind {
+                    if r.is_ok() && url.starts_with("http") {
+                        conn_feeds.push(url.clone());
+                    }
+                }
+                reads.push((c, r.map(|t| t.len()).map_err(|e| format!("{e:#}"))));
+            }
+            let (c, k) = noticed::from_connection_reads(&reads);
+            found.extend(c);
+            checked.push(k);
+        }
+    }
+    if settings.sources.news || !conn_feeds.is_empty() {
         let model = local_model(shared, settings.model.as_deref()).unwrap_or(None);
         // Topics from memory, picked by the local model once a week.
-        if settings.news.topics_from_memory {
+        if settings.sources.news && settings.news.topics_from_memory {
             let stale = settings
                 .news
                 .memory_topics_at
@@ -134,7 +173,21 @@ async fn look_inner(shared: &Arc<Shared>, by_hand: bool) -> Result<noticed::Last
             }
         }
         let (liked, disliked) = noticed::news_taste(&shared.store()?, Utc::now())?;
-        let brave_key = if settings.news.search {
+        // What this look reads: your news settings plus the feeds of your
+        // connections, or only those feeds when News for you is off.
+        let mut reading = settings.news.clone();
+        if settings.sources.news {
+            reading.feeds.extend(conn_feeds.iter().cloned());
+        } else {
+            reading = noticed::NewsSettings {
+                feeds: conn_feeds.clone(),
+                releases: Vec::new(),
+                search: false,
+                topics_from_memory: false,
+                ..reading
+            };
+        }
+        let brave_key = if reading.search {
             shared
                 .env
                 .secrets
@@ -157,7 +210,7 @@ async fn look_inner(shared: &Arc<Shared>, by_hand: bool) -> Result<noticed::Last
             liked,
             disliked,
         };
-        let (news, c) = noticed::from_news(&settings.news, &ctx, Utc::now()).await;
+        let (news, c) = noticed::from_news(&reading, &ctx, Utc::now()).await;
         found.extend(news);
         checked.push(c);
     }
