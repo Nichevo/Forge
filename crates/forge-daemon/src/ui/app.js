@@ -3573,8 +3573,58 @@ async function epicSetup(c, byId, picks) {
     note && h("p", { class: "muted small" }, note),
     h("div", { class: "row small", style: "gap:6px;flex-wrap:wrap;margin-top:4px" }, h("span", {}, "Python:"), h("span", {}, python)),
     change,
+    await epicModels(c),
     h("p", { class: "muted small" }, "Freedom is what a step may do: its permission profile, from its role unless you pick another. It can be changed until the step starts."),
     table ? h("div", { class: "table-wrap" }, table) : h("p", { class: "muted small" }, "Steps appear here once the plan is written."));
+}
+
+// The models an epic may use: any, or only the ones you tick, a model per
+// role, local only, and Two minds on its steps.
+async function epicModels(c) {
+  const id = c.epic.id;
+  const lock = c.epic.models || { only: [], roles: {}, local_only: false, minds: false };
+  const names = (await modelOptions()).slice(1).map(([v]) => v);
+  let twins = {};
+  try { twins = (await api("GET", "/api/variety/twins")).twins || {}; } catch (e) { if (e instanceof NeedToken) throw e; }
+  const locked = h("input", { type: "checkbox", checked: lock.only.length > 0 || Object.keys(lock.roles).length > 0 });
+  const ticks = names.map((n) => ({ n, box: h("input", { type: "checkbox", checked: lock.only.includes(n) }) }));
+  const roles = [...new Set((c.setup.planned || []).concat(c.setup.tasks || []).map((r) => r.role).filter(Boolean))];
+  const rolePicks = roles.map((r) => ({ r, sel: select([["", "any of the ticked models"], ...names.map((n) => [n, n])], lock.roles[r] || "", { class: "small", style: "width:auto" }) }));
+  const local = h("input", { type: "checkbox", checked: lock.local_only });
+  const minds = h("input", { type: "checkbox", checked: lock.minds });
+  const warn = h("div", { class: "muted small" });
+  const check = () => {
+    const on = ticks.filter((t) => t.box.checked).map((t) => t.n);
+    const pairs = [];
+    on.forEach((a, i) => on.slice(i + 1).forEach((b) => { if ((twins[a] || []).includes(b)) pairs.push(a + " and " + b); }));
+    warn.textContent = pairs.length ? "Near twins on the variety map: " + pairs.join("; ") + ". They tend to make the same mistakes, so Two minds and reviews gain little from both." : "";
+  };
+  ticks.forEach((t) => t.box.addEventListener("change", check));
+  check();
+  const describe = () => {
+    const bits = [];
+    if (lock.only.length) bits.push("only " + lock.only.join(", "));
+    Object.entries(lock.roles).forEach(([r, m]) => bits.push(r + " uses " + m));
+    if (lock.local_only) bits.push("local models only");
+    if (lock.minds) bits.push("Two minds on its steps");
+    return bits.length ? bits.join("; ") : "any model (Forge picks the best for each step)";
+  };
+  return h("details", { class: "space-change" },
+    h("summary", {}, "Models: " + describe()),
+    h("label", { class: "row small" }, locked, "Only use the models I tick"),
+    h("div", { class: "row small", style: "flex-wrap:wrap;gap:4px 14px;margin:4px 0 8px 22px" },
+      ticks.map((t) => h("label", { class: "row", style: "gap:4px;margin:0" }, t.box, t.n))),
+    warn,
+    rolePicks.length > 0 && h("div", { class: "small" }, h("div", { class: "muted" }, "A model for a role:"),
+      rolePicks.map((p) => h("div", { class: "row", style: "gap:8px;margin:2px 0" }, h("span", { style: "min-width:90px" }, p.r), p.sel))),
+    h("label", { class: "row small" }, local, "Local models only: never Claude or Gemini, even when a step is stuck"),
+    h("label", { class: "row small" }, minds, "Two minds on its steps: two different models answer each step, then a merge"),
+    h("p", { class: "muted small" }, "Retries move to the next ticked model, not outside the list. A step whose model is outside the list uses one in it. Steps already running keep their model."),
+    h("button", { class: "primary small", onclick: act(() => api("POST", "/api/epics/" + id + "/models", {
+      only: locked.checked ? ticks.filter((t) => t.box.checked).map((t) => t.n) : [],
+      roles: locked.checked ? Object.fromEntries(rolePicks.filter((p) => p.sel.value).map((p) => [p.r, p.sel.value])) : {},
+      local_only: local.checked, minds: minds.checked,
+    }), "Saved the epic's models") }, "Save"));
 }
 
 // ---------- Morning report ----------

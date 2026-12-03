@@ -3447,3 +3447,81 @@ async fn forge_noticed_finds_repeat_failures_and_news_and_learns() {
     let (code, _) = c.post("/api/noticed/day/forget", json!({})).await;
     assert_eq!(code, 200);
 }
+
+#[tokio::test]
+async fn two_minds_answer_then_merge_and_epics_lock_their_models() {
+    let ollama = fake_ollama(vec![
+        say("Retry the upload three times."),
+        say("Check the file size first."),
+        say("Check the size, then retry.\n\nWhere it came from:\n- size: mind 2\n- retry: mind 1"),
+    ])
+    .await;
+    let paths = temp_paths("two-minds");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (_, task) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Why do big uploads fail?", "minds": true}),
+        )
+        .await;
+    assert_eq!(task["minds"], 1, "{task}");
+    let id = task["id"].as_i64().unwrap();
+    let t = wait_for_status(&c, id, "done").await;
+    let minds = t["minds"].as_array().unwrap();
+    assert_eq!(minds.len(), 2, "{t}");
+    assert!(minds
+        .iter()
+        .all(|m| m["status"] == "done" && m["model"] == "m"));
+    assert!(t["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["body"].as_str().unwrap().contains("answers twice")));
+    assert!(t["runs"][0]["output"]
+        .as_str()
+        .unwrap()
+        .contains("Where it came from"));
+    // Too late to turn it off: it has its two answers.
+    let (code, _) = c
+        .post(&format!("/api/tasks/{id}/minds"), json!({"on": false}))
+        .await;
+    assert_eq!(code, 409);
+
+    // An epic locked to its models, local only.
+    let md = "# Tidy\n\n## Requirements\n- R1: Tidy\n\n## Milestone 1: Tidy\n- [ ] Tidy up (covers R1) @you\n";
+    let (code, r) = c
+        .post(
+            "/api/epics/import",
+            json!({"markdown": md, "project": "home"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let epic = r["epic"]["id"].as_i64().unwrap();
+    let (code, r) = c
+        .post(
+            &format!("/api/epics/{epic}/models"),
+            json!({"only": [" qwen3:32b ", ""], "local_only": true}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["epic"]["models"]["only"], json!(["qwen3:32b"]));
+    assert_eq!(r["epic"]["models"]["local_only"], true);
+    let (code, r) = c
+        .post(
+            &format!("/api/epics/{epic}/models"),
+            json!({"roles": {"nobody-like-this": "m"}}),
+        )
+        .await;
+    assert_eq!(code, 400, "{r}");
+    let (code, v) = c.get("/api/variety").await;
+    assert_eq!(code, 200, "{v}");
+    assert!(v["map"]["gaps"].as_array().unwrap().len() >= 4, "{v}");
+}

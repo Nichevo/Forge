@@ -150,6 +150,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/epics/:id/markdown", get(plan_api::epic_markdown))
         .route("/api/epics/:id/approve", post(plan_api::approve_epic))
         .route("/api/epics/:id/space", post(plan_api::set_epic_space))
+        .route("/api/epics/:id/models", post(plan_api::set_epic_models))
         .route("/api/epics/:id/open", post(plan_api::open_epic_folder))
         .route("/api/tasks/:id/profile", post(plan_api::set_task_profile))
         .route("/api/epics/:id/replan", post(plan_api::replan_epic))
