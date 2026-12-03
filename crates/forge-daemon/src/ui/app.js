@@ -4279,7 +4279,7 @@ function epicRemoveCard(c) {
       h("div", { class: "grow" },
         h("h3", { style: "margin-top:0" }, e.archived ? "Bring it back" : "Archive"),
         h("p", { class: "muted small" }, e.archived ? "It shows in the epics list again. It stays stopped; re-plan it to carry on."
-          : "Stops it if it is still going (steps not started are cancelled" + (running ? ", running ones finish" : "") + ") and hides it from the list. Nothing is deleted; Show archived finds it."),
+          : "Stops it if it is still going (steps not started are cancelled" + (running ? ", and the " + running + " running now " + (running === 1 ? "is" : "are") + " stopped" : "") + ") and hides it from the list. Nothing is deleted; Show archived finds it."),
         h("button", { onclick: act(() => api("POST", "/api/epics/" + id + "/archive", { on: !e.archived }), e.archived ? "Back in the list" : "Archived") }, e.archived ? "Unarchive" : "Archive")),
       h("div", { class: "grow" },
         h("h3", { style: "margin-top:0" }, "Delete"),

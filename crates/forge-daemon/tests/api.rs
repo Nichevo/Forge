@@ -1569,8 +1569,11 @@ async fn epics_can_be_archived_and_deleted() {
     );
     let (_, list) = c.get("/api/epics?archived=true").await;
     assert_eq!(list[0]["id"], a, "{list}");
+    // Archived means stopped, never "running".
+    assert_eq!(list[0]["status"], "stopped", "{list}");
     let (_, e) = c.get(&format!("/api/epics/{a}")).await;
     assert_eq!(e["epic"]["stage"], "stopped", "{e}");
+    assert_eq!(e["status"], "stopped", "{e}");
     c.post(&format!("/api/epics/{a}/archive"), json!({"on": false}))
         .await;
     let (_, list) = c.get("/api/epics").await;

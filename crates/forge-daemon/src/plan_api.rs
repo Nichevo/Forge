@@ -546,7 +546,8 @@ pub struct Archive {
     on: bool,
 }
 
-/// Archive an epic: it is stopped if still going, and hidden from the list.
+/// Archive an epic: it is stopped if still going (running steps too), and
+/// hidden from the list.
 pub async fn archive_epic(
     State(shared): State<Arc<Shared>>,
     Path(id): Path<i64>,
@@ -561,6 +562,24 @@ pub async fn archive_epic(
     if on && !matches!(e.stage.as_str(), "done" | "stopped") {
         stopped = forge_core::epics::stop(&store, id)?;
     }
+    // An archived epic runs nothing: steps still running are stopped too.
+    if on {
+        let running: Vec<i64> = store
+            .tasks_for_epic(id)?
+            .into_iter()
+            .filter(|t| matches!(t.status, TaskStatus::Running | TaskStatus::Checking))
+            .map(|t| t.id)
+            .collect();
+        drop(store);
+        for t in running {
+            if crate::worker::stop_task(&shared, t, "its epic was archived").is_ok() {
+                stopped += 1;
+            }
+        }
+    } else {
+        drop(store);
+    }
+    let store = shared.store()?;
     store.set_epic_archived(id, on)?;
     store.add_epic_log(
         id,
