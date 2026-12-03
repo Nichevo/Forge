@@ -57,6 +57,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/minds", post(set_task_minds))
         .route("/api/minds", get(minds_settings).post(save_minds_settings))
         .route("/api/tasks/:id/queue", post(queue_task))
+        .route("/api/tasks/:id/allow-web", post(allow_web))
         .route("/api/tasks/:id/notes", post(add_note))
         .route("/api/tasks/:id/stop", post(stop_task))
         .route("/api/tasks/:id/drop", post(drop_task))
@@ -572,6 +573,9 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
                     v["asked"] = open_question(&store, &t).unwrap_or(Value::Null);
                 }
                 v["proposal"] = json!(forge_core::steps::open_proposal(&store, &t).ok().flatten());
+                v["web_offer"] = json!(store
+                    .list_notes(t.id)
+                    .is_ok_and(|n| web_offer(&shared, &t, &n)));
                 v["waiting"] = json!(why);
                 v
             })
@@ -898,6 +902,23 @@ async fn add_task(State(shared): State<Arc<Shared>>, Json(mut b): Json<AddTask>)
             }
         }
     }
+    // An ask with a link, a repository or "look up" that says nothing about
+    // what it may do would get the chat profile, which has no web: give it
+    // the research one (read the web, write notes in its own folder).
+    let mut web_why = None;
+    if b.profile.is_none()
+        && b.role.is_none()
+        && shared.env.config.default_profile.is_none()
+        && b.kind
+            .as_deref()
+            .map_or(true, |k| k == "task" || k.is_empty())
+    {
+        if let Some(why) = forge_core::permissions::web_reason(&format!("{}\n{}", b.title, b.spec))
+        {
+            b.profile = Some("research".into());
+            web_why = Some(why);
+        }
+    }
     if let Some(p) = &b.profile {
         forge_core::permissions::find_profile(&shared.env.config.profiles, p)?;
     }
@@ -956,8 +977,88 @@ async fn add_task(State(shared): State<Arc<Shared>>, Json(mut b): Json<AddTask>)
         links.set_for_task(task.id, b.docs);
         links.save(&store)?;
     }
+    if let Some(why) = web_why {
+        store.add_note(
+            task.id,
+            "forge",
+            "message",
+            &format!("This task may read the web (the research permissions) because {why}. Change it on this page before it starts if it should not."),
+        )?;
+    }
     shared.wake.notify_one();
-    Ok(Json(json!(task)))
+    let mut out = json!(task);
+    out["web_why"] = json!(web_why);
+    Ok(Json(out))
+}
+
+/// "Allow web for this task and run again": a task that handed back for
+/// want of the web gets the research permissions (or keeps its own, if
+/// they already reach the web) and runs again.
+async fn allow_web(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    if task.status == TaskStatus::Running {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "the task is already running".into(),
+        ));
+    }
+    let now = shared.env.profile_for(&task)?;
+    let profile = if forge_core::permissions::reaches_web(&now) {
+        now.name.clone()
+    } else {
+        store.set_task_profile(id, Some("research"))?;
+        "research".to_string()
+    };
+    store.add_note(
+        id,
+        "you",
+        "message",
+        "You may use the web for this task now (web_search, web_fetch and get_repo for public repositories). Carry on from where you stopped.",
+    )?;
+    store.set_task_status(id, TaskStatus::Queued)?;
+    shared.wake.notify_one();
+    Ok(Json(json!({"queued": id, "profile": profile})))
+}
+
+/// Whether the task page offers "Allow web and run again": the task can't
+/// reach the web, isn't running, and it or you asked for the web.
+fn web_offer(shared: &Shared, task: &Task, notes: &[forge_core::store::Note]) -> bool {
+    if task.status == TaskStatus::Running || task.status == TaskStatus::Queued {
+        return false;
+    }
+    let Ok(p) = shared.env.profile_for(task) else {
+        return false;
+    };
+    if forge_core::permissions::reaches_web(&p) {
+        return false;
+    }
+    let last_you = notes.iter().rev().find(|n| n.author == "you");
+    let handed = notes
+        .iter()
+        .rev()
+        .find(|n| n.kind == "hand-back")
+        .is_some_and(|n| {
+            let b = n.body.to_lowercase();
+            [
+                "web",
+                "internet",
+                "network",
+                "url",
+                "online",
+                "browse",
+                "fetch",
+                "repository",
+                "clone",
+            ]
+            .iter()
+            .any(|w| b.contains(w))
+        });
+    handed
+        || last_you.is_some_and(|n| forge_core::permissions::asks_for_web(&n.body))
+        || forge_core::permissions::web_reason(&format!("{}\n{}", task.title, task.spec)).is_some()
 }
 
 async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
@@ -978,6 +1079,7 @@ async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> Api
         })
         .unwrap_or((None, Value::Null));
     let runs = store.list_runs(Some(id))?;
+    let notes = store.list_notes(id)?;
     // Why each run got its model, as the router said.
     let mut why_model = serde_json::Map::new();
     for r in &runs {
@@ -999,7 +1101,8 @@ async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> Api
         "task": task,
         "skill": skill,
         "why_model": why_model,
-        "notes": store.list_notes(id)?,
+        "web_offer": web_offer(&shared, &task, &notes),
+        "notes": notes,
         "runs": runs,
         "costs": forge_core::costs::runs(
             &store,

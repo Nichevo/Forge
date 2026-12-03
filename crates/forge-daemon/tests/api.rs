@@ -3831,3 +3831,55 @@ async fn the_model_scout_keeps_only_what_you_say() {
         "{s}"
     );
 }
+
+#[tokio::test]
+async fn asks_with_a_link_may_read_the_web_and_web_can_be_allowed_later() {
+    let ollama = fake_ollama(vec![say("Done."), say("Done.")]).await;
+    let paths = temp_paths("allow-web");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    // A link and no role: the research permissions, and a note that says why.
+    let (code, t) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Check this repo https://github.com/a/b", "queue": false}),
+        )
+        .await;
+    assert_eq!(code, 200, "{t}");
+    assert_eq!(t["profile"], "research", "{t}");
+    assert_eq!(t["web_why"], "it has a link");
+    // No link: the chat permissions, as before.
+    let (_, t) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Check that repo of mine", "queue": false}),
+        )
+        .await;
+    let id = t["id"].as_i64().unwrap();
+    assert!(t["profile"].is_null(), "{t}");
+    c.post(&format!("/api/tasks/{id}/drop"), json!({})).await;
+    let (_, d) = c.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(d["web_offer"], false, "nothing asked for the web yet");
+    c.post(
+        &format!("/api/tasks/{id}/notes"),
+        json!({"body": "you should have web access"}),
+    )
+    .await;
+    let (_, d) = c.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(d["web_offer"], true, "{d}");
+    let (code, r) = c
+        .post(&format!("/api/tasks/{id}/allow-web"), json!({}))
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["profile"], "research");
+    let (_, d) = c.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(d["task"]["profile"], "research", "{d}");
+    assert_eq!(d["web_offer"], false);
+}

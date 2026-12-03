@@ -1253,7 +1253,7 @@ async function inboxPane(it, ctx) {
   if (it.key.startsWith("w:")) {
     const splitOpts = it.t.proposal ? { roles: await roleOptions(), models: await modelOptions() } : null;
     const card = homeWaiting(it.t, splitOpts);
-    return h("div", {}, card, h("div", { class: "row" }, open(it.t.id)));
+    return h("div", {}, card, it.t.web_offer && allowWebBanner(it.t), h("div", { class: "row" }, open(it.t.id)));
   }
   if (it.f) return noticedCard(it.f);
   if (it.key.startsWith("s:")) return suggestedCards([it.t])[0];
@@ -1288,6 +1288,7 @@ async function inboxPane(it, ctx) {
     h("div", { class: "row spread" }, h("h3", {}, "#" + t.id + " " + t.title), pill(t.status)),
     h("div", { class: "muted small", style: "margin-bottom:8px" }, [t.project, "finished " + ago(t.updated_at)].join(" · ")),
     chatView(d.data.task, conv, true),
+    d.data.web_offer && allowWebBanner(t),
     h("div", { class: "row", style: "margin-top:10px" },
       keyed(h("button", { onclick: act(() => markRead([t.id]), "Filed away") }, "File away"), "e"),
       open(t.id)));
@@ -1308,10 +1309,12 @@ async function newTaskCard(ctx) {
   let tries = null;
   try { tries = await api("GET", "/api/try"); } catch (e) { if (e instanceof NeedToken) throw e; }
   keyed(prompt, "r");
+  const webNote = webHint(prompt, role);
   return h("div", {},
     h("div", { class: "card" },
       askChips(prompt, role, python),
       prompt,
+      webNote,
       h("div", { class: "row", style: "margin-top:8px" },
         h("div", { class: "grow", style: "min-width:200px" }, role),
         h("div", {}, model),
@@ -1333,7 +1336,7 @@ async function newTaskCard(ctx) {
           minds.checked = false;
           location.hash = "#/tasks/" + t.id;
           return t;
-        }, (t) => t.away ? "Starts when you're away from the PC" : t.not_before ? "Starts " + localTime(t.not_before) : "Started") }, "Start"))),
+        }, (t) => (t.away ? "Starts when you're away from the PC" : t.not_before ? "Starts " + localTime(t.not_before) : "Started") + (t.web_why ? "; it may read the web because " + t.web_why : "")) }, "Start"))),
     !currentProject && projectCards(projects),
     tries && tries.enabled && !currentProject && tryForge(tries.examples),
     here && projectExtras(here),
@@ -1370,6 +1373,35 @@ const ASK_CHIPS = [
   { name: "Python", text: "Use Python to ", role: "", python: "", hint: "Runs in a locked-down container with no internet." },
   { name: "Search web", text: "Search the web and ", role: "researcher", hint: "Searches and reads pages, then answers with links." },
 ];
+// Under the ask box: an ask with a link, a repository or "look up" gets
+// the research permissions (read the web) unless you picked a role.
+// Mirrors permissions::web_reason.
+function webReason(text) {
+  const t = text.toLowerCase();
+  if (/https?:\/\/|www\./.test(t)) return "it has a link";
+  if (/(github\.com|gitlab\.com|codeberg\.org|bitbucket\.org)\//.test(t)) return "it names a repository";
+  if (/search the web|search online|search for|look up|look online|google|latest news|latest version|latest release|on the web|on the internet|find online|research /.test(t)) return "it asks to look something up";
+  return null;
+}
+function webHint(prompt, role) {
+  const el = h("div", { class: "muted small web-hint", style: "margin-top:4px" });
+  const show = () => {
+    const why = !role.value && !/^\s*@/.test(prompt.value) && webReason(prompt.value);
+    el.replaceChildren(why ? h("span", {}, "🌐 It may read the web, because " + why + ". Pick a role to change that.") : "");
+  };
+  prompt.addEventListener("input", show);
+  role.addEventListener("change", show);
+  show();
+  return el;
+}
+
+// "Allow web and run again", for a task that can't reach the web but needs it.
+function allowWebBanner(t) {
+  return h("div", { class: "banner attention row spread", style: "margin-top:14px" },
+    h("span", {}, h("strong", {}, "It needs the web. "), "This task's permissions don't include the web. Allow it to search, open pages and download public repositories, then it runs again from where it stopped."),
+    h("button", { class: "small primary", onclick: act(() => api("POST", `/api/tasks/${t.id}/allow-web`), "Allowed; running again") }, "Allow web and run again"));
+}
+
 function askChips(prompt, role, python) {
   const hint = h("span", { class: "small muted" });
   return h("div", { class: "row chips", style: "flex-wrap:wrap;gap:6px;margin-bottom:8px" },
@@ -2470,6 +2502,7 @@ async function task(id, fresh) {
     d.waiting && d.waiting.kind === "question" && h("div", { class: "banner attention row spread", style: "margin-top:14px" },
       h("span", {}, h("strong", {}, "It asked you a question. "), "Answer it at the end of the conversation."),
       h("button", { class: "small", onclick: () => document.querySelector('[data-keep="reply-' + id + '"]').focus() }, "Answer")),
+    d.web_offer && allowWebBanner(t),
     t.not_before && new Date(t.not_before) > new Date() && ["queued", "handed-back"].includes(t.status) && h("div", { class: "banner row spread", style: "margin-top:14px" },
       h("span", {}, "Starts " + localTime(t.not_before) + ", as asked."),
       h("button", { class: "small primary", onclick: act(() => api("POST", `/api/tasks/${id}/later`, {}), "Starting as soon as there is room") }, "Start now")),
@@ -5818,16 +5851,16 @@ async function taskToolsCard() {
   });
   const profiles = t.mcp_profiles.map((p) => p.name + " (" + p.mode + ")").join(", ");
   const ws = t.web_search || {};
-  const keyless = ws.provider === "duckduckgo" || ws.provider === "keyless";
+  const keyless = ws.provider === "duckduckgo" || ws.provider === "keyless" || ws.provider === "browser";
   return h("div", { class: "card" },
     h("h3", {}, "Web search"),
     h("p", { class: "small" }, keyless
-      ? "Tasks search with DuckDuckGo, which needs no key."
+      ? (ws.provider === "browser" ? "Tasks search in the browser on this PC (Forge's own signed-out profile), with DuckDuckGo, which needs no key." : "Tasks search with DuckDuckGo, which needs no key.")
       : ws.key
         ? "Tasks search with Brave, using your key (secret 'brave')."
-        : ["There is no Brave key yet, so tasks search with DuckDuckGo instead, which needs no key but finds less. For better results, get a free key at ",
-           h("a", { href: "https://brave.com/search/api/", target: "_blank", rel: "noopener" }, "brave.com/search/api"),
-           " and run ", h("code", {}, "forge secrets set brave"), " on this PC."]),
+        : ["Forge can't find a Brave key, so tasks search with DuckDuckGo instead, in the browser on this PC when there is one. It needs no key but finds less. To use your Brave key, run ",
+           h("code", {}, "forge secrets set brave"), " on this PC and paste it (or add an item named brave to the Forge folder in Bitwarden). No key yet? Get a free one at ",
+           h("a", { href: "https://brave.com/search/api/", target: "_blank", rel: "noopener" }, "brave.com/search/api"), "."]),
     h("h3", {}, "MCP servers"),
     servers.length ? servers : h("p", { class: "muted small" }, "None yet. Add [[mcp_servers]] to forge.toml."),
     h("p", { class: "muted small" }, profiles ? "Permission profiles that may use them: " + profiles + "." : "No permission profile has mcp turned on yet, so tasks don't see them."),

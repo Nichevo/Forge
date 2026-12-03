@@ -134,8 +134,11 @@ const GROUPS: &[(&[&str], &[&str])] = &[
         ],
     ),
     (
-        &["web_search", "web_fetch"],
+        &["web_search", "web_fetch", "get_repo"],
         &[
+            "repo",
+            "github",
+            "gitlab",
             "search",
             "web",
             "online",
@@ -254,7 +257,7 @@ const GROUPS: &[(&[&str], &[&str])] = &[
 /// Tools a role or profile always needs.
 fn for_role(role: &str) -> &'static [&'static str] {
     match role {
-        "researcher" => &["web_search", "web_fetch", "read_document"],
+        "researcher" => &["web_search", "web_fetch", "get_repo", "read_document"],
         "designer" => &[
             "screenshot_page",
             "use_browser",
@@ -268,7 +271,7 @@ fn for_role(role: &str) -> &'static [&'static str] {
 
 fn for_profile(profile: &str) -> &'static [&'static str] {
     match profile {
-        "research" => &["web_search", "web_fetch", "read_document"],
+        "research" => &["web_search", "web_fetch", "get_repo", "read_document"],
         "designer" => &[
             "screenshot_page",
             "use_browser",
