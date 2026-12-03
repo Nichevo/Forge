@@ -509,7 +509,9 @@ function putPlace(main, was) {
     if (!b || el.tagName === "TEXTAREA") continue;
     if (b.bottom) { el.scrollTop = el.scrollHeight; continue; }
     el.scrollTop = b.top;
-    if (b.unseen || el.scrollHeight > b.height + 4) newOutputButton(el);
+    // Only boxes of output get "New output"; a list that changed (the
+    // Inbox after you answer, say) just keeps your place.
+    if (el.matches(FOLLOW) && (b.unseen || el.scrollHeight > b.height + 4)) newOutputButton(el);
   }
   const d = document.documentElement;
   if (was.bottom) window.scrollTo(0, d.scrollHeight);
