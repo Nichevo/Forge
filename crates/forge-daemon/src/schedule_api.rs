@@ -649,3 +649,185 @@ pub async fn set_quiet_hours(
     shared.wake.notify_one();
     Ok(Json(json!({"quiet_hours": spec})))
 }
+
+/// A ready-made schedule from "Ideas to try". Their names start with
+/// `starter-`, so they can be removed together.
+struct Starter {
+    name: &'static str,
+    title: &'static str,
+    when: &'static str,
+    profile: &'static str,
+    ask: &'static str,
+}
+
+const STARTER_PREFIX: &str = "starter-";
+
+const STARTERS: &[Starter] = &[
+    Starter {
+        name: "starter-local-ai-news",
+        title: "Local AI news",
+        when: "every day at 7am",
+        profile: "research",
+        ask: "Find what is new for running AI models at home since yesterday: new releases of Ollama, llama.cpp and Open WebUI, and notable new open models that fit a 32 GB graphics card. At most 5 short points, each with its link. Say \"Nothing new\" if nothing is.",
+    },
+    Starter {
+        name: "starter-forge-repo-check",
+        title: "Forge repo check",
+        when: "every day at 8am",
+        profile: "research",
+        ask: "Check the GitHub repository {repo}: did the latest checks on main pass, are there new issues or pull requests since yesterday, and is there a new security advisory for any of its Rust dependencies? Reply in 3 to 6 short lines with links. Say \"All quiet\" if nothing changed.",
+    },
+    Starter {
+        name: "starter-power-vs-cloud",
+        title: "Power vs cloud",
+        when: "every monday at 8am",
+        profile: "chat",
+        ask: "Use forge_activity for the last 7 days. Say what running models on this PC cost in electricity, what the same work would have cost on the cloud models Forge compares with, and which model did the most work. 4 short lines, with money in my currency.",
+    },
+    Starter {
+        name: "starter-disk-check",
+        title: "Disk check",
+        when: "every sunday at 6pm",
+        profile: "chat",
+        ask: "Use system_info. For each drive, say how much is free, and warn if one has less than 15% free. If one is low, say what usually takes room on a PC that runs local models (model downloads, Docker images, old installers) and how to tidy it safely. Do not delete anything.",
+    },
+    Starter {
+        name: "starter-what-i-asked",
+        title: "What I asked this week",
+        when: "every friday at 4pm",
+        profile: "chat",
+        ask: "Use forge_activity for the last 7 days. Recap what I asked Forge this week in a few lines, then suggest 3 things I seem to do by hand that a Forge schedule could do for me, each with the words to set it up.",
+    },
+    Starter {
+        name: "starter-watch-ollama",
+        title: "Watch the Ollama releases page",
+        when: "0 9-17 * * MON-FRI",
+        profile: "research",
+        ask: "Open https://github.com/ollama/ollama/releases with web_fetch. Use recall to find the newest Ollama release you saw last time, and remember the newest one you see now. If there is a newer release, say what it is and its 3 most useful changes, with the link. If nothing changed, reply only \"No change\".",
+    },
+    Starter {
+        name: "starter-nz-tech-news",
+        title: "NZ tech news",
+        when: "every day at 6pm",
+        profile: "research",
+        ask: "Find today's notable technology news from New Zealand: startups, government technology, internet and power infrastructure. At most 5 items, one line each, with links.",
+    },
+    Starter {
+        name: "starter-week-wrap-up",
+        title: "Week wrap-up",
+        when: "every friday at 5pm",
+        profile: "chat",
+        ask: "Use forge_activity for the last 7 days and list_schedules. Write a short wrap-up of the week: what finished, what failed or is waiting for me, which schedules ran and how they went, and one thing to look at on Monday.",
+    },
+];
+
+/// The starter ideas, with whether each is already added.
+pub async fn starters(State(shared): State<Arc<Shared>>) -> ApiResult {
+    let store = shared.store()?;
+    let have: Vec<String> = store
+        .list_schedules()?
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    let repo = shared.env.config.update.source();
+    let list: Vec<Value> = STARTERS
+        .iter()
+        .filter(|s| repo.is_some() || !s.ask.contains("{repo}"))
+        .map(|s| {
+            let cron = schedule::from_words(s.when).unwrap_or_default();
+            // describe() has no words for an hour range.
+            let when = if cron
+                .split_whitespace()
+                .nth(1)
+                .is_some_and(|h| h.contains('-'))
+            {
+                "every hour, 9:00 to 17:00 on weekdays".to_string()
+            } else {
+                schedule::describe(&cron)
+            };
+            json!({
+                "name": s.name,
+                "title": s.title,
+                "when": when,
+                "web": s.profile == "research",
+                "ask": s.ask.replace("{repo}", repo.as_deref().unwrap_or("")),
+                "added": have.iter().any(|h| h == s.name),
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "starters": list,
+        "added": have.iter().filter(|h| h.starts_with(STARTER_PREFIX)).count(),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct StarterPick {
+    /// Which to add; empty adds them all.
+    #[serde(default)]
+    pub names: Vec<String>,
+}
+
+/// Add starter schedules: the ones named, or all of them. Ones already
+/// added are left as they are.
+pub async fn add_starters(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Json(b): Json<StarterPick>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let have: Vec<String> = store
+        .list_schedules()?
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    let repo = shared.env.config.update.source();
+    let mut added = Vec::new();
+    for s in STARTERS {
+        if !b.names.is_empty() && !b.names.iter().any(|n| n == s.name) {
+            continue;
+        }
+        if have.iter().any(|h| h == s.name) {
+            continue;
+        }
+        let ask = match (&repo, s.ask.contains("{repo}")) {
+            (None, true) => continue,
+            (r, _) => s.ask.replace("{repo}", r.as_deref().unwrap_or("")),
+        };
+        let args = json!({"kind": "timetable", "when": s.when, "ask": ask});
+        let (plan, cron) = schedule_plan::plan_from_args(&args, chrono::Utc::now())?;
+        store.add_schedule_with(
+            s.name,
+            cron.as_deref().unwrap_or(""),
+            &TaskTemplate {
+                project: "inbox".into(),
+                title: s.title.into(),
+                spec: ask,
+                profile: Some(s.profile.into()),
+                ..Default::default()
+            },
+            &plan,
+        )?;
+        added.push(s.name);
+    }
+    shared.wake.notify_one();
+    Ok(Json(json!({"added": added})))
+}
+
+/// Remove every starter schedule in one go. Their past runs stay as tasks.
+pub async fn remove_starters(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let mut removed = Vec::new();
+    for s in store.list_schedules()? {
+        if s.name.starts_with(STARTER_PREFIX) {
+            store.delete_schedule(&s.name)?;
+            removed.push(s.name);
+        }
+    }
+    Ok(Json(json!({"removed": removed})))
+}

@@ -1,6 +1,6 @@
 //! The Phase 2 gate: the router picks models from measured results. Also
-//! roles: an answer without the role's sections is handed back, and every
-//! run's result feeds the scorecards.
+//! roles: an answer without the role's sections is asked for them once, then
+//! handed back, and every run's result feeds the scorecards.
 
 use std::sync::{Arc, Mutex};
 
@@ -178,8 +178,12 @@ async fn a_role_answer_without_its_sections_is_handed_back_and_scored() {
         Outcome::HandedBack(why) => assert!(why.contains("Sources"), "{why}"),
         other => panic!("expected a hand-back, got {other:?}"),
     }
-    assert_eq!(chats.lock().unwrap().len(), 1);
+    // It was asked once, in the same run, for the missing sections.
+    assert_eq!(chats.lock().unwrap().len(), 2);
     let events = store.list_events(report.run_id).unwrap();
+    assert!(events
+        .iter()
+        .any(|e| e.kind == "nudge" && e.data["why"] == "missing sections"));
     let system = &events[0].data["content"];
     assert!(system
         .as_str()

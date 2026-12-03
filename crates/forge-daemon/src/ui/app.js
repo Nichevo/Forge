@@ -93,7 +93,12 @@ function ago(iso) {
   return Math.floor(s / 86400) + " d ago";
 }
 
-function pill(s) { return h("span", { class: "pill " + s }, String(s).replace("-", " ")); }
+// Task statuses in words that say who it waits on.
+const STATUS_WORDS = { running: "working", "handed-back": "will try again", waiting: "waiting for you", paused: "paused", done: "finished", "needs-review": "needs review" };
+function pill(s, closed) {
+  if (closed) return h("span", { class: "pill closed" }, "closed");
+  return h("span", { class: "pill " + s }, STATUS_WORDS[s] || String(s).replace("-", " "));
+}
 function gb(mb) { return (mb / 1024).toFixed(1); }
 function empty(text) { return h("div", { class: "empty" }, text); }
 
@@ -1123,7 +1128,7 @@ async function board() {
 let rolesCache = null;
 async function roleOptions() {
   if (!rolesCache) rolesCache = await api("GET", "/api/roles");
-  return [["", "Any (chat)"], ...rolesCache.map((r) => [r.name, r.name + " · " + r.description])];
+  return [["", "Forge decides (chat, or the web for links and look-ups)"], ...rolesCache.map((r) => [r.name, r.name + " · " + r.description])];
 }
 
 let modelsCache = null;
@@ -1169,7 +1174,8 @@ async function home() {
     ["To read", toRead.map((t) => ({ key: "r:" + t.id, tag: [t.status === "done" ? "Done" : t.status === "failed" ? "Failed" : "Check", t.status === "done" ? "ok" : "risky"], title: "#" + t.id + " " + t.title, sub: "Finished " + ago(t.updated_at), at: t.updated_at, project: t.project, t }))],
     ["Forge noticed", noticed.map((f) => ({ key: "n:" + f.id, tag: ["Noticed", "plain"], title: f.title, sub: f.detail || f.fix || "", at: f.found_at, f }))],
     ["Suggested", suggested.map((t) => ({ key: "s:" + t.id, tag: ["Suggested", "plain"], title: "#" + t.id + " " + t.title, sub: t.why || "", project: t.project, t }))],
-    ["Working", running.map((r) => ({ key: "run:" + r.task_id, tag: [r.backend, "work"], title: "#" + r.task_id + " " + r.title, sub: r.paused ? "Paused while Forge steps aside" : r.step ? r.step + (r.steps ? " · step " + r.steps : "") : "Starting…", at: r.started_at, project: tp[String(r.task_id)], r })),
+    ["Working", [...running.map((r) => ({ key: "run:" + r.task_id, tag: [r.backend, "work"], title: "#" + r.task_id + " " + r.title, sub: r.paused ? "Paused while Forge steps aside" : r.step ? r.step + (r.steps ? " · step " + r.steps : "") : "Starting…", at: r.started_at, project: tp[String(r.task_id)], r })),
+      ...(s.paused || []).filter((t) => inProject(t.project)).map((t) => ({ key: "p:" + t.id, tag: ["Paused", "plain"], title: "#" + t.id + " " + t.title, sub: "Paused by you", at: t.updated_at, project: t.project, paused: t }))],
       queuedSummary(queuedHere, here)],
     ["Queued", queuedHere.slice(0, 8).map((t) => ({ key: "q:" + t.id, tag: ["Queued", "plain"], title: "#" + t.id + " " + t.title, sub: t.bump ? "starts next" : t.why || waitingReason(t) || "waiting for room", project: t.project, t }))],
   ];
@@ -1189,7 +1195,7 @@ async function home() {
     h("span", { class: "ib-r1" }, h("b", {}, it.title), it.at ? h("small", {}, ago(it.at)) : ""),
     h("span", { class: "ib-r2" }, h("span", { class: "ib-tag " + it.tag[1] }, it.tag[0]), !currentProject && it.project ? projectTag(it.project) : "", it.sub));
   const list = h("div", { class: "ib-list", role: "list" },
-    h("button", { type: "button", class: "ib-new" + (inboxSel === "new" ? " on" : ""), onclick: pick("new") }, h("span", {}, "What do you want done?"), h("span", { class: "muted small" }, "New task")),
+    h("button", { type: "button", class: "ib-new" + (inboxSel === "new" ? " on" : ""), onclick: pick("new") }, h("span", {}, "+ New"), h("span", { class: "muted small" }, "Task, epic or schedule")),
     groups.map(([name, rows, none]) => rows.length || none ? h("div", { class: "ib-group" },
       h("div", { class: "ib-head" }, h("span", {}, name), name === "Forge noticed" && s.noticed.count > rows.length ? h("a", { href: "#/noticed" }, "all " + s.noticed.count) : h("span", {}, rows.length || "")),
       rows.length ? rows.map(row) : h("div", { class: "ib-none" }, none)) : ""));
@@ -1197,8 +1203,9 @@ async function home() {
     h("div", { class: "row spread", style: "margin-bottom:10px" },
       here ? projectHeader(here, projects.currency) : h("h1", { style: "margin:0" }, "Inbox"),
       h("span", { class: "row small" },
-        h("a", { href: "#/epics" }, "Plan an epic"),
-        !s.on_hold && h("button", { class: "small", title: "Running tasks carry on; nothing new starts", onclick: act(() => api("POST", "/api/hold", { on_hold: true }), "New tasks are on hold") }, "Hold new tasks"),
+        h("label", { class: "switch small", title: "Off holds new tasks: running ones carry on, nothing new starts until you turn it back on" },
+          h("input", { type: "checkbox", role: "switch", checked: !s.on_hold || null, onchange: (e) => act(() => api("POST", "/api/hold", { on_hold: !e.target.checked }), e.target.checked ? "New tasks start again" : "New tasks are on hold")() }),
+          h("span", {}, s.on_hold ? "New tasks: held" : "New tasks: on")),
         s.bench && s.bench.judged ? h("a", { href: "#/models", title: "Last bench round: your fixed set of test tasks, run while you were away" },
           "Bench " + s.bench.passed + "/" + s.bench.judged + (s.bench.before ? benchArrow(s.bench.passed / s.bench.judged, s.bench.before[0] / Math.max(1, s.bench.before[1])) : "")) : "",
         h("a", { href: "#/report" }, "Morning report"))),
@@ -1253,7 +1260,7 @@ async function inboxPane(it, ctx) {
   if (it.key.startsWith("w:")) {
     const splitOpts = it.t.proposal ? { roles: await roleOptions(), models: await modelOptions() } : null;
     const card = homeWaiting(it.t, splitOpts);
-    return h("div", {}, card, h("div", { class: "row" }, open(it.t.id)));
+    return h("div", {}, card, it.t.web_offer && allowWebBanner(it.t), h("div", { class: "row" }, open(it.t.id)));
   }
   if (it.f) return noticedCard(it.f);
   if (it.key.startsWith("s:")) return suggestedCards([it.t])[0];
@@ -1263,10 +1270,18 @@ async function inboxPane(it, ctx) {
       h("div", { class: "row spread" }, h("h3", {}, "#" + r.task_id + " " + r.title), h("span", { class: "muted small" }, r.model + " on " + r.backend + " · " + ago(r.started_at))),
       r.step && !r.paused ? h("div", { class: "small" }, "Now: " + r.step + (r.steps ? " · step " + r.steps : "")) : null,
       r.paused ? h("div", { class: "muted small" }, "Paused while Forge steps aside.") :
-      r.live ? h("pre", { class: "live" }, r.live) : h("div", { class: "muted small" }, "Starting..."),
+      r.live ? h("div", { class: "live live-reply" }, liveReply(r.live)) : h("div", { class: "muted small" }, "Starting..."),
       contextGauge(r.context),
       h("div", { class: "row", style: "margin-top:8px" }, open(r.task_id),
-        h("button", { class: "danger", onclick: act(() => api("POST", `/api/tasks/${r.task_id}/stop`), "Stopped") }, "Stop")));
+        h("button", { title: "Stop for now and keep what it has done", onclick: act(() => api("POST", `/api/tasks/${r.task_id}/pause`), "Paused") }, "Pause"),
+        h("button", { class: "danger", onclick: act(() => api("POST", `/api/tasks/${r.task_id}/stop`), "Cancelled") }, "Cancel")));
+  }
+  if (it.paused) {
+    const t = it.paused;
+    return h("div", { class: "card" },
+      h("h3", {}, "#" + t.id + " " + t.title),
+      h("div", { class: "muted small" }, "Paused by you " + ago(t.updated_at) + ". It carries on from where it stopped."),
+      h("div", { class: "row", style: "margin-top:10px" }, resumeButtons(t.id), open(t.id)));
   }
   if (it.key.startsWith("q:")) {
     const t = it.t;
@@ -1288,59 +1303,121 @@ async function inboxPane(it, ctx) {
     h("div", { class: "row spread" }, h("h3", {}, "#" + t.id + " " + t.title), pill(t.status)),
     h("div", { class: "muted small", style: "margin-bottom:8px" }, [t.project, "finished " + ago(t.updated_at)].join(" · ")),
     chatView(d.data.task, conv, true),
+    d.data.web_offer && allowWebBanner(t),
     h("div", { class: "row", style: "margin-top:10px" },
       keyed(h("button", { onclick: act(() => markRead([t.id]), "Filed away") }, "File away"), "e"),
+      h("button", { title: "Finished with it: it stops waiting for you and won't try again. Reply on its page to carry on.", onclick: act(() => api("POST", `/api/tasks/${t.id}/close`), "Closed") }, "Close"),
       open(t.id)));
 }
 
 // The ask box, with what else used to sit on Home.
+// The ask box at the top of the Inbox: one box, for a task, an epic or a
+// schedule. A task's options fold under one plain line.
+let askMode = readStore("forge-ask-mode") || "task";
+let askOptionsOpen = false;
 async function newTaskCard(ctx) {
   const s = status;
-  const { projects, here, queuedHere } = ctx;
-  const prompt = h("textarea", { "data-keep": "new-prompt", spellcheck: "true", placeholder: "What do you want done? e.g. Compare SQLite and DuckDB for a small app. Start with @coder, @researcher or another role to pick who does it." });
-  const role = select(here ? [["", "Project default" + (here.defaults.role ? " (" + here.defaults.role + ")" : "")], ...(await roleOptions()).slice(1)] : await roleOptions(), "", { "data-keep": "new-role" });
-  const python = select(await pythonOptions(), "", { "data-keep": "new-python", title: "Where this task's Python runs" });
-  const model = select(await modelOptions(), "", { "data-keep": "new-model", title: "Which model does it. Forge picks the best one for this kind of work unless you choose." });
-  const when = select(WHEN_OPTIONS, "", { "data-keep": "new-when", title: "When it starts. For a repeating task, use Schedules." });
-  const minds = h("input", { type: "checkbox", "data-keep": "new-minds" });
-  const docPacks = await readyDocs();
-  const docsPick = docPacks.length ? select([["", "Docs: as set up"], ...docPacks.map((p) => [p.slug, "Docs: + " + p.name])], "", { "data-keep": "new-docs", title: "Reference docs it can search, on top of the ones its project and role use (see Docs)" }) : null;
+  const { projects, here } = ctx;
+  const setMode = (m) => () => { askMode = m; writeStore("forge-ask-mode", m); render(); };
+  const modes = h("div", { class: "seg ask-modes", role: "tablist", "aria-label": "What to start" },
+    [["task", "Task", "One thing, done now or later"], ["epic", "Epic", "A big goal, planned into steps"], ["schedule", "Schedule", "Work that repeats or waits for something"]].map(([m, name, say]) =>
+      h("button", { type: "button", role: "tab", "aria-selected": askMode === m ? "true" : "false", class: askMode === m ? "on" : "", title: say, onclick: setMode(m) }, name)));
   let tries = null;
   try { tries = await api("GET", "/api/try"); } catch (e) { if (e instanceof NeedToken) throw e; }
-  keyed(prompt, "r");
+  const body = askMode === "epic" ? await askEpic() : askMode === "schedule" ? h("div", { class: "ask-sched" }, newScheduleForm(true)) : await askTask(here);
   return h("div", {},
-    h("div", { class: "card" },
-      askChips(prompt, role, python),
-      prompt,
-      h("div", { class: "row", style: "margin-top:8px" },
-        h("div", { class: "grow", style: "min-width:200px" }, role),
-        h("div", {}, model),
-        h("div", {}, python),
-        docsPick && h("div", {}, docsPick),
-        h("div", {}, when),
-        h("label", { class: "row small", style: "gap:6px;margin:0", title: "Two models that answer differently each answer, then a merge keeps the best of both. Takes about twice as long. See Models › How differently your models answer." }, minds, "Two minds"),
-        h("button", { class: "primary", onclick: act(async () => {
-          const text = prompt.value.trim();
-          if (!text) throw new Error("Say what you want done first.");
-          const firstLine = text.split("\n")[0].slice(0, 80);
-          const t = await api("POST", "/api/tasks", {
-            project: currentProject || "inbox", title: firstLine, spec: text, role: role.value || null, queue: true,
-            model: model.value || null, at: when.value || null, ...pythonChoice(python.value),
-            docs: docsPick && docsPick.value ? [docsPick.value] : [],
-            minds: minds.checked,
-          });
-          prompt.value = "";
-          minds.checked = false;
-          location.hash = "#/tasks/" + t.id;
-          return t;
-        }, (t) => t.away ? "Starts when you're away from the PC" : t.not_before ? "Starts " + localTime(t.not_before) : "Started") }, "Start"))),
+    h("div", { class: "card ask-card" }, modes, body),
     !currentProject && projectCards(projects),
-    tries && tries.enabled && !currentProject && tryForge(tries.examples),
+    tries && tries.enabled && !currentProject && tryCard(tries.examples),
     here && projectExtras(here),
     (s.missed_schedules || []).length ? h("div", {},
       h("h2", {}, "Caught up"),
       s.missed_schedules.map((m) => h("div", { class: "card small" },
         `Schedule "${m.schedule}" missed ${m.missed} time(s) while the PC was off; ran once as task #${m.caught_up_as_task}.`))) : "");
+}
+
+// Try Forge, folded away once you have asked for a few things yourself.
+function tryCard(examples) {
+  const used = (status.to_read || []).length + (status.waiting || []).length + (status.running || []).length > 2;
+  if (!used) return tryForge(examples);
+  return h("details", { class: "card try-folded" }, h("summary", { class: "small muted" }, "Try Forge: ready-made examples"), tryForge(examples));
+}
+
+async function askTask(here) {
+  const prompt = h("textarea", { "data-keep": "new-prompt", spellcheck: "true", placeholder: "What do you want done? e.g. Compare SQLite and DuckDB for a small app. Start with @coder, @researcher or another role to pick who does it." });
+  const role = select(here ? [["", "Project default" + (here.defaults.role ? " (" + here.defaults.role + ")" : "")], ...(await roleOptions()).slice(1)] : await roleOptions(), "", { "data-keep": "new-role" });
+  const python = select(await pythonOptions(), "", { "data-keep": "new-python", title: "Where this task's Python runs" });
+  const model = select(await modelOptions(), "", { "data-keep": "new-model", title: "Which model does it. Forge picks the best one for this kind of work unless you choose." });
+  const when = select(WHEN_OPTIONS, "", { "data-keep": "new-when", title: "When it starts. For a repeating task, use Schedule above." });
+  const minds = h("input", { type: "checkbox", "data-keep": "new-minds" });
+  const docPacks = await readyDocs();
+  const docsPick = docPacks.length ? select([["", "Docs: as set up"], ...docPacks.map((p) => [p.slug, "Docs: + " + p.name])], "", { "data-keep": "new-docs", title: "Reference docs it can search, on top of the ones its project and role use (see Docs)" }) : null;
+  keyed(prompt, "r");
+  const webNote = webHint(prompt, role);
+  // The options in one line of plain words; click to change them.
+  const summary = h("span", {});
+  const say = () => {
+    const pickText = (sel) => sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : "";
+    const parts = [
+      role.value ? "as " + role.value : "Forge picks who",
+      model.value ? "with " + model.value : "and the best model",
+      when.value ? pickText(when).toLowerCase() : "starts now",
+      python.value ? "Python: " + pickText(python) : "",
+      docsPick && docsPick.value ? pickText(docsPick) : "",
+      minds.checked ? "two minds" : "",
+    ].filter(Boolean);
+    summary.textContent = parts.join(" · ");
+  };
+  for (const el of [role, model, when, python, docsPick, minds]) if (el) el.addEventListener("change", say);
+  say();
+  const options = h("details", { class: "ask-options", open: askOptionsOpen || null, ontoggle: (e) => { askOptionsOpen = e.currentTarget.open; } },
+    h("summary", { class: "small" }, h("span", { class: "muted" }, "Options: "), summary),
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("div", { class: "grow", style: "min-width:200px" }, role),
+      h("div", {}, model), h("div", {}, python), docsPick && h("div", {}, docsPick), h("div", {}, when),
+      h("label", { class: "row small", style: "gap:6px;margin:0", title: "Two models that answer differently each answer, then a merge keeps the best of both. Takes about twice as long. See Models › How differently your models answer." }, minds, "Two minds")),
+    askChips(prompt, role, python));
+  return h("div", {},
+    prompt,
+    webNote,
+    h("div", { class: "row spread ask-foot" }, options,
+      h("button", { class: "primary", onclick: act(async () => {
+        const text = prompt.value.trim();
+        if (!text) throw new Error("Say what you want done first.");
+        const firstLine = text.split("\n")[0].slice(0, 80);
+        const t = await api("POST", "/api/tasks", {
+          project: currentProject || "inbox", title: firstLine, spec: text, role: role.value || null, queue: true,
+          model: model.value || null, at: when.value || null, ...pythonChoice(python.value),
+          docs: docsPick && docsPick.value ? [docsPick.value] : [],
+          minds: minds.checked,
+        });
+        prompt.value = "";
+        minds.checked = false;
+        location.hash = "#/tasks/" + t.id;
+        return t;
+      }, (t) => (t.away ? "Starts when you're away from the PC" : t.not_before ? "Starts " + localTime(t.not_before) : "Started") + (t.web_why ? "; it may read the web because " + t.web_why : "")) }, "Start")));
+}
+
+// An epic from the Inbox: the goal, notes, where it works, and whether you
+// see the plan before it starts.
+async function askEpic() {
+  const goal = h("textarea", { "data-keep": "epic-goal", spellcheck: "true", placeholder: "A big goal, e.g. A recipe app with search and a shopping list" });
+  const notes = h("textarea", { "data-keep": "epic-notes", rows: 2, spellcheck: "true", placeholder: "Notes (optional): constraints, what done looks like" });
+  const review = h("input", { type: "checkbox", checked: "checked" });
+  const where = await spaceChooser("own");
+  return h("div", {},
+    h("p", { class: "muted small", style: "margin:0 0 6px" }, "Forge plans it as requirements and small steps, then runs them. You can add to or change it later from its page."),
+    goal, h("div", { style: "margin-top:6px" }, notes),
+    h("details", { class: "ask-options" }, h("summary", { class: "small" }, h("span", { class: "muted" }, "Where it works: "), "its own folder and container (change)"), where.el),
+    h("div", { class: "row spread ask-foot" },
+      h("label", { class: "row small", style: "gap:6px;margin:0" }, review, "Let me review the plan first"),
+      h("button", { class: "primary", onclick: act(async () => {
+        if (!goal.value.trim()) throw new Error("Say what the goal is first.");
+        const r = await api("POST", "/api/epics", Object.assign({ goal: goal.value, spec: notes.value, project: currentProject || "inbox", review: review.checked }, where.value()));
+        goal.value = ""; notes.value = "";
+        location.hash = "#/epics/" + r.epic.id;
+        return r;
+      }, "Planning") }, "Start planning")));
 }
 
 // Inbox keys, unless you are typing somewhere.
@@ -1370,6 +1447,35 @@ const ASK_CHIPS = [
   { name: "Python", text: "Use Python to ", role: "", python: "", hint: "Runs in a locked-down container with no internet." },
   { name: "Search web", text: "Search the web and ", role: "researcher", hint: "Searches and reads pages, then answers with links." },
 ];
+// Under the ask box: an ask with a link, a repository or "look up" gets
+// the research permissions (read the web) unless you picked a role.
+// Mirrors permissions::web_reason.
+function webReason(text) {
+  const t = text.toLowerCase();
+  if (/https?:\/\/|www\./.test(t)) return "it has a link";
+  if (/(github\.com|gitlab\.com|codeberg\.org|bitbucket\.org)\//.test(t)) return "it names a repository";
+  if (/search the web|search online|search for|look up|look online|google|latest news|latest version|latest release|on the web|on the internet|find online|research /.test(t)) return "it asks to look something up";
+  return null;
+}
+function webHint(prompt, role) {
+  const el = h("div", { class: "muted small web-hint", style: "margin-top:4px" });
+  const show = () => {
+    const why = !role.value && !/^\s*@/.test(prompt.value) && webReason(prompt.value);
+    el.replaceChildren(why ? h("span", {}, "🌐 It may read the web, because " + why + ". Pick a role to change that.") : "");
+  };
+  prompt.addEventListener("input", show);
+  role.addEventListener("change", show);
+  show();
+  return el;
+}
+
+// "Allow web and run again", for a task that can't reach the web but needs it.
+function allowWebBanner(t) {
+  return h("div", { class: "banner attention row spread", style: "margin-top:14px" },
+    h("span", {}, h("strong", {}, "It needs the web. "), "This task's permissions don't include the web. Allow it to search, open pages and download public repositories, then it runs again from where it stopped."),
+    h("button", { class: "small primary", onclick: act(() => api("POST", `/api/tasks/${t.id}/allow-web`), "Allowed; running again") }, "Allow web and run again"));
+}
+
 function askChips(prompt, role, python) {
   const hint = h("span", { class: "small muted" });
   return h("div", { class: "row chips", style: "flex-wrap:wrap;gap:6px;margin-bottom:8px" },
@@ -1643,7 +1749,7 @@ function weekView(up) {
       h("strong", {}, a.at_local + " is busy: "), "“" + a.title + "” and “" + b.title + "” start within a few minutes of each other. Forge runs them one after the other.")));
 }
 
-function newScheduleForm() {
+function newScheduleForm(inline) {
   const ask = h("textarea", { "data-keep": "sched-ask", placeholder: "What should Forge do? e.g. Fix the failing tests on the ui branch" });
   const f = (key, ph, w) => h("input", { "data-keep": "sched-" + key, placeholder: ph, style: w ? "width:" + w : null });
   const when = f("when", { once: "tonight at 23:30", timetable: "every weekday at 7am", retry: "now", watch: "every 6 hours", rounds: "now" }[schedKind]);
@@ -1695,8 +1801,8 @@ function newScheduleForm() {
     rounds: [lab("Start", when), lab("Good enough when", doneWhen), lab("Check command (optional)", check), lab("and review score at least", minScore),
       lab("Stop after", maxRuns, "rounds"), lab("or after", noGain, "rounds in a row with no gain")],
   }[schedKind];
-  return h("div", { class: "card sched-new" },
-    h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "New schedule"), h("button", { class: "small", onclick: () => { schedForm = false; render(); } }, "Close")),
+  return h("div", { class: inline ? "sched-new inline" : "card sched-new" },
+    !inline && h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "New schedule"), h("button", { class: "small", onclick: () => { schedForm = false; render(); } }, "Close")),
     h("label", {}, "What should Forge do?"), ask,
     h("div", { class: "kind-cards", role: "group", "aria-label": "How it runs" },
       SCHED_KINDS.map((k) => h("button", { class: "kind-card" + (k.kind === schedKind ? " on" : ""), "aria-pressed": k.kind === schedKind ? "true" : "false",
@@ -1714,11 +1820,41 @@ function newScheduleForm() {
       }, (r) => "Added: " + r.summary) }, "Add schedule")));
 }
 
+// Ready-made schedules to see Forge at work: tick the ones you want, or add
+// them all. They run on your local models, read-only or reading the web, and
+// can all be removed in one go.
+let ideasOpen = null;
+const ideaPicks = new Set();
+function ideasToTry(r) {
+  const left = r.starters.filter((x) => !x.added);
+  if (ideasOpen === null) ideasOpen = r.added === 0;
+  const pickAll = left.length > 0 && left.every((x) => ideaPicks.has(x.name));
+  return h("details", { class: "card ideas", open: ideasOpen || null, ontoggle: (e) => { ideasOpen = e.currentTarget.open; } },
+    h("summary", {}, h("strong", {}, "Ideas to try"), " ",
+      h("span", { class: "muted small" }, r.added ? r.added + " of " + (r.added + left.length) + " added" : left.length + " ready-made schedules, to see Forge working")),
+    h("p", { class: "muted small" }, "Each runs on your local models with safe permissions: reading the web (🌐) or nothing but Forge's own tools. Their tasks show in the Inbox like any other. Change or pause one from its row above."),
+    h("div", { class: "idea-list" }, r.starters.map((x) => h("label", { class: "idea" + (x.added ? " added" : "") },
+      x.added ? h("span", { class: "pill done" }, "added")
+        : h("input", { type: "checkbox", checked: ideaPicks.has(x.name) || null, onchange: (e) => { if (e.target.checked) ideaPicks.add(x.name); else ideaPicks.delete(x.name); render(); } }),
+      h("span", { class: "idea-body" },
+        h("b", {}, x.title), " ", h("span", { class: "muted small" }, x.when + (x.web ? " · 🌐" : "")),
+        h("span", { class: "idea-ask small muted" }, x.ask))))),
+    h("div", { class: "row", style: "margin-top:10px" },
+      left.length > 0 && h("button", { class: "primary", onclick: act(async () => {
+        const names = ideaPicks.size ? [...ideaPicks] : [];
+        const res = await api("POST", "/api/schedules/starters", { names });
+        ideaPicks.clear();
+        return res;
+      }, (res) => res.added.length === 1 ? "Added 1 schedule" : "Added " + res.added.length + " schedules") }, ideaPicks.size ? "Add " + ideaPicks.size + " picked" : "Add starter pack (" + left.length + ")"),
+      left.length > 1 && !pickAll && ideaPicks.size > 0 && h("button", { class: "small", onclick: () => { left.forEach((x) => ideaPicks.add(x.name)); render(); } }, "Pick all"),
+      r.added > 0 && h("button", { class: "small danger", title: "Removes every schedule added from here. Their past tasks stay.", onclick: act(() => api("POST", "/api/schedules/starters/remove"), (res) => "Removed " + res.removed.length) }, "Remove all starters")));
+}
+
 async function schedules(arg) {
   if (arg) return scheduleDetail(arg);
   const view = readStore("forge-sched-view") === "week" ? "week" : "day";
-  const [all, up, day] = await Promise.all([api("GET", "/api/schedules"), api("GET", "/api/schedules/upcoming?days=" + (view === "week" ? 7 : 1)),
-    view === "day" ? api("GET", "/api/schedules/day") : null]);
+  const [all, up, day, ideas] = await Promise.all([api("GET", "/api/schedules"), api("GET", "/api/schedules/upcoming?days=" + (view === "week" ? 7 : 1)),
+    view === "day" ? api("GET", "/api/schedules/day") : null, currentProject ? null : api("GET", "/api/schedules/starters").catch(() => null)]);
   const list = all.filter((sc) => inProject(sc.template.project));
   up.items = up.items.filter((it) => inProject(it.project));
   const filt = SCHED_FILTERS.find((f) => f[0] === schedFilter) || SCHED_FILTERS[0];
@@ -1747,6 +1883,7 @@ async function schedules(arg) {
       h("span", { class: "grow" }),
       h("span", { class: "small muted" }, "Last runs: ", h("span", { class: "dot ok" }), " worked ", h("span", { class: "dot warn" }), " not yet ", h("span", { class: "dot bad" }), " failed ", h("span", { class: "dot none" }), " skipped")),
     shown.length ? shown.map(schedRow) : empty(list.length ? "Nothing here with this filter." : "No schedules yet. Press New schedule, or ask: “every weekday at 7am, summarise …”."),
+    ideas && ideasToTry(ideas),
     h("h2", {}, "Quiet hours"),
     h("div", { class: "card" },
       h("p", { class: "small muted", style: "margin-top:0" }, "Nothing new starts during these hours; a running task finishes. Give two hours, such as 18-23, or 22-6 over midnight. Schedules that fall in them wait until the hours end, and say so on their row."),
@@ -2233,7 +2370,27 @@ function taskCard(t) {
 // A task as a chat: your asks and messages on the right, Forge's answers,
 // questions and errors on the left, run stats behind "Details", and a
 // reply box at the end that carries the same task on.
-function chatView(t, conv, clamp) {
+// Answers you opened with "Show full answer", by task and message, so the
+// redraw every few seconds does not fold them away again.
+const shownInFull = new Set();
+// What a running task is writing, as its reply bubble: the text after its
+// last tool call, rendered, with the tools it used so far as a small line.
+// Thinking is not shown, only that it is thinking.
+function liveReply(live) {
+  const text = String(live || "");
+  const tools = [...text.matchAll(/^\[tool\] (.+)$/gm)].map((m) => m[1].trim()).filter(Boolean);
+  let now = text.split(/^\[tool\] .*$/m).pop();
+  const thinking = /<think>(?![\s\S]*<\/think>)/.test(now);
+  now = now.replace(/<think>[\s\S]*?(<\/think>|$)/g, "").trim();
+  const used = [];
+  for (const n of tools) if (used[used.length - 1] !== n) used.push(n);
+  return h("div", {},
+    used.length > 0 && h("div", { class: "live-tools muted small" }, "Used: " + used.slice(-8).join(", ") + (used.length > 8 ? " and " + (used.length - 8) + " more" : "")),
+    now ? h("div", { class: "live-text" }, markdown(now))
+      : h("div", { class: "muted" }, thinking ? "Thinking…" : tools.length ? "Working with " + tools[tools.length - 1] + "…" : "On it…"));
+}
+
+function chatView(t, conv, clamp, live) {
   const cur = status.currency || "";
   // The question the task waits on: the last one, with no reply after it.
   const lastAsk = conv.map((m) => m.who).lastIndexOf("ask");
@@ -2243,15 +2400,21 @@ function chatView(t, conv, clamp) {
     if (m.who === "ask" && hasChoices(m.asked) && !clamp)
       return h("div", { class: "event msg ask" }, h("div", { class: "who" }, "Forge asks you" + (m.at ? " · " + ago(m.at) : "")), questionCard(t, m, i === openAsk));
     if (m.who === "forge") return h("div", { class: "msg-note muted small" }, m.body);
-    if (m.who === "working") return h("div", { class: "msg model working" }, h("div", { class: "who" }, "Working" + (m.run ? " · " + m.run.model : "")), h("div", { class: "bubble muted" }, "On it…"));
+    if (m.who === "working") return h("div", { class: "msg model working" }, h("div", { class: "who" }, "Writing now" + (m.run ? " · " + m.run.model : "")), h("div", { class: "bubble" }, live !== undefined ? liveReply(live) : h("span", { class: "muted" }, "On it…")));
     const who = { you: "You", model: "Forge", ask: "Forge asks you", error: "What went wrong" }[m.who] || m.author || "Forge";
+    const fullKey = t.id + ":" + i;
     const long = clamp && m.who === "model" && m.body.length > 420;
+    const folded = long && !shownInFull.has(fullKey);
     const bubble = h("div", { class: "bubble" }, m.who === "model" ? markdown(m.body) : m.body);
-    const el = h("div", { class: "event msg " + m.who + (long ? " clamp" : "") },
+    const el = h("div", { class: "event msg " + m.who + (folded ? " clamp" : "") },
       h("div", { class: "who" }, who + (m.at ? " · " + ago(m.at) : "")),
       m.run && m.run.read && m.run.read.length ? readStep(m.run.read) : null, bubble);
     const links = h("div", { class: "msg-links" });
-    if (long) links.append(h("button", { class: "link", onclick: (e) => { const on = el.classList.toggle("clamp"); e.currentTarget.textContent = on ? "Show full answer" : "Show less"; } }, "Show full answer"));
+    if (long) links.append(h("button", { class: "link", onclick: (e) => {
+      const on = el.classList.toggle("clamp");
+      if (on) shownInFull.delete(fullKey); else shownInFull.add(fullKey);
+      e.currentTarget.textContent = on ? "Show full answer" : "Show less";
+    } }, folded ? "Show full answer" : "Show less"));
     if (m.run) {
       const r = m.run;
       const stats = h("div", { class: "msg-stats", hidden: true },
@@ -2405,6 +2568,29 @@ function replyBox(t) {
       : "Carries this task on, with everything it already knows. Ctrl+Enter sends."));
 }
 
+// Resume now, tonight or tomorrow morning.
+function resumeButtons(id) {
+  return h("span", { class: "row", style: "gap:6px" },
+    h("button", { class: "primary", onclick: act(() => api("POST", `/api/tasks/${id}/resume`, {}), "Carrying on") }, "Resume"),
+    h("button", { title: "Carry on tonight, when you are not using the PC", onclick: act(() => api("POST", `/api/tasks/${id}/resume`, { at: "tonight" }), (r) => "Carries on " + localTime(r.not_before)) }, "Resume tonight"),
+    h("button", { onclick: act(() => api("POST", `/api/tasks/${id}/resume`, { at: "tomorrow at 8am" }), (r) => "Carries on " + localTime(r.not_before)) }, "Resume tomorrow"));
+}
+
+// One plain line under the title: what it is doing and who it waits on.
+function statusLine(t, d, running) {
+  const words = d.closed ? "Closed. Reply below, or Reopen, to carry it on."
+    : running ? "Working now. Pause keeps what it has done; Cancel stops for good."
+    : t.status === "paused" ? "Paused by you. Nothing runs until you resume it; it carries on from where it stopped."
+    : t.status === "queued" ? "Waiting for its turn to start."
+    : t.status === "handed-back" ? "It will try again by itself. Pause or Close it if you don't want that."
+    : t.status === "waiting" ? "Waiting for you: " + (d.waiting && d.waiting.why ? d.waiting.why : "see below") + "."
+    : t.status === "done" ? "Finished. Reply below to carry on, or Close it if you are done with it."
+    : t.status === "failed" ? "Failed. Run it again, reply with what to change, or Close it."
+    : t.status === "cancelled" ? "Cancelled. Run it again if you change your mind."
+    : "";
+  return words ? h("div", { class: "small status-line", style: "margin:-6px 0 12px" }, words) : "";
+}
+
 let openRun = null;
 let runsOpen = false;
 async function task(id, fresh) {
@@ -2417,11 +2603,17 @@ async function task(id, fresh) {
   // The reply box under the conversation; "Mark done" sends what is in it.
   const message = { get value() { const b = document.querySelector('[data-keep="reply-' + id + '"]'); return b ? b.value : ""; } };
   const actions = h("div", { class: "row" },
-    !running && t.status !== "queued" && t.backend !== "you" && (d.waiting && d.waiting.kind === "question"
+    !running && t.status !== "queued" && t.status !== "paused" && t.backend !== "you" && (d.waiting && d.waiting.kind === "question"
       ? h("button", { title: "The model goes with its recommended answers (or makes a sensible assumption), says what it went with, and carries on", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Carrying on") }, "Carry on without answering")
       : h("button", { class: "primary", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Queued") }, t.status === "done" ? "Run again" : "Run")),
-    running && h("button", { class: "danger", onclick: act(() => api("POST", `/api/tasks/${id}/stop`), "Stopped") }, "Stop"),
-    !running && ["waiting", "failed", "handed-back", "ready", "queued", "draft"].includes(t.status) &&
+    (running || ["queued", "handed-back", "waiting", "ready"].includes(t.status)) && t.backend !== "you" &&
+      h("button", { title: "Stop for now and keep what it has done. Resume carries on from there.", onclick: act(() => api("POST", `/api/tasks/${id}/pause`), "Paused") }, "Pause"),
+    t.status === "paused" && resumeButtons(id),
+    running && h("button", { class: "danger", title: "Stop for good. Run it again later if you change your mind.", onclick: act(() => api("POST", `/api/tasks/${id}/stop`), "Cancelled") }, "Cancel"),
+    !running && !d.closed && ["done", "failed", "waiting", "handed-back"].includes(t.status) &&
+      h("button", { title: "This conversation is finished: it leaves the Inbox and stops waiting for you. Reply or Reopen to carry on.", onclick: act(() => api("POST", `/api/tasks/${id}/close`), "Closed") }, "Close"),
+    d.closed && h("button", { title: "Carry this conversation on", onclick: act(() => api("POST", `/api/tasks/${id}/reopen`), "Reopened: reply below to carry on") }, "Reopen"),
+    !running && ["waiting", "failed", "handed-back", "ready", "queued", "draft", "paused"].includes(t.status) &&
       h("button", { class: "danger", title: "Stop here: nothing more runs, and anything it was asking you is dropped. Run it again later if you change your mind.", onclick: act(() => api("POST", `/api/tasks/${id}/drop`), "Cancelled") }, "Cancel task"),
     !running && t.backend !== "you" && ["waiting", "failed", "handed-back", "ready", "queued"].includes(t.status) &&
       (status.cloud_backends || []).filter((b) => b !== t.backend).map((b) =>
@@ -2437,7 +2629,8 @@ async function task(id, fresh) {
   return h("div", {},
     h("div", { class: "row spread" },
       h("h1", {}, "#" + t.id + " " + t.title),
-      pill(t.status)),
+      pill(t.status, d.closed)),
+    statusLine(t, d, running),
     h("div", { class: "muted small", style: "margin:-8px 0 14px" },
       [t.project, d.skill && d.skill !== "general" && d.skill + " work", t.role && "role " + t.role, d.docs && d.docs.packs && d.docs.packs.length && "docs: " + d.docs.packs.map((p) => p.slug).join(", "), t.model && "model " + t.model, t.backend && "on " + t.backend, t.batch && "playbook " + t.batch, "Python: " + describeSandbox(t.sandbox, !!t.epic_id)]
         .filter(Boolean).join(" · ")),
@@ -2461,6 +2654,7 @@ async function task(id, fresh) {
     d.waiting && d.waiting.kind === "question" && h("div", { class: "banner attention row spread", style: "margin-top:14px" },
       h("span", {}, h("strong", {}, "It asked you a question. "), "Answer it at the end of the conversation."),
       h("button", { class: "small", onclick: () => document.querySelector('[data-keep="reply-' + id + '"]').focus() }, "Answer")),
+    d.web_offer && allowWebBanner(t),
     t.not_before && new Date(t.not_before) > new Date() && ["queued", "handed-back"].includes(t.status) && h("div", { class: "banner row spread", style: "margin-top:14px" },
       h("span", {}, "Starts " + localTime(t.not_before) + ", as asked."),
       h("button", { class: "small primary", onclick: act(() => api("POST", `/api/tasks/${id}/later`, {}), "Starting as soon as there is room") }, "Start now")),
@@ -2478,10 +2672,11 @@ async function task(id, fresh) {
       // The conversation, with what it is doing now and its checklist
       // beside it (under it on a narrow window).
       const panel = workingNow(t, d);
+      // What it is writing now is its reply in the conversation, not a
+      // box of its own; the page follows it as it grows.
       const main = h("div", { class: "task-main" },
-        d.live && h("div", {}, h("h2", {}, "Live"), h("pre", { class: "live" }, d.live)),
         h("h2", {}, "Conversation"),
-        h("div", { class: "card chat-card" }, chatView(t, d.conversation || [], false)));
+        h("div", { class: "card chat-card" }, chatView(t, d.conversation || [], false, d.live === null ? undefined : d.live)));
       return panel ? h("div", { class: "task-grid" }, main, h("div", { class: "task-side" }, panel)) : main;
     })(),
     t.workspace && codeLink(t, running),
@@ -3488,6 +3683,7 @@ async function benchSection() {
 // Once a month: new models from Ollama's library that fill the gaps, tried
 // on the bench overnight, kept only if you say so (see scout.rs).
 
+const SCOUT_STATE = { waiting: "waiting for tonight", downloading: "downloading", "on the bench": "on the bench", tried: "tried", failed: "failed", kept: "kept", removed: "removed", skipped: "skipped" };
 async function scoutSection() {
   const r = await api("GET", "/api/scout");
   const s = r.scout;
@@ -3503,14 +3699,21 @@ async function scoutSection() {
     h("div", { class: "muted small" },
       s.last_look ? "Last look " + when(s.last_look) + (r.next_look ? " · next " + when(r.next_look) : "") : "No look yet: the first one runs tonight while you are away."),
     s.last_note && h("p", { class: "small" }, s.last_note),
+    r.waiting_for && h("div", { class: "banner", style: "margin:8px 0" }, r.waiting_for,
+      r.download_gb > 0 && h("div", { class: "small" + (r.free_gb !== null && r.free_gb !== undefined && r.free_gb < r.download_gb + 10 ? " warn-text" : " muted"), style: "margin-top:4px" },
+        "Download " + r.download_gb.toFixed(1) + " GB in all" + (r.free_gb !== null && r.free_gb !== undefined ? " · " + r.free_gb.toFixed(0) + " GB free where Ollama keeps models" + (r.free_gb < r.download_gb + 10 ? ": that is tight, Skip one or free some space" : "") : "") + ".")),
     s.trials.length ? h("div", { class: "table-wrap" }, h("table", { class: "small" },
       h("tr", {}, h("th", {}, "Model"), h("th", {}, "Why"), h("th", {}, "State"), h("th", {}, "Result"), h("th", {}, "")),
       s.trials.map((t, i) => h("tr", {},
         h("td", {}, h("b", {}, t.model), t.gb ? h("div", { class: "muted" }, t.gb + " GB") : ""),
         h("td", { class: "muted" }, t.why),
-        h("td", {}, t.state),
+        h("td", {}, SCOUT_STATE[t.state] || t.state, t.state === "downloading" && t.progress !== undefined && t.progress !== null
+          ? h("div", { class: "bar light", style: "margin-top:4px;min-width:80px" }, h("div", { style: "width:" + t.progress + "%" })) : ""),
         h("td", {}, r.verdicts[i] || ""),
-        h("td", {}, (t.state === "tried" || t.state === "failed") && h("span", { class: "row", style: "gap:6px" },
+        h("td", {}, t.state === "waiting" && h("span", { class: "row", style: "gap:6px" },
+          h("button", { class: "small primary", onclick: act(() => api("POST", "/api/scout/try", { model: t.model }), "Downloading " + t.model + " now; the bench runs when it is in") }, "Try now"),
+          h("button", { class: "small", onclick: act(() => api("POST", "/api/scout/skip", { model: t.model }), t.model + " skipped") }, "Skip")),
+          (t.state === "tried" || t.state === "failed") && h("span", { class: "row", style: "gap:6px" },
           h("button", { class: "small primary", onclick: act(() => api("POST", "/api/scout/decide", { model: t.model, keep: true }), t.model + " kept") }, "Keep"),
           h("button", { class: "small danger", onclick: act(() => api("POST", "/api/scout/decide", { model: t.model, keep: false }), t.model + " removed from the PC") }, "Remove"))))))) : "",
     h("div", { class: "row", style: "margin-top:10px" },
@@ -5321,8 +5524,13 @@ async function backupSettings() {
 // ---------- Updates ----------
 
 // Settings › Updates: its own tab, so it is easy to find.
-function updatesPage() {
-  return h("div", {}, h("h1", {}, "Updates"), updateCard(status));
+async function updatesPage() {
+  let mine = null;
+  try { mine = await api("GET", "/api/changelog"); } catch (e) { if (e instanceof NeedToken) throw e; }
+  return h("div", {}, h("h1", {}, "Updates"), updateCard(status),
+    mine && mine.notes && h("div", {},
+      h("h2", {}, "What's new in " + mine.version),
+      h("div", { class: "card changelog" }, markdown(mine.notes))));
 }
 
 // An update started from this window: { from, to, stage, message, log }.
@@ -5345,7 +5553,7 @@ function updateCard(s) {
     u ? h("div", {},
       h("h3", {}, "Forge " + u.version + " is available"),
       h("p", { class: "muted small" }, "You have " + s.version + ". Update now downloads it, restarts Forge and the tray icon, and this window reconnects by itself. Running tasks start again afterwards."),
-      u.notes && h("pre", {}, u.notes.slice(0, 2000)),
+      u.notes && h("div", { class: "changelog" }, markdown(u.notes.slice(0, 4000))),
       h("div", { class: "row" },
         h("button", { class: "primary", disabled: !!updateWatch, onclick: act(startUpdate) }, "Update now"),
         checkBtn,
@@ -5800,7 +6008,17 @@ async function taskToolsCard() {
       out);
   });
   const profiles = t.mcp_profiles.map((p) => p.name + " (" + p.mode + ")").join(", ");
+  const ws = t.web_search || {};
+  const keyless = ws.provider === "duckduckgo" || ws.provider === "keyless" || ws.provider === "browser";
   return h("div", { class: "card" },
+    h("h3", {}, "Web search"),
+    h("p", { class: "small" }, keyless
+      ? (ws.provider === "browser" ? "Tasks search in the browser on this PC (Forge's own signed-out profile), with DuckDuckGo, which needs no key." : "Tasks search with DuckDuckGo, which needs no key.")
+      : ws.key
+        ? "Tasks search with Brave, using your key (secret 'brave')."
+        : ["Forge can't find a Brave key, so tasks search with DuckDuckGo instead, in the browser on this PC when there is one. It needs no key but finds less. To use your Brave key, run ",
+           h("code", {}, "forge secrets set brave"), " on this PC and paste it (or add an item named brave to the Forge folder in Bitwarden). No key yet? Get a free one at ",
+           h("a", { href: "https://brave.com/search/api/", target: "_blank", rel: "noopener" }, "brave.com/search/api"), "."]),
     h("h3", {}, "MCP servers"),
     servers.length ? servers : h("p", { class: "muted small" }, "None yet. Add [[mcp_servers]] to forge.toml."),
     h("p", { class: "muted small" }, profiles ? "Permission profiles that may use them: " + profiles + "." : "No permission profile has mcp turned on yet, so tasks don't see them."),

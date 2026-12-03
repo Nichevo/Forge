@@ -275,6 +275,7 @@ fn busy(status: TaskStatus) -> bool {
             | TaskStatus::Queued
             | TaskStatus::Waiting
             | TaskStatus::HandedBack
+            | TaskStatus::Paused
     )
 }
 

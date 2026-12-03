@@ -601,6 +601,8 @@ pub enum TaskStatus {
     /// Sent back by a check or a reviewer; will be retried.
     HandedBack,
     Cancelled,
+    /// Paused by you: keeps what it has done, starts again when you resume.
+    Paused,
 }
 
 impl TaskStatus {
@@ -618,6 +620,7 @@ impl TaskStatus {
             Self::Waiting => "waiting",
             Self::HandedBack => "handed-back",
             Self::Cancelled => "cancelled",
+            Self::Paused => "paused",
         }
     }
 
@@ -649,6 +652,7 @@ impl FromStr for TaskStatus {
             "waiting" => Self::Waiting,
             "handed-back" => Self::HandedBack,
             "cancelled" => Self::Cancelled,
+            "paused" => Self::Paused,
             other => bail!("unknown task status '{other}'"),
         })
     }

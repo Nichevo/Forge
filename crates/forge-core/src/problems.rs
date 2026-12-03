@@ -306,6 +306,23 @@ pub fn mark_started(data_dir: &Path) -> bool {
     unclean
 }
 
+/// True if the PC started after the running marker was written: Windows
+/// restarted, shut down or lost power while the service ran. Call it
+/// before [`mark_started`], which writes a fresh marker.
+pub fn pc_restarted_since_marker(data_dir: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(running_marker(data_dir)) else {
+        return false;
+    };
+    let Some(written) = text
+        .lines()
+        .find_map(|l| chrono::DateTime::parse_from_rfc3339(l.trim()).ok())
+    else {
+        return false;
+    };
+    let boot = sysinfo::System::boot_time() as i64;
+    boot > 0 && written.timestamp() < boot
+}
+
 /// Note that a planned stop has begun, so the next start does not report it
 /// as a crash even if this process is slow to finish.
 pub fn mark_stopping(data_dir: &Path) {
@@ -619,6 +636,15 @@ mod tests {
         mark_stopping(&dir);
         assert!(running_marker(&dir).exists());
         assert!(mark_started(&dir), "the other run's marker was left alone");
+        // A marker from before the PC started: Windows restarted under it.
+        assert!(!pc_restarted_since_marker(&dir), "this run's marker is new");
+        std::fs::write(
+            running_marker(&dir),
+            "4294967000\n2001-01-01T00:00:00+00:00\n",
+        )
+        .unwrap();
+        assert!(pc_restarted_since_marker(&dir));
+        mark_started(&dir);
         mark_stopped(&dir);
         assert!(service_stopped(&dir));
         let _ = std::fs::remove_dir_all(&dir);

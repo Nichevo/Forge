@@ -57,6 +57,11 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/minds", post(set_task_minds))
         .route("/api/minds", get(minds_settings).post(save_minds_settings))
         .route("/api/tasks/:id/queue", post(queue_task))
+        .route("/api/tasks/:id/allow-web", post(allow_web))
+        .route("/api/tasks/:id/pause", post(pause_task))
+        .route("/api/tasks/:id/resume", post(resume_task))
+        .route("/api/tasks/:id/close", post(close_task))
+        .route("/api/tasks/:id/reopen", post(reopen_task))
         .route("/api/tasks/:id/notes", post(add_note))
         .route("/api/tasks/:id/stop", post(stop_task))
         .route("/api/tasks/:id/drop", post(drop_task))
@@ -74,6 +79,14 @@ pub fn router(shared: Arc<Shared>) -> Router {
             get(crate::schedule_api::upcoming),
         )
         .route("/api/schedules/day", get(crate::schedule_api::day))
+        .route(
+            "/api/schedules/starters",
+            get(crate::schedule_api::starters).post(crate::schedule_api::add_starters),
+        )
+        .route(
+            "/api/schedules/starters/remove",
+            post(crate::schedule_api::remove_starters),
+        )
         .route(
             "/api/schedule-tools",
             get(crate::schedule_tools_api::summary),
@@ -162,6 +175,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/resources/history", get(gui_api::resources_history))
         .route("/api/activity", get(gui_api::activity))
         .route("/api/inbox/read", post(gui_api::inbox_read))
+        .route("/api/changelog", get(gui_api::changelog))
         .route("/api/sessions", get(gui_api::sessions))
         .route(
             "/api/epics",
@@ -323,6 +337,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/scout/now", post(crate::scout_api::look_now))
         .route("/api/scout/decide", post(crate::scout_api::decide))
+        .route("/api/scout/try", post(crate::scout_api::try_now))
+        .route("/api/scout/skip", post(crate::scout_api::skip))
         .route("/api/variety/twins", get(crate::variety_api::twins))
         .route(
             "/api/reading",
@@ -570,9 +586,18 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
                     v["asked"] = open_question(&store, &t).unwrap_or(Value::Null);
                 }
                 v["proposal"] = json!(forge_core::steps::open_proposal(&store, &t).ok().flatten());
+                v["web_offer"] = json!(store
+                    .list_notes(t.id)
+                    .is_ok_and(|n| web_offer(&shared, &t, &n)));
                 v["waiting"] = json!(why);
                 v
             })
+            .collect::<Vec<_>>(),
+        // Paused by you, waiting for Resume.
+        "paused": store
+            .tasks_with_status(TaskStatus::Paused)?
+            .into_iter()
+            .map(|t| json!({"id": t.id, "title": t.title, "project": t.project, "updated_at": t.updated_at}))
             .collect::<Vec<_>>(),
         "pending_approvals": store.list_approvals(Some(ApprovalStatus::Pending))?,
         "suggested": suggested_tasks(&store)?,
@@ -896,6 +921,23 @@ async fn add_task(State(shared): State<Arc<Shared>>, Json(mut b): Json<AddTask>)
             }
         }
     }
+    // An ask with a link, a repository or "look up" that says nothing about
+    // what it may do would get the chat profile, which has no web: give it
+    // the research one (read the web, write notes in its own folder).
+    let mut web_why = None;
+    if b.profile.is_none()
+        && b.role.is_none()
+        && shared.env.config.default_profile.is_none()
+        && b.kind
+            .as_deref()
+            .map_or(true, |k| k == "task" || k.is_empty())
+    {
+        if let Some(why) = forge_core::permissions::web_reason(&format!("{}\n{}", b.title, b.spec))
+        {
+            b.profile = Some("research".into());
+            web_why = Some(why);
+        }
+    }
     if let Some(p) = &b.profile {
         forge_core::permissions::find_profile(&shared.env.config.profiles, p)?;
     }
@@ -954,8 +996,88 @@ async fn add_task(State(shared): State<Arc<Shared>>, Json(mut b): Json<AddTask>)
         links.set_for_task(task.id, b.docs);
         links.save(&store)?;
     }
+    if let Some(why) = web_why {
+        store.add_note(
+            task.id,
+            "forge",
+            "message",
+            &format!("This task may read the web (the research permissions) because {why}. Change it on this page before it starts if it should not."),
+        )?;
+    }
     shared.wake.notify_one();
-    Ok(Json(json!(task)))
+    let mut out = json!(task);
+    out["web_why"] = json!(web_why);
+    Ok(Json(out))
+}
+
+/// "Allow web for this task and run again": a task that handed back for
+/// want of the web gets the research permissions (or keeps its own, if
+/// they already reach the web) and runs again.
+async fn allow_web(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    if task.status == TaskStatus::Running {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "the task is already running".into(),
+        ));
+    }
+    let now = shared.env.profile_for(&task)?;
+    let profile = if forge_core::permissions::reaches_web(&now) {
+        now.name.clone()
+    } else {
+        store.set_task_profile(id, Some("research"))?;
+        "research".to_string()
+    };
+    store.add_note(
+        id,
+        "you",
+        "message",
+        "You may use the web for this task now (web_search, web_fetch and get_repo for public repositories). Carry on from where you stopped.",
+    )?;
+    store.set_task_status(id, TaskStatus::Queued)?;
+    shared.wake.notify_one();
+    Ok(Json(json!({"queued": id, "profile": profile})))
+}
+
+/// Whether the task page offers "Allow web and run again": the task can't
+/// reach the web, isn't running, and it or you asked for the web.
+fn web_offer(shared: &Shared, task: &Task, notes: &[forge_core::store::Note]) -> bool {
+    if task.status == TaskStatus::Running || task.status == TaskStatus::Queued {
+        return false;
+    }
+    let Ok(p) = shared.env.profile_for(task) else {
+        return false;
+    };
+    if forge_core::permissions::reaches_web(&p) {
+        return false;
+    }
+    let last_you = notes.iter().rev().find(|n| n.author == "you");
+    let handed = notes
+        .iter()
+        .rev()
+        .find(|n| n.kind == "hand-back")
+        .is_some_and(|n| {
+            let b = n.body.to_lowercase();
+            [
+                "web",
+                "internet",
+                "network",
+                "url",
+                "online",
+                "browse",
+                "fetch",
+                "repository",
+                "clone",
+            ]
+            .iter()
+            .any(|w| b.contains(w))
+        });
+    handed
+        || last_you.is_some_and(|n| forge_core::permissions::asks_for_web(&n.body))
+        || forge_core::permissions::web_reason(&format!("{}\n{}", task.title, task.spec)).is_some()
 }
 
 async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
@@ -976,6 +1098,7 @@ async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> Api
         })
         .unwrap_or((None, Value::Null));
     let runs = store.list_runs(Some(id))?;
+    let notes = store.list_notes(id)?;
     // Why each run got its model, as the router said.
     let mut why_model = serde_json::Map::new();
     for r in &runs {
@@ -997,7 +1120,9 @@ async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> Api
         "task": task,
         "skill": skill,
         "why_model": why_model,
-        "notes": store.list_notes(id)?,
+        "web_offer": web_offer(&shared, &task, &notes),
+        "closed": is_closed(&notes),
+        "notes": notes,
         "runs": runs,
         "costs": forge_core::costs::runs(
             &store,
@@ -1335,6 +1460,129 @@ async fn add_note(
 async fn stop_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
     crate::worker::stop_task(&shared, id, "stopped by you")?;
     Ok(Json(json!({"stopped": id})))
+}
+
+/// Pause a task: a running one stops where it is, a queued or waiting one
+/// does not start. Nothing is lost; Resume carries on.
+async fn pause_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    match task.status {
+        TaskStatus::Running | TaskStatus::Checking => {
+            drop(store);
+            crate::worker::pause_running(&shared, id)?;
+        }
+        TaskStatus::Queued
+        | TaskStatus::Ready
+        | TaskStatus::Draft
+        | TaskStatus::HandedBack
+        | TaskStatus::Waiting
+        | TaskStatus::Blocked
+        | TaskStatus::Failed => {
+            store.set_task_status(id, TaskStatus::Paused)?;
+            drop(store);
+        }
+        s => {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!("task {id} is {}, so there is nothing to pause", s.as_str()),
+            ))
+        }
+    }
+    shared.set_waiting_reason(id, None);
+    shared.store()?.add_note(
+        id,
+        "forge",
+        "message",
+        "Paused by you. What it has done so far is kept; Resume carries on from there.",
+    )?;
+    Ok(Json(json!({"paused": id})))
+}
+
+#[derive(Deserialize, Default)]
+struct Resume {
+    /// "tonight", "tomorrow at 8am"…; empty for now.
+    #[serde(default)]
+    at: Option<String>,
+}
+
+async fn resume_task(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    body: Option<Json<Resume>>,
+) -> ApiResult {
+    let b = body.map(|b| b.0).unwrap_or_default();
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    if task.status != TaskStatus::Paused {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("task {id} is {}, not paused", task.status.as_str()),
+        ));
+    }
+    let at = crate::schedule_api::parse_at(b.at.as_deref().filter(|a| !a.trim().is_empty()))?;
+    store.set_not_before(id, at)?;
+    store.add_note(
+        id,
+        "you",
+        "message",
+        "Carry on from where you stopped before the pause.",
+    )?;
+    store.set_task_status(id, TaskStatus::Queued)?;
+    shared.wake.notify_one();
+    Ok(Json(json!({"resumed": id, "not_before": at})))
+}
+
+/// Close a conversation: it is finished, leaves the Inbox, and a waiting
+/// question or a retry is dropped. Reply, or Reopen, to carry on.
+async fn close_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    if matches!(task.status, TaskStatus::Running | TaskStatus::Checking) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "it is still working: pause or cancel it first".into(),
+        ));
+    }
+    if !task.status.is_finished() {
+        for run in store.list_runs(Some(id))? {
+            store.expire_approvals(Some(run.id))?;
+        }
+        store.set_task_status(id, TaskStatus::Done)?;
+        shared.set_waiting_reason(id, None);
+    }
+    store.add_note(id, "forge", "closed", "Closed by you.")?;
+    drop(store);
+    crate::gui_api::mark_read(&shared, &[id])?;
+    Ok(Json(json!({"closed": id})))
+}
+
+async fn reopen_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let store = shared.store()?;
+    store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    store.add_note(
+        id,
+        "forge",
+        "message",
+        "Reopened by you. Reply to carry on.",
+    )?;
+    Ok(Json(json!({"reopened": id})))
+}
+
+/// Closed: the last note is "Closed by you", with nothing after it.
+fn is_closed(notes: &[forge_core::store::Note]) -> bool {
+    notes
+        .iter()
+        .max_by_key(|n| n.id)
+        .is_some_and(|n| n.kind == "closed")
 }
 
 /// Cancel a task that is not running: one that has not started (such as a

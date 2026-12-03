@@ -154,7 +154,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "system_info",
-            "This PC: Windows version, processor, memory, graphics cards and how busy they are, and the Forge version.",
+            "This PC: Windows version, processor, memory, graphics cards and how busy they are, each drive's free space, and the Forge version.",
             json!({"type":"object","properties":{}}),
         ),
     ]
@@ -307,6 +307,19 @@ fn system_info() -> String {
             g.temperature_c
                 .map(|t| format!(", {t} °C"))
                 .unwrap_or_default()
+        ));
+    }
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    for d in disks.list() {
+        let total = d.total_space() as f64 / 1e9;
+        if total < 1.0 {
+            continue;
+        }
+        out.push(format!(
+            "Drive {}: {:.0} GB free of {:.0} GB",
+            d.mount_point().display(),
+            d.available_space() as f64 / 1e9,
+            total
         ));
     }
     out.push(format!(

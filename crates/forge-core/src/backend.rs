@@ -113,7 +113,7 @@ impl BackendConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct SearchConfig {
-    /// Only `brave` for now.
+    /// `brave` (needs a key), `browser` or `duckduckgo` (no key).
     pub provider: String,
     /// The API key as a secret reference.
     pub api_key: String,

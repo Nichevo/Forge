@@ -1100,6 +1100,7 @@ pub async fn run_task<H: RunHooks>(
     // A plan that is not valid JSON is asked for again once, in the shape
     // asked for (Ollama keeps the reply to it).
     let mut json_retried = false;
+    let mut sections_asked = false;
     let wants_proof = fb.proof && !planning && specs.iter().any(|s| s.name == "update_checklist");
     if wants_proof {
         about.push_str("\n\n");
@@ -1480,6 +1481,34 @@ pub async fn run_task<H: RunHooks>(
                         if backend.config().kind == crate::backend::BackendKind::Ollama {
                             chat_opts.format = Some(crate::planner::plan_schema());
                         }
+                        continue;
+                    }
+                }
+                // The role's sections are missing: ask for them once, here,
+                // rather than hand a good answer back over its headings.
+                if let Some(r) = role.as_ref().filter(|_| !sections_asked) {
+                    let missing = r.missing_sections(&visible(&reply.content));
+                    if !missing.is_empty() {
+                        sections_asked = true;
+                        store.add_event(
+                            run_id,
+                            "nudge",
+                            &json!({"why": "missing sections", "missing": missing}),
+                        )?;
+                        hooks.event("nudge", &json!({"why": "missing sections"}));
+                        let ask = ChatMessage::user(format!(
+                            "Your answer is good to go apart from its shape: as the {} it needs these sections, \
+                             each under its own heading: {}. Give the whole answer again with every section \
+                             (write \"None\" under one that has nothing).",
+                            r.name,
+                            missing
+                                .iter()
+                                .map(|m| format!("## {m}"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
+                        store.add_event(run_id, "message", &serde_json::to_value(&ask)?)?;
+                        messages.push(ask);
                         continue;
                     }
                 }
@@ -1957,6 +1986,15 @@ pub async fn run_task<H: RunHooks>(
                                 .list_schedules()
                                 .map(|l| crate::schedule::listing(&l))
                                 .unwrap_or_else(|e| format!("Error: {e:#}")),
+                            Ok(()) if call.name == "forge_activity" => {
+                                let days = call
+                                    .arguments
+                                    .get("days")
+                                    .and_then(Value::as_i64)
+                                    .unwrap_or(7);
+                                crate::costs::activity_text(store, &env.config, days)
+                                    .unwrap_or_else(|e| format!("Error: {e:#}"))
+                            }
                             Ok(()) if call.name == "update_schedule" => {
                                 update_schedule_from_call(store, &call)
                                     .unwrap_or_else(|e| format!("Error: {e:#}"))

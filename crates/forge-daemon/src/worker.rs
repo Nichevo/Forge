@@ -993,6 +993,20 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
 
 /// Stop a running task now.
 pub(crate) fn stop_task(shared: &Shared, task_id: i64, why: &str) -> Result<()> {
+    end_run(shared, task_id, why, TaskStatus::Cancelled)?;
+    shared
+        .store()?
+        .add_note(task_id, "forge", "message", &format!("Stopped: {why}"))?;
+    Ok(())
+}
+
+/// Pause a running task: its run stops, and what it did so far is kept for
+/// when you resume it.
+pub(crate) fn pause_running(shared: &Shared, task_id: i64) -> Result<()> {
+    end_run(shared, task_id, "paused by you", TaskStatus::Paused)
+}
+
+fn end_run(shared: &Shared, task_id: i64, why: &str, then: TaskStatus) -> Result<()> {
     let entry = shared.running.lock().unwrap().remove(&task_id);
     let Some((_, handle)) = entry else {
         return Err(anyhow!("task {task_id} is not running"));
@@ -1005,8 +1019,7 @@ pub(crate) fn stop_task(shared: &Shared, task_id: i64, why: &str) -> Result<()> 
             store.expire_approvals(Some(run.id))?;
         }
     }
-    store.set_task_status(task_id, TaskStatus::Cancelled)?;
-    store.add_note(task_id, "forge", "message", &format!("Stopped: {why}"))?;
+    store.set_task_status(task_id, then)?;
     Ok(())
 }
 

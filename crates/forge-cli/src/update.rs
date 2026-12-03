@@ -105,19 +105,26 @@ async fn install(
     report(Stage::Installing, None, "Swapping in the new programs");
     let tray_was_running = update::stop_desktop(&dir);
     let installed = update::install(&zip, &dir);
-    if tray_was_running {
-        let [_, _, desktop] = update::program_names();
-        let _ = std::process::Command::new(dir.join(desktop))
-            .arg("--tray")
-            .spawn();
-    }
+    // The tray starts the service when it finds none, so the service starts
+    // first: two copies starting together left a false "did not shut down
+    // cleanly" warning.
+    let bring_back_tray = || {
+        if tray_was_running {
+            let [_, _, desktop] = update::program_names();
+            let _ = std::process::Command::new(dir.join(desktop))
+                .arg("--tray")
+                .spawn();
+        }
+    };
     let replaced = match installed {
         Ok(r) => r,
         Err(e) => {
             // Leave things running as they were, on the old version.
             if service_was_running {
                 let _ = forge_core::service::start_service(&dir, &config::data_dir()?);
+                wait_until_started(cfg).await;
             }
+            bring_back_tray();
             return Err(e);
         }
     };
@@ -130,14 +137,30 @@ async fn install(
     if service_was_running {
         report(Stage::Restarting, None, "Starting Forge again");
         forge_core::service::start_service(&dir, &config::data_dir()?)?;
+        wait_until_started(cfg).await;
         println!("The background service was restarted in the background (log: forged.log in the data folder).");
     }
+    bring_back_tray();
     report(
         Stage::Done,
         None,
         &format!("Forge is now {}", release.version),
     );
     Ok(())
+}
+
+/// Wait (up to 20 s) for the new service to answer, so the tray icon
+/// started after it finds it running and does not start a second copy.
+async fn wait_until_started(cfg: &ForgeConfig) {
+    for _ in 0..40 {
+        if api(cfg, reqwest::Method::GET, "/api/health", None)
+            .await
+            .is_ok()
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
 }
 
 async fn wait_until_stopped(cfg: &ForgeConfig) {

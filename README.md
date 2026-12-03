@@ -126,6 +126,18 @@ From a terminal, `forge read scan.pdf` prints a file's text and how it was read;
 
 For files the reader can't handle (JBIG2 or JPEG 2000 scans, unusual formats), the built-in `files` container profile has Tesseract, poppler, ffmpeg, pdfplumber, PyMuPDF, python-docx, python-pptx, openpyxl and extract-msg.
 
+### Ideas to try
+
+**Schedules › Ideas to try** has eight ready-made schedules, so the list is busy from the start and you can see Forge working: local AI news (7 AM), a check of Forge's own repository (8 AM), power against cloud prices (Mondays), a disk check (Sundays), what you asked this week with 3 automation ideas (Fridays, 4 PM), a watch on the Ollama releases page (hourly on weekday working hours), NZ tech news (6 PM) and a week wrap-up (Fridays, 5 PM). Tick the ones you want or add them all. They run on your local models with safe permissions (reading the web, or only Forge's own tools), their names start with `starter-`, and **Remove all starters** takes them away together. Two tools help them: `forge_activity` (the tasks of the last few days and what they cost) and `system_info`, which now lists each drive's free space.
+
+### Asks that need the web
+
+An ask that names no role or permissions gets the `chat` permissions, which have no web. When the ask has a link, names a repository (github.com/…), or asks to search or look something up, Forge gives it the `research` permissions instead (search and read the web, write notes in its own folder) and says so under the ask box and on the task. Pick a role to choose differently.
+
+`get_repo` downloads a public git repository (latest version only) into `repos/<name>` in the task's folder, so a model can read its files. Forge makes the copy on this PC, because task containers have no internet; it needs the same permission as opening web pages.
+
+A task that stopped because it could not reach the web, or where you replied that it should have web access, shows **Allow web and run again**: it gets the `research` permissions and carries on.
+
 ### Python in containers
 
 Models can run Python (`run_python`) in Docker containers, so they can calculate, analyse data and make charts rather than guess. Turn it on or off on the **Containers** page. Each container:
@@ -268,9 +280,10 @@ If the review model under Scoring answers is a local one, it then reads up to fi
 
 ### Talking to a task
 
-Each task reads as a conversation: what you asked on the right, the model's answers, questions and errors on the left. The model, time, tokens, cost and why that model was picked sit behind **Details** under each answer, and each run's full steps and checks are under **Runs** further down.
+Each task reads as a conversation: what you asked on the right, the model's answers, questions and errors on the left. While it works, what it is writing grows as its reply in the conversation, formatted, with the tools it has used above it; the page follows it unless you scroll up (then **New output** takes you back down). The model, time, tokens, cost and why that model was picked sit behind **Details** under each answer, and each run's full steps and checks are under **Runs** further down.
 
 - **Reply** in the box under the conversation. If the task has finished, your reply runs it again and the model sees what it said before, so you can follow up ("now add tax") without starting a new task. If it is working, it reads your message at its next step. If it asked you something, your reply is the answer. Ctrl+Enter sends.
+- **Pause, Close and Cancel.** A line under the title says what the task is doing and who it waits on (working, paused, waiting for you, will try again, finished, closed). **Pause** stops it for now and keeps what it has done; **Resume**, **Resume tonight** or **Resume tomorrow** carries on from there. **Close** says you are done with a conversation: it leaves the Inbox, stops waiting for you and won't try again; reply or **Reopen** to carry on. **Cancel** stops it for good.
 - **Tasks → Expanded** shows the newest 40 tasks as conversations you can reply to straight from the list, with **Expand all** and **Collapse all**; long answers are cut short with **Show full answer**. Forge remembers whether you like the List or the Expanded view.
 
 From the command line:
@@ -408,7 +421,7 @@ Keys are referred to by name, like `secret:brave`, and looked up only when a req
 3. Bitwarden, through the `bw` CLI: items named after the secret in a `Forge` folder (run `bw unlock` and set `BW_SESSION`)
 4. Bitwarden Secrets Manager through `bws`, if `secrets_manager = true`
 
-`forge secrets list` shows what is referenced and where each was found; values are never printed. Web search uses the Brave Search API with `secret:brave`.
+`forge secrets list` shows what is referenced and where each was found; values are never printed. Web search uses the Brave Search API with `secret:brave`. Put your key in with `forge secrets set brave`. Without a key it still works: it searches DuckDuckGo instead, in the browser on this PC (Forge's own signed-out profile) when one is found, otherwise over plain HTTP. That needs no key but finds less (Settings > Tools inside tasks says which one tasks use). Set `[search] provider = "browser"` or `"duckduckgo"` to always search without a key.
 
 **Keys in commands.** A task whose profile grants a secret (`secrets = ["github"]`) can use it in a command as `{{secret:github}}`, for example `curl -H "Authorization: Bearer {{secret:github}}" ...`. Forge passes the value in an environment variable, so it is not in the command line, the approval card or the log, and masks it if the command prints it. A model that types a key out in full is refused.
 
@@ -844,6 +857,8 @@ forge update             # download it, check its checksum, swap it in
 
 `forge update` takes the latest release from GitHub, checks the download against the release's `SHA256SUMS`, and replaces `forge.exe` and `forged.exe` where they are. If the background service is running it is stopped first and started again afterwards; while tasks are running it waits, unless you add `--now`, in which case those tasks are put back in the queue. The service also looks once a day and tells you (in `forge status`, and on your phone if ntfy is set) when a new version is out. It never installs anything by itself. Turn this off with `check = false` under `[update]`.
 
+What changed in each version is in [CHANGELOG.md](CHANGELOG.md): a release's notes on GitHub come from its section there, and Settings › Updates shows the section for the version you have as **What's new**. Every pull request adds its lines to the section for the version it ships in (a test checks that the current version has one).
+
 Releases are made on GitHub: Releases, Draft a new release, a new tag matching the version in `Cargo.toml` (`v0.4.0` or `0.4.0`), Publish. The downloads are built and attached a few minutes later. Pushing such a tag works too. If a release ends up without its downloads, run the Release workflow from the Actions tab with that release's tag.
 
 Each CI run on Windows also builds `forge.exe` and `forged.exe` and attaches them to the workflow run as a download.
@@ -903,3 +918,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | Calmer window (0.44.0) | Inbox colours; five places and Settings in the sidebar, with the other pages as tabs; Ctrl+K to jump anywhere; Home as an inbox with a reading pane and keys; a Board of work by where it runs, with drag to move; a Day timeline on Schedules | Less to look at, and what needs you is one list |
 | Better results from local models (0.45.0) | The bench: a fixed set of tasks with pass checks run each night, its pass rate on Home and Models › Bench, Add to bench; lean tools (each step sees what it needs, the rest one more_tools call away); context windows sized to the GPU (64k on a 32 GB card); shorter instructions; failing checks fixed in the same run with `run_check`; JSON asked for again in shape; thinking on plans and retries; the model kept loaded; runners-up tried on the bench, not your work; a monthly model scout that tries new Ollama models filling your gaps on the bench, kept only if you say so | Local models get room and focus, and one number says whether it helped |
 | Fixes (0.45.1) | Archived and stopped epics show as stopped, and archiving stops steps still running; add to an epic in a sentence and its plan grows instead of being replaced; no tall "New output" bar on the Inbox after you answer; no more flashing console windows from step history or the VS Code button; Updates is its own tab in Settings (with a dot when one is out); pages use the whole width of a wide screen; This PC › Live use shows use over 1 hour to 30 days (a minute kept at a time: averages, peaks and when, busiest hours of the day) | Found while using 0.45 |
+| Fixes (0.45.2) | No false unclean-shutdown warning after updates; the model scout says what it waits for, with Try now and Skip; web search without a Brave key (the browser on this PC, then DuckDuckGo); asks with a link or "look up" get the web, `get_repo` for public repositories, Allow web and run again; Pause, Resume tonight, Close and Reopen, with status words that say who a task waits on; the answer grows inside the conversation; one ask box in the Inbox for a task, epic or schedule; Show full answer stays open; Ideas to try on Schedules; a CHANGELOG used for release notes and What's new | Found while using 0.45.1 |

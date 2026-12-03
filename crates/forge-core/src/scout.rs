@@ -61,6 +61,9 @@ pub struct Trial {
     pub judged: Option<usize>,
     #[serde(default)]
     pub note: String,
+    /// While downloading: how far, 0 to 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f64>,
 }
 
 /// The scout's settings and what it last did.
@@ -384,6 +387,26 @@ pub fn decide(store: &Store, model: &str, keep: bool) -> Result<Trial> {
     })
 }
 
+/// Skip a model the scout has not downloaded yet: it is not tried.
+pub fn skip(store: &Store, model: &str) -> Result<Trial> {
+    let s = load(store)?;
+    let t = s
+        .trials
+        .iter()
+        .find(|t| t.model == model)
+        .ok_or_else(|| anyhow!("the scout is not trying {model}"))?;
+    if t.state != "waiting" {
+        bail!(
+            "{model} is {} already; use Remove once its bench round ends",
+            t.state
+        );
+    }
+    update(store, model, |t| {
+        t.state = "skipped".into();
+        t.note = "you skipped it".into();
+    })
+}
+
 /// One line on how a tried model did.
 pub fn verdict(t: &Trial, to_beat: Option<(usize, usize)>) -> String {
     match (t.passed, t.judged) {
@@ -482,6 +505,7 @@ mod tests {
             passed: Some(12),
             judged: Some(16),
             note: String::new(),
+            progress: None,
         };
         assert!(verdict(&t, Some((9, 16))).contains("better than"));
         assert!(verdict(&t, Some((12, 16))).contains("about the same"));

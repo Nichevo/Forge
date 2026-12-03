@@ -1133,6 +1133,70 @@ pub fn lint(p: &Profile) -> Vec<Warning> {
     out
 }
 
+/// Whether a profile can reach the web at all.
+pub fn reaches_web(p: &Profile) -> bool {
+    p.web_fetch != Mode::Off || p.web_search != Mode::Off
+}
+
+/// Why an ask needs the web, if it does: it has a link or names a
+/// repository, or asks to search or look something up. Used to pick a
+/// research-style profile for an ask that names none, instead of the chat
+/// profile, which has no web.
+pub fn web_reason(text: &str) -> Option<&'static str> {
+    let t = text.to_lowercase();
+    if t.contains("http://") || t.contains("https://") || t.contains("www.") {
+        return Some("it has a link");
+    }
+    if [
+        "github.com/",
+        "gitlab.com/",
+        "codeberg.org/",
+        "bitbucket.org/",
+    ]
+    .iter()
+    .any(|h| t.contains(h))
+    {
+        return Some("it names a repository");
+    }
+    let words = [
+        "search the web",
+        "search online",
+        "search for",
+        "look up",
+        "look online",
+        "google",
+        "latest news",
+        "latest version",
+        "latest release",
+        "on the web",
+        "on the internet",
+        "find online",
+        "research ",
+    ];
+    if words.iter().any(|w| t.contains(w)) {
+        return Some("it asks to look something up");
+    }
+    None
+}
+
+/// A message asking for web access, like "you should have web access".
+pub fn asks_for_web(text: &str) -> bool {
+    let t = text.to_lowercase();
+    let about = ["web", "internet", "online", "network", "browse", "search"];
+    let ask = [
+        "access",
+        "allow",
+        "should have",
+        "should be able",
+        "can't you",
+        "cant you",
+        "turn on",
+        "enable",
+        "permission",
+    ];
+    about.iter().any(|w| t.contains(w)) && ask.iter().any(|w| t.contains(w))
+}
+
 /// Find a profile by name among the built-ins and the configured ones
 /// (configured ones win).
 pub fn find_profile(configured: &[Profile], name: &str) -> Result<Profile> {
@@ -1159,6 +1223,26 @@ mod tests {
 
     fn profile(name: &str) -> Profile {
         find_profile(&[], name).unwrap()
+    }
+
+    #[test]
+    fn asks_that_need_the_web_are_spotted() {
+        assert_eq!(
+            web_reason("Check this repo https://github.com/a/b"),
+            Some("it has a link")
+        );
+        assert_eq!(
+            web_reason("check github.com/a/b please"),
+            Some("it names a repository")
+        );
+        assert_eq!(
+            web_reason("Look up the latest Ollama release"),
+            Some("it asks to look something up")
+        );
+        assert_eq!(web_reason("Write a haiku about rain"), None);
+        assert!(asks_for_web("you should have web access"));
+        assert!(asks_for_web("Allow internet for this"));
+        assert!(!asks_for_web("thanks, looks good"));
     }
 
     #[test]

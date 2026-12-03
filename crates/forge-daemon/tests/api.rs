@@ -1531,6 +1531,34 @@ async fn a_goal_is_planned_into_an_epic_and_every_requirement_is_met() {
 }
 
 #[tokio::test]
+async fn a_second_copy_of_the_service_leaves_no_trace() {
+    // The first copy holds the port and its marker.
+    let paths = temp_paths("second-copy");
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = held.local_addr().unwrap();
+    std::fs::write(&paths.config, format!("[daemon]\nlisten = \"{addr}\"\n")).unwrap();
+    let marker = forge_core::problems::running_marker(&paths.data_dir);
+    std::fs::write(&marker, "4294967000\nstarted\n").unwrap();
+    let data = paths.data_dir.clone();
+    let err = forge_daemon::serve(paths).await.unwrap_err();
+    assert!(format!("{err:#}").contains("already running"), "{err:#}");
+    // The second copy neither took the marker nor logged a problem.
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap(),
+        "4294967000\nstarted\n"
+    );
+    assert!(
+        !data.join("forge.db").exists()
+            || forge_core::store::Store::open(&data.join("forge.db"))
+                .unwrap()
+                .list_problems(10, true)
+                .map(|p| p.is_empty())
+                .unwrap_or(true)
+    );
+    drop(held);
+}
+
+#[tokio::test]
 async fn use_over_time_comes_from_the_minutes_kept() {
     let paths = temp_paths("usage-history");
     let data = paths.data_dir.clone();
@@ -3729,16 +3757,30 @@ async fn the_model_scout_keeps_only_what_you_say() {
         let store = shared.store().unwrap();
         forge_core::scout::start_look(
             &store,
-            vec![forge_core::scout::Trial {
-                model: "newmodel:8b".into(),
-                gb: Some(5.0),
-                why: "test".into(),
-                state: "on the bench".into(),
-                batch: None,
-                passed: None,
-                judged: None,
-                note: String::new(),
-            }],
+            vec![
+                forge_core::scout::Trial {
+                    model: "newmodel:8b".into(),
+                    gb: Some(5.0),
+                    why: "test".into(),
+                    state: "on the bench".into(),
+                    batch: None,
+                    passed: None,
+                    judged: None,
+                    note: String::new(),
+                    progress: None,
+                },
+                forge_core::scout::Trial {
+                    model: "later:7b".into(),
+                    gb: Some(4.0),
+                    why: "test".into(),
+                    state: "waiting".into(),
+                    batch: None,
+                    passed: None,
+                    judged: None,
+                    note: String::new(),
+                    progress: None,
+                },
+            ],
             "Trying newmodel:8b",
         )
         .unwrap();
@@ -3750,6 +3792,25 @@ async fn the_model_scout_keeps_only_what_you_say() {
         )
         .await;
     assert_eq!(code, 400, "still on the bench: {e}");
+
+    // The page says what a waiting model waits for, and how much it downloads.
+    let (_, p) = c.get("/api/scout").await;
+    assert!(
+        p["waiting_for"].as_str().unwrap().contains("trial hours"),
+        "{p}"
+    );
+    assert_eq!(p["download_gb"], 4.0, "{p}");
+    // Skip only works on a waiting model.
+    let (code, _) = c
+        .post("/api/scout/skip", json!({"model": "newmodel:8b"}))
+        .await;
+    assert_eq!(code, 400);
+    let (code, t) = c
+        .post("/api/scout/skip", json!({"model": "later:7b"}))
+        .await;
+    assert_eq!(code, 200, "{t}");
+    assert_eq!(t["trial"]["state"], "skipped");
+
     forge_core::scout::update(&shared.store().unwrap(), "newmodel:8b", |t| {
         t.state = "tried".into();
         t.passed = Some(10);
@@ -3768,5 +3829,171 @@ async fn the_model_scout_keeps_only_what_you_say() {
     assert!(
         s["verdicts"][0].as_str().unwrap().contains("10 of 16"),
         "{s}"
+    );
+}
+
+#[tokio::test]
+async fn asks_with_a_link_may_read_the_web_and_web_can_be_allowed_later() {
+    let ollama = fake_ollama(vec![say("Done."), say("Done.")]).await;
+    let paths = temp_paths("allow-web");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    // A link and no role: the research permissions, and a note that says why.
+    let (code, t) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Check this repo https://github.com/a/b", "queue": false}),
+        )
+        .await;
+    assert_eq!(code, 200, "{t}");
+    assert_eq!(t["profile"], "research", "{t}");
+    assert_eq!(t["web_why"], "it has a link");
+    // No link: the chat permissions, as before.
+    let (_, t) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Check that repo of mine", "queue": false}),
+        )
+        .await;
+    let id = t["id"].as_i64().unwrap();
+    assert!(t["profile"].is_null(), "{t}");
+    c.post(&format!("/api/tasks/{id}/drop"), json!({})).await;
+    let (_, d) = c.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(d["web_offer"], false, "nothing asked for the web yet");
+    c.post(
+        &format!("/api/tasks/{id}/notes"),
+        json!({"body": "you should have web access"}),
+    )
+    .await;
+    let (_, d) = c.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(d["web_offer"], true, "{d}");
+    let (code, r) = c
+        .post(&format!("/api/tasks/{id}/allow-web"), json!({}))
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["profile"], "research");
+    let (_, d) = c.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(d["task"]["profile"], "research", "{d}");
+    assert_eq!(d["web_offer"], false);
+}
+
+#[tokio::test]
+async fn tasks_can_be_paused_resumed_closed_and_reopened() {
+    let paths = temp_paths("pause-close");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (_, t) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Sort my notes", "queue": false}),
+        )
+        .await;
+    let id = t["id"].as_i64().unwrap();
+    let (code, r) = c.post(&format!("/api/tasks/{id}/pause"), json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    let (_, d) = c.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(d["task"]["status"], "paused");
+    let (_, s) = c.get("/api/status").await;
+    assert!(
+        s["paused"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == id),
+        "{s}"
+    );
+    // Resume tomorrow: queued, not before then, and told to carry on.
+    let (code, r) = c
+        .post(
+            &format!("/api/tasks/{id}/resume"),
+            json!({"at": "tomorrow at 8am"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert!(r["not_before"].is_string(), "{r}");
+    let (_, d) = c.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(d["task"]["status"], "queued");
+    let (code, _) = c.post(&format!("/api/tasks/{id}/resume"), json!({})).await;
+    assert_eq!(code, 400, "only a paused task resumes");
+    // Close: finished, and closed until reopened.
+    let (code, r) = c.post(&format!("/api/tasks/{id}/close"), json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    let (_, d) = c.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(d["task"]["status"], "done");
+    assert_eq!(d["closed"], true);
+    c.post(&format!("/api/tasks/{id}/reopen"), json!({})).await;
+    let (_, d) = c.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(d["closed"], false);
+}
+
+#[tokio::test]
+async fn starter_schedules_are_added_and_removed_together() {
+    let paths = temp_paths("starters");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths, "[update]\nrepo = \"owner/forge\"\n").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (code, r) = c.get("/api/schedules/starters").await;
+    assert_eq!(code, 200, "{r}");
+    let list = r["starters"].as_array().unwrap();
+    assert_eq!(list.len(), 8, "{r}");
+    assert!(list.iter().all(|s| s["added"] == false));
+    assert!(
+        list.iter()
+            .any(|s| s["ask"].as_str().unwrap().contains("owner/forge")),
+        "{r}"
+    );
+    // One picked, then the rest.
+    let (code, a) = c
+        .post(
+            "/api/schedules/starters",
+            json!({"names": ["starter-disk-check"]}),
+        )
+        .await;
+    assert_eq!(code, 200, "{a}");
+    assert_eq!(a["added"], json!(["starter-disk-check"]));
+    let (_, a) = c.post("/api/schedules/starters", json!({})).await;
+    assert_eq!(a["added"].as_array().unwrap().len(), 7, "{a}");
+    let (_, all) = c.get("/api/schedules").await;
+    assert_eq!(all.as_array().unwrap().len(), 8);
+    let (_, r) = c.get("/api/schedules/starters").await;
+    assert_eq!(r["added"], 8);
+    let (_, gone) = c.post("/api/schedules/starters/remove", json!({})).await;
+    assert_eq!(gone["removed"].as_array().unwrap().len(), 8);
+    let (_, all) = c.get("/api/schedules").await;
+    assert!(all.as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn this_version_has_a_changelog_entry() {
+    let paths = temp_paths("changelog");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (code, r) = c.get("/api/changelog").await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["version"], env!("CARGO_PKG_VERSION"));
+    assert!(
+        r["notes"].as_str().unwrap().starts_with("- "),
+        "add a section for this version to CHANGELOG.md: {r}"
     );
 }
