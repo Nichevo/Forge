@@ -593,6 +593,21 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
                 v
             })
             .collect::<Vec<_>>(),
+        // Epic plans waiting for your answers and OK.
+        "epic_reviews": store
+            .list_epics()?
+            .into_iter()
+            .filter(|e| !e.archived && e.stage == "review" && e.proposal.is_some())
+            .map(|e| {
+                let p = e.proposal.as_ref().map(|p| &p.plan);
+                json!({
+                    "id": e.id, "goal": e.goal, "project": e.project,
+                    "questions": p.map_or(0, |p| p.questions.len()),
+                    "steps": p.map_or(0, |p| p.tasks.len()),
+                    "planner_task": e.planner_task,
+                })
+            })
+            .collect::<Vec<_>>(),
         // Paused by you, waiting for Resume.
         "paused": store
             .tasks_with_status(TaskStatus::Paused)?
@@ -1122,6 +1137,14 @@ async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> Api
         "why_model": why_model,
         "web_offer": web_offer(&shared, &task, &notes),
         "closed": is_closed(&notes),
+        // A plan this task wrote that waits on the epic's page for you.
+        "epic_review": match task.epic_id {
+            Some(e) if matches!(task.kind.as_str(), "plan" | "replan") => store
+                .get_epic(e)?
+                .filter(|e| e.stage == "review" && !e.archived)
+                .and_then(|e| e.proposal.map(|p| json!({"epic": e.id, "questions": p.plan.questions.len(), "steps": p.plan.tasks.len()}))),
+            _ => None,
+        },
         "notes": notes,
         "runs": runs,
         "costs": forge_core::costs::runs(

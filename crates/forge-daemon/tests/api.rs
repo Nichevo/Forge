@@ -1417,6 +1417,22 @@ async fn a_goal_is_planned_into_an_epic_and_every_requirement_is_met() {
         e["epic"]["proposal"]["plan"]["questions"][0]["assume"],
         "The nearest one"
     );
+    // It shows in the Inbox's Needs you, and on the task that planned it.
+    let (_, s) = c.get("/api/status").await;
+    let review = s["epic_reviews"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == second)
+        .cloned()
+        .unwrap_or_else(|| panic!("{s}"));
+    assert_eq!(
+        (review["questions"].as_i64(), review["steps"].as_i64()),
+        (Some(1), Some(1))
+    );
+    let planner = review["planner_task"].as_i64().unwrap();
+    let (_, pt) = c.get(&format!("/api/tasks/{planner}")).await;
+    assert_eq!(pt["epic_review"]["epic"], second, "{pt}");
     // While you look over the plan, the setup shows what each step would get.
     let planned = e["setup"]["planned"].as_array().unwrap();
     assert!(!planned.is_empty(), "{e}");
