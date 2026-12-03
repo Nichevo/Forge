@@ -42,7 +42,7 @@ jobs:
           - os: ubuntu-latest
             target: linux-x86_64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.tag || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
@@ -69,6 +69,12 @@ jobs:
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: cd target/release && zip ../../forge-${{ matrix.target }}.zip forge forged forge-desktop
+      - name: Cache Inno Setup
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: C:\Program Files (x86)\Inno Setup 6
+          key: innosetup-6
       - name: Installer (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -91,7 +97,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           path: src
           sparse-checkout: CHANGELOG.md

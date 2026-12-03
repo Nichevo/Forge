@@ -5,7 +5,8 @@ resolver = "2"
 [workspace.package]
 version = "0.45.3"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.94"
+publish = false
 
 [workspace.dependencies]
 anyhow = "1"
