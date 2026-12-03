@@ -4,6 +4,11 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.45.3
+
+- **Plans read as plans.** A planning task's conversation shows its questions (with why, the choices and what Forge assumes if you don't answer), the requirements and the steps, instead of raw JSON. The JSON is still there under **Show the JSON**.
+- **A plan waiting for you asks for you.** An epic whose plan waits for your OK is in the Inbox under Needs you, with how many questions to answer and steps to approve, and a button to the epic's page. The planning task says the plan waits for you instead of just "finished", and the waiting count in the sidebar includes it.
+
 ## 0.45.2
 
 - **No false "did not shut down cleanly" warning after updates.** A second copy of the service started by the update now stops before it touches anything, the updater starts the service before the tray, and a Windows restart is worded as one.

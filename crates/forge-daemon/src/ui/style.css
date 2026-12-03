@@ -866,3 +866,8 @@ tr.clickable { cursor: pointer; }
 .switch input:checked { background: var(--ok); }
 .switch input:checked::after { left: 15px; }
 .changelog ul { margin: 0; padding-left: 20px; } .changelog li { margin: 4px 0; }
+/* A planning step's answer, read as a plan. */
+.plan-view h4 { margin: 12px 0 4px; }
+.plan-view ol, .plan-view ul { margin: 4px 0; padding-left: 20px; }
+.plan-qs > li { margin-bottom: 8px; }
+.plan-json { white-space: pre-wrap; max-height: 360px; overflow: auto; }

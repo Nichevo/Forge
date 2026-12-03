@@ -322,7 +322,7 @@ function drawSidebar() {
     status.update_available && !updateWatch ? h("div", {}, h("a", { href: "#/updates" }, "Update to " + status.update_available.version)) : "");
   const approvals = status.pending_approvals || [];
   const asking = new Set(approvals.map((a) => a.task_id));
-  const waiting = approvals.length + (status.waiting || []).filter((t) => !asking.has(t.id)).length;
+  const waiting = approvals.length + (status.waiting || []).filter((t) => !asking.has(t.id)).length + (status.epic_reviews || []).length;
   const badge = (sel, label, n, title) => {
     const a = document.querySelector(sel);
     if (a) a.replaceChildren(label, n ? h("span", { class: "count", title }, n) : "");
@@ -1170,6 +1170,8 @@ async function home() {
       ...approvals.map((a) => ({ key: "a:" + a.id, tag: ["Approve", "risky"], title: "#" + a.task_id + " " + (titles[String(a.task_id)] || "Task"), sub: "Wants to " + (a.details && a.details.headline ? a.details.headline : a.action), at: a.created_at, project: tp[String(a.task_id)], a })),
       ...waiting.map((t) => ({ key: "w:" + t.id, tag: t.proposal ? ["Split", "q"] : t.waiting && t.waiting.kind === "question" ? ["Question", "q"] : t.backend === "you" ? ["Your step", "q"] : ["Waiting", "q"],
         title: "#" + t.id + " " + t.title, sub: t.proposal ? "Wants to split into steps" : t.waiting ? t.waiting.why.replace(/^It asked you: /, "") : "Waiting for you", at: t.updated_at, project: t.project, t })),
+      ...(s.epic_reviews || []).filter((e) => inProject(e.project)).map((e) => ({ key: "e:" + e.id, tag: ["Plan", "q"], title: "Epic #" + e.id + " " + e.goal,
+        sub: planWaitWords(e), project: e.project, epicReview: e })),
     ], "Nothing needs you right now."],
     ["To read", toRead.map((t) => ({ key: "r:" + t.id, tag: [t.status === "done" ? "Done" : t.status === "failed" ? "Failed" : "Check", t.status === "done" ? "ok" : "risky"], title: "#" + t.id + " " + t.title, sub: "Finished " + ago(t.updated_at), at: t.updated_at, project: t.project, t }))],
     ["Forge noticed", noticed.map((f) => ({ key: "n:" + f.id, tag: ["Noticed", "plain"], title: f.title, sub: f.detail || f.fix || "", at: f.found_at, f }))],
@@ -1275,6 +1277,16 @@ async function inboxPane(it, ctx) {
       h("div", { class: "row", style: "margin-top:8px" }, open(r.task_id),
         h("button", { title: "Stop for now and keep what it has done", onclick: act(() => api("POST", `/api/tasks/${r.task_id}/pause`), "Paused") }, "Pause"),
         h("button", { class: "danger", onclick: act(() => api("POST", `/api/tasks/${r.task_id}/stop`), "Cancelled") }, "Cancel")));
+  }
+  if (it.epicReview) {
+    const e = it.epicReview;
+    return h("div", { class: "card" },
+      h("h3", {}, "Epic #" + e.id + " " + e.goal),
+      h("p", {}, "Its plan is ready and nothing runs until you say so. " + planWaitWords(e) + "."),
+      h("p", { class: "muted small" }, "On the epic's page you can answer the questions (or go with the assumptions it made), change any step, then Approve."),
+      h("div", { class: "row" },
+        keyed(h("a", { class: "button primary", href: "#/epics/" + e.id }, e.questions ? "Answer and approve" : "Review and approve"), "o"),
+        e.planner_task && h("a", { class: "button", href: "#/tasks/" + e.planner_task }, "See how it planned")));
   }
   if (it.paused) {
     const t = it.paused;
@@ -2390,6 +2402,50 @@ function liveReply(live) {
       : h("div", { class: "muted" }, thinking ? "Thinking…" : tools.length ? "Working with " + tools[tools.length - 1] + "…" : "On it…"));
 }
 
+// A planning step answers in JSON so Forge can read the plan. In the
+// conversation it reads as a plan: what it said first, its questions with
+// their answers to pick, the requirements and the steps. The JSON stays
+// behind "Show the JSON".
+function planFromText(text) {
+  const a = text.indexOf("{"), b = text.lastIndexOf("}");
+  if (a < 0 || b <= a) return null;
+  try {
+    const plan = JSON.parse(text.slice(a, b + 1));
+    if (!plan || typeof plan !== "object" || !(Array.isArray(plan.tasks) || Array.isArray(plan.questions))) return null;
+    const before = text.slice(0, a).replace(/```(json)?\s*$/i, "").trim();
+    const after = text.slice(b + 1).replace(/^\s*```/, "").trim();
+    return { plan, before, after, json: text.slice(a, b + 1) };
+  } catch (e) { return null; }
+}
+function planView(p, epicId) {
+  const { plan } = p;
+  const qs = plan.questions || [], reqs = plan.requirements || [], steps = plan.tasks || [], ms = plan.milestones || [];
+  const raw = h("pre", { class: "mono small plan-json", hidden: true }, p.json);
+  return h("div", { class: "plan-view" },
+    p.before && markdown(p.before),
+    qs.length > 0 && h("div", {},
+      h("h4", {}, qs.length === 1 ? "1 question for you" : qs.length + " questions for you"),
+      h("ol", { class: "plan-qs" }, qs.map((q) => h("li", {},
+        h("b", {}, q.q || q.question || ""),
+        q.why && h("div", { class: "muted small" }, "Why it matters: " + q.why),
+        (q.options || []).length > 0 && h("ul", { class: "small" }, q.options.map((o) => h("li", {}, typeof o === "string" ? o : [o.answer, o.leads_to ? h("span", { class: "muted" }, " → " + o.leads_to) : ""]))),
+        (q.assume || q.assumption) && h("div", { class: "small" }, h("span", { class: "muted" }, "If you don't answer: "), q.assume || q.assumption)))),
+      epicId && h("a", { class: "button small primary", href: "#/epics/" + epicId }, "Answer on the epic's page")),
+    reqs.length > 0 && h("div", {},
+      h("h4", {}, "Requirements"),
+      h("ul", { class: "small" }, reqs.map((r) => h("li", {}, h("b", {}, (r.id || "") + " "), r.text || "")))),
+    steps.length > 0 && h("div", {},
+      h("h4", {}, steps.length === 1 ? "1 step" : steps.length + " steps"),
+      h("ol", { class: "small plan-steps" }, steps.map((st) => h("li", {},
+        h("b", {}, st.title || ""),
+        st.role && h("span", { class: "pill", style: "margin-left:6px" }, st.role),
+        st.milestone && ms[st.milestone - 1] ? h("span", { class: "muted" }, " · " + ms[st.milestone - 1]) : "",
+        (st.covers || []).length > 0 && h("span", { class: "muted" }, " · covers " + st.covers.join(", ")))))),
+    p.after && markdown(p.after),
+    h("button", { class: "link small", onclick: (e) => { raw.hidden = !raw.hidden; e.currentTarget.textContent = raw.hidden ? "Show the JSON" : "Hide the JSON"; } }, "Show the JSON"),
+    raw);
+}
+
 function chatView(t, conv, clamp, live) {
   const cur = status.currency || "";
   // The question the task waits on: the last one, with no reply after it.
@@ -2405,7 +2461,8 @@ function chatView(t, conv, clamp, live) {
     const fullKey = t.id + ":" + i;
     const long = clamp && m.who === "model" && m.body.length > 420;
     const folded = long && !shownInFull.has(fullKey);
-    const bubble = h("div", { class: "bubble" }, m.who === "model" ? markdown(m.body) : m.body);
+    const asPlan = m.who === "model" && ["plan", "replan"].includes(t.kind) ? planFromText(m.body) : null;
+    const bubble = h("div", { class: "bubble" }, asPlan ? planView(asPlan, t.epic_id) : m.who === "model" ? markdown(m.body) : m.body);
     const el = h("div", { class: "event msg " + m.who + (folded ? " clamp" : "") },
       h("div", { class: "who" }, who + (m.at ? " · " + ago(m.at) : "")),
       m.run && m.run.read && m.run.read.length ? readStep(m.run.read) : null, bubble);
@@ -2568,6 +2625,11 @@ function replyBox(t) {
       : "Carries this task on, with everything it already knows. Ctrl+Enter sends."));
 }
 
+function planWaitWords(e) {
+  const steps = e.steps === 1 ? "1 step" : e.steps + " steps";
+  return e.questions ? (e.questions === 1 ? "1 question" : e.questions + " questions") + " to answer, then approve " + steps : "Approve " + steps;
+}
+
 // Resume now, tonight or tomorrow morning.
 function resumeButtons(id) {
   return h("span", { class: "row", style: "gap:6px" },
@@ -2584,6 +2646,7 @@ function statusLine(t, d, running) {
     : t.status === "queued" ? "Waiting for its turn to start."
     : t.status === "handed-back" ? "It will try again by itself. Pause or Close it if you don't want that."
     : t.status === "waiting" ? "Waiting for you: " + (d.waiting && d.waiting.why ? d.waiting.why : "see below") + "."
+    : t.status === "done" && d.epic_review ? "Finished planning. The plan now waits for your OK on the epic's page."
     : t.status === "done" ? "Finished. Reply below to carry on, or Close it if you are done with it."
     : t.status === "failed" ? "Failed. Run it again, reply with what to change, or Close it."
     : t.status === "cancelled" ? "Cancelled. Run it again if you change your mind."
@@ -2655,6 +2718,9 @@ async function task(id, fresh) {
       h("span", {}, h("strong", {}, "It asked you a question. "), "Answer it at the end of the conversation."),
       h("button", { class: "small", onclick: () => document.querySelector('[data-keep="reply-' + id + '"]').focus() }, "Answer")),
     d.web_offer && allowWebBanner(t),
+    d.epic_review && h("div", { class: "banner attention row spread", style: "margin-top:14px" },
+      h("span", {}, h("strong", {}, "The plan waits for you. "), planWaitWords(d.epic_review) + ", on the epic's page. Nothing runs until you approve it."),
+      h("a", { class: "button small primary", href: "#/epics/" + d.epic_review.epic }, d.epic_review.questions ? "Answer and approve" : "Review and approve")),
     t.not_before && new Date(t.not_before) > new Date() && ["queued", "handed-back"].includes(t.status) && h("div", { class: "banner row spread", style: "margin-top:14px" },
       h("span", {}, "Starts " + localTime(t.not_before) + ", as asked."),
       h("button", { class: "small primary", onclick: act(() => api("POST", `/api/tasks/${id}/later`, {}), "Starting as soon as there is room") }, "Start now")),
