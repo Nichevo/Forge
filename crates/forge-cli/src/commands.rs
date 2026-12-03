@@ -676,13 +676,15 @@ pub fn schedule(store: &Store, cfg: &ForgeConfig, cmd: ScheduleCommand) -> Resul
                 println!("No schedules. Add one with: forge schedule add nightly --cron \"0 2 * * *\" --title \"...\"");
             }
             for s in list {
-                let next = forge_core::schedule::parse_cron(&s.cron)
-                    .ok()
-                    .and_then(|c| forge_core::schedule::next_after(&c, chrono::Utc::now()));
+                let next = s.next_run(chrono::Utc::now());
                 println!(
                     "{:<16} {:<14} {:<7} next {:<16} {}",
                     s.name,
-                    s.cron,
+                    if s.cron.is_empty() {
+                        s.plan.kind.as_str()
+                    } else {
+                        s.cron.as_str()
+                    },
                     if s.enabled { "on" } else { "paused" },
                     next.map(|n| n
                         .with_timezone(&chrono::Local)

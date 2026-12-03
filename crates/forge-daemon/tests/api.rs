@@ -926,6 +926,88 @@ async fn projects_have_defaults_priority_and_an_overview() {
 }
 
 #[tokio::test]
+async fn schedule_kinds_runs_week_and_tool_tracking() {
+    let paths = temp_paths("sched-kinds");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+
+    // Rounds until good enough: no clock, a stop rule, a plain summary.
+    let (code, r) = c
+        .post(
+            "/api/schedules",
+            json!({"kind": "rounds", "ask": "Fix the parser until its tests pass",
+                   "done_when": "all parser tests pass", "stop": {"max_runs": 3}}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let rounds = r["name"].as_str().unwrap().to_string();
+    let (_, list) = c.get("/api/schedules").await;
+    let row = &list[0];
+    assert_eq!(row["kind"], "rounds", "{row}");
+    assert_eq!(row["cron"], "");
+    assert!(row["summary"].as_str().unwrap().contains("3"), "{row}");
+
+    // Run now: the task is told it is round 1 and how to report back.
+    let (code, r) = c
+        .post(&format!("/api/schedules/{rounds}/run"), json!({}))
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let (_, t) = c.get(&format!("/api/tasks/{}", r["task"])).await;
+    let spec = t["task"]["spec"].as_str().unwrap();
+    assert!(spec.contains("From the schedule"), "{spec}");
+    assert!(spec.contains("report_outcome"), "{spec}");
+    let (code, h) = c.get(&format!("/api/schedules/{rounds}/runs")).await;
+    assert_eq!(code, 200, "{h}");
+    assert_eq!(h["runs"].as_array().unwrap().len(), 1, "{h}");
+    assert_eq!(h["runs"][0]["outcome"], "running");
+
+    // A timetable can skip its next run, and the week view shows it.
+    let (_, r) = c
+        .post(
+            "/api/schedules",
+            json!({"ask": "Tidy the inbox", "when": "every hour"}),
+        )
+        .await;
+    let hourly = r["name"].as_str().unwrap().to_string();
+    let (code, r) = c
+        .post(
+            &format!("/api/schedules/{hourly}/skip"),
+            json!({"skip": true}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let (code, up) = c.get("/api/schedules/upcoming?days=1").await;
+    assert_eq!(code, 200, "{up}");
+    let mine: Vec<_> = up["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["name"] == hourly.as_str())
+        .collect();
+    assert!(mine.len() >= 20, "{up}");
+    assert_eq!(mine[0]["skipped"], true);
+    assert_eq!(mine[1]["skipped"], false);
+
+    // Look back › Schedule tools: the practice set and its switch.
+    let (code, st) = c.get("/api/schedule-tools").await;
+    assert_eq!(code, 200, "{st}");
+    assert_eq!(st["practice"]["drills"].as_array().unwrap().len(), 8);
+    assert_eq!(st["practice"]["on"], true);
+    assert!(st["tiles"].is_object() && st["weeks"].is_array(), "{st}");
+    c.post("/api/schedule-tools/practice", json!({"on": false}))
+        .await;
+    assert_eq!(
+        c.get("/api/schedule-tools").await.1["practice"]["on"],
+        false
+    );
+}
+
+#[tokio::test]
 async fn schedules_from_words_run_later_and_quiet_hours() {
     let paths = temp_paths("sched");
     let data = paths.data_dir.clone();

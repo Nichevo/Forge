@@ -29,7 +29,7 @@ static NOW: AtomicBool = AtomicBool::new(false);
 static DOING: Mutex<String> = Mutex::new(String::new());
 
 /// Keyboard and mouse still this long before probes run on their own.
-const IDLE_FOR: u64 = 10 * 60;
+pub(crate) const IDLE_FOR: u64 = 10 * 60;
 /// Probes per model per turn of the loop, so a task never waits long.
 const PROBES_AT_ONCE: usize = 6;
 /// Answers turned into vectors per turn.
@@ -39,14 +39,14 @@ fn doing(text: &str) {
     *DOING.lock().unwrap() = text.to_string();
 }
 
-fn busy(shared: &Shared) -> bool {
+pub(crate) fn busy(shared: &Shared) -> bool {
     !shared.running.lock().unwrap().is_empty()
         || shared.stepping_aside.lock().unwrap().is_some()
         || *shared.on_hold.lock().unwrap()
 }
 
 /// The backend the map is for.
-fn backend(shared: &Shared, s: &Settings) -> anyhow::Result<Backend> {
+pub(crate) fn backend(shared: &Shared, s: &Settings) -> anyhow::Result<Backend> {
     let cfg = shared.env.config.pick(s.backend.as_deref())?;
     Backend::connect_with(cfg, Some(&shared.env.secrets))
 }
@@ -56,7 +56,10 @@ fn is_embedder(name: &str, caps: &[String]) -> bool {
 }
 
 /// Installed chat models that fit the GPU, with their sizes.
-async fn chat_models(shared: &Shared, be: &Backend) -> anyhow::Result<Vec<(String, Option<u64>)>> {
+pub(crate) async fn chat_models(
+    shared: &Shared,
+    be: &Backend,
+) -> anyhow::Result<Vec<(String, Option<u64>)>> {
     let installed = be.list_models().await?;
     {
         let mut store = shared.store()?;

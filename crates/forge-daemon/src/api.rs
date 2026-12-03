@@ -69,6 +69,24 @@ pub fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/schedules/preview", post(crate::schedule_api::preview))
         .route(
+            "/api/schedules/upcoming",
+            get(crate::schedule_api::upcoming),
+        )
+        .route(
+            "/api/schedule-tools",
+            get(crate::schedule_tools_api::summary),
+        )
+        .route(
+            "/api/schedule-tools/practice",
+            post(crate::schedule_tools_api::set_practice),
+        )
+        .route("/api/schedules/:name/runs", get(crate::schedule_api::runs))
+        .route(
+            "/api/schedules/:name/skip",
+            post(crate::schedule_api::skip_next),
+        )
+        .route("/api/schedules/:name/edit", post(crate::schedule_api::edit))
+        .route(
             "/api/schedules/:name",
             axum::routing::delete(crate::schedule_api::delete),
         )

@@ -1,117 +1,310 @@
-//! Schedules in the window: list them with their next run in plain words,
-//! add one from words such as "every weekday at 7am", pause, resume or
-//! delete one. Also "run later" for one task, and quiet hours.
+//! Schedules in the window: list them with their kind, status, next run
+//! and last runs; add one of any kind (once, timetable, retry, watch,
+//! rounds); pause for a while, resume, skip the next run, run now, edit or
+//! delete one; its history; the runs coming up. Also "run later" for one
+//! task, and quiet hours.
 
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::{Extension, Json};
 use chrono::Local;
 use forge_core::schedule;
-use forge_core::store::{Device, TaskStatus, TaskTemplate};
+use forge_core::schedule_plan::{self, Kind};
+use forge_core::store::{Device, Schedule, ScheduleRun, TaskStatus, TaskTemplate};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::api::{require_local, ApiResult};
 use crate::Shared;
 
-/// Every schedule, with its time in words and when it next runs.
+/// Every schedule, with its kind, its rules in words, its status, its
+/// next run and its last runs.
 pub async fn list(State(shared): State<Arc<Shared>>) -> ApiResult {
     let store = shared.store()?;
     let now = chrono::Utc::now();
-    let out: Vec<Value> = store
-        .list_schedules()?
-        .into_iter()
-        .map(|s| {
-            let next = s
-                .enabled
-                .then(|| schedule::parse_cron(&s.cron).ok())
-                .flatten()
-                .and_then(|c| schedule::next_after(&c, now));
-            let mut v = json!(s);
-            v["when"] = json!(schedule::describe(&s.cron));
-            v["next"] = json!(next);
-            v["next_local"] =
-                json!(next.map(|n| n.with_timezone(&Local).format("%a %d %b %H:%M").to_string()));
-            v
-        })
-        .collect();
+    let quiet = crate::worker::quiet_hours(&store);
+    let mut out = Vec::new();
+    for s in store.list_schedules()? {
+        let runs = store.schedule_runs(s.id, 7)?;
+        out.push(schedule_json(&s, &runs, quiet, now));
+    }
     Ok(Json(json!(out)))
 }
 
-#[derive(Deserialize)]
-pub struct NewSchedule {
-    /// A short name; made from the ask when left out.
-    #[serde(default)]
-    name: String,
-    /// "every weekday at 7am", or a five-field cron time.
-    when: String,
-    /// What Forge is asked each time.
-    ask: String,
-    #[serde(default)]
-    project: Option<String>,
-    #[serde(default)]
-    profile: Option<String>,
+fn local(t: chrono::DateTime<chrono::Utc>) -> String {
+    t.with_timezone(&Local).format("%a %d %b %H:%M").to_string()
 }
 
-/// What a schedule's words turn into, without saving it: the window shows
-/// this so you can confirm.
+fn in_quiet(quiet: Option<(u32, u32)>, t: chrono::DateTime<chrono::Utc>) -> bool {
+    use chrono::Timelike;
+    quiet.is_some_and(|w| schedule::in_hours(w, t.with_timezone(&Local).hour()))
+}
+
+/// What the window shows for one schedule.
+fn schedule_json(
+    s: &Schedule,
+    runs: &[ScheduleRun],
+    quiet: Option<(u32, u32)>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Value {
+    let next = s.next_run(now);
+    let open = runs.iter().find(|r| r.outcome == "running");
+    let (key, label) = if s.state.paused_why.is_some() {
+        ("needs-you", "Needs you")
+    } else if s.state.finished.is_some() {
+        ("finished", "Finished")
+    } else if !s.enabled {
+        ("paused", "Paused")
+    } else if open.is_some() {
+        (
+            "running",
+            match s.plan.kind {
+                Kind::Rounds => "Round running",
+                Kind::Watch if s.state.then_stage => "Doing the work",
+                Kind::Watch => "Checking",
+                _ => "Running",
+            },
+        )
+    } else if s.state.next_at.is_some() && s.state.tries > 0
+        || (s.plan.kind == Kind::Retry && s.state.runs > 0)
+    {
+        ("retrying", "Retrying")
+    } else if s.plan.kind == Kind::Watch {
+        ("watching", "Watching")
+    } else if next.is_some_and(|n| in_quiet(quiet, n)) {
+        ("waiting", "Waits for quiet hours")
+    } else if s.state.fail_streak > 0 {
+        ("failing", "Last run failed")
+    } else {
+        ("ok", "OK")
+    };
+    // What is going on now, in a line.
+    let now_line = if let Some(why) = &s.state.paused_why {
+        format!("Paused itself: {why}")
+    } else if let Some(why) = &s.state.finished {
+        format!("Finished: {why}.")
+    } else if let Some(t) = s.state.paused_until.filter(|_| !s.enabled) {
+        format!("Paused until {}.", local(t))
+    } else if let Some(r) = open {
+        format!(
+            "{} {} is running as task #{}.",
+            stage_word(&r.stage),
+            r.n,
+            r.task_id.unwrap_or_default()
+        )
+    } else if let Some(r) = runs.iter().find(|r| r.outcome != "skipped") {
+        format!(
+            "{} {} {}{}",
+            stage_word(&r.stage),
+            r.n,
+            outcome_words(&r.outcome),
+            if r.note.trim().is_empty() || r.note == "finished" {
+                ".".to_string()
+            } else {
+                format!(": {}", forge_core::tools::truncate_middle(&r.note, 160))
+            }
+        )
+    } else {
+        "Has not run yet.".into()
+    };
+    let quiet_note = next.filter(|n| in_quiet(quiet, *n)).map(|_| {
+        "Its next run falls in quiet hours, so it starts when they end. Run now ignores them."
+    });
+    let mut v = json!(s);
+    v["when"] = json!(s.when_words());
+    v["kind"] = json!(s.plan.kind.as_str());
+    v["kind_label"] = json!(s.plan.kind.label());
+    v["summary"] = json!(s.summary());
+    v["status"] = json!({"key": key, "label": label});
+    v["now_line"] = json!(now_line);
+    v["quiet_note"] = json!(quiet_note);
+    v["next"] = json!(next);
+    v["next_local"] = json!(next.map(local));
+    v["recent"] = json!(runs
+        .iter()
+        .rev()
+        .map(|r| json!({
+            "outcome": r.outcome, "n": r.n, "stage": r.stage, "task": r.task_id,
+            "at": r.started_at, "note": r.note,
+        }))
+        .collect::<Vec<_>>());
+    v
+}
+
+fn stage_word(stage: &str) -> &'static str {
+    match stage {
+        "round" => "Round",
+        "check" => "Check",
+        "try" => "Try",
+        "retry" => "Retry",
+        "then" => "The full task",
+        _ => "Run",
+    }
+}
+
+fn outcome_words(o: &str) -> &'static str {
+    match o {
+        "done" => "worked",
+        "not_yet" => "not yet",
+        "failed" => "failed",
+        "stuck" => "got stuck",
+        "skipped" => "was skipped",
+        _ => "is running",
+    }
+}
+
+/// What a schedule's words and options turn into, without saving it: the
+/// window shows this so you can confirm.
 pub async fn preview(Json(b): Json<Value>) -> ApiResult {
-    let when = b["when"].as_str().unwrap_or_default();
-    let cron = schedule::from_words(when)?;
-    let next = schedule::next_after(&schedule::parse_cron(&cron)?, chrono::Utc::now());
+    let now = chrono::Utc::now();
+    let mut b = b;
+    // The old form sent only "when": a timetable.
+    if b.get("kind").is_none() {
+        b["kind"] = json!("timetable");
+    }
+    if b.get("ask").is_none() {
+        b["ask"] = json!("x");
+    }
+    let (plan, cron) = schedule_plan::plan_from_args(&b, now)?;
+    let when = cron.as_deref().map(schedule::describe);
+    let c = cron.as_deref().map(schedule::parse_cron).transpose()?;
+    let next = schedule_plan::next_run(&plan, &Default::default(), c.as_ref(), now);
     Ok(Json(json!({
         "cron": cron,
-        "when": schedule::describe(&cron),
-        "next_local": next.map(|n| n.with_timezone(&Local).format("%a %d %b %H:%M").to_string()),
+        "when": when,
+        "kind": plan.kind.as_str(),
+        "kind_label": plan.kind.label(),
+        "summary": plan.describe(when.as_deref()),
+        "next_local": next.map(local),
     })))
 }
 
+/// Add a schedule from the window. The body is the same as create_schedule's
+/// arguments: kind, when, ask, done_when, then, check, min_score,
+/// if_fails, stop; plus project, profile and an optional name.
 pub async fn add(
     State(shared): State<Arc<Shared>>,
     Extension(device): Extension<Device>,
-    Json(b): Json<NewSchedule>,
+    Json(b): Json<Value>,
 ) -> ApiResult {
     require_local(&device)?;
-    let cron = schedule::from_words(&b.when)?;
-    if let Some(p) = &b.profile {
+    let text = |k: &str| {
+        b.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let profile = Some(text("profile")).filter(|p| !p.is_empty());
+    if let Some(p) = &profile {
         forge_core::permissions::find_profile(&shared.env.config.profiles, p)?;
     }
-    let ask = b.ask.trim();
+    let ask = text("ask");
     if ask.is_empty() {
         return Err(anyhow::anyhow!("say what Forge should do each time").into());
     }
-    let name = if b.name.trim().is_empty() {
-        schedule::name_for(ask)
+    let (plan, cron) = schedule_plan::plan_from_args(&b, chrono::Utc::now())?;
+    let name = if text("name").is_empty() {
+        schedule::name_for(&ask)
     } else {
-        b.name.trim().to_string()
+        text("name")
     };
-    let title: String = ask.lines().next().unwrap_or(ask).chars().take(80).collect();
+    let title: String = ask
+        .lines()
+        .next()
+        .unwrap_or(&ask)
+        .chars()
+        .take(80)
+        .collect();
+    let project = Some(text("project"))
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| "inbox".into());
     let store = shared.store()?;
-    let id = store.add_schedule(
+    let id = store.add_schedule_with(
         &name,
-        &cron,
+        cron.as_deref().unwrap_or(""),
         &TaskTemplate {
-            project: b.project.unwrap_or_else(|| "inbox".into()),
+            project,
             title,
-            spec: ask.to_string(),
-            profile: b.profile,
+            spec: ask.clone(),
+            profile,
             ..Default::default()
         },
+        &plan,
     )?;
+    shared.wake.notify_one();
+    let when = cron.as_deref().map(schedule::describe);
     Ok(Json(json!({
         "id": id,
         "name": name,
         "cron": cron,
-        "when": schedule::describe(&cron),
+        "when": when.clone().unwrap_or_else(|| plan.kind.label().to_lowercase()),
+        "summary": plan.describe(when.as_deref()),
     })))
+}
+
+/// Change a schedule from the window: its time, what it asks and its rules.
+/// Its kind stays; what it has done so far is kept.
+pub async fn edit(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(name): Path<String>,
+    Json(mut b): Json<Value>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let s = found(&store, &name)?;
+    b["kind"] = json!(s.plan.kind.as_str());
+    if b.get("when")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .is_empty()
+        && s.plan.kind.uses_cron()
+    {
+        b["when"] = json!(s.cron);
+    }
+    let (mut plan, cron) = schedule_plan::plan_from_args(&b, chrono::Utc::now())?;
+    if plan.start_at.is_none() && !s.plan.kind.uses_cron() {
+        plan.start_at = s.plan.start_at;
+    }
+    plan.made_by_task = s.plan.made_by_task;
+    plan.made_by_model = s.plan.made_by_model.clone();
+    store.set_schedule_plan(s.id, &plan)?;
+    let ask = b
+        .get("ask")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|a| !a.is_empty());
+    let change = schedule::Change {
+        cron: cron.filter(|c| *c != s.cron),
+        ask: ask.filter(|a| *a != s.template.spec).map(str::to_string),
+        ..Default::default()
+    };
+    if change != schedule::Change::default() {
+        store.update_schedule(&name, &change)?;
+    }
+    shared.wake.notify_one();
+    let s = found(&store, &name)?;
+    Ok(Json(json!({"name": name, "summary": s.summary()})))
+}
+
+fn found(store: &forge_core::store::Store, name: &str) -> anyhow::Result<Schedule> {
+    store
+        .get_schedule(name)?
+        .ok_or_else(|| anyhow::anyhow!("there is no schedule called '{name}'"))
 }
 
 #[derive(Deserialize)]
 pub struct On {
     on: bool,
+    /// When pausing: until when, in words ("tomorrow at 7am", "in 2 days").
+    #[serde(default)]
+    until: Option<String>,
 }
 
+/// Pause (for a while, or until resumed) or resume a schedule.
 pub async fn set_enabled(
     State(shared): State<Arc<Shared>>,
     Extension(device): Extension<Device>,
@@ -119,8 +312,160 @@ pub async fn set_enabled(
     Json(b): Json<On>,
 ) -> ApiResult {
     require_local(&device)?;
-    shared.store()?.set_schedule_enabled(&name, b.on)?;
-    Ok(Json(json!({"name": name, "enabled": b.on})))
+    let store = shared.store()?;
+    let mut s = found(&store, &name)?;
+    let now = chrono::Utc::now();
+    if b.on {
+        schedule_plan::resume(&mut s.plan, &mut s.state, now);
+        store.set_schedule_plan(s.id, &s.plan)?;
+    } else {
+        s.state.paused_until = match b.until.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+            Some(u) => Some(schedule::start_time(u, Local::now())?),
+            None => None,
+        };
+    }
+    store.set_schedule_state(s.id, &s.state)?;
+    store.set_schedule_enabled(&name, b.on)?;
+    shared.wake.notify_one();
+    Ok(Json(
+        json!({"name": name, "enabled": b.on, "until": s.state.paused_until.map(local)}),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct Skip {
+    #[serde(default = "yes")]
+    skip: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Skip a timetable's next run, or stop skipping it.
+pub async fn skip_next(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(name): Path<String>,
+    Json(b): Json<Skip>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let s = found(&store, &name)?;
+    if !s.plan.kind.uses_cron() && b.skip {
+        return Err(anyhow::anyhow!(
+            "only schedules on a timetable can skip a run; pause this one instead"
+        )
+        .into());
+    }
+    store.update_schedule(
+        &name,
+        &schedule::Change {
+            skip_next: Some(b.skip),
+            ..Default::default()
+        },
+    )?;
+    let next = s.next_run(chrono::Utc::now());
+    Ok(Json(
+        json!({"name": name, "skip": b.skip, "next_local": next.map(local)}),
+    ))
+}
+
+/// A schedule's history, newest first, with the tasks behind each run.
+pub async fn runs(State(shared): State<Arc<Shared>>, Path(name): Path<String>) -> ApiResult {
+    let store = shared.store()?;
+    let s = found(&store, &name)?;
+    let quiet = crate::worker::quiet_hours(&store);
+    let runs = store.schedule_runs(s.id, 200)?;
+    let now = chrono::Utc::now();
+    let mut v = schedule_json(&s, &runs[..runs.len().min(7)], quiet, now);
+    // The brief its next run gets, for drilling in.
+    v["next_brief"] = json!(schedule_plan::brief(
+        &s.name,
+        &s.plan,
+        &s.state,
+        s.state.runs + 1
+    ));
+    v["runs"] = json!(runs
+        .iter()
+        .map(|r| {
+            let task = r.task_id.and_then(|id| store.get_task(id).ok().flatten());
+            json!({
+                "id": r.id, "n": r.n, "stage": stage_word(&r.stage), "outcome": r.outcome,
+                "outcome_words": outcome_words(&r.outcome), "note": r.note, "score": r.score,
+                "model": r.model, "task": r.task_id, "task_status": task.map(|t| t.status.as_str()),
+                "started": r.started_at, "started_local": local(r.started_at),
+                "minutes": r.ended_at.map(|e| (e - r.started_at).num_minutes()),
+            })
+        })
+        .collect::<Vec<_>>());
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+pub struct Upcoming {
+    #[serde(default)]
+    days: Option<i64>,
+}
+
+/// Runs coming up in the next day or week, with quiet hours, for the
+/// next-24-hours strip and the week view. Tasks set to run later are
+/// included.
+pub async fn upcoming(State(shared): State<Arc<Shared>>, Query(q): Query<Upcoming>) -> ApiResult {
+    let days = q.days.unwrap_or(1).clamp(1, 14);
+    let store = shared.store()?;
+    let now = chrono::Utc::now();
+    let until = now + chrono::Duration::days(days);
+    let quiet = crate::worker::quiet_hours(&store);
+    let mut items = Vec::new();
+    for s in store.list_schedules()? {
+        if !s.enabled {
+            continue;
+        }
+        let runs = store.schedule_runs(s.id, 30)?;
+        // How long its runs usually take, for the week view's blocks.
+        let took: Vec<i64> = runs
+            .iter()
+            .filter_map(|r| r.ended_at.map(|e| (e - r.started_at).num_minutes()))
+            .collect();
+        let minutes = if took.is_empty() {
+            10
+        } else {
+            (took.iter().sum::<i64>() / took.len() as i64).clamp(2, 240)
+        };
+        let c = s.cron_schedule();
+        for (i, at) in schedule_plan::upcoming(&s.plan, &s.state, c.as_ref(), now, until)
+            .into_iter()
+            .enumerate()
+        {
+            let skipped = i == 0 && s.state.skip_next && s.state.next_at.is_none();
+            items.push(json!({
+                "name": s.name, "title": s.template.title, "kind": s.plan.kind.as_str(),
+                "project": s.template.project,
+                "at": at, "at_local": local(at), "minutes": minutes,
+                "quiet": in_quiet(quiet, at), "skipped": skipped,
+            }));
+        }
+    }
+    for t in store.list_tasks(None)? {
+        if t.status != TaskStatus::Queued {
+            continue;
+        }
+        if let Some(at) = t.not_before.filter(|a| *a > now && *a <= until) {
+            items.push(json!({
+                "name": null, "task": t.id, "title": t.title, "kind": "later",
+                "project": t.project,
+                "at": at, "at_local": local(at), "minutes": 10,
+                "quiet": in_quiet(quiet, at), "skipped": false,
+            }));
+        }
+    }
+    items.sort_by(|a, b| a["at"].as_str().cmp(&b["at"].as_str()));
+    Ok(Json(json!({
+        "from": now, "until": until, "days": days,
+        "quiet_hours": quiet.map(|(a, b)| json!([a, b])),
+        "items": items,
+    })))
 }
 
 pub async fn delete(
@@ -133,8 +478,9 @@ pub async fn delete(
     Ok(Json(json!({"deleted": name})))
 }
 
-/// Run a schedule now, once, without waiting for its time. Its next
-/// regular run stays as it was.
+/// Run a schedule now, without waiting for its time: its next run starts
+/// straight away, as part of its history. A finished schedule starts again.
+/// A timetable's next regular run stays as it was.
 pub async fn run_now(
     State(shared): State<Arc<Shared>>,
     Extension(device): Extension<Device>,
@@ -142,11 +488,7 @@ pub async fn run_now(
 ) -> ApiResult {
     require_local(&device)?;
     let store = shared.store()?;
-    let s = store
-        .list_schedules()?
-        .into_iter()
-        .find(|s| s.name == name)
-        .ok_or_else(|| anyhow::anyhow!("there is no schedule called '{name}'"))?;
+    let mut s = found(&store, &name)?;
     let batch = format!("schedule:{}", s.name);
     if let Some(t) = store.tasks_in_batch(&batch)?.into_iter().find(|t| {
         matches!(
@@ -159,27 +501,35 @@ pub async fn run_now(
             t.id
         )));
     }
-    let t = &s.template;
-    let task = store.add_task(&forge_core::store::NewTask {
-        project: t.project.clone(),
-        title: t.title.clone(),
-        spec: t.spec.clone(),
-        kind: t.kind.clone(),
-        model: t.model.clone(),
-        backend: t.backend.clone(),
-        profile: t.profile.clone(),
-        queued: true,
-        batch: Some(batch),
-        ..Default::default()
-    })?;
+    let now = chrono::Utc::now();
+    // Judge a run that just ended first, so the new one hears about it.
+    let _ = schedule_plan::settle(&store, &mut s, now)?;
+    let fired_before = s.last_fired_at;
+    schedule_plan::run_now(&s.plan, &mut s.state, now);
+    if !s.enabled {
+        schedule_plan::resume(&mut s.plan, &mut s.state, now);
+        s.state.next_at = Some(now);
+        store.set_schedule_enabled(&s.name, true)?;
+        s.enabled = true;
+    }
+    store.set_schedule_plan(s.id, &s.plan)?;
+    store.set_schedule_state(s.id, &s.state)?;
+    let fired = schedule_plan::fire(&store, &mut s, now, chrono::Duration::zero())?
+        .ok_or_else(|| anyhow::anyhow!("the schedule could not start; look at its history"))?;
+    // A timetable keeps its regular time: this run was extra.
+    if s.plan.kind.uses_cron() {
+        if let Some(f) = fired_before {
+            store.set_schedule_fired(s.id, f)?;
+        }
+    }
     store.add_note(
-        task.id,
+        fired.task.id,
         "forge",
         "message",
         &format!("You ran schedule '{}' now, outside its time.", s.name),
     )?;
     shared.wake.notify_one();
-    Ok(Json(json!({"schedule": s.name, "task": task.id})))
+    Ok(Json(json!({"schedule": s.name, "task": fired.task.id})))
 }
 
 #[derive(Deserialize)]
