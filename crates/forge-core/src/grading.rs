@@ -678,12 +678,18 @@ pub(crate) async fn ask(
     let opts = ChatOptions {
         num_ctx: Some(16_384),
         temperature: Some(0.0),
-        reuse_window: true,
         ..Default::default()
     };
     let reply = tokio::time::timeout(
         std::time::Duration::from_secs(600),
-        backend.chat(&judge.model, messages, &[], &opts, |_| {}),
+        backend.chat_json(
+            &judge.model,
+            messages,
+            &opts,
+            serde_json::json!({"type": "object", "properties": {
+                "scores": {"type": "object", "additionalProperties": {"type": "number"}},
+                "reason": {"type": "string"}}, "required": ["scores", "reason"]}),
+        ),
     )
     .await
     .map_err(|_| anyhow!("the review model took more than 10 minutes"))??;

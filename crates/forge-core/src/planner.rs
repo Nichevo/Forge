@@ -181,6 +181,32 @@ pub struct Epic {
     pub models: crate::variety::ModelLock,
 }
 
+/// The plan's shape as a JSON schema, for a model server that can keep a
+/// reply to it.
+pub fn plan_schema() -> serde_json::Value {
+    let strings = serde_json::json!({"type": "array", "items": {"type": "string"}});
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "questions": {"type": "array", "items": {"type": "object", "properties": {
+                "q": {"type": "string"}, "why": {"type": "string"}, "assume": {"type": "string"},
+                "options": {"type": "array", "items": {"type": "object", "properties": {
+                    "answer": {"type": "string"}, "leads_to": {"type": "string"}},
+                    "required": ["answer"]}}},
+                "required": ["q", "assume"]}},
+            "milestones": strings,
+            "requirements": {"type": "array", "items": {"type": "object", "properties": {
+                "id": {"type": "string"}, "text": {"type": "string"}}, "required": ["id", "text"]}},
+            "tasks": {"type": "array", "items": {"type": "object", "properties": {
+                "title": {"type": "string"}, "spec": {"type": "string"}, "role": {"type": "string"},
+                "covers": strings, "milestone": {"type": "integer"},
+                "after": {"type": "array", "items": {"type": "integer"}}},
+                "required": ["title", "spec"]}}
+        },
+        "required": ["requirements", "tasks"]
+    })
+}
+
 /// Read the planner's JSON answer.
 pub fn parse_plan(reply: &str) -> Result<Plan> {
     let start = reply

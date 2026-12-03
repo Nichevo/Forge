@@ -970,7 +970,7 @@ pub async fn run_task<H: RunHooks>(
     }
     // Lean tools: the step sees the tools it needs; the rest are one
     // more_tools call (or a call by name) away.
-    let all_specs = specs.clone();
+    let mut all_specs = specs.clone();
     let lean_on = !specs.is_empty()
         && !PLANNING_KINDS.contains(&task.kind.as_str())
         && crate::lean::load(store)?.on;
@@ -1055,6 +1055,51 @@ pub async fn run_task<H: RunHooks>(
         about.push_str("\n\n");
         about.push_str(&d.note());
     }
+    // The folder's check (the project's own, else the usual one for its
+    // kind of folder): the model may run it with run_check, and when it
+    // says it is done Forge runs it and hands any failures back to fix in
+    // this same run, while the model still has the work in mind.
+    let loop_check: Option<String> = match ws.as_ref() {
+        Some(w) if !planning && !specs.is_empty() => store
+            .get_project(&task.project)?
+            .and_then(|p| p.check_cmd)
+            .filter(|c| !c.trim().is_empty())
+            .or_else(|| {
+                (fb.guess_check && w.repo.is_some())
+                    .then(|| crate::feedback::guess_check(&w.path))
+                    .flatten()
+                    .filter(|c| {
+                        toolbox
+                            .guard
+                            .check(&crate::permissions::Action::Run(c.clone()))
+                            == Decision::Allow
+                    })
+            }),
+        _ => None,
+    };
+    if let Some(cmd) = &loop_check {
+        let sp = crate::tools::spec(
+            "run_check",
+            &format!(
+                "Run this folder's check (`{cmd}`) and see whether it passes, with its output. \
+                 Forge runs it again when you finish."
+            ),
+            json!({"type":"object","properties":{}}),
+        );
+        all_specs.push(sp.clone());
+        tools_on.insert("run_check".into());
+        if lean_on {
+            specs = crate::lean::shown(&all_specs, &tools_on);
+        } else {
+            specs.push(sp);
+        }
+    }
+    let mut fix_rounds = 0usize;
+    let mut fix_asked_at: Option<usize> = None;
+    let mut checked_in_run: Option<CheckResult> = None;
+    // A plan that is not valid JSON is asked for again once, in the shape
+    // asked for (Ollama keeps the reply to it).
+    let mut json_retried = false;
     let wants_proof = fb.proof && !planning && specs.iter().any(|s| s.name == "update_checklist");
     if wants_proof {
         about.push_str("\n\n");
@@ -1126,9 +1171,21 @@ pub async fn run_task<H: RunHooks>(
         None => Vec::new(),
     };
 
-    let chat_opts = ChatOptions {
+    // On Ollama: keep the model loaded between tasks (the next one
+    // usually wants it too), and let a thinking model think hard where it
+    // pays: plans, checks and retries.
+    let on_ollama = backend.config().kind == crate::backend::BackendKind::Ollama;
+    let thinks = on_ollama
+        && store
+            .list_models(Some(backend.name()))?
+            .iter()
+            .find(|m| m.name == opts.model)
+            .is_some_and(|m| m.capabilities.iter().any(|c| c == "thinking"));
+    let mut chat_opts = ChatOptions {
         num_ctx,
         temperature: opts.temperature,
+        keep_alive: (on_ollama && backend.config().is_local()).then(|| KEEP_LOADED.to_string()),
+        think: (thinks && (planning || task.handbacks > 0)).then_some(true),
         ..Default::default()
     };
     // This PC's GPU readings only describe backends running on this PC.
@@ -1409,6 +1466,59 @@ pub async fn run_task<H: RunHooks>(
                     messages.push(ask);
                     continue;
                 }
+                // A plan must be JSON: ask once more, in that shape.
+                if matches!(task.kind.as_str(), "plan" | "replan") && !json_retried {
+                    if let Err(e) = crate::planner::parse_plan(&visible(&reply.content)) {
+                        json_retried = true;
+                        store.add_event(run_id, "nudge", &json!({"why": "plan is not JSON"}))?;
+                        let ask = ChatMessage::user(format!(
+                            "Forge could not read that as the plan: {e:#}. Reply with only the JSON object, \
+                             in the shape asked for, and nothing else."
+                        ));
+                        store.add_event(run_id, "message", &serde_json::to_value(&ask)?)?;
+                        messages.push(ask);
+                        if backend.config().kind == crate::backend::BackendKind::Ollama {
+                            chat_opts.format = Some(crate::planner::plan_schema());
+                        }
+                        continue;
+                    }
+                }
+                // Run the check now, and hand failures back to fix while
+                // the model has the work in mind. A model that answers
+                // straight after without trying is not asked again.
+                if let (Some(cmd), Some(w)) = (loop_check.as_ref(), ws.as_ref()) {
+                    let tried = fix_asked_at.map_or(true, |a| steps > a + 1);
+                    if fix_rounds < MAX_FIX_ROUNDS && tried {
+                        hooks.event("check", &json!({"command": cmd, "in_run": true}));
+                        let c = workspace::run_check(&w.path, cmd)
+                            .await
+                            .unwrap_or_else(|e| CheckResult {
+                                command: cmd.clone(),
+                                passed: false,
+                                output: format!("{e:#}"),
+                            });
+                        store.add_event(
+                            run_id,
+                            "note",
+                            &json!({"check_in_run": {"command": cmd, "passed": c.passed, "round": fix_rounds + 1}}),
+                        )?;
+                        if c.passed {
+                            checked_in_run = Some(c);
+                        } else {
+                            fix_rounds += 1;
+                            fix_asked_at = Some(steps);
+                            let ask = ChatMessage::user(format!(
+                                "[Forge ran `{cmd}` and it failed:]\n{}\n\nFix what is failing, then finish. \
+                                 If these failures were there before your change and are not part of this task, \
+                                 say so in your answer and finish.",
+                                crate::tools::truncate_middle(c.output.trim(), 6_000)
+                            ));
+                            store.add_event(run_id, "message", &serde_json::to_value(&ask)?)?;
+                            messages.push(ask);
+                            continue;
+                        }
+                    }
+                }
                 break LoopEnd::Finished(reply.content);
             }
             reply.tool_calls
@@ -1431,11 +1541,31 @@ pub async fn run_task<H: RunHooks>(
                 store.add_event(run_id, "note", &json!({"tool_on": call.name}))?;
             }
             let result: String = if lean_on && call.name == crate::lean::MORE_TOOLS {
-                let (text, turned) =
+                let (mut text, turned) =
                     crate::lean::answer(&all_specs, &mut tools_on, &call.arguments);
                 specs = crate::lean::shown(&all_specs, &tools_on);
                 store.add_event(run_id, "note", &json!({"tools_on": turned}))?;
+                if turned.iter().any(|t| t == "create_schedule") {
+                    text.push_str("\n\n");
+                    text.push_str(crate::schedule_plan::GUIDE);
+                }
                 text
+            } else if call.name == "run_check" && loop_check.is_some() {
+                let cmd = loop_check.clone().unwrap_or_default();
+                match ws.as_ref() {
+                    Some(w) => {
+                        hooks.event("check", &json!({"command": cmd, "asked": true}));
+                        match workspace::run_check(&w.path, &cmd).await {
+                            Ok(c) => format!(
+                                "`{cmd}` {}:\n{}",
+                                if c.passed { "passed" } else { "failed" },
+                                crate::tools::truncate_middle(c.output.trim(), 6_000)
+                            ),
+                            Err(e) => format!("Error: could not run `{cmd}`: {e:#}"),
+                        }
+                    }
+                    None => "Error: this task has no folder to check".to_string(),
+                }
             } else {
                 match toolbox.plan(&call) {
                     Err(e) => format!("Error: {e:#}"),
@@ -2163,13 +2293,18 @@ pub async fn run_task<H: RunHooks>(
             let check_cmd = set_cmd.or(guessed);
             if let (Some(w), Some(cmd)) = (ws.as_ref(), check_cmd) {
                 hooks.event("check", &json!({"command": cmd, "guessed": is_guess}));
-                let c = workspace::run_check(&w.path, &cmd)
-                    .await
-                    .unwrap_or_else(|e| CheckResult {
-                        command: cmd.clone(),
-                        passed: false,
-                        output: format!("{e:#}"),
-                    });
+                // It passed just now, as the model finished: no need to run
+                // it twice.
+                let c = match checked_in_run.take().filter(|c| c.command == cmd) {
+                    Some(c) => c,
+                    None => workspace::run_check(&w.path, &cmd)
+                        .await
+                        .unwrap_or_else(|e| CheckResult {
+                            command: cmd.clone(),
+                            passed: false,
+                            output: format!("{e:#}"),
+                        }),
+                };
                 let mut data = serde_json::to_value(&c)?;
                 data["guessed"] = json!(is_guess);
                 store.add_event(run_id, "check", &data)?;
@@ -3048,6 +3183,13 @@ async fn summarise_steps(
 
 /// How many times a run asks a model to carry on after it stopped short.
 pub const MAX_NUDGES: usize = 2;
+
+/// How long Ollama keeps a task's model loaded after its last request.
+pub const KEEP_LOADED: &str = "30m";
+
+/// Times a run hands a failing check back to the model to fix, before the
+/// task is handed back.
+pub const MAX_FIX_ROUNDS: usize = 3;
 
 /// A reply's text without any `<think>…</think>` part.
 pub fn visible(text: &str) -> String {
