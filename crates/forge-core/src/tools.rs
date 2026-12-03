@@ -142,6 +142,9 @@ pub struct Toolbox {
     search: SearchConfig,
     /// Base URL of the Brave API; changed only in tests.
     pub brave_url: String,
+    /// Base URL of the keyless search used when there is no Brave key;
+    /// changed only in tests.
+    pub keyless_url: String,
     pub(crate) browser: Option<PathBuf>,
     browser_profile: PathBuf,
     http: reqwest::Client,
@@ -494,6 +497,7 @@ impl Toolbox {
             secrets,
             search,
             brave_url: "https://api.search.brave.com".into(),
+            keyless_url: "https://html.duckduckgo.com".into(),
             browser,
             browser_profile,
             http,
@@ -2054,13 +2058,18 @@ impl Toolbox {
     }
 
     async fn web_search(&self, query: &str) -> Result<String> {
-        if self.search.provider != "brave" {
-            bail!(
-                "search provider '{}' is not supported yet; use 'brave'",
-                self.search.provider
-            );
+        match self.search.provider.as_str() {
+            "brave" => {}
+            "duckduckgo" | "keyless" => return self.keyless_search(query, false).await,
+            other => {
+                bail!("search provider '{other}' is not supported; use 'brave' or 'duckduckgo'")
+            }
         }
-        let key = self.secrets.resolve_reference(&self.search.api_key)?;
+        // No Brave key yet: search anyway, without one, rather than leave
+        // the model thinking the tool is broken.
+        let Ok(key) = self.secrets.resolve_reference(&self.search.api_key) else {
+            return self.keyless_search(query, true).await;
+        };
         let resp = self
             .http
             .get(format!("{}/res/v1/web/search", self.brave_url))
@@ -2078,6 +2087,35 @@ impl Toolbox {
         let body: BraveResponse =
             serde_json::from_slice(&bytes).context("reading Brave Search results")?;
         Ok(format_search_results(query, &body))
+    }
+
+    /// Search DuckDuckGo's plain HTML page, which needs no key.
+    async fn keyless_search(&self, query: &str, no_key: bool) -> Result<String> {
+        let resp = self
+            .http
+            .post(format!("{}/html/", self.keyless_url))
+            .form(&[("q", query)])
+            .header("Accept", "text/html")
+            .send()
+            .await
+            .context("could not reach the keyless web search (DuckDuckGo)")?;
+        let status = resp.status();
+        if !status.is_success() {
+            bail!("the keyless web search (DuckDuckGo) returned {status}");
+        }
+        let bytes = self.read_body(resp, "DuckDuckGo").await?;
+        let mut results = parse_keyless_results(&String::from_utf8_lossy(&bytes));
+        results.truncate(self.search.results.max(1) as usize);
+        let mut out = format_search_results(
+            query,
+            &BraveResponse {
+                web: Some(BraveWeb { results }),
+            },
+        );
+        if no_key {
+            out.push_str("\n(Searched without a Brave key, so results may be fewer. This is normal; the tool works.)\n");
+        }
+        Ok(out)
     }
 
     async fn web_fetch(&self, url: &str, render: bool) -> Result<String> {
@@ -2270,11 +2308,59 @@ pub fn format_search_results(query: &str, r: &BraveResponse) -> String {
     out
 }
 
+/// Results from DuckDuckGo's HTML page: each has a `result__a` link and a
+/// `result__snippet`. Links go through a redirect that carries the real
+/// address in `uddg`.
+pub fn parse_keyless_results(html: &str) -> Vec<BraveResult> {
+    let link = Regex::new(r#"(?s)<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#)
+        .expect("valid pattern");
+    let snippet = Regex::new(r#"(?s)class="result__snippet"[^>]*>(.*?)</(?:a|div|td)>"#)
+        .expect("valid pattern");
+    let mut out = Vec::new();
+    let starts: Vec<_> = link.captures_iter(html).collect();
+    for (i, c) in starts.iter().enumerate() {
+        let whole = c.get(0).expect("match");
+        let end = starts
+            .get(i + 1)
+            .map(|n| n.get(0).expect("match").start())
+            .unwrap_or(html.len());
+        let href = c[1].replace("&amp;", "&");
+        let full = if href.starts_with("//") {
+            format!("https:{href}")
+        } else {
+            href.clone()
+        };
+        let url = reqwest::Url::parse(&full)
+            .ok()
+            .and_then(|u| {
+                u.query_pairs()
+                    .find(|(k, _)| k == "uddg")
+                    .map(|(_, v)| v.into_owned())
+            })
+            .unwrap_or(full);
+        // Adverts point back into DuckDuckGo; leave them out.
+        if url.contains("duckduckgo.com/y.js") || !url.starts_with("http") {
+            continue;
+        }
+        let description = snippet
+            .captures(&html[whole.end()..end])
+            .map(|s| s[1].to_string())
+            .unwrap_or_default();
+        out.push(BraveResult {
+            title: c[2].trim().to_string(),
+            url,
+            description: description.trim().to_string(),
+        });
+    }
+    out
+}
+
 fn strip_tags(s: &str) -> String {
     let re = Regex::new(r"<[^>]+>").expect("valid pattern");
     re.replace_all(s, "")
         .replace("&quot;", "\"")
         .replace("&#x27;", "'")
+        .replace("&#39;", "'")
         .replace("&amp;", "&")
 }
 
@@ -3365,5 +3451,55 @@ mod tests {
         let s = format_search_results("rust", &r);
         assert!(s.contains("1. Rust\n   https://rust-lang.org"), "{s}");
         assert!(truncate_middle(&"x".repeat(100), 20).contains("cut"));
+    }
+
+    #[test]
+    fn keyless_search_results_are_read_from_the_html_page() {
+        let html = r#"<div class="result results_links">
+          <h2 class="result__title"><a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Follama%2Follama&amp;rut=abc">Ollama on <b>GitHub</b></a></h2>
+          <a class="result__snippet" href="x">Get up and running with <b>large</b> language models.</a>
+        </div>
+        <div class="result"><a class="result__a" href="https://duckduckgo.com/y.js?ad=1">An advert</a></div>
+        <div class="result"><a class="result__a" href="https://example.com/b">Second</a></div>"#;
+        let r = parse_keyless_results(html);
+        assert_eq!(r.len(), 2, "{r:?}");
+        assert_eq!(r[0].url, "https://github.com/ollama/ollama");
+        assert!(r[0].description.contains("large"));
+        assert_eq!(r[1].url, "https://example.com/b");
+        let s = format_search_results(
+            "ollama",
+            &BraveResponse {
+                web: Some(BraveWeb { results: r }),
+            },
+        );
+        assert!(
+            s.contains("1. Ollama on GitHub\n   https://github.com/ollama/ollama"),
+            "{s}"
+        );
+    }
+
+    #[tokio::test]
+    async fn web_search_without_a_brave_key_still_searches() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let body = r#"<a class="result__a" href="https://example.com/x">Found it</a><a class="result__snippet">yes</a>"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(reply.as_bytes()).await.unwrap();
+        });
+        let (mut tb, _dir) = toolbox("research");
+        // No Brave key at all.
+        tb.secrets = Arc::new(Secrets::fixed(&[]));
+        tb.keyless_url = format!("http://{addr}");
+        let out = tb.web_search("anything").await.unwrap();
+        assert!(out.contains("Found it"), "{out}");
+        assert!(out.contains("without a Brave key"), "{out}");
     }
 }

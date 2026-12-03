@@ -208,8 +208,14 @@ impl Role {
             .filter_map(|l| {
                 if l.starts_with('#') {
                     Some(l.trim_start_matches('#').trim())
-                } else if l.starts_with("**") && l.ends_with("**") && l.len() > 4 {
-                    Some(l.trim_matches('*').trim().trim_end_matches(':'))
+                } else if let Some(rest) = l.strip_prefix("**") {
+                    // "**Sources**", "**Sources:**" or "**Sources:** a, b".
+                    rest.split("**")
+                        .next()
+                        .map(|h| h.trim().trim_end_matches(':'))
+                } else if l.ends_with(':') && l.len() < 40 && !l.starts_with('-') {
+                    // A plain "Sources:" line.
+                    Some(l)
                 } else {
                     None
                 }
@@ -493,6 +499,8 @@ mod tests {
         let r = find_role(&[], "researcher").unwrap();
         let good = "## Findings\nX\n### sources\n- a\n**Open questions:**\nnone";
         assert!(r.missing_sections(good).is_empty());
+        let inline = "## Findings\nX\n**Sources:** a, b\nOpen questions:\n- none";
+        assert!(r.missing_sections(inline).is_empty(), "{inline}");
         assert_eq!(
             r.missing_sections("## Findings\nX"),
             vec!["Sources", "Open questions"]

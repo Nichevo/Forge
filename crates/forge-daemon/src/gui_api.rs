@@ -1241,6 +1241,10 @@ pub async fn task_tools(State(shared): State<Arc<Shared>>) -> ApiResult {
         "delegates": delegates,
         "screen_model": screen,
         "screen_backend": cfg.screen.backend,
+        "web_search": {
+            "provider": cfg.search.provider,
+            "key": shared.env.secrets.resolve_reference(&cfg.search.api_key).is_ok(),
+        },
     })))
 }
 

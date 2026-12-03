@@ -5817,7 +5817,17 @@ async function taskToolsCard() {
       out);
   });
   const profiles = t.mcp_profiles.map((p) => p.name + " (" + p.mode + ")").join(", ");
+  const ws = t.web_search || {};
+  const keyless = ws.provider === "duckduckgo" || ws.provider === "keyless";
   return h("div", { class: "card" },
+    h("h3", {}, "Web search"),
+    h("p", { class: "small" }, keyless
+      ? "Tasks search with DuckDuckGo, which needs no key."
+      : ws.key
+        ? "Tasks search with Brave, using your key (secret 'brave')."
+        : ["There is no Brave key yet, so tasks search with DuckDuckGo instead, which needs no key but finds less. For better results, get a free key at ",
+           h("a", { href: "https://brave.com/search/api/", target: "_blank", rel: "noopener" }, "brave.com/search/api"),
+           " and run ", h("code", {}, "forge secrets set brave"), " on this PC."]),
     h("h3", {}, "MCP servers"),
     servers.length ? servers : h("p", { class: "muted small" }, "None yet. Add [[mcp_servers]] to forge.toml."),
     h("p", { class: "muted small" }, profiles ? "Permission profiles that may use them: " + profiles + "." : "No permission profile has mcp turned on yet, so tasks don't see them."),

@@ -408,7 +408,7 @@ Keys are referred to by name, like `secret:brave`, and looked up only when a req
 3. Bitwarden, through the `bw` CLI: items named after the secret in a `Forge` folder (run `bw unlock` and set `BW_SESSION`)
 4. Bitwarden Secrets Manager through `bws`, if `secrets_manager = true`
 
-`forge secrets list` shows what is referenced and where each was found; values are never printed. Web search uses the Brave Search API with `secret:brave`.
+`forge secrets list` shows what is referenced and where each was found; values are never printed. Web search uses the Brave Search API with `secret:brave`. Without that key it still works: it searches DuckDuckGo's plain page instead, which needs no key but finds less (Settings > Tools inside tasks says which one tasks use). Set `[search] provider = "duckduckgo"` to always search without a key.
 
 **Keys in commands.** A task whose profile grants a secret (`secrets = ["github"]`) can use it in a command as `{{secret:github}}`, for example `curl -H "Authorization: Bearer {{secret:github}}" ...`. Forge passes the value in an environment variable, so it is not in the command line, the approval card or the log, and masks it if the command prints it. A model that types a key out in full is refused.
 
