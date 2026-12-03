@@ -1,0 +1,572 @@
+// ---------- Costs ----------
+
+// A month's cost for a project: "nothing yet" rather than 0.00000.
+function monthCost(v, cur) {
+  return v ? money(v, cur) + " this month" : "no cost this month";
+}
+function money(v, cur) {
+  if (v === null || v === undefined) return "–";
+  const digits = Math.abs(v) >= 1 ? 2 : Math.abs(v) >= 0.01 ? 3 : 5;
+  return (cur ? cur + " " : "") + v.toFixed(digits);
+}
+function count(n) { return (n || 0).toLocaleString(); }
+function shortModel(m) { return m.replace(/^claude-/, "").replace(/-(\d)-(\d)$/, " $1.$2").replace(/-(\d)$/, " $1"); }
+
+// One line under a run: tokens, time, energy and cost, and the cloud price.
+// One line of what a task has cost so far: time, tokens and money.
+function taskTotals(costs) {
+  if (!costs || !costs.length) return null;
+  const cur = status.currency || "";
+  const ms = 1000 * costs.reduce((a, c) => a + (c.model_seconds || 0), 0);
+  const tokens = costs.reduce((a, c) => a + (c.prompt_tokens || 0) + (c.completion_tokens || 0), 0);
+  const spent = costs.reduce((a, c) => a + (c.cost || 0), 0);
+  const bits = [costs.length + (costs.length === 1 ? " run" : " runs"), ms >= 1000 ? secs(ms) + " of model time" : "", tokens ? compact(tokens) + " tokens" : "", spent ? money(spent, cur) : ""].filter(Boolean);
+  return h("span", { class: "muted small chip-note" }, bits.join(" · "));
+}
+
+function costLine(c, cur) {
+  const parts = [
+    count(c.prompt_tokens) + " tokens in, " + count(c.completion_tokens) + " out",
+    c.model_seconds ? (c.model_seconds >= 90 ? (c.model_seconds / 60).toFixed(1) + " min" : Math.round(c.model_seconds) + " s") : null,
+    c.energy_wh !== null && c.energy_wh !== undefined ? c.energy_wh.toFixed(2) + " Wh at " + Math.round(c.avg_power_w) + " W" : null,
+    c.cost !== null && c.cost !== undefined ? (c.cloud ? "cost " : "electricity ") + money(c.cost, cur) : (c.cloud ? null : "power not measured"),
+  ].filter(Boolean);
+  const would = Object.entries(c.would_cost || {}).map(([m, v]) => shortModel(m) + " " + money(v, cur));
+  return h("div", { class: "muted small", style: "margin-top:6px" }, parts.join(" · "),
+    would.length > 0 && !c.cloud ? h("div", {}, "On the cloud: " + would.join(", ")) : "");
+}
+
+let costDays = 30;
+async function costSection() {
+  const r = await api("GET", "/api/costs?days=" + costDays);
+  const cur = r.settings.currency;
+  const compare = r.settings.compare.filter((m) => !r.unpriced.includes(m));
+  const row = (m, isTotal) => h("tr", { class: isTotal ? "total" : "" },
+    h("td", {}, isTotal ? h("strong", {}, m.model) : m.model, !isTotal && h("div", { class: "muted small" }, (m.backend || "") + (m.cloud ? " · cloud" : ""))),
+    h("td", { class: "num" }, m.runs),
+    h("td", { class: "num" }, count(m.prompt_tokens)),
+    h("td", { class: "num" }, count(m.completion_tokens)),
+    h("td", { class: "num" }, m.tokens_per_second ? m.tokens_per_second.toFixed(1) : "–"),
+    h("td", { class: "num" }, m.energy_wh ? m.energy_wh.toFixed(1) + " Wh" : "–"),
+    h("td", { class: "num" }, money(m.cost, "") + (m.runs > m.measured && !m.cloud ? "*" : "")),
+    h("td", { class: "num" }, m.cost_per_mtok !== null && m.cost_per_mtok !== undefined ? money(m.cost_per_mtok, "") : "–"),
+    compare.map((c) => h("td", { class: "num" }, money(m.would_cost[c], ""))));
+  const pick = select([["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "A year"]], String(costDays), { onchange: (e) => { costDays = Number(e.target.value); render(); } });
+  const best = Object.entries(r.saved).sort((a, b) => b[1] - a[1])[0];
+  return h("div", {},
+    h("div", { class: "row spread" }, h("h2", {}, "Cost and speed"), pick),
+    h("p", { class: "muted small" },
+      "Local runs cost the electricity the GPU drew (" + money(r.settings.electricity_per_kwh, cur) + " per kWh, set in Settings). ",
+      "The last columns are what the same tokens would cost on cloud models at list prices. Costs are in " + cur + "."),
+    r.total.runs === 0 ? empty("No finished runs in this time.") : h("div", {},
+      best && best[1] > 0 && h("div", { class: "banner" }, "Running locally saved about " + money(best[1], cur) + " against " + shortModel(best[0]) + " in this time."),
+      h("div", { class: "table-wrap" }, h("table", {},
+        h("tr", {}, h("th", {}, "Model"), h("th", { class: "num" }, "Runs"), h("th", { class: "num" }, "Tokens in"), h("th", { class: "num" }, "Tokens out"),
+          h("th", { class: "num" }, "Tokens/s"), h("th", { class: "num" }, "GPU energy"), h("th", { class: "num" }, "Cost"),
+          h("th", { class: "num", title: "Cost per million tokens written" }, "Per M out"),
+          compare.map((c) => h("th", { class: "num" }, "On " + shortModel(c)))),
+        r.models.map((m) => row(m, false)),
+        row(r.total, true))),
+      costCharts(r, compare, cur),
+      r.models.some((m) => !m.cloud && m.runs > m.measured) && h("p", { class: "muted small" }, "* Some runs had no power reading (another PC, or no NVIDIA driver), so they count as free."),
+      r.unpriced.length > 0 && h("p", { class: "muted small" }, "No price known for " + r.unpriced.join(", ") + "; add one under [cloud] prices in forge.toml.")));
+}
+
+// Your Claude Code and Codex sessions on this PC, read from their logs,
+// with what each would cost at API prices, next to Forge's local runs.
+async function otherTools() {
+  let r, local;
+  try {
+    [r, local] = await Promise.all([api("GET", "/api/sessions?days=" + costDays), api("GET", "/api/costs?days=" + costDays)]);
+  } catch (e) { if (e instanceof NeedToken) throw e; return h("div", {}, h("h2", {}, "Claude Code and Codex"), empty(e.message)); }
+  const cur = r.currency;
+  const m = (usd) => usd ? money(usd * r.per_usd, cur) : cur + " 0.00";
+  // A session whose models all lack a price shows that, not a zero.
+  const cost = (s) => s.unpriced && !s.cost_usd ? h("span", { class: "muted", title: "Add the model's price under [cloud] prices in forge.toml" }, "price unknown") : m(s.cost_usd) + (s.unpriced ? "+" : "");
+  const toolUnpriced = (tool) => r.sessions.some((s) => s.tool === tool && s.unpriced);
+  const head = h("h2", {}, "Claude Code and Codex");
+  if (r.off) return h("div", {}, head, empty("Turned off ([sessions] off in forge.toml)."));
+  const looked = [...r.looked_in.claude_code, ...r.looked_in.codex];
+  if (!r.sessions.length) return h("div", {}, head, empty(looked.length
+    ? "No sessions in this time. Forge reads " + looked.join(", ") + "."
+    : "No Claude Code or Codex logs found on this PC. If they run in WSL, add their folders under [sessions] claude_dirs and codex_dirs in forge.toml."));
+  const t = r.totals;
+  const tools = { "claude-code": "Claude Code", codex: "Codex" };
+  const folder = (f) => (f || "").replace(/\\/g, "/").split("/").filter(Boolean).pop() || f || "";
+  const days = r.daily || [];
+  const running = (pick) => { let sum = 0; return days.map((d) => (sum += pick(d) || 0) * r.per_usd); };
+  return h("div", {}, head,
+    h("p", { class: "muted small" }, "Read from the logs Claude Code and Codex keep on this PC. The cost is what the same tokens would cost through the API at list prices; on a subscription you pay the subscription instead. Hand jobs that don't need them to Forge with ", h("code", {}, "claude mcp add forge -- forge mcp"), "."),
+    h("div", { class: "grid tiles" },
+      h("div", { class: "card tile" }, h("div", { class: "muted small" }, "Claude Code"), h("div", { class: "big" }, m(t.claude_code_usd)), toolUnpriced("claude-code") && h("div", { class: "muted small" }, "some prices unknown")),
+      h("div", { class: "card tile" }, h("div", { class: "muted small" }, "Codex"), h("div", { class: "big" }, m(t.codex_usd)), toolUnpriced("codex") && h("div", { class: "muted small" }, "some prices unknown")),
+      h("div", { class: "card tile" }, h("div", { class: "muted small" }, "Forge's local runs"), h("div", { class: "big" }, local.total.cost ? money(local.total.cost, cur) : cur + " 0.00"), h("div", { class: "muted small" }, local.total.runs + " runs")),
+      h("div", { class: "card tile" }, h("div", { class: "muted small" }, "Sessions"), h("div", { class: "big" }, t.sessions), h("div", { class: "muted small" }, compact(t.tokens) + " tokens"))),
+    days.length > 1 && h("div", { class: "card", style: "margin-top:12px" }, h("h3", {}, "Running total at API prices"),
+      chart([{ label: "Claude Code", color: COLORS.a, values: running((d) => d.claude_code_usd) },
+        { label: "Codex", color: COLORS.b, values: running((d) => d.codex_usd) }], 0, (v) => money(v, cur)),
+      h("div", { class: "row spread muted small" }, h("span", {}, days[0].day), h("span", {}, days[days.length - 1].day))),
+    h("div", { class: "table-wrap", style: "margin-top:12px" }, h("table", {},
+      h("tr", {}, h("th", {}, "Ended"), h("th", {}, "Tool"), h("th", {}, "Folder"), h("th", {}, "First ask"), h("th", {}, "Models"), h("th", { class: "num" }, "Tokens"), h("th", { class: "num" }, "At API prices")),
+      r.sessions.slice(0, 25).map((s) => h("tr", {},
+        h("td", { class: "small" }, localTime(s.ended)),
+        h("td", {}, tools[s.tool] || s.tool),
+        h("td", { class: "small", title: s.folder }, folder(s.folder)),
+        h("td", { class: "small" }, s.title || h("span", { class: "muted" }, "–")),
+        h("td", { class: "small muted" }, s.models.map((u) => u.model).join(", ")),
+        h("td", { class: "num" }, compact(s.models.reduce((a, u) => a + u.input + u.output + u.cache_write + u.cache_read, 0))),
+        h("td", { class: "num" }, cost(s)))))),
+    r.unpriced.length > 0 && h("p", { class: "muted small" }, "+ No price known for " + r.unpriced.join(", ") + "; add one under [cloud] prices in forge.toml to count it."));
+}
+
+// Charts for the cost section: what you paid against what the cloud would
+// have charged, tokens written each day, and each model's speed.
+function costCharts(r, compare, cur) {
+  const days = r.daily || [];
+  if (days.length < 2) return null;
+  const running = (pick) => { let sum = 0; return days.map((d) => (sum += pick(d) || 0)); };
+  const palette = [COLORS.b, COLORS.d, COLORS.c, "#7a6f66"];
+  const span = h("div", { class: "row spread muted small" }, h("span", {}, days[0].day), h("span", {}, days[days.length - 1].day));
+  const speeds = r.models.filter((m) => m.tokens_per_second);
+  const fastest = Math.max(1, ...speeds.map((m) => m.tokens_per_second));
+  return h("div", { class: "grid charts", style: "margin-top:12px" },
+    h("div", { class: "card" }, h("h3", {}, "Running total"),
+      h("div", { class: "muted small" }, "What you paid, against the same tokens on the cloud"),
+      chart([{ label: "You paid", color: COLORS.a, values: running((d) => d.cost) },
+        ...compare.map((c, i) => ({ label: shortModel(c), color: palette[i % palette.length], values: running((d) => d.would_cost[c]) }))],
+        0, (v) => money(v, cur)), span),
+    h("div", { class: "card" }, h("h3", {}, "Tokens written each day"),
+      h("div", { class: "muted small" }, "Every model, local and cloud"),
+      chart([{ label: "Tokens out", color: COLORS.a, values: days.map((d) => d.completion_tokens) },
+        { label: "Tokens in", color: COLORS.b, values: days.map((d) => d.prompt_tokens) }], 0, (v) => compact(v)), span.cloneNode(true)),
+    speeds.length > 0 && h("div", { class: "card" }, h("h3", {}, "Speed"),
+      h("div", { class: "muted small" }, "Tokens written per second, averaged over each model's runs"),
+      h("div", { class: "bars" }, speeds.map((m) => h("div", { class: "hbar" },
+        h("span", { class: "small" }, m.model),
+        h("div", { class: "track" }, h("div", { style: `width:${(100 * m.tokens_per_second) / fastest}%;background:${m.cloud ? COLORS.b : COLORS.a}` })),
+        h("span", { class: "small num" }, m.tokens_per_second.toFixed(1)))))));
+}
+function compact(n) {
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+  if (n >= 1e3) return (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + "k";
+  return String(Math.round(n));
+}
+
+async function costSettings() {
+  let r;
+  try { r = await api("GET", "/api/costs?days=1"); } catch (e) { if (e instanceof NeedToken) throw e; return empty(e.message); }
+  const s = r.settings;
+  const rate = h("input", { type: "number", step: "0.01", min: "0", value: String(s.electricity_per_kwh), "data-keep": "cost-rate" });
+  const cur = h("input", { value: s.currency, maxlength: "5", "data-keep": "cost-cur" });
+  const usd = h("input", { type: "number", step: "0.01", min: "0", value: String(s.per_usd), "data-keep": "cost-usd" });
+  const compare = h("input", { value: s.compare.join(", "), "data-keep": "cost-compare" });
+  return h("div", { class: "card" },
+    s.guessed && h("div", { class: "banner", style: "margin-bottom:10px" },
+      "These are typical figures for your time zone. Check your power bill's price per kWh and today's exchange rate, then save."),
+    h("div", { class: "grid2" },
+      field("Electricity per kWh", rate),
+      field("Currency", cur),
+      field("One US dollar is worth", usd),
+      field("Compare with these cloud models", compare)),
+    h("div", { class: "row", style: "margin-top:10px" },
+      h("button", { class: "primary", onclick: act(() => api("POST", "/api/costs/settings", {
+        electricity_per_kwh: Number(rate.value), currency: cur.value, per_usd: Number(usd.value),
+        compare: compare.value.split(",").map((m) => m.trim()).filter(Boolean),
+      }), "Saved") }, "Save"),
+      h("span", { class: "muted small" }, "Cloud prices are in US dollars and are turned into your currency with this rate.")));
+}
+
+async function loadWalkthrough(r, into) {
+  try {
+    const w = await api("GET", `/api/runs/${r.id}/walkthrough`);
+    into.replaceChildren(markdown(w.markdown, r.id));
+  } catch (e) {
+    if (e instanceof NeedToken) return handleError(e);
+    into.replaceChildren(r.output ? h("pre", {}, r.output) : h("div", { class: "muted" }, r.error || e.message));
+  }
+}
+
+// A small Markdown reader for walkthroughs: headings, lists, code blocks,
+// pictures, **bold** and `code`.
+function markdown(text, runId) {
+  const out = h("div", { class: "md" });
+  const lines = text.split("\n");
+  let list = null;
+  let para = [];
+  const flush = () => {
+    if (para.length) {
+      // Two spaces at the end of a line keep the line break.
+      out.append(h("p", {}, para.map((l, i) => [i ? h("br") : "", inline(l)])));
+    }
+    para = [];
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.startsWith("```")) {
+      flush(); list = null;
+      const code = [];
+      while (++i < lines.length && !lines[i].startsWith("```")) code.push(lines[i]);
+      out.append(h("pre", {}, code.join("\n")));
+      continue;
+    }
+    const heading = line.match(/^(#{1,4})\s+(.*)/);
+    const img = line.match(/^!\[([^\]]*)\]\(([^)\s]+)\)\s*$/);
+    const item = line.match(/^\s*[-*]\s+(.*)/);
+    if (heading) {
+      flush(); list = null;
+      // The page's own title repeats the task's name, shown above already.
+      if (heading[1].length > 1) out.append(h("h3", {}, inline(heading[2])));
+    }
+    else if (img) { flush(); list = null; out.append(picture(runId, img[2], img[1])); }
+    else if (item) {
+      flush();
+      if (!list) { list = h("ul", {}); out.append(list); }
+      list.append(h("li", {}, inline(item[1])));
+    } else if (!line.trim()) { flush(); list = null; }
+    else { list = null; para.push(line.trim()); }
+  }
+  flush();
+  return out;
+}
+
+function inline(text) {
+  const parts = [];
+  const re = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) parts.push(text.slice(last, m.index));
+    const tok = m[0];
+    parts.push(tok.startsWith("**") ? h("strong", {}, tok.slice(2, -2)) : h("code", {}, tok.slice(1, -1)));
+    last = m.index + tok.length;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return parts;
+}
+
+function picture(runId, name, alt) {
+  const img = h("img", { alt: alt || "" });
+  if (/^[\w.-]+$/.test(name)) {
+    fetch(`/api/runs/${runId}/files/${encodeURIComponent(name)}`, { headers: { Authorization: "Bearer " + token } })
+      .then((r) => (r.ok ? r.blob() : null))
+      .then((b) => { if (b) img.src = URL.createObjectURL(b); });
+  }
+  return img;
+}
+
+// ---------- Playbooks ----------
+
+async function playbooks() {
+  const list = await api("GET", "/api/playbooks");
+  return h("div", {},
+    h("h1", {}, "Playbooks"),
+    h("p", { class: "muted" }, "A playbook hands work from one role to the next. Steps for you wait on the Home page until you mark them done."),
+    h("div", { class: "grid" }, list.map((pb) => {
+      const goal = h("input", { "data-keep": "pb-" + pb.name, placeholder: pb.name === "mockup" ? "e.g. A settings page with dark mode" : "What it is for" });
+      return h("div", { class: "card" },
+        h("h3", {}, pb.name),
+        h("div", { class: "muted small" }, pb.description),
+        h("div", { class: "steps" }, pb.steps.map((s, i) => [i ? h("span", { class: "arrow" }, "→") : "", pill(s.role)])),
+        goal,
+        h("div", { class: "row", style: "margin-top:8px" },
+          h("button", { class: "primary", onclick: act(async () => {
+            const r = await api("POST", `/api/playbooks/${encodeURIComponent(pb.name)}/run`, { goal: goal.value });
+            goal.value = "";
+            location.hash = "#/tasks/" + r.tasks[0].id;
+            return r;
+          }, "Started") }, "Start")));
+    })));
+}
+
+// ---------- Models ----------
+
+async function models() {
+  const scores = await api("GET", "/api/scores");
+  scores.sort((a, b) => a.key.localeCompare(b.key) || b.score - a.score);
+  return h("div", {},
+    h("h1", {}, "Models"),
+    await benchSection(),
+    await scoutSection(),
+    await varietySection(),
+    await qualitySection(),
+    installedSection(),
+    await costSection(),
+    await otherTools(),
+    h("h2", {}, "How each model has done"),
+    h("p", { class: "muted small" }, "A run counts as good when it finished, passed its check and its review. Your 👍 and 👎 count too. When a task names no model, Forge picks the best one that fits."),
+    scores.length ? h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, "Kind of work"), h("th", {}, "Model"), h("th", { class: "num" }, "Score"), h("th", { class: "num" }, "Runs"),
+        h("th", { class: "num" }, "Done"), h("th", { class: "num" }, "Handed back"), h("th", { class: "num" }, "👍/👎"), h("th", { class: "num" }, "Tokens/s")),
+      scores.map((s) => h("tr", {},
+        h("td", {}, s.key), h("td", {}, s.model, h("div", { class: "muted small" }, s.backend)),
+        h("td", { class: "num" }, (100 * s.score).toFixed(0)), h("td", { class: "num" }, s.runs), h("td", { class: "num" }, s.done),
+        h("td", { class: "num" }, s.handed_back), h("td", { class: "num" }, s.thumbs_up + "/" + s.thumbs_down),
+        h("td", { class: "num" }, s.tokens_per_second ? s.tokens_per_second.toFixed(1) : "")))))
+      : empty("No finished runs yet. Scores appear as tasks finish."));
+}
+
+// ---------- Bench ----------
+// A fixed set of tasks with their own checks, run every night (bench.rs):
+// the one number that says whether Forge is getting better at your work.
+
+function benchArrow(now, before) {
+  const d = Math.round(100 * (now - before));
+  return d > 0 ? " ↑" : d < 0 ? " ↓" : "";
+}
+
+function benchBars(trend) {
+  const box = h("div", { class: "bench-bars", role: "img", "aria-label": "Pass rate of recent rounds" });
+  trend.slice(-20).forEach((t) => {
+    const pct = t.judged ? t.passed / t.judged : 0;
+    box.appendChild(h("span", { title: new Date(t.at).toLocaleString() + ": " + t.passed + " of " + t.judged + " (" + t.label + ")", style: "height:" + Math.max(4, Math.round(pct * 100)) + "%" }));
+  });
+  return box;
+}
+
+let benchOpen = null;
+async function benchSection() {
+  const b = await api("GET", "/api/bench");
+  const rounds = b.rounds || [];
+  const last = rounds.find((r) => r.done && r.judged && !r.round.model);
+  const running = rounds.find((r) => !r.done);
+  const prev = last && rounds.filter((r) => r.done && r.judged && !r.round.model)[1];
+  const active = b.tasks.filter((t) => t.task.active).length;
+  const modelBox = h("input", { "data-keep": "bench-model", placeholder: "a model to try, or leave empty", style: "width:auto;min-width:220px" });
+  const lean = h("input", { type: "checkbox", checked: b.lean.on });
+  lean.addEventListener("change", act(() => api("POST", "/api/bench/lean", { on: lean.checked }), lean.checked ? "Lean tools on" : "Lean tools off: every step sees every tool"));
+  const nightly = h("input", { type: "checkbox", checked: b.settings.nightly });
+  nightly.addEventListener("change", act(() => api("POST", "/api/bench", { nightly: nightly.checked }), nightly.checked ? "The bench runs each night" : "Nightly bench off"));
+  const roundRow = (r) => {
+    const o = r.round;
+    const key = o.batch;
+    const open = benchOpen === key;
+    return [h("tr", { class: "clickable", onclick: () => { benchOpen = open ? null : key; render(); } },
+      h("td", {}, new Date(o.started_at).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })),
+      h("td", {}, o.label + (o.model ? " · " + o.model : "")),
+      h("td", { class: "num" }, r.done ? r.passed + " / " + r.judged : "running " + r.round.outcomes.filter((x) => x.settled).length + " / " + r.total),
+      h("td", { class: "muted small" }, "Forge " + o.version)),
+      open && h("tr", {}, h("td", { colspan: 4 }, h("div", { class: "table-wrap" }, h("table", { class: "small" },
+        o.outcomes.map((x) => {
+          const t = b.tasks.find((y) => y.task.key === x.key);
+          return h("tr", {},
+            h("td", {}, x.passed === true ? "✓" : x.passed === false ? "✗" : x.settled ? "–" : "…"),
+            h("td", {}, h("a", { href: "#/tasks/" + x.task_id }, t ? t.task.title : x.key)),
+            h("td", { class: "muted" }, x.model || ""),
+            h("td", { class: "num" }, x.seconds ? Math.round(x.seconds) + " s" : ""),
+            h("td", { class: "muted" }, x.detail));
+        })))))];
+  };
+  return h("div", { class: "card bench" },
+    h("div", { class: "row spread" },
+      h("h2", { style: "margin:0" }, "Bench"),
+      h("span", { class: "row small" },
+        h("label", { class: "row", style: "gap:6px" }, nightly, "Run each night (" + b.hours + " h) while you are away"))),
+    h("p", { class: "muted small" }, "Your fixed test set: " + active + " tasks, each with its own pass check, run the same way every night. Bench tasks never ask you, split or use the cloud, so a task that stops to ask counts as a fail. Add your own with Add to bench on a finished task."),
+    h("div", { class: "bench-top" },
+      h("div", {},
+        last ? [h("div", { class: "bench-big" }, last.passed + " / " + last.judged + " passed"),
+          h("div", { class: "muted small" }, (prev ? "Before that: " + prev.passed + " / " + prev.judged + " · " : "") + "last round " + ago(last.round.started_at))]
+          : h("div", { class: "muted" }, running ? "The first round is running." : "No round yet. Run it now, or it runs tonight."),
+        h("div", { class: "row", style: "margin-top:10px" },
+          running
+            ? h("button", { class: "danger small", onclick: act(() => api("POST", "/api/bench/stop", { batch: running.round.batch }), "Round stopped") }, "Stop this round")
+            : [h("button", { class: "primary", onclick: act(() => api("POST", "/api/bench/run", { model: modelBox.value }), (r) => "Bench round started: " + r.round.outcomes.length + " tasks queued") }, "Run bench now"), modelBox])),
+      benchBars(b.trend || [])),
+    h("label", { class: "row small", style: "gap:6px;margin-bottom:8px", title: "Each step sees the tools that do the work plus the ones its words, role or profile call for; the rest stay one more_tools call away. Turn it off and run the bench to compare." }, lean, "Lean tools: show each step only the tools it needs"),
+    rounds.length ? h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, "When"), h("th", {}, "Why"), h("th", { class: "num" }, "Passed"), h("th", {}, "")),
+      rounds.map(roundRow))) : "",
+    h("details", {}, h("summary", {}, "Bench tasks (" + active + " of " + b.tasks.length + " on)"),
+      h("div", { class: "table-wrap" }, h("table", { class: "small" },
+        b.tasks.map((t) => {
+          const on = h("input", { type: "checkbox", checked: t.task.active, "aria-label": "On the bench" });
+          on.addEventListener("change", act(() => api("POST", "/api/bench/tasks/" + encodeURIComponent(t.task.key), { active: on.checked })));
+          return h("tr", {},
+            h("td", {}, on),
+            h("td", {}, h("b", {}, t.task.title), h("div", { class: "muted" }, t.task.spec.length > 160 ? t.task.spec.slice(0, 160) + "…" : t.task.spec)),
+            h("td", {}, t.task.skill),
+            h("td", { class: "muted" }, t.checks.join("; ")),
+            h("td", {}, !t.task.built_in && h("button", { class: "small", onclick: act(() => api("DELETE", "/api/bench/tasks/" + encodeURIComponent(t.task.key)), "Removed from the bench") }, "Remove")));
+        })))));
+}
+
+// ---------- Model scout ----------
+// Once a month: new models from Ollama's library that fill the gaps, tried
+// on the bench overnight, kept only if you say so (see scout.rs).
+
+const SCOUT_STATE = { waiting: "waiting for tonight", downloading: "downloading", "on the bench": "on the bench", tried: "tried", failed: "failed", kept: "kept", removed: "removed", skipped: "skipped" };
+async function scoutSection() {
+  const r = await api("GET", "/api/scout");
+  const s = r.scout;
+  const on = h("input", { type: "checkbox", checked: s.on });
+  on.addEventListener("change", act(() => api("POST", "/api/scout", { on: on.checked }), on.checked ? "The model scout looks once a month" : "Model scout off"));
+  const when = (t) => new Date(t).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+  const busy = s.trials.some((t) => ["waiting", "downloading", "on the bench"].includes(t.state));
+  return h("div", { class: "card scout" },
+    h("div", { class: "row spread" },
+      h("h2", { style: "margin:0" }, "Model scout"),
+      h("label", { class: "row small", style: "gap:6px" }, on, "Look every " + s.every_days + " days")),
+    h("p", { class: "muted small" }, "Once a month the scout reads the newest models with tools in Ollama's library, picks up to " + s.try_at_most + " that fit your GPU (" + s.max_gb + " GB at most) and fill the gaps on the variety map, then downloads each and runs the bench on it at night. Nothing stays on the PC unless you press Keep."),
+    h("div", { class: "muted small" },
+      s.last_look ? "Last look " + when(s.last_look) + (r.next_look ? " · next " + when(r.next_look) : "") : "No look yet: the first one runs tonight while you are away."),
+    s.last_note && h("p", { class: "small" }, s.last_note),
+    r.waiting_for && h("div", { class: "banner", style: "margin:8px 0" }, r.waiting_for,
+      r.download_gb > 0 && h("div", { class: "small" + (r.free_gb !== null && r.free_gb !== undefined && r.free_gb < r.download_gb + 10 ? " warn-text" : " muted"), style: "margin-top:4px" },
+        "Download " + r.download_gb.toFixed(1) + " GB in all" + (r.free_gb !== null && r.free_gb !== undefined ? " · " + r.free_gb.toFixed(0) + " GB free where Ollama keeps models" + (r.free_gb < r.download_gb + 10 ? ": that is tight, Skip one or free some space" : "") : "") + ".")),
+    s.trials.length ? h("div", { class: "table-wrap" }, h("table", { class: "small" },
+      h("tr", {}, h("th", {}, "Model"), h("th", {}, "Why"), h("th", {}, "State"), h("th", {}, "Result"), h("th", {}, "")),
+      s.trials.map((t, i) => h("tr", {},
+        h("td", {}, h("b", {}, t.model), t.gb ? h("div", { class: "muted" }, t.gb + " GB") : ""),
+        h("td", { class: "muted" }, t.why),
+        h("td", {}, SCOUT_STATE[t.state] || t.state, t.state === "downloading" && t.progress !== undefined && t.progress !== null
+          ? h("div", { class: "bar light", style: "margin-top:4px;min-width:80px" }, h("div", { style: "width:" + t.progress + "%" })) : ""),
+        h("td", {}, r.verdicts[i] || ""),
+        h("td", {}, t.state === "waiting" && h("span", { class: "row", style: "gap:6px" },
+          h("button", { class: "small primary", onclick: act(() => api("POST", "/api/scout/try", { model: t.model }), "Downloading " + t.model + " now; the bench runs when it is in") }, "Try now"),
+          h("button", { class: "small", onclick: act(() => api("POST", "/api/scout/skip", { model: t.model }), t.model + " skipped") }, "Skip")),
+          (t.state === "tried" || t.state === "failed") && h("span", { class: "row", style: "gap:6px" },
+          h("button", { class: "small primary", onclick: act(() => api("POST", "/api/scout/decide", { model: t.model, keep: true }), t.model + " kept") }, "Keep"),
+          h("button", { class: "small danger", onclick: act(() => api("POST", "/api/scout/decide", { model: t.model, keep: false }), t.model + " removed from the PC") }, "Remove"))))))) : "",
+    h("div", { class: "row", style: "margin-top:10px" },
+      h("button", { disabled: busy, onclick: act(() => api("POST", "/api/scout/now"), (x) => x.scout.last_note || "Looked") }, "Look now")));
+}
+
+// ---------- Variety map ----------
+// How differently the models answer (see variety.rs): close dots make the
+// same mistakes, so asking both adds little.
+
+let varietySkill = "all";
+const MAKER_COLOURS = { Qwen: "#2f7de1", Google: "#d9a400", Mistral: "#e4572e", DeepSeek: "#7a5cd6", OpenAI: "#00a37a",
+  Meta: "#1aa3b8", Microsoft: "#8a8f98", Anthropic: "#c46a3c", IBM: "#3f5fa8", Zhipu: "#a0527a", Other: "#9a8f86" };
+
+function svgEl(tag, attrs, ...children) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v !== null && v !== undefined && v !== false) el.setAttribute(k, v);
+  for (const c of children.flat(Infinity)) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+function varietyScatter(map) {
+  const W = 640, H = 420, padX = 90, padTop = 50, padBottom = 50;
+  // Fit the dots to the box, the same scale both ways so distances stay true.
+  const xs = map.dots.map((d) => d.x), ys = map.dots.map((d) => d.y);
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  const k = Math.min((W - 2 * padX) / Math.max(maxX - minX, 1e-6), (H - padTop - padBottom) / Math.max(maxY - minY, 1e-6), 400);
+  const X = (v) => W / 2 + (v - (minX + maxX) / 2) * k, Y = (v) => padTop + (H - padTop - padBottom) / 2 - (v - (minY + maxY) / 2) * k;
+  const pos = {};
+  map.dots.forEach((d) => { pos[d.model] = [X(d.x), Y(d.y)]; });
+  // Labels: beside each dot, moved up or down when they would overlap.
+  const radius = (d) => 6 + Math.sqrt((d.size_mb || 4000) / 1024) * 1.6;
+  // Dots count as taken space too, so a label never sits on another dot.
+  const placed = map.dots.map((d) => ({ x: pos[d.model][0] - radius(d), y: pos[d.model][1] + 4, w: 2 * radius(d) }));
+  const labelAt = {};
+  map.dots.slice().sort((a, b) => pos[a.model][1] - pos[b.model][1]).forEach((d) => {
+    const [x, y] = pos[d.model];
+    const r = radius(d);
+    const right = x < W - 170;
+    const w = d.model.length * 7.4;
+    const own = placed[map.dots.indexOf(d)];
+    const x0 = right ? x + r + 6 : x - r - 6 - w;
+    let ly = y + 4;
+    for (const step of [0, 16, -16, 32, -32, 48]) {
+      const t = y + 4 + step;
+      if (!placed.some((b) => b !== own && t > b.y - 15 && t < b.y + 15 && x0 < b.x + b.w && x0 + w > b.x)) { ly = t; break; }
+    }
+    placed.push({ x: x0, y: ly, w });
+    labelAt[d.model] = { x: right ? x + r + 6 : x - r - 6, y: ly, anchor: right ? "start" : "end" };
+  });
+  const lines = map.twins.filter((p) => pos[p.a] && pos[p.b]).map((p) => svgEl("line", {
+    x1: pos[p.a][0], y1: pos[p.a][1], x2: pos[p.b][0], y2: pos[p.b][1], class: "vm-twin" }));
+  const dots = map.dots.map((d) => {
+    const [x, y] = pos[d.model];
+    const r = 6 + Math.sqrt((d.size_mb || 4000) / 1024) * 1.6;
+    const tip = [d.model + " (" + d.maker + (d.built_on !== d.maker ? ", built on " + d.built_on : "") + ")",
+      d.nearest ? "Nearest: " + d.nearest[0] + " (" + Math.round(d.nearest[1]) + ")" : "Nearest: not measured yet",
+      d.furthest ? "Furthest: " + d.furthest[0] + " (" + Math.round(d.furthest[1]) + ")" : "",
+      d.quality !== null && d.quality !== undefined ? "Quality: " + d.quality.toFixed(1) + " / 10" : "",
+      d.answers + " answer" + (d.answers === 1 ? "" : "s") + " kept"].filter(Boolean).join("\n");
+    return svgEl("g", { class: "vm-dot" }, svgEl("title", {}, tip),
+      svgEl("circle", { cx: x, cy: y, r, fill: MAKER_COLOURS[d.maker] || MAKER_COLOURS.Other, "fill-opacity": (0.3 + 0.65 * d.confidence).toFixed(2) }),
+      svgEl("text", { x: labelAt[d.model].x, y: labelAt[d.model].y, "text-anchor": labelAt[d.model].anchor }, d.model));
+  });
+  const makers = [...new Set(map.dots.map((d) => d.maker))];
+  const legend = makers.map((m, i) => svgEl("g", {},
+    svgEl("circle", { cx: 16 + i * 92, cy: H - 16, r: 6, fill: MAKER_COLOURS[m] || MAKER_COLOURS.Other }),
+    svgEl("text", { x: 26 + i * 92, y: H - 12, class: "vm-small" }, m)));
+  return svgEl("svg", { viewBox: `0 0 ${W} ${H}`, class: "vm-svg", role: "img", "aria-label": "Scatter of models: closer dots answer more alike" },
+    svgEl("text", { x: 12, y: 20, class: "vm-small" }, "Closer = answer more alike · bigger = more VRAM · faded = little data yet"),
+    lines, dots, legend);
+}
+
+function pairLine(p, cls) {
+  const bits = [];
+  if (p.mistakes !== null && p.mistakes !== undefined) bits.push("mistakes " + Math.round(p.mistakes));
+  if (p.approach !== null && p.approach !== undefined) bits.push("approach " + Math.round(p.approach));
+  return h("div", { class: "vm-pair " + cls },
+    h("strong", {}, p.a + " + " + p.b), " ", h("span", { class: "num" }, Math.round(p.distance)),
+    h("div", { class: "muted small" }, bits.join(" · ") + " · " + p.items + " answer" + (p.items === 1 ? "" : "s") + " in common"));
+}
+
+async function varietySection() {
+  const v = await api("GET", "/api/variety?skill=" + encodeURIComponent(varietySkill));
+  const m = v.map, s = v.settings;
+  const skills = [["all", "All work"], ...["coding", "reasoning", "writing", "research", "general"].map((k) => [k, SKILL_TEXT[k]])];
+  const skill = select(skills, varietySkill, { "aria-label": "Kind of work", style: "width:auto" });
+  skill.addEventListener("change", () => { varietySkill = skill.value; render(); });
+  const since = m.last_answer ? new Date(m.last_answer).toLocaleString() : "never";
+  const gaps = m.gaps.filter((g) => g.state !== "ok");
+  const table = m.dots.length > 1 && h("details", {}, h("summary", {}, "Distance table (0 = answer the same, 100 = nothing in common)"),
+    h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}), m.dots.map((d) => h("th", { class: "num" }, d.model.split(":")[0]))),
+      m.dots.map((a) => h("tr", {}, h("th", {}, a.model), m.dots.map((b) => {
+        if (a.model === b.model) return h("td", { class: "num muted" }, "·");
+        const p = m.pairs.find((p) => (p.a === a.model && p.b === b.model) || (p.a === b.model && p.b === a.model));
+        const d = p && p.distance;
+        return h("td", { class: "num" + (d !== null && d !== undefined && d < m.twin_below ? " vm-hot" : "") }, d === null || d === undefined ? "–" : Math.round(d));
+      }))))));
+  const on = h("input", { type: "checkbox", checked: s.on });
+  const below = h("input", { type: "number", min: 5, max: 60, step: 1, value: s.twin_below, style: "width:5em" });
+  const embed = h("input", { type: "text", value: s.embed_model, style: "width:14em" });
+  const mindsSet = (await api("GET", "/api/minds")).settings;
+  const merge = select(await modelOptions("The best model for the task"), mindsSet.merge_model || "", { style: "width:auto" });
+  return h("div", {},
+    h("h2", {}, "How differently your models answer"),
+    h("p", { class: "muted small" }, "Forge compares how often two models make the same mistakes (counts most) and how alike their answers read. It starts with " +
+      m.probes + " probe questions asked while the PC is idle, then learns from every task two models answer. Close dots add little as second opinions of each other, so scoring, reviews and Two minds keep them apart."),
+    v.warnings.map((w) => h("div", { class: "banner attention" }, w)),
+    v.unreachable && h("div", { class: "banner attention" }, "Could not list the models: " + v.unreachable),
+    h("div", { class: "row" }, skill,
+      h("button", { onclick: act(() => api("POST", "/api/variety/now"), "Mapping started: probes run one model at a time.") }, "Map now"),
+      h("span", { class: "muted small" }, "Learned from " + m.probes + " probes + " + m.task_items + " real task" + (m.task_items === 1 ? "" : "s") + " · last answer " + since +
+        (v.doing ? " · now " + v.doing : ""))),
+    m.waiting.length > 0 && h("p", { class: "muted small" }, "Not mapped yet: " + m.waiting.join(", ") + ". Their probes run while the PC is idle, or press Map now."),
+    m.dots.length === 0 ? empty("No chat models found to map yet.") :
+      h("div", { class: "vm-grid" },
+        h("div", { class: "card vm-plot" }, varietyScatter(m)),
+        h("div", { class: "vm-side" },
+          h("h3", {}, "Near twins"),
+          h("p", { class: "muted small" }, "Closer than " + m.twin_below + ": not used as second opinions of each other."),
+          m.twins.length ? m.twins.slice(0, 5).map((p) => pairLine(p, "twin")) : h("p", { class: "muted small" }, "None measured on this kind of work."),
+          m.twins.length > 5 && h("p", { class: "muted small" }, "and " + (m.twins.length - 5) + " more in the distance table below."),
+          h("h3", {}, "Best pairs"),
+          h("p", { class: "muted small" }, "Far apart and both score well: what Two minds picks."),
+          m.best_pairs.length ? m.best_pairs.map((p) => pairLine(p, "far")) : h("p", { class: "muted small" }, "Needs scored answers from at least two good models."),
+          h("h3", {}, "Gaps"),
+          gaps.length === 0 ? h("p", { class: "muted small" }, "Every kind of work has a model that does it well.") :
+            gaps.map((g) => h("div", { class: "vm-pair " + (g.state === "gap" ? "twin" : "") },
+              h("strong", {}, SKILL_TEXT[g.skill] || g.skill), g.state === "gap" ? " · weak" : " · not known yet",
+              h("div", { class: "muted small" }, g.what_to_do))))),
+    table,
+    h("details", {}, h("summary", {}, "Variety map settings"),
+      h("div", { class: "card" },
+        h("label", { class: "row" }, on, "Run the probes while the PC is idle, and learn from tasks two models did"),
+        h("label", { class: "row" }, "Near twins are closer than ", below),
+        h("label", { class: "row" }, "Embedding model ", embed, h("span", { class: "muted small" }, "downloaded on first use; changing it measures answers again")),
+        h("label", { class: "row" }, "Two minds merges with ", merge, h("span", { class: "muted small" }, "the model that reads both answers and finishes the task")),
+        h("button", { onclick: act(async () => {
+          await api("POST", "/api/minds", { merge_model: merge.value || null });
+          return api("POST", "/api/variety", Object.assign({}, s, { on: on.checked, twin_below: Number(below.value), embed_model: embed.value }));
+        }, "Saved.") }, "Save"))));
+}

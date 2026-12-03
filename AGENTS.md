@@ -34,9 +34,10 @@ Tests must not need a real Ollama or GPU. Use the fake server pattern in `crates
 - Every tool call goes through `permissions::Guard` before it runs. Never add a tool that bypasses it, and never log or return a secret's value; use `Secrets::redact`.
 - Windows first: paths via `std::path`, no shell-specific assumptions, NVML is optional at runtime.
 - Releases: bump `version` in the root `Cargo.toml`, merge, then publish a release with tag `v<version>` on GitHub (or push that tag); `.github/workflows/release.yml` builds the zips and `SHA256SUMS` that `forge update` installs. Never write the repository's owner into the code; builds get it from `FORGE_UPDATE_REPO`.
-- The window's sidebar has five places and Settings. A new page goes in `PAGE_GROUPS` in `app.js` as a tab of one of them (and in `JUMP_PAGES` for Ctrl+K), not in the sidebar.
+- The window's sidebar has five places and Settings. A new page goes in `PAGE_GROUPS` in `src/ui/js/00-core.js` as a tab of one of them (and in `JUMP_PAGES` for Ctrl+K), not in the sidebar.
+- The window's script lives in `crates/forge-daemon/src/ui/js/`, one file per area, joined in name order into `/app.js` (list a new file in `SCRIPT` in `ui.rs`). The files share one scope: start-up calls stay in the last file. `cd crates/forge-daemon/ui-check && npm ci && npm run lint && npm test` lints it and runs the unit tests for its pure helpers.
 - The window's JavaScript builds every element with DOM calls and `textContent`, never `innerHTML`: task output comes from models and web pages.
 - `installer/forge.iss` is the Inno Setup script CI builds into `Forge-Setup-<version>.exe`.
 - Memory is private: it must never be written inside a project folder or committed to this repository, and keys or secrets are never stored in it.
-- Database changes go in a new migration in `store.rs`; bump `SCHEMA_VERSION`.
+- Database changes go in a new migration in `store/migrations.rs`; bump `SCHEMA_VERSION`.
 - User-facing messages say what went wrong and what to do next.

@@ -13,7 +13,26 @@ use axum::Router;
 use crate::Shared;
 
 const INDEX: &str = include_str!("ui/index.html");
-const SCRIPT: &str = include_str!("ui/app.js");
+/// The window's script, kept in one file per area under `ui/js/` and
+/// served as one `/app.js`, in this order. They share one scope, as if they
+/// were one file: helpers first, the start-up calls last.
+const SCRIPT: &str = concat!(
+    include_str!("ui/js/00-core.js"),
+    include_str!("ui/js/01-noticed.js"),
+    include_str!("ui/js/02-inbox.js"),
+    include_str!("ui/js/03-schedules.js"),
+    include_str!("ui/js/04-projects.js"),
+    include_str!("ui/js/05-tasks.js"),
+    include_str!("ui/js/06-review.js"),
+    include_str!("ui/js/07-costs.js"),
+    include_str!("ui/js/08-scores.js"),
+    include_str!("ui/js/09-epics.js"),
+    include_str!("ui/js/10-this-pc.js"),
+    include_str!("ui/js/11-library.js"),
+    include_str!("ui/js/12-settings.js"),
+    include_str!("ui/js/13-code-view.js"),
+    include_str!("ui/js/14-start.js"),
+);
 const STYLE: &str = include_str!("ui/style.css");
 const ICON: &str = include_str!("ui/icon.svg");
 const MANIFEST: &str = include_str!("ui/manifest.webmanifest");
@@ -55,4 +74,25 @@ pub fn router() -> Router<Arc<Shared>> {
         )
         // A mockup, by a short-lived ticket: sandboxed, with no network.
         .route("/frame/:ticket", get(crate::mockups_api::frame))
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every script file under ui/js is served, in name order.
+    #[test]
+    fn every_script_file_is_served_in_order() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui/js");
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".js"))
+            .collect();
+        names.sort();
+        let listed: Vec<&str> = include_str!("ui.rs")
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("include_str!(\"ui/js/"))
+            .filter_map(|l| l.strip_suffix("\"),"))
+            .collect();
+        assert_eq!(listed, names, "list every ui/js file in SCRIPT, in name order");
+    }
 }

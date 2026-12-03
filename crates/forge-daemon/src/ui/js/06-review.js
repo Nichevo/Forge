@@ -1,0 +1,272 @@
+// ---------- Reviewing a task's changes ----------
+
+// Split a unified diff into one piece per file, keyed by its path.
+function splitDiff(diff) {
+  const files = {};
+  let current = null;
+  for (const line of diff.split("\n")) {
+    const m = line.match(/^diff --git a\/(.*) b\/(.*)$/);
+    if (m) { current = m[2]; files[current] = []; continue; }
+    if (current !== null) files[current].push(line);
+  }
+  return files;
+}
+
+// A file's diff. With a task, click a line to comment on it; the comments
+// go back to the task together as one correction.
+function diffLines(lines, file, taskId) {
+  let oldN = 0, newN = 0;
+  const pre = h("pre", { class: "diff" + (taskId ? " commentable" : "") });
+  for (const l of lines) {
+    if (/^(index |new file|deleted file|similarity|rename |--- |\+\+\+ )/.test(l)) continue;
+    const m = l.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
+    let where = null;
+    if (m) { oldN = +m[1]; newN = +m[2]; }
+    else if (l.startsWith("+")) where = "line " + newN++;
+    else if (l.startsWith("-")) where = "old line " + oldN++;
+    else if (l.startsWith("\\")) where = null;
+    else { where = "line " + newN++; oldN++; }
+    const row = h("div", { class: l.startsWith("@@") ? "hunk" : l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : "" }, l || " ");
+    pre.append(row);
+    if (taskId && where) {
+      row.title = "Comment on " + where;
+      row.addEventListener("click", () => lineComment(row, taskId, file, where, l));
+    }
+    for (const c of (lineComments[taskId] || []).filter((c) => c.file === file && c.where === where)) row.after(commentNote(taskId, c));
+  }
+  return pre;
+}
+
+// Comments waiting to be sent, by task.
+const lineComments = {};
+function commentNote(taskId, c) {
+  return h("div", { class: "line-comment" }, h("span", {}, "💬 " + c.text),
+    h("button", { class: "small", onclick: (e) => {
+      lineComments[taskId] = lineComments[taskId].filter((x) => x !== c);
+      e.target.closest(".line-comment").remove();
+      drawCommentBar(taskId);
+    } }, "Remove"));
+}
+function lineComment(row, taskId, file, where, code) {
+  if (row.nextSibling && row.nextSibling.classList && row.nextSibling.classList.contains("line-edit")) return;
+  const box = h("input", { placeholder: "What should change here?" });
+  const save = () => {
+    const text = box.value.trim();
+    if (!text) return ed.remove();
+    const c = { file, where, code: code.slice(0, 160), text };
+    (lineComments[taskId] = lineComments[taskId] || []).push(c);
+    ed.replaceWith(commentNote(taskId, c));
+    drawCommentBar(taskId);
+  };
+  const ed = h("div", { class: "line-edit" }, box,
+    h("button", { class: "small primary", onclick: save }, "Add"),
+    h("button", { class: "small", onclick: () => ed.remove() }, "Cancel"));
+  box.addEventListener("keydown", (e) => { if (e.key === "Enter") save(); if (e.key === "Escape") ed.remove(); });
+  row.after(ed);
+  box.focus();
+}
+// The "send comments" bar above the files.
+function drawCommentBar(taskId) {
+  const bar = document.getElementById("comment-bar-" + taskId);
+  if (!bar) return;
+  const list = lineComments[taskId] || [];
+  bar.replaceChildren(...(list.length ? [h("div", { class: "banner row spread" },
+    h("span", {}, list.length + " comment" + (list.length === 1 ? "" : "s") + " on the changes, not sent yet."),
+    h("button", { class: "primary small", onclick: act(async () => {
+      const body = "Comments on your changes; fix each one:\n" +
+        list.map((c) => `- ${c.file}, ${c.where} (\`${c.code.replace(/`/g, "'")}\`): ${c.text}`).join("\n");
+      const r = await api("POST", `/api/tasks/${taskId}/notes`, { kind: "correction", body });
+      if (!r.requeued) await api("POST", `/api/tasks/${taskId}/queue`, {});
+      lineComments[taskId] = [];
+    }, "Sent; the task works on your comments") }, "Send to the task"))] : []));
+}
+
+function changesSection(t) {
+  const box = h("div", {}, h("h2", {}, "Changes"), h("div", { class: "muted small" }, "Loading the changes…"));
+  api("GET", `/api/tasks/${t.id}/changes`).then((r) => {
+    box.replaceChildren(h("h2", {}, "Changes"));
+    if (!r.available) {
+      box.append(h("div", { class: "card muted small" }, r.why, r.folder ? " Folder: " + r.folder : ""));
+      return;
+    }
+    const c = r.changes;
+    if (c.merged && !c.files.length) {
+      box.append(h("div", { class: "card muted small" }, `Everything from ${c.branch} is in ${c.base}.`));
+      return;
+    }
+    const pieces = splitDiff(c.diff);
+    const added = c.files.reduce((n, f) => n + f.added, 0);
+    const removed = c.files.reduce((n, f) => n + f.removed, 0);
+    box.append(h("div", { class: "card" },
+      h("div", { class: "row spread" },
+        h("div", {},
+          h("strong", {}, `${c.files.length} file${c.files.length === 1 ? "" : "s"} changed `),
+          h("span", { class: "add-n" }, "+" + added), " ", h("span", { class: "del-n" }, "−" + removed),
+          h("div", { class: "muted small" },
+            `On ${c.branch}` + (c.ahead ? `, ${c.ahead} commit${c.ahead === 1 ? "" : "s"} ahead of ${c.base}` : "") +
+            (c.uncommitted ? `, ${c.uncommitted} not committed yet` : ""))),
+        h("div", { class: "row" },
+          h("label", { class: "small row", title: "Put the task's work on " + c.base + " as one commit, then delete its branch" },
+            h("input", { type: "checkbox", checked: squashPref(), onchange: (e) => squashPref(e.target.checked) }), "Squash"),
+          h("button", { class: "primary", title: `Merge into ${c.base}`, onclick: act(() => api("POST", `/api/tasks/${t.id}/changes/merge`, { squash: squashPref() }), (r) => r.message) }, "Merge into " + c.base),
+          r.github && h("button", { title: "Push the branch to GitHub and open a pull request into " + c.base, onclick: act(async () => {
+            const pr = await api("POST", `/api/tasks/${t.id}/changes/pr`);
+            window.open(pr.url, "_blank", "noopener");
+            return pr;
+          }, (pr) => pr.how === "link" ? "Pushed. Finish the pull request on GitHub" + (pr.note ? " (" + pr.note + ")" : "") : "Pull request opened") }, "Open a pull request"),
+          h("button", { class: "danger", title: "Delete the task's branch and folder", onclick: act(async () => {
+            if (!confirm(`Throw away everything on ${c.branch}? This cannot be undone.`)) throw new Error("Kept.");
+            return api("POST", `/api/tasks/${t.id}/changes/discard`);
+          }, "Thrown away") }, "Throw away"))),
+      c.truncated && h("div", { class: "banner", style: "margin-top:10px" }, "The diff is very long, so only the start is shown."),
+      h("div", { class: "muted small", style: "margin-top:8px" }, "Click a line to comment on it. Your comments go back to the task together."),
+      h("div", { id: "comment-bar-" + t.id }),
+      h("div", { class: "files" }, c.files.map((f) => {
+        const d = h("details", { class: "file" },
+          h("summary", {},
+            h("span", { class: "pill " + f.status }, f.status),
+            h("span", { class: "mono grow" }, f.path),
+            h("span", { class: "add-n" }, "+" + f.added), h("span", { class: "del-n" }, "−" + f.removed)));
+        if (openFiles.has(t.id + ":" + f.path)) d.open = true;
+        d.addEventListener("toggle", () => {
+          const key = t.id + ":" + f.path;
+          if (d.open) {
+            openFiles.add(key);
+            if (d.children.length === 1) d.append(diffLines(pieces[f.path] || ["(no text to show)"], f.path, t.id));
+          } else openFiles.delete(key);
+        });
+        if (d.open) d.append(diffLines(pieces[f.path] || ["(no text to show)"], f.path, t.id));
+        return d;
+      }))));
+    drawCommentBar(t.id);
+  }).catch((e) => box.replaceChildren(h("h2", {}, "Changes"), h("div", { class: "card bad small" }, e.message)));
+  return box;
+}
+
+const openFiles = new Set();
+
+// Whether Merge squashes the task's commits into one; remembered.
+function squashPref(set) {
+  try {
+    if (set !== undefined) localStorage.setItem("forge-squash", set ? "1" : "0");
+    return localStorage.getItem("forge-squash") === "1";
+  } catch { return false; }
+}
+
+// ---------- Containers: Python in Docker ----------
+
+let sandboxCache = null;
+// The choices for a task's Python. A step of an epic defaults to the
+// epic's container, shared by the steps that share its folder.
+async function pythonOptions(inEpic) {
+  const first = inEpic ? "Python: the epic's container" : "Python: shared";
+  try {
+    if (!sandboxCache) sandboxCache = await api("GET", "/api/sandbox");
+  } catch (e) { if (e instanceof NeedToken) throw e; return [["", first]]; }
+  const opts = [["", first]];
+  if (inEpic) opts.push(["shared", "Python: shared"]);
+  for (const p of sandboxCache.profiles) {
+    if (p.name !== sandboxCache.default_profile) opts.push(["shared:" + p.name, "Python: shared " + p.name]);
+  }
+  for (const p of sandboxCache.profiles) opts.push(["own:" + p.name, "Python: own " + p.name + " container"]);
+  opts.push(["off", "No Python"]);
+  return opts;
+}
+function pythonChoice(v) {
+  if (!v) return {};
+  const [mode, profile] = v.split(":");
+  return { python: mode, python_profile: profile || null };
+}
+// A task's Python choice, changed from its page.
+// The model for a task's next run: one you choose, or Forge's pick.
+function modelPicker(id, current, options) {
+  if (current && !options.some((o) => o[0] === current)) options = [...options, [current, current]];
+  const sel = select(options, current || "", { title: "Which model the next run uses. Automatic picks the best one for this kind of work." });
+  sel.addEventListener("change", act(() => api("POST", `/api/tasks/${id}/model`, { model: sel.value || null }),
+    () => (sel.value ? "The next run uses " + sel.value : "Forge picks the model for the next run")));
+  return sel;
+}
+
+function pythonPicker(id, current, options, inEpic) {
+  let value = current || "";
+  if (!inEpic && (value === "shared" || value === "shared:" + (sandboxCache && sandboxCache.default_profile))) value = "";
+  if (value === "epic") value = "";
+  if (value === "own" && sandboxCache) value = "own:" + sandboxCache.default_profile;
+  const sel = select(options, value, { title: "Where this task's Python runs, from its next run" });
+  sel.addEventListener("change", act(() => {
+    const c = pythonChoice(sel.value);
+    return api("POST", `/api/tasks/${id}/sandbox`, { mode: c.python || "", profile: c.python_profile || null });
+  }, "Saved for the next run"));
+  return sel;
+}
+function describeSandbox(choice, inEpic) {
+  if (choice === "off") return "no Python";
+  const [mode, profile] = (choice || "").split(":");
+  const m = mode || (inEpic ? "epic" : "shared");
+  return ({ own: "own container", epic: "the epic's container", shared: "shared container" }[m] || m + " container") + (profile ? " (" + profile + ")" : "");
+}
+
+async function containers() {
+  const r = await api("GET", "/api/sandbox");
+  sandboxCache = r;
+  const d = r.docker;
+  const shared = r.containers.filter((c) => c.kind === "shared");
+  const idle = h("input", { type: "number", min: "1", max: "1440", value: String(r.idle_minutes), style: "width:80px" });
+  const onSwitch = h("input", { type: "checkbox", checked: r.enabled ? "checked" : null });
+  onSwitch.addEventListener("change", act(() => api("POST", "/api/sandbox/enabled", { enabled: onSwitch.checked }),
+    (x) => x.enabled ? "Python is on" : "Python is off for every task"));
+  const name = h("input", { placeholder: "name, e.g. web-scraping", "data-keep": "sb-name" });
+  const pkgs = h("input", { placeholder: "packages, e.g. requests, beautifulsoup4", "data-keep": "sb-pkgs" });
+  const base = h("input", { placeholder: "python:3.12-slim", "data-keep": "sb-base" });
+  const image = h("input", { placeholder: "or an existing image to use as it is", "data-keep": "sb-image" });
+  return h("div", {},
+    h("h1", {}, "Containers"),
+    h("p", { class: "muted" }, "Models can run Python in Docker containers: no internet, only the task's own folder, and capped CPU, memory and time. ",
+      "Ordinary tasks share one container that starts when needed and stops when idle. Epic tasks, and tasks you choose, get a container of their own that is removed when they finish."),
+    h("div", { class: "card " + (d.running ? "" : "attention") },
+      h("div", { class: "row spread" },
+        h("div", {}, h("strong", {}, d.running ? "Docker " + d.version + " is running" : d.installed ? "Docker is not running" : "Docker is not installed"),
+          d.problem && h("div", { class: "muted small" }, d.problem)),
+        h("label", { class: "row small", style: "gap:6px;margin:0" }, onSwitch, "Let tasks run Python")),
+      h("div", { class: "row small", style: "margin-top:10px" },
+        h("span", { class: "muted" }, "Stop the shared container after"), idle, h("span", { class: "muted" }, "minutes unused"),
+        h("button", { class: "small", onclick: act(() => api("POST", "/api/sandbox/enabled", { enabled: r.enabled, idle_minutes: Number(idle.value) }), "Saved") }, "Save"))),
+    h("h2", {}, "Running now"),
+    r.containers.length ? h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, "Container"), h("th", {}, "For"), h("th", {}, "State"), h("th", { class: "num" }, "CPU"), h("th", {}, "Memory"), h("th", {}, "")),
+      r.containers.map((c) => h("tr", {},
+        h("td", {}, c.name, h("div", { class: "muted small" }, c.profile)),
+        h("td", {}, c.kind === "shared" ? "Every ordinary task" : h("a", { href: "#/tasks/" + c.task_id }, "Task #" + c.task_id)),
+        h("td", {}, pill(c.running ? "running" : "stopped"), h("div", { class: "muted small" }, c.status + (c.idle_minutes !== null && c.idle_minutes !== undefined ? " · used " + c.idle_minutes + " min ago" : ""))),
+        h("td", { class: "num" }, c.cpu_percent !== null && c.cpu_percent !== undefined ? c.cpu_percent.toFixed(1) + "%" : "–"),
+        h("td", { class: "small" }, c.memory || "–"),
+        h("td", {}, c.running && h("button", { class: "small", onclick: act(() => api("POST", "/api/sandbox/containers/" + encodeURIComponent(c.name) + "/stop", {}), "Stopped") }, c.kind === "shared" ? "Stop" : "Remove"))))))
+      : empty(d.running ? "None. The shared container starts when a task first runs Python." : "None."),
+    h("h2", {}, "Container profiles"),
+    h("p", { class: "muted small" }, "What a container has installed. Pick one for a task on Home or on the task's page. Forge builds each image the first time it is used, or when you press Build."),
+    h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, "Profile"), h("th", {}, "Packages"), h("th", {}, "Limits"), h("th", {}, "Image"), h("th", {}, "")),
+      r.profiles.map((p) => h("tr", {},
+        h("td", {}, h("strong", {}, p.name), p.name === r.default_profile && h("span", { class: "muted small" }, " (default)"), h("div", { class: "muted small" }, p.description)),
+        h("td", { class: "small" }, p.custom_image ? "your image" : (p.packages.length ? p.packages.join(", ") : "standard library") , h("div", { class: "muted small" }, p.custom_image ? p.image : p.base)),
+        h("td", { class: "small" }, p.cpus + " CPUs, " + gb(p.memory_mb) + " GB"),
+        h("td", {}, pill(p.building ? "running" : p.built ? "done" : "queued"), h("span", { class: "muted small" }, p.building ? " building" : p.built ? " ready" : " not built yet")),
+        h("td", {}, h("div", { class: "row" },
+          d.running && !p.building && h("button", { class: "small", onclick: act(() => api("POST", "/api/sandbox/profiles/" + p.name + "/build", {}), "Building; this can take a few minutes") }, p.built ? "Rebuild" : "Build"),
+          d.running && !shared.some((c) => c.profile === p.name && c.running) && h("button", { class: "small", onclick: act(() => api("POST", "/api/sandbox/shared", { profile: p.name }), "Started") }, "Start shared"),
+          p.from_window && h("button", { class: "small danger", onclick: act(() => api("DELETE", "/api/sandbox/profiles/" + p.name), "Removed") }, "Remove"))))))),
+    h("div", { class: "card" },
+      h("h3", {}, "Add a profile"),
+      h("div", { class: "grid2" }, field("Name", name), field("Packages", pkgs), field("Base image", base), field("Use an image as it is", image)),
+      h("div", { class: "row", style: "margin-top:10px" },
+        h("button", { class: "primary", onclick: act(async () => {
+          const r2 = await api("POST", "/api/sandbox/profiles", {
+            name: name.value, base: base.value || null, image: image.value || null,
+            packages: pkgs.value.split(",").map((x) => x.trim()).filter(Boolean),
+          });
+          name.value = ""; pkgs.value = ""; base.value = ""; image.value = "";
+          sandboxCache = null;
+          return r2;
+        }, (x) => "Added " + x.profile.name) }, "Add"),
+        h("span", { class: "muted small" }, "Packages are installed from PyPI when the image is built; the container itself never has the internet."))));
+}
