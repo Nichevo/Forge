@@ -285,6 +285,12 @@ pub async fn pick_model(
     if let Some(m) = task.model.as_deref().filter(|m| !m.trim().is_empty()) {
         return Ok(Some(fixed(m, "set on the task")));
     }
+    if let Some(m) = crate::minds::merge_model(store, task) {
+        return Ok(Some(fixed(
+            &m,
+            "merges the two answers (Settings › Two minds)",
+        )));
+    }
     let role = task
         .role
         .as_deref()

@@ -425,7 +425,13 @@ pub fn pick_judge(
 /// Titles of re-runs carry a marker; scoring and matching ignore it.
 pub fn strip_test_prefix(title: &str) -> &str {
     let t = title.trim_start();
-    for p in ["[trial] ", "[bake-off] ", "[replay] "] {
+    for p in [
+        "[trial] ",
+        "[bake-off] ",
+        "[replay] ",
+        crate::minds::MARKS[0],
+        crate::minds::MARKS[1],
+    ] {
         if let Some(rest) = t.strip_prefix(p) {
             return rest;
         }
@@ -466,6 +472,8 @@ pub fn wanted_automatically(
     s.everything
         || replay
         || (s.trials && is_test_batch(task))
+        // Two minds' answers: their scores teach the variety map.
+        || (s.trials && task.minds == 2)
         || (s.try_forge && is_try_forge(task))
         || (s.ab_tests && prompt_test_running && run_used_prompts)
 }

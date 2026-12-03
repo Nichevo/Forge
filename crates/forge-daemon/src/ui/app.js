@@ -796,6 +796,7 @@ async function home() {
   const python = select(await pythonOptions(), "", { "data-keep": "new-python", title: "Where this task's Python runs" });
   const model = select(await modelOptions(), "", { "data-keep": "new-model", title: "Which model does it. Forge picks the best one for this kind of work unless you choose." });
   const when = select(WHEN_OPTIONS, "", { "data-keep": "new-when", title: "When it starts. For a repeating task, use Schedules." });
+  const minds = h("input", { type: "checkbox", "data-keep": "new-minds" });
   const docPacks = await readyDocs();
   const docsPick = docPacks.length ? select([["", "Docs: as set up"], ...docPacks.map((p) => [p.slug, "Docs: + " + p.name])], "", { "data-keep": "new-docs", title: "Reference docs it can search, on top of the ones its project and role use (see Docs)" }) : null;
   let tries = null;
@@ -833,6 +834,7 @@ async function home() {
         h("div", {}, python),
         docsPick && h("div", {}, docsPick),
         h("div", {}, when),
+        h("label", { class: "row small", style: "gap:6px;margin:0", title: "Two models that answer differently each answer, then a merge keeps the best of both. Takes about twice as long. See Models › How differently your models answer." }, minds, "Two minds"),
         h("button", { class: "primary", onclick: act(async () => {
           const text = prompt.value.trim();
           if (!text) throw new Error("Say what you want done first.");
@@ -841,8 +843,10 @@ async function home() {
             project: currentProject || "inbox", title: firstLine, spec: text, role: role.value || null, queue: true,
             model: model.value || null, at: when.value || null, ...pythonChoice(python.value),
             docs: docsPick && docsPick.value ? [docsPick.value] : [],
+            minds: minds.checked,
           });
           prompt.value = "";
+          minds.checked = false;
           location.hash = "#/tasks/" + t.id;
           return t;
         }, (t) => t.away ? "Starts when you're away from the PC" : t.not_before ? "Starts " + localTime(t.not_before) : "Started") }, "Start"))),
@@ -1611,6 +1615,10 @@ async function task(id, fresh) {
       moveSelect(t),
       pythonPicker(id, t.sandbox, await pythonOptions(!!t.epic_id), !!t.epic_id),
       t.backend !== "you" && modelPicker(id, t.model, await modelOptions("Model: best for the task")),
+      t.backend !== "you" && t.minds !== 2 && !["plan", "replan", "verify"].includes(t.kind) && !(d.children || []).length && !t.parent_id &&
+        h("button", { class: "small chip-toggle" + (t.minds === 1 ? " on" : ""), title: "Two models that answer differently each answer, then a merge keeps the best of both. Applies from its next run.",
+          onclick: act(() => api("POST", `/api/tasks/${id}/minds`, { on: t.minds !== 1 }), t.minds === 1 ? "One model from now on" : "Two minds from its next run") },
+          t.minds === 1 ? "Two minds: on" : "Two minds: off"),
       taskTotals(d.costs)),
     isLive(id) && status.running.find((r) => String(r.task_id) === String(id)).paused && h("div", { class: "banner aside", style: "margin-top:14px" },
       "Paused: Forge is stepping aside because " + status.running.find((r) => String(r.task_id) === String(id)).paused + "."),
@@ -1627,7 +1635,8 @@ async function task(id, fresh) {
       h("strong", {}, "Waiting to start: "), waitingReason(t), " ",
       h("a", { href: "#/system" }, "See this PC")),
     d.parent && h("div", { class: "muted small", style: "margin-top:10px" }, "Part of ", h("a", { href: "#/tasks/" + d.parent.id }, "#" + d.parent.id + " " + d.parent.title), ", which finishes up once all its parts are done."),
-    (d.children || []).length ? childSteps(d.children) : "",
+    (d.minds || []).length ? mindsCard(t, d.minds) : (d.children || []).length ? childSteps(d.children) : "",
+    t.minds === 2 && d.parent && h("div", { class: "muted small", style: "margin-top:10px" }, "One of two answers for ", h("a", { href: "#/tasks/" + d.parent.id }, "#" + d.parent.id), "; it may read but not change anything."),
     !running && d.may_split && !d.proposal && !["done", "cancelled"].includes(t.status) && splitBox(t),
     !running && latest && assumptionsCard(t, latest),
     !running && d.feedback && d.feedback.ask_claude && askClaudeCard(t, d.feedback.ask_claude),
@@ -1829,6 +1838,22 @@ function childSteps(kids) {
         return h("div", { class: "act-item clickable row spread", onclick: () => (location.hash = "#/tasks/" + k.id) },
           h("span", {}, h("span", { class: "outline-num" }, String(i + 1)), "#" + k.id + " " + k.title, how && h("span", { class: "muted small" }, "  " + how)), pill(k.status));
       })));
+}
+
+// Two minds: the two answers side by side; the merge is this task's own
+// answer in the conversation below.
+function mindsCard(t, minds) {
+  const done = minds.filter((m) => m.status === "done").length;
+  return h("div", {}, h("h2", {}, "Two minds"),
+    h("div", { class: "card" },
+      h("div", { class: "muted small" }, done < minds.length
+        ? done + " of " + minds.length + " answers ready. This task then runs again to merge them: it checks both, keeps what is right and says where each part came from."
+        : "Both answers are in. The merged answer is this task's own answer below, with a \"Where it came from\" list."),
+      h("div", { class: "minds" }, minds.map((m, i) => h("div", { class: "mind" },
+        h("div", { class: "row spread" },
+          h("a", { href: "#/tasks/" + m.id }, h("strong", {}, "Mind " + (i + 1) + ": " + (m.model || "picking a model"))),
+          h("span", { class: "row" }, m.score !== null && m.score !== undefined && h("span", { class: "small" }, m.score.toFixed(1) + " / 10"), pill(m.status))),
+        m.answer ? h("pre", { class: "mind-answer" }, m.answer) : h("div", { class: "muted small" }, m.status === "done" ? "No answer recorded." : "Not answered yet."))))));
 }
 
 // Split a step that is too big into smaller ones yourself: one per line.
@@ -2614,6 +2639,8 @@ async function varietySection() {
   const on = h("input", { type: "checkbox", checked: s.on });
   const below = h("input", { type: "number", min: 5, max: 60, step: 1, value: s.twin_below, style: "width:5em" });
   const embed = h("input", { type: "text", value: s.embed_model, style: "width:14em" });
+  const mindsSet = (await api("GET", "/api/minds")).settings;
+  const merge = select(await modelOptions("The best model for the task"), mindsSet.merge_model || "", { style: "width:auto" });
   return h("div", {},
     h("h2", {}, "How differently your models answer"),
     h("p", { class: "muted small" }, "Forge compares how often two models make the same mistakes (counts most) and how alike their answers read. It starts with " +
@@ -2646,7 +2673,11 @@ async function varietySection() {
         h("label", { class: "row" }, on, "Run the probes while the PC is idle, and learn from tasks two models did"),
         h("label", { class: "row" }, "Near twins are closer than ", below),
         h("label", { class: "row" }, "Embedding model ", embed, h("span", { class: "muted small" }, "downloaded on first use; changing it measures answers again")),
-        h("button", { onclick: act(() => api("POST", "/api/variety", Object.assign({}, s, { on: on.checked, twin_below: Number(below.value), embed_model: embed.value })), "Saved.") }, "Save"))));
+        h("label", { class: "row" }, "Two minds merges with ", merge, h("span", { class: "muted small" }, "the model that reads both answers and finishes the task")),
+        h("button", { onclick: act(async () => {
+          await api("POST", "/api/minds", { merge_model: merge.value || null });
+          return api("POST", "/api/variety", Object.assign({}, s, { on: on.checked, twin_below: Number(below.value), embed_model: embed.value }));
+        }, "Saved.") }, "Save"))));
 }
 
 // ---------- Answer scores ----------

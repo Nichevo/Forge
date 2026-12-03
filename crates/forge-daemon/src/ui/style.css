@@ -579,3 +579,7 @@ a.button { text-decoration: none; color: var(--text); display: inline-flex; alig
 .vm-pair.far { border-left-color: var(--ok); }
 td.vm-hot { background: color-mix(in srgb, var(--bad) 22%, transparent); }
 @media (max-width: 820px) { .vm-grid { grid-template-columns: minmax(0, 1fr); } }
+.minds { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin-top: 10px; }
+.mind { border: 1px solid var(--line); border-radius: 10px; padding: 10px; min-width: 0; }
+.mind-answer { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; font-size: 13px; margin: 8px 0 0; }
+@media (max-width: 700px) { .minds { grid-template-columns: minmax(0, 1fr); } }

@@ -53,6 +53,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks", get(list_tasks).post(add_task))
         .route("/api/tasks/:id", get(get_task))
         .route("/api/tasks/:id/model", post(set_task_model))
+        .route("/api/tasks/:id/minds", post(set_task_minds))
+        .route("/api/minds", get(minds_settings).post(save_minds_settings))
         .route("/api/tasks/:id/queue", post(queue_task))
         .route("/api/tasks/:id/notes", post(add_note))
         .route("/api/tasks/:id/stop", post(stop_task))
@@ -768,6 +770,9 @@ struct AddTask {
     /// Doc packs to search, on top of the project's and role's.
     #[serde(default)]
     docs: Vec<String>,
+    /// Two minds: two models answer, then a merge (see `minds.rs`).
+    #[serde(default)]
+    minds: bool,
 }
 
 fn yes() -> bool {
@@ -858,6 +863,10 @@ async fn add_task(State(shared): State<Arc<Shared>>, Json(mut b): Json<AddTask>)
         store.set_away(task.id, true)?;
         task.away = true;
     }
+    if b.minds && forge_core::minds::allowed(&task) {
+        store.set_task_minds(task.id, 1)?;
+        task.minds = 1;
+    }
     if !b.docs.is_empty() {
         let mut links = forge_core::docs::Links::load(&store)?;
         links.set_for_task(task.id, b.docs);
@@ -929,6 +938,8 @@ async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> Api
             None => None,
         },
         "may_split": forge_core::steps::may_split(&store, &task),
+        // Two minds: the two answers this task merges.
+        "minds": minds_of(&store, &task)?,
         "proposal": forge_core::steps::open_proposal(&store, &task)?,
         "checklist": checklist(&store, &task)?,
         // What "done" meant and what was shown, and the Ask Claude card.
@@ -936,6 +947,80 @@ async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> Api
         "docs": crate::docs_api::for_task(&shared, &task),
         "conversation": conversation(&shared, &store, &task)?,
     })))
+}
+
+/// The two answers a Two minds task merges, with what each said.
+fn minds_of(store: &forge_core::store::Store, task: &Task) -> anyhow::Result<Vec<Value>> {
+    if task.minds != 1 {
+        return Ok(Vec::new());
+    }
+    let grades = store.latest_grades()?;
+    let mut out = Vec::new();
+    for c in store.children_of(task.id)?.iter().filter(|c| c.minds == 2) {
+        let run = store
+            .list_runs(Some(c.id))?
+            .into_iter()
+            .filter(|r| !r.output.trim().is_empty())
+            .max_by_key(|r| r.id);
+        out.push(json!({
+            "id": c.id,
+            "title": c.title,
+            "status": c.status,
+            "model": run.as_ref().map(|r| r.model.clone()).or(c.model.clone()),
+            "answer": run.as_ref().map(|r| forge_core::tools::truncate_middle(
+                forge_core::variety::strip_thinking(&r.output), 2500)),
+            "score": run.as_ref().and_then(|r| grades.get(&r.id)).and_then(|g| g.score),
+        }));
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+struct SetMinds {
+    on: bool,
+}
+
+/// Turn Two minds on or off for a task that has not made its two answers.
+async fn set_task_minds(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<SetMinds>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    if !forge_core::minds::allowed(&task) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Two minds is for ordinary tasks and steps, not an epic's planning or final check."
+                .into(),
+        ));
+    }
+    if !store.children_of(id)?.is_empty() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "this task already has its two answers (or parts); run it again as it is".into(),
+        ));
+    }
+    store.set_task_minds(id, if b.on { 1 } else { 0 })?;
+    Ok(Json(json!({"task": id, "minds": b.on})))
+}
+
+/// Settings › Two minds: the model that merges.
+async fn minds_settings(State(shared): State<Arc<Shared>>) -> ApiResult {
+    Ok(Json(
+        json!({"settings": forge_core::minds::load(&shared.store()?)?}),
+    ))
+}
+
+async fn save_minds_settings(
+    State(shared): State<Arc<Shared>>,
+    Json(s): Json<forge_core::minds::Settings>,
+) -> ApiResult {
+    Ok(Json(
+        json!({"settings": forge_core::minds::save(&shared.store()?, &s)?}),
+    ))
 }
 
 #[derive(Deserialize)]

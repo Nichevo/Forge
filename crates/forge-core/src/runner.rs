@@ -412,6 +412,11 @@ pub fn build_messages(
         system.push_str("\n\n");
         system.push_str(SIGN_OFF_REPLY);
     }
+    // Two minds: this run merges the two answers handed back.
+    if task.minds == 1 && !earlier.is_empty() {
+        system.push_str("\n\n");
+        system.push_str(crate::minds::MERGE);
+    }
     if tools {
         system.push_str("\n\n");
         system.push_str(&prompts.tools.text);
