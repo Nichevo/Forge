@@ -346,7 +346,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { home, activity, noticed: noticedPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, system, problems, settings, schedules, lookback, projectSettings, mockups, studio, capture };
+  const views = { home, activity, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, system, problems, settings, schedules, lookback, projectSettings, mockups, studio, capture };
   const fn = views[view.name] || home;
   try {
     const node = await fn(view.arg, fresh);
@@ -476,7 +476,7 @@ function busyOnPage() {
 // where it may look. Nothing runs until you press Do it.
 let noticedLooking = false;
 const noticedEditing = new Set();
-const NOTICED_FROM = { forge: "Forge's own history", projects: "project folder", pc: "This PC", apps: "apps on this PC", folders: "watched folder", memory: "memory", news: "news for you", day: "your day" };
+const NOTICED_FROM = { connections: "connections", forge: "Forge's own history", projects: "project folder", pc: "This PC", apps: "apps on this PC", folders: "watched folder", memory: "memory", news: "news for you", day: "your day" };
 
 // What the main button on a finding does, for when the look did not say.
 function noticedOutcome(f) {
@@ -651,6 +651,185 @@ async function noticedPage() {
             h("span", {}, f.title),
             h("span", { class: "muted" }, f.status === "dropped" ? "not interested" : f.status === "gone" ? "no longer seen " + ago(f.updated_at) : f.task_id ? h("a", { href: "#/tasks/" + f.task_id }, "task #" + f.task_id) : f.status)))) : ""),
       aside));
+}
+
+// ---------- Connections ----------
+
+// Tools linked once (a calendar, the weather, feeds, web APIs such as a
+// task manager, MCP servers), then given to Noticed, every task or some
+// projects. The draft being added or edited lives here, so the page's own
+// refreshes never lose what you typed.
+let connDraft = null;      // { connection, isNew, places }
+let connPicked = null;     // name of the connection shown on the right
+let connTest = {};         // name -> { ok, text | error }
+let connBriefProject = "";
+const CONN_LEVELS = [["none", "Not used"], ["read", "Read"], ["change", "Read + change (asks)"]];
+const CONN_KIND = { calendar: "iCal link", weather: "Open-Meteo", feed: "RSS / Atom", web_api: "web API", mcp: "MCP server" };
+
+function connStatus(c) {
+  if (c.disabled) return h("span", { class: "pill" }, "off");
+  if (c.last_error) return h("span", { class: "pill failed", title: c.last_error }, "not working");
+  if (c.last_read) return h("span", { class: "pill done" }, "working \u00b7 read " + ago(c.last_read));
+  return h("span", { class: "pill" }, "not read yet");
+}
+
+function connUsedBy(c) {
+  const a = c.access || {};
+  const chips = [];
+  if (a.noticed) chips.push("Noticed");
+  if (a.tasks && a.tasks !== "none") chips.push("every project \u00b7 " + (a.tasks === "change" ? "read and change" : "read"));
+  for (const [p, l] of Object.entries(a.projects || {})) chips.push(p + " \u00b7 " + (l === "none" ? "not used" : l === "change" ? "read and change" : "read"));
+  if (a.cloud) chips.push("cloud models too");
+  return h("div", { class: "row", style: "gap:6px;flex-wrap:wrap;margin-top:8px" },
+    h("span", { class: "muted small" }, "Used by"),
+    chips.length ? chips.map((t) => h("span", { class: "conn-chip" }, t)) : h("span", { class: "muted small" }, "nobody yet"));
+}
+
+function connEditor(n) {
+  const d = connDraft, c = d.connection;
+  c.access = c.access || { noticed: false, tasks: "none", projects: {}, cloud: false };
+  const a = c.access;
+  const set = (k) => (e) => { c[k] = e.target.value; };
+  const input = (label, key, attrs) => field(label, h("input", Object.assign({ value: c[key] == null ? "" : String(c[key]), "data-keep": "conn-" + key, oninput: set(key) }, attrs || {})));
+  const kindFields = [];
+  if (c.kind === "calendar" || c.kind === "feed") {
+    kindFields.push(input(c.kind === "calendar" ? "iCal address (or secret:NAME if it is private)" : "Feed address", "url", { placeholder: "https://\u2026" }));
+  } else if (c.kind === "weather") {
+    const q = h("input", { value: c.place || "", "data-keep": "conn-place", placeholder: "Auckland", oninput: set("place") });
+    kindFields.push(field("Place", h("div", { class: "row", style: "gap:8px;flex-wrap:nowrap" }, q,
+      h("button", { onclick: act(async () => {
+        const r = await api("GET", "/api/connections/places?q=" + encodeURIComponent(q.value));
+        d.places = r.places; render();
+        return r;
+      }, (r) => r.places.length ? "Pick the right one" : "No place by that name") }, "Find"))));
+    if (d.places && d.places.length) kindFields.push(h("div", { class: "row", style: "gap:6px;flex-wrap:wrap" },
+      d.places.map((p) => h("button", { class: "small", onclick: () => { c.place = p.name; c.latitude = p.latitude; c.longitude = p.longitude; d.places = null; render(); } }, p.name))));
+    if (c.latitude || c.longitude) kindFields.push(h("div", { class: "muted small" }, "At " + Number(c.latitude).toFixed(3) + ", " + Number(c.longitude).toFixed(3) + ". Only this position is sent to Open-Meteo."));
+  } else if (c.kind === "web_api") {
+    kindFields.push(input("API address", "base_url", { placeholder: "https://api.example.com/v1" }));
+    kindFields.push(h("div", { class: "row", style: "gap:8px;align-items:flex-end" },
+      input("Key header", "auth_header", { placeholder: "Authorization" }),
+      input("Before the key", "auth_prefix", { placeholder: "Bearer " }),
+      input("Key (in Forge's secrets)", "secret", { placeholder: "secret:todoist" })));
+    const paths = h("textarea", { rows: 2, "data-keep": "conn-paths", oninput: (e) => { c.read_paths = e.target.value.split("\n").map((x) => x.trim()).filter(Boolean); } });
+    paths.value = (c.read_paths || []).join("\n");
+    kindFields.push(field("Paths tasks may read, one a line (empty: any)", paths));
+    const guide = h("textarea", { rows: 3, "data-keep": "conn-guide", oninput: set("guide") });
+    guide.value = c.guide || "";
+    kindFields.push(field("How to use it, for the model (what each path gives, how to add or change)", guide));
+  } else if (c.kind === "mcp") {
+    kindFields.push(field("MCP server (from forge.toml)", select((n.mcp_servers || []).map((m) => [m, m]), c.server || "", { onchange: set("server") })));
+  }
+  const levelSel = (value, onchange, extra) => select((extra || []).concat(c.kind === "web_api" ? CONN_LEVELS : CONN_LEVELS.slice(0, 2)), value, { onchange });
+  const rows = (n.projects || []).map((p) => h("tr", {},
+    h("td", {}, p),
+    h("td", {}, levelSel(a.projects[p] || "", (e) => { if (e.target.value) a.projects[p] = e.target.value; else delete a.projects[p]; }, [["", "Same as every project"]]))));
+  const check = (label, key) => h("label", { class: "row small", style: "gap:8px;flex-wrap:nowrap" },
+    h("input", { type: "checkbox", checked: a[key] || null, onchange: (e) => { a[key] = e.target.checked; } }), label);
+  return h("div", { class: "card" },
+    h("div", { class: "label-caps" }, d.isNew ? "Add " + (CONN_KIND[c.kind] || c.kind) : "Change " + (c.title || c.name)),
+    d.help ? h("div", { class: "muted small", style: "margin-bottom:8px" }, d.help) : "",
+    h("div", { class: "row", style: "gap:8px;align-items:flex-end" },
+      input("Name the model uses", "name", { placeholder: "calendar", disabled: d.isNew ? null : true }),
+      input("Title", "title", { placeholder: "Family calendar" })),
+    input("What it gives, in a line (shown to models)", "about", { placeholder: "Events for the next two weeks" }),
+    kindFields,
+    h("div", { class: "label-caps", style: "margin-top:14px" }, "Who may use it"),
+    check("Forge noticed, on its nightly look", "noticed"),
+    h("table", { class: "conn-access" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Tasks in"), h("th", {}, "May"))),
+      h("tbody", {},
+        h("tr", {}, h("td", {}, h("b", {}, "Every project")), h("td", {}, levelSel(a.tasks || "none", (e) => { a.tasks = e.target.value; }))),
+        rows)),
+    check("Cloud models may see what it returns (off: only models on your PCs)", "cloud"),
+    h("div", { class: "row", style: "gap:8px;margin-top:12px" },
+      h("button", { class: "primary", onclick: act(async () => {
+        const r = await api("POST", "/api/connections", c);
+        connPicked = r.connection.name; connDraft = null;
+        return r;
+      }, "Saved. Tasks starting from now see it.") }, "Save"),
+      h("button", { onclick: () => { connDraft = null; render(); } }, "Cancel")));
+}
+
+function connDetail(c, n) {
+  const t = connTest[c.name];
+  const reads = (n.reads || []).filter((r) => r.connection === c.name).slice(0, 8);
+  return h("div", { class: "card" },
+    h("div", { class: "row spread" }, h("h3", {}, c.title || c.name), connStatus(c)),
+    h("div", { class: "muted small" }, "Name for models: " + c.name + " \u00b7 " + (CONN_KIND[c.kind] || c.kind)),
+    c.last_error ? h("div", { class: "small", style: "color:var(--bad);margin-top:6px" }, c.last_error) : "",
+    h("div", { class: "row", style: "gap:8px;margin-top:10px;flex-wrap:wrap" },
+      c.kind !== "mcp" && h("button", { onclick: act(async () => { connTest[c.name] = await api("POST", "/api/connections/" + c.name + "/test", {}); return connTest[c.name]; }, (r) => r.ok ? "It works" : "It did not work") }, "Test it"),
+      h("button", { onclick: () => { connDraft = { connection: JSON.parse(JSON.stringify(c)), isNew: false }; render(); } }, "Change"),
+      h("button", { onclick: act(async () => { const r = await api("POST", "/api/connections", Object.assign({}, c, { disabled: !c.disabled })); return r; }, c.disabled ? "Turned on" : "Turned off") }, c.disabled ? "Turn on" : "Turn off"),
+      h("button", { class: "link", style: "color:var(--bad)", onclick: act(async () => { const r = await api("DELETE", "/api/connections/" + c.name); connPicked = null; return r; }, "Removed") }, "Remove")),
+    t ? h("details", { open: true, style: "margin-top:10px" }, h("summary", { class: "small" }, t.ok ? "What a task gets when it reads it" : "What went wrong"),
+      h("pre", { class: "request" }, t.ok ? t.text : t.error)) : "",
+    h("div", { class: "label-caps", style: "margin-top:14px" }, "What it read lately"),
+    reads.length ? h("ul", { class: "evidence" }, reads.map((r) => h("li", {},
+      (r.who.startsWith("task #") ? h("a", { href: "#/tasks/" + r.who.slice(6) }, r.who) : r.who),
+      (r.what ? ": " + r.what : ""), " \u00b7 ", r.ok ? r.chars + " characters" : h("span", { style: "color:var(--bad)" }, r.note || "failed"),
+      h("span", { class: "muted" }, " \u00b7 " + ago(r.at))))) : h("div", { class: "muted small" }, "Nothing yet."));
+}
+
+async function connectionsPage() {
+  const n = await api("GET", "/api/connections");
+  const list = n.connections || [];
+  if (connPicked && !list.some((c) => c.name === connPicked)) connPicked = null;
+  if (!connPicked && list.length) connPicked = list[0].name;
+  const picked = list.find((c) => c.name === connPicked);
+  const project = connBriefProject || (n.projects || [])[0] || "inbox";
+  const brief = await api("GET", "/api/connections/brief?project=" + encodeURIComponent(project));
+  const limited = new Set(list.filter((c) => c.kind === "mcp").map((c) => c.server));
+  const openServers = (n.mcp_servers || []).filter((m) => !limited.has(m));
+  const start = (t) => () => {
+    const c = JSON.parse(JSON.stringify(t.connection));
+    let name = c.name, i = 2;
+    while (list.some((x) => x.name === name)) name = c.name + "-" + i++;
+    c.name = name;
+    c.access = { noticed: t.id !== "web-api", tasks: "read", projects: {}, cloud: t.id === "weather" };
+    connDraft = { connection: c, isNew: true, help: t.help };
+    render();
+  };
+
+  const left = h("div", {},
+    h("div", { class: "label-caps" }, "Linked (" + list.length + ")"),
+    list.length ? list.map((c) => h("div", { class: "card conn" + (c.name === connPicked ? " picked" : ""), onclick: () => { connPicked = c.name; connDraft = null; render(); } },
+      h("div", { class: "row spread" },
+        h("div", { class: "row", style: "gap:8px" }, h("h3", {}, c.title || c.name), h("span", { class: "conn-chip" }, CONN_KIND[c.kind] || c.kind)),
+        connStatus(c)),
+      c.about ? h("div", { class: "small", style: "margin-top:4px" }, c.about) : "",
+      connUsedBy(c))) : empty("Nothing linked yet. Pick something below to add it."),
+    h("div", { class: "label-caps", style: "margin-top:18px" }, "Add"),
+    h("div", { class: "conn-add" },
+      (n.templates || []).map((t) => h("div", { class: "card" },
+        h("h3", {}, t.title), h("div", { class: "muted small" }, t.about),
+        h("button", { style: "margin-top:8px", onclick: start(t) }, "Add"))),
+      h("div", { class: "card" }, h("h3", {}, "MCP server"),
+        h("div", { class: "muted small" }, openServers.length ? "Servers in forge.toml are open to every task until you add one here: " + openServers.join(", ") + "." : "Add servers to forge.toml as [[mcp_servers]]; then choose here which projects get them."),
+        openServers.length ? h("button", { style: "margin-top:8px", onclick: start({ id: "mcp", connection: { name: openServers[0], title: openServers[0], kind: "mcp", server: openServers[0] } }) }, "Choose who gets it") : ""),
+      h("div", { class: "card" }, h("h3", {}, "TAPO cameras"),
+        h("div", { class: "muted small" }, "Through Home Assistant's TP-Link integration, once it is set up: motion and person events as sensors. Direct support may come later."))));
+
+  const right = h("div", { class: "noticed-aside" },
+    connDraft ? connEditor(n) : picked ? connDetail(picked, n) : "",
+    h("div", { class: "card" },
+      h("div", { class: "label-caps" }, "What a task is told"),
+      h("div", { class: "row small", style: "gap:8px" }, "A task in", select((n.projects || ["inbox"]).map((p) => [p, p]), project, { onchange: (e) => { connBriefProject = e.target.value; render(); } })),
+      h("pre", { class: "request", style: "margin-top:8px;max-height:none" }, brief.text || "No connections for this project. Tasks here are not told about any."),
+      brief.mcp_servers && brief.mcp_servers.length ? h("div", { class: "muted small" }, "MCP servers it gets: " + brief.mcp_servers.join(", ")) : ""),
+    h("div", { class: "card small" },
+      h("div", { class: "label-caps" }, "How it fits together"),
+      h("ul", { style: "margin:0 0 0 16px;padding:0" },
+        h("li", {}, "Link a tool once. Keys go in Forge's secrets (forge secrets set NAME), never in memory or here."),
+        h("li", {}, "Choose who may use it. A task only sees the connections its project has, and is told about them in its instructions."),
+        h("li", {}, "Reading never asks. A change (adding a to-do) asks you every time."),
+        h("li", {}, "Every read is logged under What it read lately."))));
+
+  return h("div", {},
+    h("h1", {}, "Connections"),
+    h("p", { class: "muted", style: "margin-top:-6px" }, "Link your calendar, task manager, news and more once, then choose who may use each: Noticed, every task, or only some projects."),
+    h("div", { class: "task-grid" }, left, right));
 }
 
 // ---------- Quick capture ----------

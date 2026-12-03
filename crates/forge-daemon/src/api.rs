@@ -239,6 +239,24 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tray/report", post(gui_api::tray_report))
         .route("/api/costs", get(plan_api::costs))
         .route("/api/costs/settings", post(plan_api::save_cost_settings))
+        .route(
+            "/api/connections",
+            get(crate::connections_api::page).post(crate::connections_api::save),
+        )
+        .route("/api/connections/reads", get(crate::connections_api::reads))
+        .route(
+            "/api/connections/places",
+            get(crate::connections_api::places),
+        )
+        .route("/api/connections/brief", get(crate::connections_api::brief))
+        .route(
+            "/api/connections/:name",
+            axum::routing::delete(crate::connections_api::remove),
+        )
+        .route(
+            "/api/connections/:name/test",
+            post(crate::connections_api::test),
+        )
         .route("/api/noticed", get(crate::noticed_api::page))
         .route("/api/noticed/look", post(crate::noticed_api::look_now))
         .route(
