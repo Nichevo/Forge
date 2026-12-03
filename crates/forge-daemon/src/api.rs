@@ -158,6 +158,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/bump", post(crate::projects_api::bump))
         .route("/api/resources", get(gui_api::resources))
         .route("/api/activity", get(gui_api::activity))
+        .route("/api/inbox/read", post(gui_api::inbox_read))
         .route("/api/sessions", get(gui_api::sessions))
         .route(
             "/api/epics",
@@ -497,8 +498,11 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
                 .map(|a| a.task_id),
         )
         .collect::<Vec<i64>>();
+    // And each one's title, for the Inbox list.
+    let mut task_titles = serde_json::Map::new();
     for id in ids {
         if let Some(t) = store.get_task(id)? {
+            task_titles.insert(id.to_string(), json!(t.title));
             task_projects.insert(id.to_string(), json!(t.project));
             if let Some(e) = t.epic_id {
                 task_epics.insert(id.to_string(), json!(e));
@@ -509,11 +513,12 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
     let mut queued_list = store.tasks_with_status(TaskStatus::Queued)?;
     queued_list.extend(store.tasks_with_status(TaskStatus::HandedBack)?);
     queued_list.sort_by_key(|t| t.id);
+    let all = store.list_tasks(None)?;
     let queue_why = {
         let reasons = shared.waiting_reasons.lock().unwrap().clone();
-        let all = store.list_tasks(None)?;
         crate::gui_api::queue_reasons(&all, &reasons)
     };
+    let to_read = crate::gui_api::to_read(&store, &all)?;
     let queued_tasks: Vec<Value> = queued_list
         .iter()
         .map(|t| {
@@ -552,6 +557,8 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         // Which project each running task and each approval belongs to,
         // so the window can show one project at a time.
         "task_projects": task_projects,
+        "task_titles": task_titles,
+        "to_read": to_read,
         "task_epics": task_epics,
         "backends": shared.env.config.backends.iter().map(|b| json!({"name": b.name, "cloud": b.cloud})).collect::<Vec<_>>(),
         "quiet_hours": match store.get_setting("quiet_hours")? {
@@ -566,7 +573,7 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "cloud_ready": shared.env.config.cloud.backend.is_some(),
         "stepping_aside": *shared.stepping_aside.lock().unwrap(),
         "problems_unseen": store.unseen_problems()?,
-        "noticed": crate::noticed_api::showing(&store, 2),
+        "noticed": crate::noticed_api::showing(&store, 5),
         "currency": forge_core::costs::effective(&store, &shared.env.config.costs)?.currency,
         "cloud_backend": shared.env.config.cloud.backend,
         "cloud_backends": shared

@@ -744,3 +744,33 @@ table.dt.split td.c { overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 720px) { .cview { grid-template-columns: minmax(0, 1fr); } .crail, .ctree { border-right: 0; border-bottom: 1px solid var(--line); max-height: 260px; } .cdiff { grid-column: 1; grid-row: auto; } }
 .ctool select { width: auto; max-width: 320px; }
 .cfhead .cname { min-width: 120px; }
+
+/* Inbox: the list of what needs you, and the reading pane */
+.inbox { display: grid; grid-template-columns: minmax(250px, 340px) minmax(0, 1fr); border: 1px solid var(--line); border-radius: 12px; background: var(--panel); min-height: 62vh; }
+.ib-list { border-right: 1px solid var(--line); max-height: calc(100vh - 150px); overflow-y: auto; padding-bottom: 10px; position: sticky; top: 0; }
+.ib-new { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: calc(100% - 24px); margin: 12px; padding: 9px 12px; text-align: left; color: var(--muted); }
+.ib-new.on { border-color: var(--accent); color: var(--text); }
+.ib-group { padding-top: 6px; }
+.ib-head { display: flex; justify-content: space-between; padding: 8px 16px 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.ib-none { padding: 4px 16px 8px; font-size: 13px; color: var(--muted); }
+.ib-row { display: flex; flex-direction: column; gap: 3px; width: 100%; text-align: left; border: 0; border-left: 3px solid transparent; border-radius: 0; background: none; padding: 8px 16px 8px 13px; }
+.ib-row:hover { background: var(--panel-2); }
+.ib-row.on { background: var(--select); border-left-color: var(--accent); }
+.ib-r1 { display: flex; justify-content: space-between; gap: 8px; }
+.ib-r1 b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ib-r1 small { color: var(--muted); white-space: nowrap; font-size: 12px; }
+.ib-r2 { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ib-r2 .ptag { margin-right: 5px; }
+.ib-tag { display: inline-block; font-size: 11px; font-weight: 600; border-radius: 4px; padding: 0 6px; margin-right: 6px; background: var(--panel-2); color: var(--muted); }
+.ib-tag.q { background: #b7791f22; color: var(--warn); }
+.ib-tag.risky { background: #c0392b1f; color: var(--bad); }
+.ib-tag.ok { background: #18794e1f; color: var(--ok); }
+.ib-tag.work { background: var(--accent-soft); color: var(--accent); }
+.ib-pane { padding: 16px; min-width: 0; }
+.ib-pane > .card:last-child, .ib-pane > div > .card:last-child { margin-bottom: 0; }
+.ib-keys { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+@media (max-width: 860px) {
+  .inbox { grid-template-columns: minmax(0, 1fr); }
+  .ib-list { border-right: 0; border-bottom: 1px solid var(--line); max-height: 45vh; position: static; }
+  .ib-keys { display: none; }
+}

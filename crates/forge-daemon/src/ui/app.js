@@ -315,7 +315,9 @@ function drawSidebar() {
   const v = document.getElementById("version");
   v.replaceChildren("Forge " + status.version,
     status.update_available && !updateWatch ? h("div", {}, h("a", { href: "#/settings" }, "Update to " + status.update_available.version)) : "");
-  const waiting = (status.pending_approvals || []).length + (status.waiting || []).length;
+  const approvals = status.pending_approvals || [];
+  const asking = new Set(approvals.map((a) => a.task_id));
+  const waiting = approvals.length + (status.waiting || []).filter((t) => !asking.has(t.id)).length;
   const badge = (sel, label, n, title) => {
     const a = document.querySelector(sel);
     if (a) a.replaceChildren(label, n ? h("span", { class: "count", title }, n) : "");
@@ -419,6 +421,7 @@ function route() {
   const detail = { tasks: "task", epics: "epic", projects: "projectSettings", mockups: "studio", code: "codeView", compare: "compareView", codelog: "codeLog" };
   view = { name: parts[1] && detail[name] ? detail[name] : name, arg: parts[1] || null };
   if (view.arg) view.arg = decodeURIComponent(view.arg);
+  if (view.name === "task" && status) markRead([Number(view.arg)]).catch(() => {});
   const section = pageGroup(view.name).nav;
   for (const a of document.querySelectorAll("#nav a[data-view]")) {
     a.classList.toggle("active", a.dataset.view === section);
@@ -1045,34 +1048,79 @@ async function modelOptions(autoLabel) {
   return [["", autoLabel || "Best model for the task"], ...names.map((n) => [n, n])];
 }
 
+// ---------- Inbox (Home) ----------
+
+// Home is an inbox: a list of everything that needs you or finished for
+// you, and a reading pane for the one you picked. Keys: J and K move, A
+// allows, D refuses, R goes to the reply box, E files a result away, O
+// opens the task.
+let inboxSel = "";
+let inboxIdx = 0;
+const inboxTask = new Map();
 async function home() {
   const s = status;
   const tp = s.task_projects || {};
+  const titles = s.task_titles || {};
   const approvals = (s.pending_approvals || []).filter((a) => inProject(tp[String(a.task_id)]));
-  const waiting = (s.waiting || []).filter((t) => inProject(t.project));
+  // A task waiting on an approval shows once, as the approval.
+  const asking = new Set(approvals.map((a) => a.task_id));
+  const waiting = (s.waiting || []).filter((t) => inProject(t.project) && !asking.has(t.id));
   const suggested = (s.suggested || []).filter((t) => inProject(t.project));
   const running = (s.running || []).filter((r) => inProject(tp[String(r.task_id)]));
+  const toRead = (s.to_read || []).filter((t) => inProject(t.project));
+  const noticed = !currentProject && s.noticed ? s.noticed.top || [] : [];
   const projects = await loadProjects();
-  const splitOpts = waiting.some((t) => t.proposal) ? { roles: await roleOptions(), models: await modelOptions() } : null;
   const here = currentProject ? projectInfo(currentProject) : null;
   const queuedHere = (s.queued_tasks || []).filter((t) => !here || t.project === currentProject).sort((a, b) => (b.bump - a.bump) || (a.id - b.id));
-  const prompt = h("textarea", { "data-keep": "new-prompt", spellcheck: "true", placeholder: "What do you want done? e.g. Compare SQLite and DuckDB for a small app. Start with @coder, @researcher or another role to pick who does it." });
-  const role = select(here ? [["", "Project default" + (here.defaults.role ? " (" + here.defaults.role + ")" : "")], ...(await roleOptions()).slice(1)] : await roleOptions(), "", { "data-keep": "new-role" });
-  const python = select(await pythonOptions(), "", { "data-keep": "new-python", title: "Where this task's Python runs" });
-  const model = select(await modelOptions(), "", { "data-keep": "new-model", title: "Which model does it. Forge picks the best one for this kind of work unless you choose." });
-  const when = select(WHEN_OPTIONS, "", { "data-keep": "new-when", title: "When it starts. For a repeating task, use Schedules." });
-  const minds = h("input", { type: "checkbox", "data-keep": "new-minds" });
-  const docPacks = await readyDocs();
-  const docsPick = docPacks.length ? select([["", "Docs: as set up"], ...docPacks.map((p) => [p.slug, "Docs: + " + p.name])], "", { "data-keep": "new-docs", title: "Reference docs it can search, on top of the ones its project and role use (see Docs)" }) : null;
-  let tries = null;
-  try { tries = await api("GET", "/api/try"); } catch (e) { if (e instanceof NeedToken) throw e; }
+
+  // Every row of the list, in order, with what the pane shows for it.
+  const groups = [
+    ["Needs you", [
+      ...approvals.map((a) => ({ key: "a:" + a.id, tag: ["Approve", "risky"], title: "#" + a.task_id + " " + (titles[String(a.task_id)] || "Task"), sub: "Wants to " + (a.details && a.details.headline ? a.details.headline : a.action), at: a.created_at, project: tp[String(a.task_id)], a })),
+      ...waiting.map((t) => ({ key: "w:" + t.id, tag: t.proposal ? ["Split", "q"] : t.waiting && t.waiting.kind === "question" ? ["Question", "q"] : t.backend === "you" ? ["Your step", "q"] : ["Waiting", "q"],
+        title: "#" + t.id + " " + t.title, sub: t.proposal ? "Wants to split into steps" : t.waiting ? t.waiting.why.replace(/^It asked you: /, "") : "Waiting for you", at: t.updated_at, project: t.project, t })),
+    ], "Nothing needs you right now."],
+    ["To read", toRead.map((t) => ({ key: "r:" + t.id, tag: [t.status === "done" ? "Done" : t.status === "failed" ? "Failed" : "Check", t.status === "done" ? "ok" : "risky"], title: "#" + t.id + " " + t.title, sub: "Finished " + ago(t.updated_at), at: t.updated_at, project: t.project, t }))],
+    ["Forge noticed", noticed.map((f) => ({ key: "n:" + f.id, tag: ["Noticed", "plain"], title: f.title, sub: f.detail || f.fix || "", at: f.found_at, f }))],
+    ["Suggested", suggested.map((t) => ({ key: "s:" + t.id, tag: ["Suggested", "plain"], title: "#" + t.id + " " + t.title, sub: t.why || "", project: t.project, t }))],
+    ["Working", running.map((r) => ({ key: "run:" + r.task_id, tag: [r.backend, "work"], title: "#" + r.task_id + " " + r.title, sub: r.paused ? "Paused while Forge steps aside" : r.step ? r.step + (r.steps ? " · step " + r.steps : "") : "Starting…", at: r.started_at, project: tp[String(r.task_id)], r })),
+      queuedSummary(queuedHere, here)],
+    ["Queued", queuedHere.slice(0, 8).map((t) => ({ key: "q:" + t.id, tag: ["Queued", "plain"], title: "#" + t.id + " " + t.title, sub: t.bump ? "starts next" : t.why || waitingReason(t) || "waiting for room", project: t.project, t }))],
+  ];
+  const items = [{ key: "new" }, ...groups.flatMap((g) => g[1])];
+  let at = items.findIndex((i) => i.key === inboxSel);
+  if (at < 0) {
+    // What you had picked is gone (answered, say): take the row that moved
+    // into its place, or the first thing that needs you.
+    const firstNeed = items.findIndex((i) => /^(a|w):/.test(i.key));
+    at = inboxSel && inboxIdx < items.length ? inboxIdx : firstNeed > 0 ? firstNeed : 0;
+    inboxSel = items[at].key;
+  }
+  inboxIdx = at;
+  const sel = items[at];
+  const pick = (key) => () => { inboxSel = key; render(); };
+  const row = (it) => h("button", { type: "button", class: "ib-row" + (it.key === inboxSel ? " on" : ""), onclick: pick(it.key), "aria-current": it.key === inboxSel ? "true" : null },
+    h("span", { class: "ib-r1" }, h("b", {}, it.title), it.at ? h("small", {}, ago(it.at)) : ""),
+    h("span", { class: "ib-r2" }, h("span", { class: "ib-tag " + it.tag[1] }, it.tag[0]), !currentProject && it.project ? projectTag(it.project) : "", it.sub));
+  const list = h("div", { class: "ib-list", role: "list" },
+    h("button", { type: "button", class: "ib-new" + (inboxSel === "new" ? " on" : ""), onclick: pick("new") }, h("span", {}, "What do you want done?"), h("span", { class: "muted small" }, "New task")),
+    groups.map(([name, rows, none]) => rows.length || none ? h("div", { class: "ib-group" },
+      h("div", { class: "ib-head" }, h("span", {}, name), name === "Forge noticed" && s.noticed.count > rows.length ? h("a", { href: "#/noticed" }, "all " + s.noticed.count) : h("span", {}, rows.length || "")),
+      rows.length ? rows.map(row) : h("div", { class: "ib-none" }, none)) : ""));
   return h("div", {},
-    here ? projectHeader(here, projects.currency) : h("h1", {}, "Home"),
-    h("div", { class: "row spread small", style: "margin:-6px 0 12px" },
-      h("span", { class: "muted" }, "For a big goal, ", h("a", { href: "#/epics" }, "plan an epic"), "."),
-      h("span", { class: "row" },
+    h("div", { class: "row spread", style: "margin-bottom:10px" },
+      here ? projectHeader(here, projects.currency) : h("h1", { style: "margin:0" }, "Inbox"),
+      h("span", { class: "row small" },
+        h("a", { href: "#/epics" }, "Plan an epic"),
         !s.on_hold && h("button", { class: "small", title: "Running tasks carry on; nothing new starts", onclick: act(() => api("POST", "/api/hold", { on_hold: true }), "New tasks are on hold") }, "Hold new tasks"),
         h("a", { href: "#/report" }, "Morning report"))),
+    homeBanners(s),
+    h("div", { class: "inbox" }, list, h("div", { class: "ib-pane", id: "inbox-pane" }, await inboxPane(sel, { projects, here, queuedHere }))),
+    h("div", { class: "ib-keys muted small" }, "Keys: ", h("kbd", {}, "J"), " ", h("kbd", {}, "K"), " move · ", h("kbd", {}, "A"), " allow · ", h("kbd", {}, "D"), " refuse · ", h("kbd", {}, "R"), " reply · ", h("kbd", {}, "E"), " file away · ", h("kbd", {}, "O"), " open · ", h("kbd", {}, "N"), " quick capture · ", h("kbd", {}, "Ctrl K"), " jump"));
+}
+
+function homeBanners(s) {
+  return [
     s.on_hold && h("div", { class: "banner aside row spread" },
       h("span", {}, "New tasks are on hold. Running tasks carry on; queued ones wait until you resume."),
       h("button", { class: "small primary", onclick: act(() => api("POST", "/api/hold", { on_hold: false }), "Resumed") }, "Resume")),
@@ -1090,6 +1138,89 @@ async function home() {
       h("div", { class: "row" },
         h("a", { href: s.update_available.page, target: "_blank", rel: "noopener" }, "What's new"),
         h("button", { class: "small primary", onclick: act(startUpdate) }, "Update now"))),
+  ];
+}
+
+// Mark results read, so they leave To read.
+const readSent = new Set();
+function markRead(ids) {
+  const fresh = ids.filter((id) => (status.to_read || []).some((t) => t.id === id) && !readSent.has(id + "@" + status.to_read.find((t) => t.id === id).updated_at));
+  if (!fresh.length) return Promise.resolve();
+  for (const id of fresh) readSent.add(id + "@" + status.to_read.find((t) => t.id === id).updated_at);
+  return api("POST", "/api/inbox/read", { ids: fresh });
+}
+function keyed(el, key) { if (el) el.dataset.key = key; return el; }
+
+// What the reading pane shows for the row you picked.
+async function inboxPane(it, ctx) {
+  const open = (id) => keyed(h("a", { href: "#/tasks/" + id, class: "button" }, "Open task"), "o");
+  if (it.key === "new") return newTaskCard(ctx);
+  if (it.a) {
+    const card = approvalCard(it.a);
+    keyed(card.querySelector("button.primary"), "a");
+    keyed(card.querySelector("button.danger"), "d");
+    keyed(card.querySelector('a[href^="#/tasks/"]'), "o");
+    return card;
+  }
+  if (it.key.startsWith("w:")) {
+    const splitOpts = it.t.proposal ? { roles: await roleOptions(), models: await modelOptions() } : null;
+    const card = homeWaiting(it.t, splitOpts);
+    return h("div", {}, card, h("div", { class: "row" }, open(it.t.id)));
+  }
+  if (it.f) return noticedCard(it.f);
+  if (it.key.startsWith("s:")) return suggestedCards([it.t])[0];
+  if (it.r) {
+    const r = it.r;
+    return h("div", { class: "card" },
+      h("div", { class: "row spread" }, h("h3", {}, "#" + r.task_id + " " + r.title), h("span", { class: "muted small" }, r.model + " on " + r.backend + " · " + ago(r.started_at))),
+      r.step && !r.paused ? h("div", { class: "small" }, "Now: " + r.step + (r.steps ? " · step " + r.steps : "")) : null,
+      r.paused ? h("div", { class: "muted small" }, "Paused while Forge steps aside.") :
+      r.live ? h("pre", { class: "live" }, r.live) : h("div", { class: "muted small" }, "Starting..."),
+      contextGauge(r.context),
+      h("div", { class: "row", style: "margin-top:8px" }, open(r.task_id),
+        h("button", { class: "danger", onclick: act(() => api("POST", `/api/tasks/${r.task_id}/stop`), "Stopped") }, "Stop")));
+  }
+  if (it.key.startsWith("q:")) {
+    const t = it.t;
+    return h("div", { class: "card" },
+      h("h3", {}, "#" + t.id + " " + t.title),
+      h("div", { class: "muted small" }, t.bump ? "Starts next." : (t.why || waitingReason(t) || "Waiting for room") + "."),
+      h("div", { class: "row", style: "margin-top:10px" }, open(t.id),
+        !t.bump && h("button", { onclick: act(() => api("POST", `/api/tasks/${t.id}/bump`, { on: true }), "It starts next") }, "Do this next")));
+  }
+  // A result to read: the end of its conversation, with a reply box.
+  const t = it.t;
+  let d = inboxTask.get(t.id);
+  if (!d || d.at !== t.updated_at) {
+    d = { at: t.updated_at, data: await api("GET", "/api/tasks/" + t.id) };
+    inboxTask.set(t.id, d);
+  }
+  const conv = (d.data.conversation || []).slice(-3);
+  return h("div", { class: "card" },
+    h("div", { class: "row spread" }, h("h3", {}, "#" + t.id + " " + t.title), pill(t.status)),
+    h("div", { class: "muted small", style: "margin-bottom:8px" }, [t.project, "finished " + ago(t.updated_at)].join(" · ")),
+    chatView(d.data.task, conv, true),
+    h("div", { class: "row", style: "margin-top:10px" },
+      keyed(h("button", { onclick: act(() => markRead([t.id]), "Filed away") }, "File away"), "e"),
+      open(t.id)));
+}
+
+// The ask box, with what else used to sit on Home.
+async function newTaskCard(ctx) {
+  const s = status;
+  const { projects, here, queuedHere } = ctx;
+  const prompt = h("textarea", { "data-keep": "new-prompt", spellcheck: "true", placeholder: "What do you want done? e.g. Compare SQLite and DuckDB for a small app. Start with @coder, @researcher or another role to pick who does it." });
+  const role = select(here ? [["", "Project default" + (here.defaults.role ? " (" + here.defaults.role + ")" : "")], ...(await roleOptions()).slice(1)] : await roleOptions(), "", { "data-keep": "new-role" });
+  const python = select(await pythonOptions(), "", { "data-keep": "new-python", title: "Where this task's Python runs" });
+  const model = select(await modelOptions(), "", { "data-keep": "new-model", title: "Which model does it. Forge picks the best one for this kind of work unless you choose." });
+  const when = select(WHEN_OPTIONS, "", { "data-keep": "new-when", title: "When it starts. For a repeating task, use Schedules." });
+  const minds = h("input", { type: "checkbox", "data-keep": "new-minds" });
+  const docPacks = await readyDocs();
+  const docsPick = docPacks.length ? select([["", "Docs: as set up"], ...docPacks.map((p) => [p.slug, "Docs: + " + p.name])], "", { "data-keep": "new-docs", title: "Reference docs it can search, on top of the ones its project and role use (see Docs)" }) : null;
+  let tries = null;
+  try { tries = await api("GET", "/api/try"); } catch (e) { if (e instanceof NeedToken) throw e; }
+  keyed(prompt, "r");
+  return h("div", {},
     h("div", { class: "card" },
       askChips(prompt, role, python),
       prompt,
@@ -1117,37 +1248,32 @@ async function home() {
         }, (t) => t.away ? "Starts when you're away from the PC" : t.not_before ? "Starts " + localTime(t.not_before) : "Started") }, "Start"))),
     !currentProject && projectCards(projects),
     tries && tries.enabled && !currentProject && tryForge(tries.examples),
-    h("h2", {}, "Waiting for you", approvals.length + waiting.length ? h("span", { class: "h2-note" }, "answer here, or open the task") : ""),
-    approvals.length || waiting.length ? h("div", {},
-      approvals.map(approvalCard),
-      waiting.map((t) => homeWaiting(t, splitOpts))
-    ) : empty("Nothing needs you right now."),
-    s.noticed && s.noticed.count && !currentProject ? h("div", {},
-      h("h2", {}, "Forge noticed", h("span", { class: "h2-note" }, s.noticed.count > s.noticed.top.length ? h("a", { href: "#/noticed" }, "all " + s.noticed.count) : "nothing runs until you say so")),
-      s.noticed.top.map((f) => noticedCard(f, { compact: true }))) : "",
-    suggested.length ? h("div", {},
-      h("h2", {}, "Suggested by your tasks", h("span", { class: "h2-note" }, "follow-ups they noticed; nothing runs until you start it")),
-      suggestedCards(suggested)) : "",
-    h("h2", {}, "Running"),
-    running.length ? running.map((r) => h("div", { class: "card clickable", onclick: () => (location.hash = "#/tasks/" + r.task_id) },
-      h("div", { class: "row spread" }, h("h3", {}, !currentProject && tp[String(r.task_id)] && projectTag(tp[String(r.task_id)]), "#" + r.task_id + " " + r.title), h("span", { class: "muted small" }, r.model + " on " + r.backend + " · " + ago(r.started_at))),
-      r.step && !r.paused ? h("div", { class: "small" }, "Now: " + r.step + (r.steps ? " · step " + r.steps : "")) : null,
-      r.paused ? h("div", { class: "muted small" }, "Paused while Forge steps aside.") :
-      r.live ? h("pre", { class: "live" }, r.live) : h("div", { class: "muted small" }, "Starting..."),
-      contextGauge(r.context)))
-      : empty(queuedSummary(queuedHere, here)),
-    queuedHere.length ? h("div", {},
-      h("h2", {}, "Queued"),
-      queuedHere.slice(0, 20).map((t) => h("div", { class: "card clickable small row spread", onclick: () => (location.hash = "#/tasks/" + t.id) },
-        h("span", {}, !currentProject && projectTag(t.project), "#" + t.id + " " + t.title),
-        h("span", { class: "muted" }, t.bump ? "starts next" : t.why || waitingReason(t) || "waiting for room")))) : "",
     here && projectExtras(here),
     (s.missed_schedules || []).length ? h("div", {},
       h("h2", {}, "Caught up"),
       s.missed_schedules.map((m) => h("div", { class: "card small" },
-        `Schedule "${m.schedule}" missed ${m.missed} time(s) while the PC was off; ran once as task #${m.caught_up_as_task}.`))) : ""
-  );
+        `Schedule "${m.schedule}" missed ${m.missed} time(s) while the PC was off; ran once as task #${m.caught_up_as_task}.`))) : "");
 }
+
+// Inbox keys, unless you are typing somewhere.
+document.addEventListener("keydown", (e) => {
+  if (view.name !== "home" || e.ctrlKey || e.metaKey || e.altKey || document.getElementById("jump-box")) return;
+  const t = e.target;
+  if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
+  const k = e.key.toLowerCase();
+  const rows = [...document.querySelectorAll(".ib-new, .ib-row")];
+  const now = rows.findIndex((r) => r.classList.contains("on"));
+  if (k === "j" || k === "k") {
+    const next = rows[Math.max(0, Math.min(rows.length - 1, now + (k === "j" ? 1 : -1)))];
+    if (next) { e.preventDefault(); next.click(); next.scrollIntoView({ block: "nearest" }); }
+    return;
+  }
+  const target = document.querySelector(`#inbox-pane [data-key="${k}"]`) ||
+    (k === "r" ? document.querySelector("#inbox-pane textarea, #inbox-pane input[type=text]") : null);
+  if (!target) return;
+  e.preventDefault();
+  if (k === "r") target.focus(); else target.click();
+});
 
 // Chips above the ask box that start the ask for a tool, in plain words.
 const ASK_CHIPS = [

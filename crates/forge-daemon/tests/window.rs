@@ -1047,3 +1047,44 @@ async fn demo_code_view_for_screenshots() {
         .unwrap_or(5);
     tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
 }
+
+#[tokio::test]
+async fn finished_tasks_wait_in_the_inbox_until_read() {
+    use forge_core::store::{NewTask, TaskStatus};
+    let paths = temp_paths("inbox");
+    let (base, shared) = start(paths.clone()).await;
+    let c = local_client(base, &paths).await;
+    let store = shared.store().unwrap();
+    let t = store
+        .add_task(&NewTask {
+            project: "inbox".into(),
+            title: "Find which schedule writes the backup".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let in_inbox = |s: &Value| {
+        s["to_read"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == t.id)
+    };
+    let (_, s) = c.get("/api/status").await;
+    assert!(!in_inbox(&s), "not finished yet: {s}");
+
+    store.set_task_status(t.id, TaskStatus::Done).unwrap();
+    let (_, s) = c.get("/api/status").await;
+    assert!(in_inbox(&s), "a finished task waits to be read");
+
+    let (code, r) = c.post("/api/inbox/read", json!({"ids": [t.id]})).await;
+    assert_eq!(code, 200, "{r}");
+    let (_, s) = c.get("/api/status").await;
+    assert!(!in_inbox(&s), "read results leave the inbox");
+
+    // Run again and finished again: it is back.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    store.set_task_status(t.id, TaskStatus::Running).unwrap();
+    store.set_task_status(t.id, TaskStatus::Done).unwrap();
+    let (_, s) = c.get("/api/status").await;
+    assert!(in_inbox(&s), "a result that finishes again shows again");
+}
