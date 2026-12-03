@@ -53,6 +53,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks", get(list_tasks).post(add_task))
         .route("/api/tasks/:id", get(get_task))
         .route("/api/tasks/:id/model", post(set_task_model))
+        .route("/api/tasks/:id/place", post(set_task_place))
         .route("/api/tasks/:id/minds", post(set_task_minds))
         .route("/api/minds", get(minds_settings).post(save_minds_settings))
         .route("/api/tasks/:id/queue", post(queue_task))
@@ -1106,6 +1107,69 @@ async fn set_task_model(
     let model = b.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
     store.set_task_model(id, model)?;
     Ok(Json(json!({"task": id, "model": model})))
+}
+
+#[derive(Deserialize)]
+struct SetPlace {
+    /// A place from forge.toml; none lets Forge pick when there is room.
+    backend: Option<String>,
+}
+
+/// Move a task that has not started to another place to run: another PC,
+/// the cloud, or wherever has room. Used by the Board. Its model is left
+/// for Forge to pick there, since the one it had may not be on that PC.
+async fn set_task_place(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<SetPlace>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    if matches!(task.status, TaskStatus::Running | TaskStatus::Checking) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "the task is running; move it once it stops".into(),
+        ));
+    }
+    let backend = b
+        .backend
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty());
+    if let Some(name) = backend {
+        let known = shared.env.config.find(name).ok_or_else(|| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "there is no place called '{name}'; the places are: {}",
+                    shared
+                        .env
+                        .config
+                        .backends
+                        .iter()
+                        .map(|b| b.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )
+        })?;
+        if known.kind == forge_core::backend::BackendKind::Human {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "a model can't hand a task to you this way; answer or reply to it instead".into(),
+            ));
+        }
+    }
+    if task.backend.as_deref() != backend {
+        store.set_task_backend(id, backend)?;
+        if task.model.is_some() {
+            store.set_task_model(id, None)?;
+        }
+        shared.wake.notify_one();
+    }
+    Ok(Json(json!({"task": id, "backend": backend})))
 }
 
 async fn queue_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {

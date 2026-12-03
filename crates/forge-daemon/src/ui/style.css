@@ -774,3 +774,22 @@ table.dt.split td.c { overflow: hidden; text-overflow: ellipsis; }
   .ib-list { border-right: 0; border-bottom: 1px solid var(--line); max-height: 45vh; position: static; }
   .ib-keys { display: none; }
 }
+
+/* Board: work by where it runs */
+.board { display: grid; grid-template-columns: repeat(var(--cols), minmax(160px, 1fr)); gap: 10px; overflow-x: auto; padding-bottom: 8px; align-items: start; }
+.bd-col { background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; padding: 8px; display: flex; flex-direction: column; gap: 7px; min-height: 240px; }
+.bd-col.you { background: var(--select); border-color: var(--accent); }
+.bd-col.over { outline: 2px dashed var(--accent); outline-offset: -3px; }
+.bd-head { padding: 2px 4px 6px; display: flex; flex-direction: column; gap: 4px; }
+.bd-head .gpu .label { color: var(--muted); }
+.bd-card { background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 8px 9px; cursor: pointer; display: flex; flex-direction: column; gap: 5px; }
+.bd-card:hover, .bd-card:focus-visible { border-color: var(--accent); outline: none; }
+.bd-card[draggable="true"] { cursor: grab; }
+.bd-card.dragging { opacity: .45; }
+.bd-card.live-card { border-left: 3px solid var(--accent); }
+.bd-title { font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.bd-meta { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); }
+.bd-meta span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.bd-meta span:last-child { white-space: nowrap; }
+select.bd-move { font-size: 12px; padding: 3px 6px; }
+.bd-empty { padding: 10px 4px; text-align: center; }

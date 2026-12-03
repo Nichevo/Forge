@@ -148,7 +148,7 @@ async function start() {
     try {
       await refreshStatus();
       if (busyOnPage()) return;
-      if (view.name === "home" || view.name === "activity" || view.name === "system" || (view.name === "task" && isLive(view.arg))) render();
+      if (view.name === "home" || view.name === "activity" || view.name === "board" || view.name === "system" || (view.name === "task" && isLive(view.arg))) render();
       else if (view.name === "noticed" && noticedLooking) render();
       else if (view.name === "epic" && (status.running || []).length) render();
     } catch (e) {
@@ -336,7 +336,7 @@ function drawSidebar() {
 // own sidebar link are tabs inside one of them; their old links still work.
 const PAGE_GROUPS = [
   { nav: "home", tabs: [["home", "#/", "Inbox"], ["noticed", "#/noticed", "Noticed"]] },
-  { nav: "tasks", tabs: [["tasks", "#/tasks", "List"], ["epics", "#/epics", "Epics"], ["activity", "#/activity", "Activity"]] },
+  { nav: "tasks", tabs: [["tasks", "#/tasks", "List"], ["board", "#/board", "Board"], ["epics", "#/epics", "Epics"], ["activity", "#/activity", "Activity"]] },
   { nav: "schedules", tabs: [] },
   { nav: "library", tabs: [["memory", "#/memory", "Memory"], ["docs", "#/docs", "Docs"], ["mockups", "#/mockups", "Mockups"], ["playbooks", "#/playbooks", "Playbooks"]] },
   { nav: "system", tabs: [["system", "#/system", "Live use"], ["models", "#/models", "Models"], ["containers", "#/containers", "Containers"]] },
@@ -361,7 +361,7 @@ function pageTabs(name) {
 
 const JUMP_PAGES = [
   ["Inbox", "#/", "What needs you, results to read, what's running"], ["Noticed", "#/noticed", "Inbox"],
-  ["Tasks", "#/tasks", "Tasks"], ["Epics", "#/epics", "Tasks"], ["Activity", "#/activity", "Tasks"],
+  ["Tasks", "#/tasks", "Tasks"], ["Board", "#/board", "Tasks: where work runs"], ["Epics", "#/epics", "Tasks"], ["Activity", "#/activity", "Tasks"],
   ["Schedules", "#/schedules", "Day, week and list"], ["Quiet hours", "#/schedules", "Schedules"],
   ["Memory", "#/memory", "Library"], ["Docs", "#/docs", "Library"], ["Mockups", "#/mockups", "Library"], ["Playbooks", "#/playbooks", "Library"],
   ["This PC", "#/system", "Live use"], ["Models", "#/models", "This PC"], ["Containers", "#/containers", "This PC"],
@@ -433,7 +433,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { home, activity, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, system, problems, settings, schedules, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
+  const views = { home, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, system, problems, settings, schedules, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
   const fn = views[view.name] || home;
   try {
     let node = await fn(view.arg, fresh);
@@ -552,7 +552,7 @@ document.addEventListener("pointercancel", () => { pointerHeld = false; }, true)
 function busyOnPage() {
   const main = document.getElementById("main");
   if (!main) return false;
-  if (pointerHeld) return true;
+  if (pointerHeld || boardDrag) return true;
   const a = document.activeElement;
   if (a && main.contains(a) && (a.tagName === "SELECT" || ((a.tagName === "INPUT" || a.tagName === "TEXTAREA") && !a.dataset.keep && a.type !== "checkbox" && a.type !== "radio"))) return true;
   const sel = window.getSelection && window.getSelection();
@@ -1030,6 +1030,90 @@ async function activity() {
       h("div", { class: "card" }, h("h3", {}, "Ended today"),
         ended.length ? ended.map((t) => taskLink(t, [pill(t.status), ago(t.updated_at)]))
           : h("div", { class: "muted small" }, "Nothing has finished in the last day."))));
+}
+
+// ---------- Board ----------
+
+// Work laid out by where it runs: waiting for any free place, each PC and
+// cloud place, you, and done today. Drag a card that has not started to
+// another column to move it there.
+let boardDrag = null;
+async function board() {
+  const a = await api("GET", "/api/activity");
+  const mine = (t) => !currentProject || t.project === currentProject;
+  const tp = status.task_projects || {};
+  const titles = status.task_titles || {};
+  const approvals = (status.pending_approvals || []).filter((x) => inProject(tp[String(x.task_id)]));
+  const asking = new Set(approvals.map((x) => x.task_id));
+  const gpuFor = (lane) => {
+    if (lane.local) return (status.gpus || [])[0];
+    const ag = (status.agents || []).find((x) => x.backend === lane.name);
+    return ag && ag.report && (ag.report.gpus || [])[0];
+  };
+  const lanes = a.lanes.filter((l) => l.running.length || l.queued.length || !l.cloud || l.name === status.cloud_backend);
+  const placeNames = lanes.map((l) => l.name);
+  const move = (id, backend) => act(() => api("POST", `/api/tasks/${id}/place`, { backend }),
+    backend ? "Moved to " + backend : "It runs wherever there is room")();
+  const toInbox = (key) => () => { inboxSel = key; location.hash = "#/"; };
+  const card = (t, meta, right, opts) => {
+    opts = opts || {};
+    const el = h("div", { class: "bd-card" + (opts.live ? " live-card" : ""), role: "button", tabindex: "0", draggable: opts.drag ? "true" : null,
+      onclick: (e) => { if (e.target.closest("select")) return; opts.go ? opts.go() : (location.hash = "#/tasks/" + t.id); },
+      onkeydown: (e) => { if (e.key === "Enter") e.currentTarget.click(); } },
+      h("div", { class: "bd-title" }, !currentProject && t.project && projectTag(t.project), "#" + t.id + " " + t.title),
+      h("div", { class: "bd-meta" }, h("span", {}, meta), right ? h("span", {}, right) : ""),
+      opts.drag ? select([["", "Run on: any free place"], ...placeNames.map((n) => [n, "Run on: " + n])], opts.here || "", {
+        class: "bd-move", "aria-label": "Where #" + t.id + " runs", onchange: (e) => move(t.id, e.target.value || null) }) : null);
+    if (opts.drag) {
+      el.addEventListener("dragstart", (e) => { boardDrag = t.id; e.dataTransfer.setData("text/plain", String(t.id)); e.dataTransfer.effectAllowed = "move"; el.classList.add("dragging"); });
+      el.addEventListener("dragend", () => { boardDrag = null; el.classList.remove("dragging"); for (const c of document.querySelectorAll(".bd-col.over")) c.classList.remove("over"); });
+    }
+    return el;
+  };
+  const column = (name, sub, extra, cards, drop) => {
+    const col = h("section", { class: "bd-col" + (drop === "you" ? " you" : ""), "aria-label": name },
+      h("div", { class: "bd-head" }, h("div", { class: "row spread" }, h("b", {}, name), h("span", { class: "muted small" }, cards.length || "")), extra || "", h("div", { class: "muted small" }, sub)),
+      cards.length ? cards : h("div", { class: "bd-empty muted small" }, drop === "you" ? "Nothing needs you." : drop !== undefined && drop !== "you" ? "Drop a waiting card here" : "Nothing here."));
+    if (drop !== undefined && drop !== "you") {
+      col.addEventListener("dragover", (e) => { if (boardDrag) { e.preventDefault(); col.classList.add("over"); } });
+      col.addEventListener("dragleave", (e) => { if (!col.contains(e.relatedTarget)) col.classList.remove("over"); });
+      col.addEventListener("drop", (e) => {
+        e.preventDefault(); col.classList.remove("over");
+        const id = Number(e.dataTransfer.getData("text/plain") || boardDrag);
+        boardDrag = null;
+        if (id) move(id, drop || null);
+      });
+    }
+    return col;
+  };
+  const queuedWhy = (t) => t.away ? "when you're away" : t.not_before && new Date(t.not_before) > new Date() ? "starts " + localTime(t.not_before) : t.why || "next when there is room";
+  const cols = [
+    column("Any free place", "Starts wherever there is room first", null,
+      a.queued.filter(mine).map((t) => card(t, queuedWhy(t), t.status === "handed-back" ? "handed back" : "", { drag: true })), ""),
+    ...lanes.map((l) => {
+      const g = gpuFor(l);
+      const pct = g && g.vram_total_mb ? Math.round((100 * g.vram_used_mb) / g.vram_total_mb) : null;
+      const running = l.running.filter(mine);
+      const extra = pct !== null ? h("div", { class: "gpu", title: g.name },
+        h("div", { class: "label" }, h("span", {}, g.name.replace("NVIDIA GeForce ", "")), h("span", {}, gb(g.vram_used_mb) + "/" + gb(g.vram_total_mb) + " GB")),
+        h("div", { class: "bar" }, h("div", { style: "width:" + pct + "%" }))) : null;
+      const sub = l.cloud ? "Cloud, within your spend caps" : l.local ? "This PC" : "Other PC";
+      return column(l.name, running.length ? sub + " · busy" : sub, extra, [
+        ...running.map((r) => card({ id: r.task_id, title: r.title, project: r.project }, r.paused ? "paused" : r.step ? r.step + (r.steps ? " · " + r.steps : "") : "starting", r.model, { live: true })),
+        ...l.queued.filter(mine).map((t) => card(t, queuedWhy(t), "", { drag: true, here: l.name })),
+      ], l.name);
+    }),
+    column("You", "Questions, approvals and your steps", null, [
+      ...approvals.map((x) => card({ id: x.task_id, title: titles[String(x.task_id)] || "Task", project: tp[String(x.task_id)] }, "wants your OK", ago(x.created_at), { go: toInbox("a:" + x.id) })),
+      ...a.waiting.filter((t) => mine(t) && !asking.has(t.id)).map((t) => card(t, t.why ? t.why.kind === "question" ? "has a question" : t.why.kind === "approval" ? "wants your OK" : "waiting for you" : "waiting for you", ago(t.updated_at), { go: toInbox("w:" + t.id) })),
+    ], "you"),
+    column("Done today", "Finished in the last day", null,
+      a.ended.filter(mine).map((t) => card(t, t.status.replace("-", " "), ago(t.updated_at)))),
+  ];
+  return h("div", {},
+    h("div", { class: "row spread" }, h("h1", {}, currentProject ? "Board for " + currentProject : "Board"),
+      h("span", { class: "muted small" }, "Drag a card that hasn't started to another place, or pick one under it. Updates every 2 seconds.")),
+    h("div", { class: "board", style: "--cols:" + cols.length }, cols));
 }
 
 // ---------- Home ----------

@@ -1088,3 +1088,76 @@ async fn finished_tasks_wait_in_the_inbox_until_read() {
     let (_, s) = c.get("/api/status").await;
     assert!(in_inbox(&s), "a result that finishes again shows again");
 }
+
+#[tokio::test]
+async fn the_board_moves_waiting_work_to_another_place() {
+    use forge_core::store::{NewTask, TaskStatus};
+    let paths = temp_paths("board");
+    let (base, shared) = start_with(
+        paths.clone(),
+        r#"
+[[backends]]
+name = "main-pc"
+kind = "ollama"
+url = "http://127.0.0.1:9"
+
+[[backends]]
+name = "office-pc"
+kind = "ollama"
+url = "http://127.0.0.1:9"
+"#,
+    )
+    .await;
+    let c = local_client(base, &paths).await;
+    let store = shared.store().unwrap();
+    let t = store
+        .add_task(&NewTask {
+            project: "inbox".into(),
+            title: "Compare two databases".into(),
+            model: Some("qwen3:32b".into()),
+            backend: Some("main-pc".into()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let (code, r) = c
+        .post(
+            &format!("/api/tasks/{}/place", t.id),
+            json!({"backend": "office-pc"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let moved = store.get_task(t.id).unwrap().unwrap();
+    assert_eq!(moved.backend.as_deref(), Some("office-pc"));
+    assert_eq!(moved.model, None, "Forge picks a model on the new place");
+
+    let (code, _) = c
+        .post(
+            &format!("/api/tasks/{}/place", t.id),
+            json!({"backend": null}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    assert_eq!(store.get_task(t.id).unwrap().unwrap().backend, None);
+
+    let (code, r) = c
+        .post(
+            &format!("/api/tasks/{}/place", t.id),
+            json!({"backend": "garage-pc"}),
+        )
+        .await;
+    assert_eq!(code, 400);
+    assert!(
+        r["error"].as_str().unwrap().contains("main-pc, office-pc"),
+        "{r}"
+    );
+
+    store.set_task_status(t.id, TaskStatus::Running).unwrap();
+    let (code, _) = c
+        .post(
+            &format!("/api/tasks/{}/place", t.id),
+            json!({"backend": "office-pc"}),
+        )
+        .await;
+    assert_eq!(code, 409, "a running task stays where it is");
+}
