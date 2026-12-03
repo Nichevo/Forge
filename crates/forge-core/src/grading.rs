@@ -468,7 +468,7 @@ pub fn wanted_automatically(
     let replay = task
         .batch
         .as_deref()
-        .is_some_and(|b| b.starts_with("replay-"));
+        .is_some_and(|b| b.starts_with("replay-") || b.starts_with(crate::bench::BATCH_PREFIX));
     s.everything
         || replay
         || (s.trials && is_test_batch(task))

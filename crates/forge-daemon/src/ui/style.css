@@ -819,3 +819,12 @@ select.bd-move { font-size: 12px; padding: 3px 6px; }
 .day-cost-col { height: 100%; display: flex; align-items: flex-end; }
 .day-cost-col > div { width: 100%; background: var(--accent); opacity: .55; border-radius: 2px 2px 0 0; }
 .day-cost-later { align-self: center; text-align: center; }
+
+/* Bench: the pass rate and its trend */
+.bench-top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 16px; align-items: end; margin: 8px 0 12px; }
+.bench-big { font-size: 32px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.1; }
+.bench-bars { display: flex; align-items: flex-end; gap: 3px; height: 64px; border-bottom: 1px solid var(--line, #8884); }
+.bench-bars span { flex: 1; max-width: 18px; background: var(--accent); border-radius: 2px 2px 0 0; opacity: .8; }
+.bench-bars span:last-child { opacity: 1; }
+tr.clickable { cursor: pointer; }
+@media (max-width: 640px) { .bench-top { grid-template-columns: 1fr; } }

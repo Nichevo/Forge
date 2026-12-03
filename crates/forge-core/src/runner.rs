@@ -738,6 +738,15 @@ pub async fn run_task<H: RunHooks>(
     toolbox.can_split = crate::steps::model_may_split(store, &task);
     toolbox.can_make_epic = crate::steps::model_may_make_epic(store, &task);
     toolbox.can_queue = !matches!(task.kind.as_str(), "plan" | "replan" | "verify");
+    // A bench task measures the local models as they are: it runs while
+    // you are away, so it never splits, files follow-ups or asks for a folder.
+    let bench = crate::bench::is_bench(&task);
+    if bench {
+        toolbox.may_ask_space = false;
+        toolbox.can_split = false;
+        toolbox.can_make_epic = false;
+        toolbox.can_queue = false;
+    }
     toolbox.roles = crate::roles::all_roles(&env.config.roles)
         .into_iter()
         .map(|r| r.name)
@@ -925,7 +934,7 @@ pub async fn run_task<H: RunHooks>(
         .map(|(s, _)| s.plan.kind);
     toolbox.schedule_run = schedule_kind.is_some() && !planning;
     toolbox.can_check_back = !planning;
-    let stronger: Option<(String, String)> = (fb.ask_claude && !cloud && !planning)
+    let stronger: Option<(String, String)> = (fb.ask_claude && !cloud && !planning && !bench)
         .then(|| crate::cloud::escalation(&env.config, store, &task).ok())
         .flatten();
     toolbox.stronger_model = stronger.as_ref().map(|(_, m)| m.clone());
@@ -1971,7 +1980,12 @@ pub async fn run_task<H: RunHooks>(
         // Beyond this model: a stronger one takes it if the cloud is set up
         // and the caps allow; otherwise it waits for you, saying so.
         LoopEnd::TooHard(reason) => {
-            let outcome = match crate::cloud::escalation(&env.config, store, &task) {
+            let to_cloud = if bench {
+                Err("bench tasks stay on this PC".to_string())
+            } else {
+                crate::cloud::escalation(&env.config, store, &task)
+            };
+            let outcome = match to_cloud {
                 Ok((to, model)) => {
                     store.route_task(task.id, &to, &model)?;
                     store.add_note(
@@ -2663,9 +2677,10 @@ fn settle_task(store: &Store, env: &Env, task: &Task, outcome: Outcome) -> Resul
             let n = store.add_handback(task.id)?;
             let cloud_cfg = &env.config.cloud;
             let escalate = (cloud_cfg.escalate_after_handbacks > 0
-                && n >= cloud_cfg.escalate_after_handbacks)
-                .then(|| crate::cloud::escalation(&env.config, store, task).ok())
-                .flatten();
+                && n >= cloud_cfg.escalate_after_handbacks
+                && !crate::bench::is_bench(task))
+            .then(|| crate::cloud::escalation(&env.config, store, task).ok())
+            .flatten();
             if let Some((to, model)) = escalate {
                 store.route_task(task.id, &to, &model)?;
                 store.add_note(
@@ -2681,7 +2696,7 @@ fn settle_task(store: &Store, env: &Env, task: &Task, outcome: Outcome) -> Resul
             } else {
                 // Stuck on this PC and not sent to the cloud on its own:
                 // suggest asking Claude.
-                if n >= 2 && !backend_is_cloud(env, task) {
+                if n >= 2 && !backend_is_cloud(env, task) && !crate::bench::is_bench(task) {
                     let first = why.lines().next().unwrap_or("");
                     let _ = crate::feedback::offer(
                         store,

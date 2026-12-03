@@ -181,6 +181,16 @@ Finishing a task is not the same as doing it well, so a review model can score e
 - **On a task's page** the score card shows each point, the reason, and the same task done by other models. **Score with…** asks another review model; **I disagree** records your own score, which counts over the review model's.
 - A score never changes a task's outcome. Prompt A/B tests show each version's average answer score too. One notification says how a trial or bake-off went once all its answers are scored.
 
+### The bench: is Forge getting better at your work?
+
+The bench is a fixed set of tasks, each with its own pass check, run the same way every night so you can see whether changes to Forge, its prompts or your models really help. It starts with 16 small tasks of the kinds you hand Forge (fix a bug, add a function, rename a setting across files, write tests, total a CSV, filter JSON, collect TODOs, dates, sums, a short logic puzzle, JSON-only replies, a polite rewrite, a three-point summary, a plain how-to). They need no internet and no compiler, so they work on day one.
+
+- **Models › Bench** shows the last round's pass rate (for example 11 / 16), the trend of recent rounds, and every round with each task's result and why it failed. **Run bench now** runs a round; give a model to pin every task to it and see how that model alone does.
+- **Every night** in the trial hours (`[models] trial_hours`, 1 to 6 by default), once nothing runs and you have been away for ten minutes, a round runs. Untick **Run each night** to stop that. Home shows the latest result next to Morning report.
+- **Add to bench** on any finished task of yours puts that ask on the bench, judged by the review model (a score of 7 or more passes). The more of your own tasks it holds, the better it measures what you need.
+- Bench tasks run exactly as real work does (today's prompts, tools, router and checks), except that they never split, file follow-ups, ask for a folder or go to the cloud. A task that stops to ask you something or waits for an approval for twenty minutes counts as a fail: the bench runs while you are away. Tasks judged by a score are left out of the pass rate when no review model is set.
+- Checks are text the answer must (or must not) contain, files the task must write with what they must contain, a command that must pass in the task's folder, or a review score.
+
 ### How differently your models answer
 
 Two models that make the same mistakes add little as second opinions of each other, and a review model scores look-alikes of itself too kindly. **Models › How differently your models answer** draws your installed chat models as a scatter: close dots answer alike, far dots give real second opinions.
@@ -871,3 +881,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | Model variety (0.40.0) | A scatter map of how differently your models answer (shared mistakes and approach) that learns from every task two models did, near twins kept apart when picking review models and reviewers, gaps where no local model is good, Two minds (two different models answer, then a merge), epics locked to chosen models or local only | Second opinions come from models that really think differently |
 | Code view (0.42.0) | Every step of a task recorded in a private history, a code view with each step's changes, a file tree, inline or side by side diffs, which step and model wrote each line, undo a hunk, file or step, copy patch, open in VS Code, compare two attempts and take a file across, and an epic commit log | You can drill into the code local models write, like in a git client |
 | Calmer window (0.44.0) | Inbox colours; five places and Settings in the sidebar, with the other pages as tabs; Ctrl+K to jump anywhere; Home as an inbox with a reading pane and keys; a Board of work by where it runs, with drag to move; a Day timeline on Schedules | Less to look at, and what needs you is one list |
+| The bench (0.45.0) | A fixed set of tasks with their own pass checks, 16 to start, run each night while you are away; the pass rate on Home and Models › Bench with its trend and every result; Add to bench on your own finished tasks; a model can be tried on the whole bench | One number says whether Forge is getting better at your work |

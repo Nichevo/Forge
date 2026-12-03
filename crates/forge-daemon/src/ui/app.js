@@ -1197,6 +1197,8 @@ async function home() {
       h("span", { class: "row small" },
         h("a", { href: "#/epics" }, "Plan an epic"),
         !s.on_hold && h("button", { class: "small", title: "Running tasks carry on; nothing new starts", onclick: act(() => api("POST", "/api/hold", { on_hold: true }), "New tasks are on hold") }, "Hold new tasks"),
+        s.bench && s.bench.judged ? h("a", { href: "#/models", title: "Last bench round: your fixed set of test tasks, run while you were away" },
+          "Bench " + s.bench.passed + "/" + s.bench.judged + (s.bench.before ? benchArrow(s.bench.passed / s.bench.judged, s.bench.before[0] / Math.max(1, s.bench.before[1])) : "")) : "",
         h("a", { href: "#/report" }, "Morning report"))),
     homeBanners(s),
     h("div", { class: "inbox" }, list, h("div", { class: "ib-pane", id: "inbox-pane" }, await inboxPane(sel, { projects, here, queuedHere }))),
@@ -2426,6 +2428,8 @@ async function task(id, fresh) {
       ? h("span", { class: "pill" }, "Starts next")
       : h("button", { title: "Start this ahead of everything else queued", onclick: act(() => api("POST", `/api/tasks/${id}/bump`, { on: true }), "It starts next") }, "Do this next")),
     t.epic_id && h("a", { href: "#/epics/" + t.epic_id, class: "small" }, "Epic #" + t.epic_id),
+    t.status === "done" && !t.epic_id && !t.parent_id && !(t.batch || "").startsWith("bench-") &&
+      h("button", { title: "Put this ask on the bench: it runs again every night with the others, judged by the review model, so you can tell whether Forge is getting better at work like this", onclick: act(() => api("POST", `/api/tasks/${id}/bench`), "Added to the bench (Models › Bench)") }, "Add to bench"),
     t.backend === "you" && t.status !== "done" && h("button", { title: "Go ahead with the defaults written in this step", onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: "Go ahead with the defaults written in this step." }), "Going with the defaults") }, "Go with the defaults"),
     t.backend === "you" && t.status !== "done" && h("button", { title: "You did it yourself; what is in the reply box is kept as what you did", onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: message.value }), "Marked done") }, "Mark done"));
   return h("div", {},
@@ -3373,6 +3377,7 @@ async function models() {
   scores.sort((a, b) => a.key.localeCompare(b.key) || b.score - a.score);
   return h("div", {},
     h("h1", {}, "Models"),
+    await benchSection(),
     await varietySection(),
     await qualitySection(),
     installedSection(),
@@ -3389,6 +3394,88 @@ async function models() {
         h("td", { class: "num" }, s.handed_back), h("td", { class: "num" }, s.thumbs_up + "/" + s.thumbs_down),
         h("td", { class: "num" }, s.tokens_per_second ? s.tokens_per_second.toFixed(1) : "")))))
       : empty("No finished runs yet. Scores appear as tasks finish."));
+}
+
+// ---------- Bench ----------
+// A fixed set of tasks with their own checks, run every night (bench.rs):
+// the one number that says whether Forge is getting better at your work.
+
+function benchArrow(now, before) {
+  const d = Math.round(100 * (now - before));
+  return d > 0 ? " ↑" : d < 0 ? " ↓" : "";
+}
+
+function benchBars(trend) {
+  const box = h("div", { class: "bench-bars", role: "img", "aria-label": "Pass rate of recent rounds" });
+  trend.slice(-20).forEach((t) => {
+    const pct = t.judged ? t.passed / t.judged : 0;
+    box.appendChild(h("span", { title: new Date(t.at).toLocaleString() + ": " + t.passed + " of " + t.judged + " (" + t.label + ")", style: "height:" + Math.max(4, Math.round(pct * 100)) + "%" }));
+  });
+  return box;
+}
+
+let benchOpen = null;
+async function benchSection() {
+  const b = await api("GET", "/api/bench");
+  const rounds = b.rounds || [];
+  const last = rounds.find((r) => r.done && r.judged && !r.round.model);
+  const running = rounds.find((r) => !r.done);
+  const prev = last && rounds.filter((r) => r.done && r.judged && !r.round.model)[1];
+  const active = b.tasks.filter((t) => t.task.active).length;
+  const modelBox = h("input", { "data-keep": "bench-model", placeholder: "a model to try, or leave empty", style: "width:auto;min-width:220px" });
+  const nightly = h("input", { type: "checkbox", checked: b.settings.nightly });
+  nightly.addEventListener("change", act(() => api("POST", "/api/bench", { nightly: nightly.checked }), nightly.checked ? "The bench runs each night" : "Nightly bench off"));
+  const roundRow = (r) => {
+    const o = r.round;
+    const key = o.batch;
+    const open = benchOpen === key;
+    return [h("tr", { class: "clickable", onclick: () => { benchOpen = open ? null : key; render(); } },
+      h("td", {}, new Date(o.started_at).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })),
+      h("td", {}, o.label + (o.model ? " · " + o.model : "")),
+      h("td", { class: "num" }, r.done ? r.passed + " / " + r.judged : "running " + r.round.outcomes.filter((x) => x.settled).length + " / " + r.total),
+      h("td", { class: "muted small" }, "Forge " + o.version)),
+      open && h("tr", {}, h("td", { colspan: 4 }, h("div", { class: "table-wrap" }, h("table", { class: "small" },
+        o.outcomes.map((x) => {
+          const t = b.tasks.find((y) => y.task.key === x.key);
+          return h("tr", {},
+            h("td", {}, x.passed === true ? "✓" : x.passed === false ? "✗" : x.settled ? "–" : "…"),
+            h("td", {}, h("a", { href: "#/tasks/" + x.task_id }, t ? t.task.title : x.key)),
+            h("td", { class: "muted" }, x.model || ""),
+            h("td", { class: "num" }, x.seconds ? Math.round(x.seconds) + " s" : ""),
+            h("td", { class: "muted" }, x.detail));
+        })))))];
+  };
+  return h("div", { class: "card bench" },
+    h("div", { class: "row spread" },
+      h("h2", { style: "margin:0" }, "Bench"),
+      h("span", { class: "row small" },
+        h("label", { class: "row", style: "gap:6px" }, nightly, "Run each night (" + b.hours + " h) while you are away"))),
+    h("p", { class: "muted small" }, "Your fixed test set: " + active + " tasks, each with its own pass check, run the same way every night. Bench tasks never ask you, split or use the cloud, so a task that stops to ask counts as a fail. Add your own with Add to bench on a finished task."),
+    h("div", { class: "bench-top" },
+      h("div", {},
+        last ? [h("div", { class: "bench-big" }, last.passed + " / " + last.judged + " passed"),
+          h("div", { class: "muted small" }, (prev ? "Before that: " + prev.passed + " / " + prev.judged + " · " : "") + "last round " + ago(last.round.started_at))]
+          : h("div", { class: "muted" }, running ? "The first round is running." : "No round yet. Run it now, or it runs tonight."),
+        h("div", { class: "row", style: "margin-top:10px" },
+          running
+            ? h("button", { class: "danger small", onclick: act(() => api("POST", "/api/bench/stop", { batch: running.round.batch }), "Round stopped") }, "Stop this round")
+            : [h("button", { class: "primary", onclick: act(() => api("POST", "/api/bench/run", { model: modelBox.value }), (r) => "Bench round started: " + r.round.outcomes.length + " tasks queued") }, "Run bench now"), modelBox])),
+      benchBars(b.trend || [])),
+    rounds.length ? h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, "When"), h("th", {}, "Why"), h("th", { class: "num" }, "Passed"), h("th", {}, "")),
+      rounds.map(roundRow))) : "",
+    h("details", {}, h("summary", {}, "Bench tasks (" + active + " of " + b.tasks.length + " on)"),
+      h("div", { class: "table-wrap" }, h("table", { class: "small" },
+        b.tasks.map((t) => {
+          const on = h("input", { type: "checkbox", checked: t.task.active, "aria-label": "On the bench" });
+          on.addEventListener("change", act(() => api("POST", "/api/bench/tasks/" + encodeURIComponent(t.task.key), { active: on.checked })));
+          return h("tr", {},
+            h("td", {}, on),
+            h("td", {}, h("b", {}, t.task.title), h("div", { class: "muted" }, t.task.spec.length > 160 ? t.task.spec.slice(0, 160) + "…" : t.task.spec)),
+            h("td", {}, t.task.skill),
+            h("td", { class: "muted" }, t.checks.join("; ")),
+            h("td", {}, !t.task.built_in && h("button", { class: "small", onclick: act(() => api("DELETE", "/api/bench/tasks/" + encodeURIComponent(t.task.key)), "Removed from the bench") }, "Remove")));
+        })))));
 }
 
 // ---------- Variety map ----------

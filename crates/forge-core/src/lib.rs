@@ -5,6 +5,7 @@ pub mod allow;
 pub mod anthropic;
 pub mod backend;
 pub mod backup;
+pub mod bench;
 pub mod browser;
 pub mod chat;
 pub mod clarify;

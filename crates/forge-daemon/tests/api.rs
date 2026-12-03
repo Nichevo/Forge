@@ -820,7 +820,8 @@ async fn mockups_are_kept_commented_on_and_approved() {
         "{last}"
     );
     assert!(last.contains("Overall: Calmer colours"));
-    assert_eq!(t["task"]["status"], "queued");
+    // Queued, or waiting here as the test PC has no models.
+    assert!(["queued", "waiting"].contains(&t["task"]["status"].as_str().unwrap()), "{t}");
 
     // Approving finishes your approval step and tells the build step.
     let (code, r) = c
@@ -3606,4 +3607,60 @@ async fn two_minds_answer_then_merge_and_epics_lock_their_models() {
     let (code, v) = c.get("/api/variety").await;
     assert_eq!(code, 200, "{v}");
     assert!(v["map"]["gaps"].as_array().unwrap().len() >= 4, "{v}");
+}
+
+#[tokio::test]
+async fn the_bench_runs_a_round_and_takes_your_own_tasks() {
+    let paths = temp_paths("bench");
+    let data = paths.data_dir.clone();
+    // Hold new tasks so the round stays queued here.
+    let (base, _shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    c.post("/api/hold", json!({"on_hold": true})).await;
+    let (code, b) = c.get("/api/bench").await;
+    assert_eq!(code, 200, "{b}");
+    let n = b["tasks"].as_array().unwrap().len();
+    assert!(n >= 12, "{b}");
+    assert_eq!(b["settings"]["nightly"], true);
+    assert!(b["tasks"][0]["checks"][0].is_string());
+
+    // Turn all but one off, then run.
+    for t in b["tasks"].as_array().unwrap().iter().skip(1) {
+        let key = t["task"]["key"].as_str().unwrap();
+        c.post(&format!("/api/bench/tasks/{key}"), json!({"active": false}))
+            .await;
+    }
+    let (code, r) = c.post("/api/bench/run", json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    let task = r["round"]["outcomes"][0]["task_id"].as_i64().unwrap();
+    let (_, t) = c.get(&format!("/api/tasks/{task}")).await;
+    assert_eq!(t["task"]["project"], "bench");
+    // Queued, or waiting here as the test PC has no models.
+    assert!(["queued", "waiting"].contains(&t["task"]["status"].as_str().unwrap()), "{t}");
+    // One round at a time.
+    let (code, _) = c.post("/api/bench/run", json!({})).await;
+    assert_eq!(code, 400);
+    let batch = r["round"]["batch"].as_str().unwrap().to_string();
+    let (code, _) = c.post("/api/bench/stop", json!({"batch": batch})).await;
+    assert_eq!(code, 200);
+    let (_, b) = c.get("/api/bench").await;
+    assert_eq!(b["rounds"][0]["done"], true);
+
+    // A task of your own goes on the bench, judged by a score.
+    let (_, made) = c
+        .post(
+            "/api/tasks",
+            json!({"title": "Draft a note to the landlord", "project": "home"}),
+        )
+        .await;
+    let id = made["id"].as_i64().or(made["task"]["id"].as_i64()).unwrap();
+    let (code, r) = c.post(&format!("/api/tasks/{id}/bench"), json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["task"]["checks"][0]["kind"], "score");
+    let (_, b) = c.get("/api/bench").await;
+    assert_eq!(b["tasks"].as_array().unwrap().len(), n + 1);
 }
