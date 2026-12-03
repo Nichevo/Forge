@@ -137,7 +137,7 @@ pub async fn overview(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
         .collect();
     Ok(Json(json!({
         "available": true,
-        "task": {"id": task.id, "title": task.title, "branch": task.branch, "epic_id": task.epic_id},
+        "task": {"id": task.id, "title": task.title, "project": task.project, "branch": task.branch, "epic_id": task.epic_id},
         "folder": h.folder(),
         "folder_exists": h.folder_exists(),
         "running": running,
