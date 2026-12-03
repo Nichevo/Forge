@@ -1051,3 +1051,65 @@ async fn read_only_commands_run_without_asking_and_are_logged() {
     assert!(matches!(out.outcome, Outcome::Waiting(_)), "{out:?}");
     assert_eq!(later.asked, vec!["run `echo read-only-ok`"]);
 }
+
+#[tokio::test]
+async fn lean_tools_hide_what_a_step_does_not_need_but_keep_it_one_call_away() {
+    let (url, seen) = scripted_server(vec![
+        (
+            "application/x-ndjson",
+            tool_chunk("more_tools", serde_json::json!({})),
+        ),
+        // A hidden tool called by its name just works.
+        (
+            "application/x-ndjson",
+            tool_chunk("calculate", serde_json::json!({"expression": "6*7"})),
+        ),
+        ("application/x-ndjson", final_chunk("It is 42.")),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("lean");
+    let mut store = Store::open_in_memory().unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "notes".into(),
+            title: "Fix the parser".into(),
+            profile: Some("coder".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let requests = seen.lock().unwrap().clone();
+    let tools = |i: usize| -> Vec<String> {
+        let v: serde_json::Value = serde_json::from_str(&requests[i]).unwrap();
+        v["tools"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|t| t["function"]["name"].as_str().unwrap().to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let first = tools(0);
+    assert!(first.contains(&"read_file".to_string()), "{first:?}");
+    assert!(first.contains(&"more_tools".to_string()), "{first:?}");
+    assert!(!first.contains(&"create_schedule".to_string()), "{first:?}");
+    assert!(!first.contains(&"calculate".to_string()), "{first:?}");
+    // more_tools listed the hidden ones.
+    assert!(requests[1].contains("create_schedule:"), "{}", requests[1]);
+    // calculate was turned on and ran.
+    assert!(tools(2).contains(&"calculate".to_string()));
+    assert!(requests[2].contains("42"));
+}

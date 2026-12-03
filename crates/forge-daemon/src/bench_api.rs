@@ -46,6 +46,7 @@ pub async fn page(State(shared): State<Arc<Shared>>) -> ApiResult {
         "rounds": rounds,
         "trend": trend,
         "hours": shared.env.config.models.trial_hours,
+        "lean": forge_core::lean::load(&store)?,
     })))
 }
 
@@ -186,4 +187,13 @@ async fn tick(shared: &Arc<Shared>) -> anyhow::Result<()> {
     )?;
     shared.wake.notify_one();
     Ok(())
+}
+
+/// Lean tools on or off (see `forge_core::lean`).
+pub async fn save_lean(
+    State(shared): State<Arc<Shared>>,
+    Json(s): Json<forge_core::lean::Settings>,
+) -> ApiResult {
+    forge_core::lean::save(&shared.store()?, &s)?;
+    Ok(Json(json!({"lean": s})))
 }

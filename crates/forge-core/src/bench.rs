@@ -697,7 +697,11 @@ pub fn settle(store: &Store) -> Result<Vec<Round>> {
                     } else {
                         "Stopped and waited for you instead of finishing."
                     },
-                    if why.is_empty() { String::new() } else { format!(" {why}") }
+                    if why.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {why}")
+                    }
                 );
                 continue;
             }

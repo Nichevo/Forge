@@ -821,7 +821,10 @@ async fn mockups_are_kept_commented_on_and_approved() {
     );
     assert!(last.contains("Overall: Calmer colours"));
     // Queued, or waiting here as the test PC has no models.
-    assert!(["queued", "waiting"].contains(&t["task"]["status"].as_str().unwrap()), "{t}");
+    assert!(
+        ["queued", "waiting"].contains(&t["task"]["status"].as_str().unwrap()),
+        "{t}"
+    );
 
     // Approving finishes your approval step and tells the build step.
     let (code, r) = c
@@ -3640,7 +3643,10 @@ async fn the_bench_runs_a_round_and_takes_your_own_tasks() {
     let (_, t) = c.get(&format!("/api/tasks/{task}")).await;
     assert_eq!(t["task"]["project"], "bench");
     // Queued, or waiting here as the test PC has no models.
-    assert!(["queued", "waiting"].contains(&t["task"]["status"].as_str().unwrap()), "{t}");
+    assert!(
+        ["queued", "waiting"].contains(&t["task"]["status"].as_str().unwrap()),
+        "{t}"
+    );
     // One round at a time.
     let (code, _) = c.post("/api/bench/run", json!({})).await;
     assert_eq!(code, 400);

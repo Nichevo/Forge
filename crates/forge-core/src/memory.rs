@@ -1310,6 +1310,7 @@ pub async fn tidy(
             &crate::chat::ChatOptions {
                 num_ctx: Some(32768),
                 temperature: Some(0.2),
+                ..Default::default()
             },
             |_| {},
         )

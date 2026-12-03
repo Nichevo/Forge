@@ -31,7 +31,13 @@ pub struct ModelsConfig {
     pub unused_days: i64,
     /// Context window, in tokens, a task gets on a local model (capped at
     /// what the model supports). Fit checks count the memory it takes.
+    /// With `auto_context` it is the least a task gets.
     pub context: u32,
+    /// Give each task the biggest window, up to `max_context`, that still
+    /// fits the model and its context in the GPU's memory.
+    pub auto_context: bool,
+    /// The most `auto_context` gives.
+    pub max_context: u32,
 }
 
 impl Default for ModelsConfig {
@@ -43,6 +49,8 @@ impl Default for ModelsConfig {
             new_for_days: 14,
             unused_days: 30,
             context: 16_384,
+            auto_context: true,
+            max_context: 65_536,
         }
     }
 }
@@ -107,6 +115,34 @@ pub fn needed_mb_ctx(size_mb: u64, kv_per_token: Option<u64>, ctx: u32) -> u64 {
 /// model supports.
 pub fn context_for(wanted: u32, model_max: Option<u64>) -> u32 {
     model_max.map_or(wanted, |m| wanted.min(m.min(u32::MAX as u64) as u32))
+}
+
+/// Windows `auto_context` tries, biggest first.
+const AUTO_STEPS: [u32; 6] = [131_072, 65_536, 49_152, 32_768, 24_576, 16_384];
+
+/// The biggest context window, at least `floor` and at most `most` (and
+/// what the model supports), that fits the model and its context in
+/// `vram_mb` with a gigabyte to spare. Unknown sizes get `floor`.
+pub fn auto_context(
+    size_mb: Option<u64>,
+    kv_per_token: Option<u64>,
+    model_max: Option<u64>,
+    vram_mb: Option<u64>,
+    floor: u32,
+    most: u32,
+) -> u32 {
+    let floor = context_for(floor, model_max);
+    let (Some(size), Some(vram)) = (size_mb, vram_mb) else {
+        return floor;
+    };
+    AUTO_STEPS
+        .iter()
+        .copied()
+        .filter(|c| *c <= most && *c > floor)
+        .map(|c| context_for(c, model_max))
+        .find(|c| needed_mb_ctx(size, kv_per_token, *c) + 1024 <= vram)
+        .unwrap_or(floor)
+        .max(floor)
 }
 
 /// Does a model fit a GPU with `vram_mb`, counting `ctx` tokens of context?
@@ -731,6 +767,42 @@ mod tests {
         );
         assert_eq!(context_for(16_384, Some(8_192)), 8_192);
         assert_eq!(context_for(16_384, None), 16_384);
+        // A 19 GB model on a 32 GB card gets 64k; a 20 GB dense model with a
+        // big cache gets less; a 2080 keeps the floor.
+        assert_eq!(
+            auto_context(
+                Some(19_000),
+                None,
+                Some(262_144),
+                Some(32_607),
+                16_384,
+                65_536
+            ),
+            65_536
+        );
+        assert_eq!(
+            auto_context(
+                Some(20_000),
+                Some(256 * 1024),
+                Some(40_960),
+                Some(32_607),
+                16_384,
+                65_536
+            ),
+            32_768
+        );
+        assert_eq!(
+            auto_context(Some(5_000), None, None, Some(8_192), 16_384, 65_536),
+            16_384
+        );
+        assert_eq!(
+            auto_context(None, None, None, Some(32_607), 16_384, 65_536),
+            16_384
+        );
+        assert_eq!(
+            auto_context(Some(5_000), None, Some(8_192), Some(32_607), 16_384, 65_536),
+            8_192
+        );
         let info = serde_json::json!({
             "qwen3moe.block_count": 48, "qwen3moe.attention.head_count": 32,
             "qwen3moe.attention.head_count_kv": 4, "qwen3moe.embedding_length": 2048,

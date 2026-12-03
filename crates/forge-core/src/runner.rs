@@ -641,14 +641,27 @@ pub async fn run_task<H: RunHooks>(
 
     // Local models get the usual context window unless the run sets one,
     // capped at what the model supports.
+    // With auto_context, the biggest window that still fits the GPU.
     let num_ctx = opts.num_ctx.or_else(|| {
         (backend.config().kind == crate::backend::BackendKind::Ollama).then(|| {
-            let max = store
+            let rec = store
                 .list_models(Some(backend.name()))
                 .ok()
-                .and_then(|ms| ms.into_iter().find(|m| m.name == opts.model))
-                .and_then(|m| m.context_length);
-            crate::models::context_for(env.config.models.context, max)
+                .and_then(|ms| ms.into_iter().find(|m| m.name == opts.model));
+            let max = rec.as_ref().and_then(|m| m.context_length);
+            let mc = &env.config.models;
+            if mc.auto_context {
+                crate::models::auto_context(
+                    rec.as_ref().and_then(|m| m.size_mb),
+                    rec.as_ref().and_then(|m| m.kv_per_token),
+                    max,
+                    crate::router::vram_mb(backend),
+                    mc.context,
+                    mc.max_context,
+                )
+            } else {
+                crate::models::context_for(mc.context, max)
+            }
         })
     });
     let run_id = store.start_run(task.id, backend.name(), &opts.model, num_ctx)?;
@@ -955,6 +968,21 @@ pub async fn run_task<H: RunHooks>(
     if PLANNING_KINDS.contains(&task.kind.as_str()) {
         specs.retain(|s| !ACTING_TOOLS.contains(&s.name.as_str()));
     }
+    // Lean tools: the step sees the tools it needs; the rest are one
+    // more_tools call (or a call by name) away.
+    let all_specs = specs.clone();
+    let lean_on = !specs.is_empty()
+        && !PLANNING_KINDS.contains(&task.kind.as_str())
+        && crate::lean::load(store)?.on;
+    let own_tools: Vec<String> = toolbox
+        .mcp
+        .as_ref()
+        .map(|m| m.tools.iter().map(|t| t.spec.name.clone()).collect())
+        .unwrap_or_default();
+    let mut tools_on = crate::lean::starting_set(&task, &notes, &all_specs, &own_tools);
+    if lean_on {
+        specs = crate::lean::shown(&all_specs, &tools_on);
+    }
 
     // Opening messages: fresh, or carried over from an earlier run.
     let mut messages = match opts.resume_from {
@@ -1067,6 +1095,13 @@ pub async fn run_task<H: RunHooks>(
     for m in &messages {
         store.add_event(run_id, "message", &serde_json::to_value(m)?)?;
     }
+    if lean_on {
+        store.add_event(
+            run_id,
+            "note",
+            &json!({"lean": {"shown": specs.len(), "of": all_specs.len() + 1}}),
+        )?;
+    }
     if let Some((from, _)) = opts.resume_from {
         store.add_event(run_id, "note", &json!({"resumed_from_run": from}))?;
     }
@@ -1094,6 +1129,7 @@ pub async fn run_task<H: RunHooks>(
     let chat_opts = ChatOptions {
         num_ctx,
         temperature: opts.temperature,
+        ..Default::default()
     };
     // This PC's GPU readings only describe backends running on this PC.
     let sampler = backend
@@ -1177,6 +1213,11 @@ pub async fn run_task<H: RunHooks>(
                     && last_used.max(estimate) * 10 >= window as u64 * SPLIT_NUDGE_TENTHS
                 {
                     nudged_split = true;
+                    if lean_on {
+                        tools_on.insert("split_task".into());
+                        tools_on.insert("make_epic".into());
+                        specs = crate::lean::shown(&all_specs, &tools_on);
+                    }
                     let pct = (last_used.max(estimate) * 100 / window.max(1) as u64).min(100);
                     let m = ChatMessage::user(format!(
                         "[Forge: this task has used {pct}% of your context window. If much of the work is still ahead, \
@@ -1214,7 +1255,11 @@ pub async fn run_task<H: RunHooks>(
                 // Still too big: shorten the longest tool results. Ollama
                 // would otherwise drop the start of the conversation,
                 // which holds the task itself.
-                let shortened = fit_to_window(&mut messages, prompt_budget(window));
+                // The tool definitions take room on every turn too.
+                let budget = prompt_budget(window)
+                    .saturating_sub(crate::lean::spec_tokens(&specs))
+                    .max(window as u64 / 4);
+                let shortened = fit_to_window(&mut messages, budget);
                 if shortened > 0 {
                     store.add_event(
                         run_id,
@@ -1240,6 +1285,14 @@ pub async fn run_task<H: RunHooks>(
                 }
             }
             steps += 1;
+            // Splitting is for early on: after the first few turns,
+            // split_task and make_epic go out of sight (unless the window
+            // is filling up, when Forge suggested a split).
+            if lean_on && steps == crate::lean::SPLIT_TURNS + 1 && !nudged_split {
+                tools_on.remove("split_task");
+                tools_on.remove("make_epic");
+                specs = crate::lean::shown(&all_specs, &tools_on);
+            }
             let mut result = backend
                 .chat(&opts.model, &messages, &specs, &chat_opts, |t| {
                     hooks.token(t)
@@ -1367,49 +1420,66 @@ pub async fn run_task<H: RunHooks>(
                 &json!({"name": call.name, "arguments": call.arguments}),
             );
             let mut images: Vec<String> = Vec::new();
-            let result: String = match toolbox.plan(&call) {
-                Err(e) => format!("Error: {e:#}"),
-                Ok(Plan::AskHuman(asked)) => {
-                    let mut q = asked.text();
-                    // Asked for space before, in other words: the same ask.
-                    let asked_space = call.name == "ask_for_space";
-                    let mut asked_before = false;
-                    if asked_space {
-                        if let Some(n) = notes.iter().rev().find(|n| {
-                            n.kind == "question" && n.body.starts_with(crate::space::ASK_INTRO)
-                        }) {
-                            q = n.body.clone();
-                            asked_before = true;
+            // Lean tools: a hidden tool called by its name is turned on.
+            if lean_on
+                && call.name != crate::lean::MORE_TOOLS
+                && !tools_on.contains(&call.name)
+                && all_specs.iter().any(|s| s.name == call.name)
+            {
+                tools_on.insert(call.name.clone());
+                specs = crate::lean::shown(&all_specs, &tools_on);
+                store.add_event(run_id, "note", &json!({"tool_on": call.name}))?;
+            }
+            let result: String = if lean_on && call.name == crate::lean::MORE_TOOLS {
+                let (text, turned) =
+                    crate::lean::answer(&all_specs, &mut tools_on, &call.arguments);
+                specs = crate::lean::shown(&all_specs, &tools_on);
+                store.add_event(run_id, "note", &json!({"tools_on": turned}))?;
+                text
+            } else {
+                match toolbox.plan(&call) {
+                    Err(e) => format!("Error: {e:#}"),
+                    Ok(Plan::AskHuman(asked)) => {
+                        let mut q = asked.text();
+                        // Asked for space before, in other words: the same ask.
+                        let asked_space = call.name == "ask_for_space";
+                        let mut asked_before = false;
+                        if asked_space {
+                            if let Some(n) = notes.iter().rev().find(|n| {
+                                n.kind == "question" && n.body.starts_with(crate::space::ASK_INTRO)
+                            }) {
+                                q = n.body.clone();
+                                asked_before = true;
+                            }
                         }
-                    }
-                    if asked_space && !asked_before && !toolbox.may_ask_space {
-                        format!("You already work in a real folder, so there is nothing to ask. {space_note}")
-                    } else if let Some(answer) = answer_after_question(&notes, &q) {
-                        // Its ask for space was settled before this run.
-                        if call.name == "ask_for_space" {
-                            format!(
-                                "{answer}\n{}",
-                                if space_note.is_empty() {
-                                    "It has no folder now.".to_string()
-                                } else {
-                                    space_note.clone()
-                                }
-                            )
-                        } else {
-                            answer
-                        }
-                    } else if already_asked(&notes, &q) {
-                        // You pressed Run without answering: carry on
-                        // rather than stop again at once with nothing done.
-                        let (note, told) = if asked_space {
-                            (
+                        if asked_space && !asked_before && !toolbox.may_ask_space {
+                            format!("You already work in a real folder, so there is nothing to ask. {space_note}")
+                        } else if let Some(answer) = answer_after_question(&notes, &q) {
+                            // Its ask for space was settled before this run.
+                            if call.name == "ask_for_space" {
+                                format!(
+                                    "{answer}\n{}",
+                                    if space_note.is_empty() {
+                                        "It has no folder now.".to_string()
+                                    } else {
+                                        space_note.clone()
+                                    }
+                                )
+                            } else {
+                                answer
+                            }
+                        } else if already_asked(&notes, &q) {
+                            // You pressed Run without answering: carry on
+                            // rather than stop again at once with nothing done.
+                            let (note, told) = if asked_space {
+                                (
                                 "Run was pressed without an answer, so the step went with a folder of its own.".to_string(),
                                 format!(
                                     "The person carried on without answering, so you got the recommended answer. {space_note}"
                                 ),
                             )
-                        } else {
-                            match asked.recommended_reply() {
+                            } else {
+                                match asked.recommended_reply() {
                             Some(r) => (
                                 format!("Run was pressed without an answer, so the model goes with its recommended answers:\n{r}"),
                                 format!("{NO_ANSWER_RECOMMENDED}\n{r}"),
@@ -1419,125 +1489,126 @@ pub async fn run_task<H: RunHooks>(
                                 NO_ANSWER.to_string(),
                             ),
                         }
-                        };
-                        store.add_note(task.id, "forge", "message", &note)?;
-                        told
-                    } else {
-                        store.add_note(task.id, &opts.model, "question", &q)?;
-                        let data = json!({"question": q, "asked": asked});
-                        store.add_event(run_id, "question", &data)?;
-                        hooks.event("question", &data);
-                        break 'run LoopEnd::Waiting(format!("asked: {q}"));
+                            };
+                            store.add_note(task.id, "forge", "message", &note)?;
+                            told
+                        } else {
+                            store.add_note(task.id, &opts.model, "question", &q)?;
+                            let data = json!({"question": q, "asked": asked});
+                            store.add_event(run_id, "question", &data)?;
+                            hooks.event("question", &data);
+                            break 'run LoopEnd::Waiting(format!("asked: {q}"));
+                        }
                     }
-                }
-                Ok(Plan::Split(steps, reason)) => {
-                    store.add_event(
+                    Ok(Plan::Split(steps, reason)) => {
+                        store.add_event(
                         run_id,
                         "split",
                         &json!({"steps": steps.iter().map(|p| &p.title).collect::<Vec<_>>(), "reason": reason}),
                     )?;
-                    break 'run LoopEnd::Split(steps, reason);
-                }
-                Ok(Plan::MakeEpic(goal, reason)) => {
-                    store.add_event(
-                        run_id,
-                        "make-epic",
-                        &json!({"goal": goal, "reason": reason}),
-                    )?;
-                    break 'run LoopEnd::MakeEpic(goal, reason);
-                }
-                Ok(Plan::HandBack(reason, kind)) => {
-                    store.add_event(
-                        run_id,
-                        "hand-back",
-                        &json!({"reason": reason, "kind": kind, "by": "model"}),
-                    )?;
-                    break 'run match kind.as_str() {
-                        "too_hard" => LoopEnd::TooHard(reason),
-                        "not_possible" => {
-                            LoopEnd::HandBack(format!("it cannot be done as asked: {reason}"))
-                        }
-                        _ => LoopEnd::HandBack(reason),
-                    };
-                }
-                Ok(Plan::Act(actions)) => {
-                    let mut desc = actions
-                        .iter()
-                        .map(|a| a.describe())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    // Tools that need no permission (search the docs, the
-                    // calculator…) still get a line saying what they did.
-                    if desc.is_empty() {
-                        desc = quiet_step(&call.name, &call.arguments);
+                        break 'run LoopEnd::Split(steps, reason);
                     }
-                    // Your rules as they are now: an "Always allow" pressed
-                    // during this run counts at once.
-                    let rules = crate::allow::CommandRules::load(store);
-                    toolbox.guard.set_rules(rules.clone());
-                    let mut decision = toolbox.decide(&actions);
-                    // What the model wrote before the call, for its reason.
-                    let said_before = messages
-                        .iter()
-                        .rev()
-                        .find(|m| m.role == "assistant")
-                        .map(|m| visible(&m.content))
-                        .unwrap_or_default();
-                    // Let through by your rules rather than the profile:
-                    // the second opinion still looks, and can send it back.
-                    let mut auto: Option<(crate::allow::Rule, String)> = None;
-                    let mut flagged: Option<String> = None;
-                    if decision == Decision::Allow {
-                        if let Some(rule) = toolbox.guard.allowed_by_rule(&actions) {
-                            let model_why = crate::explain::reason(&call.arguments, &said_before);
-                            match crate::screen::opinion(
-                                &env.config,
-                                &env.secrets,
-                                &format!("{}\n{}", task.title, task.spec),
-                                &desc,
-                                &format!(
-                                    "your rules would let it run without asking ({})",
-                                    rule.label()
-                                ),
-                                &model_why,
-                            )
-                            .await
-                            {
-                                Some((o, model)) if o.verdict == "suspicious" => {
-                                    flagged = Some(o.line(&model));
-                                    decision = Decision::Ask(format!(
+                    Ok(Plan::MakeEpic(goal, reason)) => {
+                        store.add_event(
+                            run_id,
+                            "make-epic",
+                            &json!({"goal": goal, "reason": reason}),
+                        )?;
+                        break 'run LoopEnd::MakeEpic(goal, reason);
+                    }
+                    Ok(Plan::HandBack(reason, kind)) => {
+                        store.add_event(
+                            run_id,
+                            "hand-back",
+                            &json!({"reason": reason, "kind": kind, "by": "model"}),
+                        )?;
+                        break 'run match kind.as_str() {
+                            "too_hard" => LoopEnd::TooHard(reason),
+                            "not_possible" => {
+                                LoopEnd::HandBack(format!("it cannot be done as asked: {reason}"))
+                            }
+                            _ => LoopEnd::HandBack(reason),
+                        };
+                    }
+                    Ok(Plan::Act(actions)) => {
+                        let mut desc = actions
+                            .iter()
+                            .map(|a| a.describe())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        // Tools that need no permission (search the docs, the
+                        // calculator…) still get a line saying what they did.
+                        if desc.is_empty() {
+                            desc = quiet_step(&call.name, &call.arguments);
+                        }
+                        // Your rules as they are now: an "Always allow" pressed
+                        // during this run counts at once.
+                        let rules = crate::allow::CommandRules::load(store);
+                        toolbox.guard.set_rules(rules.clone());
+                        let mut decision = toolbox.decide(&actions);
+                        // What the model wrote before the call, for its reason.
+                        let said_before = messages
+                            .iter()
+                            .rev()
+                            .find(|m| m.role == "assistant")
+                            .map(|m| visible(&m.content))
+                            .unwrap_or_default();
+                        // Let through by your rules rather than the profile:
+                        // the second opinion still looks, and can send it back.
+                        let mut auto: Option<(crate::allow::Rule, String)> = None;
+                        let mut flagged: Option<String> = None;
+                        if decision == Decision::Allow {
+                            if let Some(rule) = toolbox.guard.allowed_by_rule(&actions) {
+                                let model_why =
+                                    crate::explain::reason(&call.arguments, &said_before);
+                                match crate::screen::opinion(
+                                    &env.config,
+                                    &env.secrets,
+                                    &format!("{}\n{}", task.title, task.spec),
+                                    &desc,
+                                    &format!(
+                                        "your rules would let it run without asking ({})",
+                                        rule.label()
+                                    ),
+                                    &model_why,
+                                )
+                                .await
+                                {
+                                    Some((o, model)) if o.verdict == "suspicious" => {
+                                        flagged = Some(o.line(&model));
+                                        decision = Decision::Ask(format!(
                                         "your rules would let it run without asking ({}), but the second opinion flagged it",
                                         rule.label()
                                     ));
-                                }
-                                other => {
-                                    auto = Some((
-                                        rule,
-                                        other.map(|(o, m)| o.line(&m)).unwrap_or_default(),
-                                    ));
+                                    }
+                                    other => {
+                                        auto = Some((
+                                            rule,
+                                            other.map(|(o, m)| o.line(&m)).unwrap_or_default(),
+                                        ));
+                                    }
                                 }
                             }
                         }
-                    }
-                    // The grey middle: commands Forge can't read that stay
-                    // in the folder. Your check model may let them through.
-                    let only_profile = matches!(&decision, Decision::Ask(r)
+                        // The grey middle: commands Forge can't read that stay
+                        // in the folder. Your check model may let them through.
+                        let only_profile = matches!(&decision, Decision::Ask(r)
                         if r.split("; ").all(|p| p == crate::permissions::ASK_FIRST));
-                    let grey: Vec<&str> = actions
-                        .iter()
-                        .filter_map(|a| match a {
-                            crate::permissions::Action::Run(c) => Some(c.as_str()),
-                            _ => None,
-                        })
-                        .collect();
-                    if only_profile
-                        && grey.len() == actions.len()
-                        && grey
+                        let grey: Vec<&str> = actions
                             .iter()
-                            .all(|c| rules.for_model(c, toolbox.guard.workspace()))
-                    {
-                        let model_why = crate::explain::reason(&call.arguments, &said_before);
-                        if let Some((o, model)) = crate::screen::opinion(
+                            .filter_map(|a| match a {
+                                crate::permissions::Action::Run(c) => Some(c.as_str()),
+                                _ => None,
+                            })
+                            .collect();
+                        if only_profile
+                            && grey.len() == actions.len()
+                            && grey
+                                .iter()
+                                .all(|c| rules.for_model(c, toolbox.guard.workspace()))
+                        {
+                            let model_why = crate::explain::reason(&call.arguments, &said_before);
+                            if let Some((o, model)) = crate::screen::opinion(
                             &env.config,
                             &env.secrets,
                             &format!("{}\n{}", task.title, task.spec),
@@ -1554,24 +1625,25 @@ pub async fn run_task<H: RunHooks>(
                                 flagged = Some(o.line(&model));
                             }
                         }
-                    }
-                    store.add_event(run_id, "decision", &json!({
+                        }
+                        store.add_event(run_id, "decision", &json!({
                         "tool": call.name, "action": desc,
                         "decision": match &decision { Decision::Allow => "allow", Decision::Ask(_) => "ask", Decision::Deny(_) => "deny" },
                         "reason": match &decision { Decision::Allow => auto.as_ref().map(|(r, _)| r.label()).unwrap_or(""), Decision::Ask(r) | Decision::Deny(r) => r.as_str() },
                         "rule": auto.as_ref().map(|(r, _)| *r),
                         "opinion": auto.as_ref().map(|(_, o)| o.as_str()).filter(|o| !o.is_empty()),
                     }))?;
-                    if let Some((rule, opinion)) = &auto {
-                        if let Err(e) = crate::allow::log(store, task.id, &desc, *rule, opinion) {
-                            eprintln!("could not log a command that ran without asking: {e:#}");
+                        if let Some((rule, opinion)) = &auto {
+                            if let Err(e) = crate::allow::log(store, task.id, &desc, *rule, opinion)
+                            {
+                                eprintln!("could not log a command that ran without asking: {e:#}");
+                            }
                         }
-                    }
-                    hooks.event(
-                        "decision",
-                        &json!({"action": desc, "decision": format!("{decision:?}")}),
-                    );
-                    let allowed = match decision {
+                        hooks.event(
+                            "decision",
+                            &json!({"action": desc, "decision": format!("{decision:?}")}),
+                        );
+                        let allowed = match decision {
                         Decision::Allow => Ok(()),
                         Decision::Deny(why) => Err(format!(
                             "Not allowed: {why}. Do not try to get around this; choose another way or call hand_back."
@@ -1646,165 +1718,177 @@ pub async fn run_task<H: RunHooks>(
                             }
                         }
                     };
-                    // How well models use schedules: a schedule you added
-                    // counts as the right kind, one you refused does not.
-                    if call.name == "create_schedule" {
-                        let said_no =
-                            matches!(&allowed, Err(t) if t.starts_with("The person said no"));
-                        if allowed.is_ok() || said_no {
-                            let kind = call
-                                .arguments
-                                .get("kind")
-                                .and_then(Value::as_str)
-                                .unwrap_or("timetable");
-                            store.add_tool_score(
-                                &opts.model,
-                                "kind",
-                                allowed.is_ok(),
-                                Some(task.id),
-                                "task",
-                                kind,
-                            )?;
+                        // How well models use schedules: a schedule you added
+                        // counts as the right kind, one you refused does not.
+                        if call.name == "create_schedule" {
+                            let said_no =
+                                matches!(&allowed, Err(t) if t.starts_with("The person said no"));
+                            if allowed.is_ok() || said_no {
+                                let kind = call
+                                    .arguments
+                                    .get("kind")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("timetable");
+                                store.add_tool_score(
+                                    &opts.model,
+                                    "kind",
+                                    allowed.is_ok(),
+                                    Some(task.id),
+                                    "task",
+                                    kind,
+                                )?;
+                            }
                         }
-                    }
-                    match allowed {
-                        Ok(()) if call.name == "report_outcome" => {
-                            match crate::schedule_plan::Report::from_args(&call.arguments) {
-                                Ok(r) => {
-                                    reported = true;
-                                    store.add_note(
-                                        task.id,
-                                        &opts.model,
-                                        "outcome",
-                                        &serde_json::to_string(&r)?,
-                                    )?;
-                                    hooks.event("outcome", &json!({"outcome": r.outcome}));
-                                    format!(
+                        match allowed {
+                            Ok(()) if call.name == "report_outcome" => {
+                                match crate::schedule_plan::Report::from_args(&call.arguments) {
+                                    Ok(r) => {
+                                        reported = true;
+                                        store.add_note(
+                                            task.id,
+                                            &opts.model,
+                                            "outcome",
+                                            &serde_json::to_string(&r)?,
+                                        )?;
+                                        hooks.event("outcome", &json!({"outcome": r.outcome}));
+                                        format!(
                                         "Noted: {}. Forge decides from this, with any check and review score, whether the schedule runs again. Now finish your turn with a short summary.",
                                         r.outcome.replace('_', " ")
                                     )
-                                }
-                                Err(e) => format!("Error: {e:#}"),
-                            }
-                        }
-                        Ok(()) if call.name == "check_back_later" => {
-                            check_back_from_call(store, &task, run_id, &opts.model, &call)
-                                .map(|(at, note, text)| {
-                                    check_back = Some((at, note));
-                                    text
-                                })
-                                .unwrap_or_else(|e| format!("Error: {e:#}"))
-                        }
-                        Ok(()) if call.name == "create_schedule" => {
-                            add_schedule_from_call(store, &task, &opts.model, &call)
-                                .unwrap_or_else(|e| format!("Error: {e:#}"))
-                        }
-                        Ok(()) if call.name == "update_checklist" => {
-                            match checklist_from_call(&call) {
-                                Ok(items) => {
-                                    store.add_note(
-                                        task.id,
-                                        &opts.model,
-                                        "checklist",
-                                        &items.to_string(),
-                                    )?;
-                                    hooks.event("checklist", &items);
-                                    last_checklist = Some(items.clone());
-                                    "Checklist updated; the person sees it live.".to_string()
-                                }
-                                Err(e) => format!("Error: {e:#}"),
-                            }
-                        }
-                        Ok(()) if call.name == "request_tool" => {
-                            let a = &call.arguments;
-                            let name = crate::feedback::tool_key(a["name"].as_str().unwrap_or(""));
-                            let detail = [a["what"].as_str(), a["why"].as_str()]
-                                .into_iter()
-                                .flatten()
-                                .filter(|t| !t.trim().is_empty())
-                                .collect::<Vec<_>>()
-                                .join(" · ");
-                            store.add_tool_gap(
-                                Some(task.id),
-                                Some(run_id),
-                                &opts.model,
-                                "request",
-                                &name,
-                                &crate::tools::truncate_middle(&detail, 400),
-                            )?;
-                            crate::feedback::REQUEST_TOOL_REPLY.to_string()
-                        }
-                        Ok(()) if call.name == "ask_stronger_model" => {
-                            ask_stronger(
-                                store,
-                                env,
-                                &task,
-                                run_id,
-                                stronger.as_ref(),
-                                &messages,
-                                &call,
-                            )
-                            .await
-                        }
-                        Ok(()) if call.name == "queue_task" => {
-                            queue_task_from_call(store, &task, &opts.model, &call)
-                                .unwrap_or_else(|e| format!("Error: {e:#}"))
-                        }
-                        Ok(()) if call.name == "list_schedules" => store
-                            .list_schedules()
-                            .map(|l| crate::schedule::listing(&l))
-                            .unwrap_or_else(|e| format!("Error: {e:#}")),
-                        Ok(()) if call.name == "update_schedule" => {
-                            update_schedule_from_call(store, &call)
-                                .unwrap_or_else(|e| format!("Error: {e:#}"))
-                        }
-                        Ok(()) => {
-                            // Sleeping or polling in a command where
-                            // check_back_later fits.
-                            if call.name == "run_command" {
-                                let cmd = call
-                                    .arguments
-                                    .get("command")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("");
-                                if crate::schedule_plan::waits_in_command(cmd) {
-                                    store.add_tool_score(
-                                        &opts.model,
-                                        "wait",
-                                        false,
-                                        Some(task.id),
-                                        "task",
-                                        &crate::tools::truncate_middle(cmd, 200),
-                                    )?;
+                                    }
+                                    Err(e) => format!("Error: {e:#}"),
                                 }
                             }
-                            let out = toolbox.execute(&call).await;
-                            images = out.images;
-                            let spent: Vec<_> = toolbox.spent.lock().unwrap().drain(..).collect();
-                            for (b, m, usd) in &spent {
-                                store.add_spend(Some(task.id), Some(run_id), b, m, 0, 0, *usd)?;
+                            Ok(()) if call.name == "check_back_later" => {
+                                check_back_from_call(store, &task, run_id, &opts.model, &call)
+                                    .map(|(at, note, text)| {
+                                        check_back = Some((at, note));
+                                        text
+                                    })
+                                    .unwrap_or_else(|e| format!("Error: {e:#}"))
                             }
-                            // Keep the budget right after recording.
-                            toolbox.image_budget_usd -= spent.iter().map(|s| s.2).sum::<f64>();
-                            let read: Vec<_> = toolbox.readings.lock().unwrap().drain(..).collect();
-                            for r in &read {
-                                store.add_event(run_id, "read", r)?;
+                            Ok(()) if call.name == "create_schedule" => {
+                                add_schedule_from_call(store, &task, &opts.model, &call)
+                                    .unwrap_or_else(|e| format!("Error: {e:#}"))
                             }
-                            let used: Vec<_> =
-                                toolbox.connection_log.lock().unwrap().drain(..).collect();
-                            for (name, what, r) in used {
-                                let r = r.map_err(|e| anyhow::anyhow!(e));
-                                crate::connections::record(
-                                    store,
+                            Ok(()) if call.name == "update_checklist" => {
+                                match checklist_from_call(&call) {
+                                    Ok(items) => {
+                                        store.add_note(
+                                            task.id,
+                                            &opts.model,
+                                            "checklist",
+                                            &items.to_string(),
+                                        )?;
+                                        hooks.event("checklist", &items);
+                                        last_checklist = Some(items.clone());
+                                        "Checklist updated; the person sees it live.".to_string()
+                                    }
+                                    Err(e) => format!("Error: {e:#}"),
+                                }
+                            }
+                            Ok(()) if call.name == "request_tool" => {
+                                let a = &call.arguments;
+                                let name =
+                                    crate::feedback::tool_key(a["name"].as_str().unwrap_or(""));
+                                let detail = [a["what"].as_str(), a["why"].as_str()]
+                                    .into_iter()
+                                    .flatten()
+                                    .filter(|t| !t.trim().is_empty())
+                                    .collect::<Vec<_>>()
+                                    .join(" · ");
+                                store.add_tool_gap(
+                                    Some(task.id),
+                                    Some(run_id),
+                                    &opts.model,
+                                    "request",
                                     &name,
-                                    &format!("task #{}", task.id),
-                                    &what,
-                                    &r,
+                                    &crate::tools::truncate_middle(&detail, 400),
                                 )?;
+                                crate::feedback::REQUEST_TOOL_REPLY.to_string()
                             }
-                            out.text
+                            Ok(()) if call.name == "ask_stronger_model" => {
+                                ask_stronger(
+                                    store,
+                                    env,
+                                    &task,
+                                    run_id,
+                                    stronger.as_ref(),
+                                    &messages,
+                                    &call,
+                                )
+                                .await
+                            }
+                            Ok(()) if call.name == "queue_task" => {
+                                queue_task_from_call(store, &task, &opts.model, &call)
+                                    .unwrap_or_else(|e| format!("Error: {e:#}"))
+                            }
+                            Ok(()) if call.name == "list_schedules" => store
+                                .list_schedules()
+                                .map(|l| crate::schedule::listing(&l))
+                                .unwrap_or_else(|e| format!("Error: {e:#}")),
+                            Ok(()) if call.name == "update_schedule" => {
+                                update_schedule_from_call(store, &call)
+                                    .unwrap_or_else(|e| format!("Error: {e:#}"))
+                            }
+                            Ok(()) => {
+                                // Sleeping or polling in a command where
+                                // check_back_later fits.
+                                if call.name == "run_command" {
+                                    let cmd = call
+                                        .arguments
+                                        .get("command")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("");
+                                    if crate::schedule_plan::waits_in_command(cmd) {
+                                        store.add_tool_score(
+                                            &opts.model,
+                                            "wait",
+                                            false,
+                                            Some(task.id),
+                                            "task",
+                                            &crate::tools::truncate_middle(cmd, 200),
+                                        )?;
+                                    }
+                                }
+                                let out = toolbox.execute(&call).await;
+                                images = out.images;
+                                let spent: Vec<_> =
+                                    toolbox.spent.lock().unwrap().drain(..).collect();
+                                for (b, m, usd) in &spent {
+                                    store.add_spend(
+                                        Some(task.id),
+                                        Some(run_id),
+                                        b,
+                                        m,
+                                        0,
+                                        0,
+                                        *usd,
+                                    )?;
+                                }
+                                // Keep the budget right after recording.
+                                toolbox.image_budget_usd -= spent.iter().map(|s| s.2).sum::<f64>();
+                                let read: Vec<_> =
+                                    toolbox.readings.lock().unwrap().drain(..).collect();
+                                for r in &read {
+                                    store.add_event(run_id, "read", r)?;
+                                }
+                                let used: Vec<_> =
+                                    toolbox.connection_log.lock().unwrap().drain(..).collect();
+                                for (name, what, r) in used {
+                                    let r = r.map_err(|e| anyhow::anyhow!(e));
+                                    crate::connections::record(
+                                        store,
+                                        &name,
+                                        &format!("task #{}", task.id),
+                                        &what,
+                                        &r,
+                                    )?;
+                                }
+                                out.text
+                            }
+                            Err(text) => text,
                         }
-                        Err(text) => text,
                     }
                 }
             };

@@ -22,6 +22,7 @@ pub mod forgeignore;
 pub mod grading;
 pub mod history;
 pub mod images;
+pub mod lean;
 pub mod lookback;
 pub mod mcp_client;
 pub mod memory;

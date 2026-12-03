@@ -115,6 +115,8 @@ pub async fn review(
     let opts = ChatOptions {
         num_ctx: Some(16_384),
         temperature: Some(0.0),
+        reuse_window: true,
+        ..Default::default()
     };
     let reply = backend.chat(model, &messages, &[], &opts, |_| {}).await?;
     parse_verdict(&reply.content)

@@ -678,6 +678,8 @@ pub(crate) async fn ask(
     let opts = ChatOptions {
         num_ctx: Some(16_384),
         temperature: Some(0.0),
+        reuse_window: true,
+        ..Default::default()
     };
     let reply = tokio::time::timeout(
         std::time::Duration::from_secs(600),

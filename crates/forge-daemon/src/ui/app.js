@@ -3423,6 +3423,8 @@ async function benchSection() {
   const prev = last && rounds.filter((r) => r.done && r.judged && !r.round.model)[1];
   const active = b.tasks.filter((t) => t.task.active).length;
   const modelBox = h("input", { "data-keep": "bench-model", placeholder: "a model to try, or leave empty", style: "width:auto;min-width:220px" });
+  const lean = h("input", { type: "checkbox", checked: b.lean.on });
+  lean.addEventListener("change", act(() => api("POST", "/api/bench/lean", { on: lean.checked }), lean.checked ? "Lean tools on" : "Lean tools off: every step sees every tool"));
   const nightly = h("input", { type: "checkbox", checked: b.settings.nightly });
   nightly.addEventListener("change", act(() => api("POST", "/api/bench", { nightly: nightly.checked }), nightly.checked ? "The bench runs each night" : "Nightly bench off"));
   const roundRow = (r) => {
@@ -3461,6 +3463,7 @@ async function benchSection() {
             ? h("button", { class: "danger small", onclick: act(() => api("POST", "/api/bench/stop", { batch: running.round.batch }), "Round stopped") }, "Stop this round")
             : [h("button", { class: "primary", onclick: act(() => api("POST", "/api/bench/run", { model: modelBox.value }), (r) => "Bench round started: " + r.round.outcomes.length + " tasks queued") }, "Run bench now"), modelBox])),
       benchBars(b.trend || [])),
+    h("label", { class: "row small", style: "gap:6px;margin-bottom:8px", title: "Each step sees the tools that do the work plus the ones its words, role or profile call for; the rest stay one more_tools call away. Turn it off and run the bench to compare." }, lean, "Lean tools: show each step only the tools it needs"),
     rounds.length ? h("div", { class: "table-wrap" }, h("table", {},
       h("tr", {}, h("th", {}, "When"), h("th", {}, "Why"), h("th", { class: "num" }, "Passed"), h("th", {}, "")),
       rounds.map(roundRow))) : "",

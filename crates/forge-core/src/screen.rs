@@ -125,6 +125,8 @@ pub async fn opinion(
             &ChatOptions {
                 num_ctx: Some(8192),
                 temperature: Some(0.1),
+                reuse_window: true,
+                ..Default::default()
             },
             |_| {},
         ),

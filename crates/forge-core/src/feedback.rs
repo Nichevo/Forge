@@ -914,6 +914,8 @@ pub async fn consult(
     let opts = ChatOptions {
         num_ctx: None,
         temperature: Some(0.2),
+        reuse_window: true,
+        ..Default::default()
     };
     let reply = tokio::time::timeout(
         std::time::Duration::from_secs(300),

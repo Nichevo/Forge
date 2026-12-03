@@ -166,7 +166,9 @@ trial_hours = "1-6"    # local time; "22-5" runs over midnight
 trial_tasks = 3        # past tasks per trial
 new_for_days = 14      # a model counts as new for this long
 unused_days = 30       # suggest removing after this long unused
-context = 16384        # context window for local runs, in tokens
+context = 16384        # the least context window a local run gets, in tokens
+auto_context = true    # give each run the biggest window that fits the GPU
+max_context = 65536    # the most auto_context gives
 ```
 
 Downloading and removing work on Ollama backends; other servers are listed but managed with their own tools.
@@ -180,6 +182,12 @@ Finishing a task is not the same as doing it well, so a review model can score e
 - **Models › Answer scores** shows each trial and bake-off ("7.6 / 10; the first runs of the same tasks scored 6.9, better on 3, the same on 1, worse on 1", with the weakest answer and why), and a table of every model's average score, time per answer, cost per answer and score per cent, with **best answers**, **best value** and **fastest** badges once a model has five scored answers. `forge grade compare --kind coding` prints the same.
 - **On a task's page** the score card shows each point, the reason, and the same task done by other models. **Score with…** asks another review model; **I disagree** records your own score, which counts over the review model's.
 - A score never changes a task's outcome. Prompt A/B tests show each version's average answer score too. One notification says how a trial or bake-off went once all its answers are scored.
+
+### Lean tools: each step sees what it needs
+
+Small models pick the wrong tool more often the more tools they are shown, and every tool's definition fills the context window on every turn. So a step sees the tools that do the work (files, commands, git, Python, asking you, handing back, its checklist), plus the ones its words, role or profile call for: a task that mentions a schedule gets the schedule tools, a researcher gets the web, a designer gets the browser and pictures, a chat task gets the everyday tools, an attached file gets its reader. Your own MCP tools and doc packs are always shown. `split_task` and `make_epic` are offered for the first three turns, and again when Forge suggests a split.
+
+Nothing is taken away. The rest are named in a `more_tools` tool, which says what each does and turns them on; calling a hidden tool by its name also just works. A coding step sees about 12 tools instead of 27. Untick **Lean tools** under Models › Bench to show every tool, and run the bench both ways to compare.
 
 ### The bench: is Forge getting better at your work?
 
@@ -726,7 +734,7 @@ A task that can read the project's folder gets a **map of the code** in its inst
 Small local models tend to fail in a few familiar ways. Forge watches for them:
 
 - **Stopping short.** A model that ends a step with nothing to show (an empty reply, only thinking, or "Next I'll check the tests." and then nothing) is asked to carry on, up to twice. After that the task comes back to you with what it had, rather than counting as done.
-- **Running out of room.** Local runs use a context window of `[models] context` tokens (16k by default), and the GPU fit on the Models page counts the memory it needs, so a model that fits on paper doesn't spill into RAM halfway through a long task. When a run's context is three quarters full, Forge asks the model to summarise the older steps and carries on with the summary, keeping the task and the latest steps word for word. A gauge on Home and on the task's page shows how full the context is.
+- **Running out of room.** Local runs get the biggest context window that still fits the model in the GPU's memory with a gigabyte to spare, up to `[models] max_context` (64k by default) and never less than `[models] context` (16k): on a 32 GB card a 30B model gets 64k, while an 8 GB card stays at 16k. Turn `auto_context` off to use `context` always. For more room, set `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0` for Ollama, which halves the memory the context takes. The tool definitions count against the window too, and the GPU fit on the Models page counts the memory it needs, so a model that fits on paper doesn't spill into RAM halfway through a long task. When a run's context is three quarters full, Forge asks the model to summarise the older steps and carries on with the summary, keeping the task and the latest steps word for word. A gauge on Home and on the task's page shows how full the context is.
 - **Struggling on.** A model can say a task is beyond it, with what it tried. Forge then passes the task to Claude or Gemini if you have set one up (within your spend cap), or brings it back to you saying why.
 - **Claiming more than it did.** Every result ends with what was **not checked** (see Walkthroughs).
 
@@ -881,4 +889,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | Model variety (0.40.0) | A scatter map of how differently your models answer (shared mistakes and approach) that learns from every task two models did, near twins kept apart when picking review models and reviewers, gaps where no local model is good, Two minds (two different models answer, then a merge), epics locked to chosen models or local only | Second opinions come from models that really think differently |
 | Code view (0.42.0) | Every step of a task recorded in a private history, a code view with each step's changes, a file tree, inline or side by side diffs, which step and model wrote each line, undo a hunk, file or step, copy patch, open in VS Code, compare two attempts and take a file across, and an epic commit log | You can drill into the code local models write, like in a git client |
 | Calmer window (0.44.0) | Inbox colours; five places and Settings in the sidebar, with the other pages as tabs; Ctrl+K to jump anywhere; Home as an inbox with a reading pane and keys; a Board of work by where it runs, with drag to move; a Day timeline on Schedules | Less to look at, and what needs you is one list |
-| The bench (0.45.0) | A fixed set of tasks with their own pass checks, 16 to start, run each night while you are away; the pass rate on Home and Models › Bench with its trend and every result; Add to bench on your own finished tasks; a model can be tried on the whole bench | One number says whether Forge is getting better at your work |
+| Better results from local models (0.45.0) | The bench: a fixed set of tasks with pass checks run each night, its pass rate on Home and Models › Bench, Add to bench; lean tools (each step sees what it needs, the rest one more_tools call away); context windows sized to the GPU (64k on a 32 GB card); shorter instructions | Local models get room and focus, and one number says whether it helped |
