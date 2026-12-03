@@ -12,7 +12,7 @@ use crate::monitor::Sample;
 use crate::ollama::ChatStats;
 
 /// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 22;
+const SCHEMA_VERSION: i64 = 23;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -359,6 +359,27 @@ ALTER TABLE noticed ADD COLUMN looks INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE noticed ADD COLUMN was TEXT;
 "#;
 
+/// Schema 23: how alike your models answer (see `variety.rs`), Two minds
+/// on a task (1: two models answer, then a merge; 2: one of the two), and
+/// the models an epic is locked to.
+const MIGRATION_23: &str = r#"
+ALTER TABLE tasks ADD COLUMN minds INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE epics ADD COLUMN models TEXT NOT NULL DEFAULT '';
+CREATE TABLE variety_answers (
+    id        INTEGER PRIMARY KEY,
+    item      TEXT NOT NULL,
+    skill     TEXT NOT NULL,
+    model     TEXT NOT NULL,
+    run_id    INTEGER,
+    text      TEXT NOT NULL,
+    correct   INTEGER,
+    embedding TEXT,
+    at        TEXT NOT NULL,
+    UNIQUE(item, model)
+);
+CREATE INDEX variety_item ON variety_answers(item);
+"#;
+
 /// Version 10: epics that finish on their own. An epic has a stage, may
 /// wait for you to approve its plan, keeps a proposed plan or re-plan, its
 /// milestones and the assumptions it runs on, and a log of what its
@@ -645,6 +666,10 @@ pub struct Task {
     /// Times an epic's supervisor has tried this step again.
     #[serde(default)]
     pub retries: i64,
+    /// Two minds: 1 when two models answer and a merge puts their answers
+    /// together, 2 for one of those two answers, else 0.
+    #[serde(default)]
+    pub minds: i64,
     pub status: TaskStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -868,6 +893,9 @@ impl Store {
         if version < 22 {
             self.conn.execute_batch(MIGRATION_22)?;
         }
+        if version < 23 {
+            self.conn.execute_batch(MIGRATION_23)?;
+        }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(())
@@ -928,7 +956,7 @@ impl Store {
     const TASK_COLUMNS: &'static str =
         "t.id, p.name, t.title, t.spec, t.kind, t.model, t.status, t.created_at, t.updated_at, t.backend,
          t.profile, t.reviewer, t.handbacks, t.workspace, t.branch, t.resume_run, t.role, t.after_task, t.batch,
-         t.epic_id, t.covers, t.sandbox, t.not_before, t.bump, t.wait_for, t.milestone, t.retries, t.away, t.parent_id";
+         t.epic_id, t.covers, t.sandbox, t.not_before, t.bump, t.wait_for, t.milestone, t.retries, t.away, t.parent_id, t.minds";
 
     fn task_from_row(r: &Row<'_>) -> rusqlite::Result<Task> {
         let status: String = r.get(6)?;
@@ -967,6 +995,7 @@ impl Store {
             retries: r.get(26)?,
             away: r.get::<_, i64>(27)? != 0,
             parent_id: r.get(28)?,
+            minds: r.get(29)?,
             status: status.parse().map_err(to_sql_err)?,
             created_at: parse_time(&created).map_err(to_sql_err)?,
             updated_at: parse_time(&updated).map_err(to_sql_err)?,
@@ -2916,6 +2945,101 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// The models an epic is locked to (empty: any model).
+    pub fn set_epic_models(&self, id: i64, lock: &crate::variety::ModelLock) -> Result<()> {
+        let text = if lock.is_empty() {
+            String::new()
+        } else {
+            serde_json::to_string(lock)?
+        };
+        self.conn.execute(
+            "UPDATE epics SET models = ?2 WHERE id = ?1",
+            params![id, text],
+        )?;
+        Ok(())
+    }
+
+    /// Turn Two minds on or off for a task (see `minds.rs`).
+    pub fn set_task_minds(&self, id: i64, minds: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tasks SET minds = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, minds, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Keep one model's answer to a probe or a task, for the variety map.
+    /// A newer answer from the same model to the same item replaces it.
+    pub fn put_variety_answer(&self, a: &crate::variety::Answer) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO variety_answers (item, skill, model, run_id, text, correct, embedding, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(item, model) DO UPDATE SET skill = ?2, run_id = ?4, text = ?5,
+             correct = ?6, embedding = ?7, at = ?8",
+            params![
+                a.item,
+                a.skill,
+                a.model,
+                a.run_id,
+                a.text,
+                a.correct.map(|c| c as i64),
+                a.embedding
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
+                a.at.to_rfc3339(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Every kept answer, oldest first.
+    pub fn variety_answers(&self) -> Result<Vec<crate::variety::Answer>> {
+        let mut st = self.conn.prepare(
+            "SELECT item, skill, model, run_id, text, correct, embedding, at FROM variety_answers ORDER BY id",
+        )?;
+        let rows = st.query_map([], |r| {
+            let at: String = r.get(7)?;
+            Ok(crate::variety::Answer {
+                item: r.get(0)?,
+                skill: r.get(1)?,
+                model: r.get(2)?,
+                run_id: r.get(3)?,
+                text: r.get(4)?,
+                correct: r.get::<_, Option<i64>>(5)?.map(|c| c != 0),
+                embedding: r
+                    .get::<_, Option<String>>(6)?
+                    .and_then(|e| serde_json::from_str(&e).ok()),
+                at: parse_time(&at).map_err(to_sql_err)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Drop the kept vectors (the embedding model changed).
+    pub fn clear_variety_embeddings(&self) -> Result<()> {
+        self.conn
+            .execute("UPDATE variety_answers SET embedding = NULL", [])?;
+        Ok(())
+    }
+
+    /// Keep the vector of a kept answer.
+    pub fn set_variety_embedding(&self, item: &str, model: &str, v: &[f32]) -> Result<()> {
+        self.conn.execute(
+            "UPDATE variety_answers SET embedding = ?3 WHERE item = ?1 AND model = ?2",
+            params![item, model, serde_json::to_string(v)?],
+        )?;
+        Ok(())
+    }
+
+    /// Forget a model's kept answers (it was removed).
+    pub fn forget_variety_model(&self, model: &str) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM variety_answers WHERE model = ?1",
+            params![model],
+        )?)
+    }
+
     /// Archive an epic (hide it from the list), or bring it back.
     pub fn set_epic_archived(&self, id: i64, archived: bool) -> Result<()> {
         self.conn.execute(
@@ -3134,7 +3258,7 @@ impl Store {
         "SELECT e.id, p.name, e.goal, e.spec, e.requirements, e.created_at,
          (SELECT MIN(t.id) FROM tasks t WHERE t.epic_id = e.id AND t.kind = 'plan'),
          e.stage, e.review, e.proposal, e.rounds, e.milestones, e.assumptions,
-         e.space, e.python, e.archived
+         e.space, e.python, e.archived, e.models
          FROM epics e JOIN projects p ON p.id = e.project_id";
 
     fn epic_from_row(r: &Row<'_>) -> rusqlite::Result<crate::planner::Epic> {
@@ -3158,6 +3282,7 @@ impl Store {
             space: r.get(13)?,
             python: r.get(14)?,
             archived: r.get::<_, i64>(15)? != 0,
+            models: crate::variety::ModelLock::parse(&r.get::<_, String>(16)?),
         })
     }
 

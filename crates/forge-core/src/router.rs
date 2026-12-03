@@ -97,6 +97,8 @@ pub struct Need {
     /// Context the task gets, in tokens (0: the usual 16k), counted when
     /// judging whether a model fits.
     pub context: u32,
+    /// Only these models (an epic locked to its models); empty: any.
+    pub only: Vec<String>,
 }
 
 /// Rank installed models for a need. `roll` is a number in [0, 1) that
@@ -128,7 +130,14 @@ pub fn rank(
                 .never
                 .iter()
                 .find(|a| crate::reputation::names(&a.model, &m.name));
-            let excluded = if let Some(a) = never {
+            let excluded = if !need.only.is_empty()
+                && !need
+                    .only
+                    .iter()
+                    .any(|o| crate::reputation::names(o, &m.name) || *o == m.name)
+            {
+                Some("not one of the models this epic is locked to".to_string())
+            } else if let Some(a) = never {
                 Some(format!("on the avoid list: {}", a.reason))
             } else if need.tools && !m.can_use_tools() {
                 Some("cannot use tools".to_string())
@@ -282,31 +291,56 @@ pub async fn pick_model(
         trying: false,
         ranking: Vec::new(),
     };
+    // An epic locked to its models: local work stays on them. A cloud
+    // backend (Ask Claude, when the epic allows it) is not limited.
+    let lock = if backend.config().cloud {
+        crate::variety::ModelLock::default()
+    } else {
+        crate::variety::lock_for(store, task)?
+    };
+    let allowed = |m: &str| lock.allows(m);
     if let Some(m) = task.model.as_deref().filter(|m| !m.trim().is_empty()) {
-        return Ok(Some(fixed(m, "set on the task")));
+        if allowed(m) {
+            return Ok(Some(fixed(m, "set on the task")));
+        }
+    }
+    if let Some(m) = crate::minds::merge_model(store, task).filter(|m| allowed(m)) {
+        return Ok(Some(fixed(
+            &m,
+            "merges the two answers (Settings › Two minds)",
+        )));
+    }
+    if let Some(m) = lock.for_role(task.role.as_deref()) {
+        return Ok(Some(fixed(m, "set for this role by the epic")));
     }
     let role = task
         .role
         .as_deref()
         .and_then(|r| crate::roles::find_role(&env.config.roles, r).ok());
-    if let Some(m) = role.as_ref().and_then(|r| r.model.clone()) {
+    if let Some(m) = role
+        .as_ref()
+        .and_then(|r| r.model.clone())
+        .filter(|m| allowed(m))
+    {
         return Ok(Some(fixed(&m, "set by the role")));
     }
     if let Ok(m) = std::env::var("FORGE_MODEL") {
-        if !m.trim().is_empty() {
+        if !m.trim().is_empty() && allowed(m.trim()) {
             return Ok(Some(fixed(m.trim(), "set by FORGE_MODEL")));
         }
     }
     if env.config.router.enabled && !backend.is_human() {
-        if let Some(c) = route(store, env, backend, task, role.as_ref()).await? {
+        if let Some(c) = route(store, env, backend, task, role.as_ref(), &lock).await? {
             return Ok(Some(c));
         }
     }
-    Ok(env
-        .config
-        .default_model
-        .as_deref()
-        .map(|m| fixed(m, "default_model in forge.toml")))
+    if let Some(m) = env.config.default_model.as_deref().filter(|m| allowed(m)) {
+        return Ok(Some(fixed(m, "default_model in forge.toml")));
+    }
+    Ok(lock
+        .only
+        .first()
+        .map(|m| fixed(m, "the first of the models this epic is locked to")))
 }
 
 async fn route(
@@ -315,6 +349,7 @@ async fn route(
     backend: &Backend,
     task: &Task,
     role: Option<&Role>,
+    lock: &crate::variety::ModelLock,
 ) -> Result<Option<Choice>> {
     let Ok(installed) = backend.list_models().await else {
         return Ok(None);
@@ -358,6 +393,7 @@ async fn route(
         ),
         busy,
         context: env.config.models.context,
+        only: lock.models(),
     };
     // A reviewer never runs on the model that did the work it checks.
     if role.map(|r| r.name == "reviewer").unwrap_or(false) {
@@ -366,6 +402,11 @@ async fn route(
                 if t.id < task.id {
                     if let Some(r) = store.list_runs(Some(t.id))?.first() {
                         need.avoid.push(r.model.clone());
+                        // Nor on a near twin of it, which would miss the
+                        // same mistakes.
+                        let names: Vec<String> = models.iter().map(|m| m.name.clone()).collect();
+                        need.avoid
+                            .extend(crate::variety::twins_of(store, &r.model, &names)?);
                     }
                 }
             }
@@ -574,6 +615,34 @@ mod tests {
         assert!(huge.excluded.as_deref().unwrap().contains("VRAM"));
         let nt = c.ranking.iter().find(|r| r.model == "notools").unwrap();
         assert_eq!(nt.excluded.as_deref(), Some("cannot use tools"));
+    }
+
+    #[test]
+    fn an_epic_lock_keeps_to_its_models() {
+        let models = [
+            model("small", 5_000, &["tools"]),
+            model("mid", 18_000, &["tools"]),
+        ];
+        let scores = [
+            score("small", "code-edit", 10, 4),
+            score("mid", "code-edit", 10, 9),
+        ];
+        let mut n = need("code-edit");
+        n.only = vec!["small".into()];
+        let c = rank(
+            &RouterConfig::default(),
+            "main",
+            &models,
+            &scores,
+            &[],
+            Some(32 * 1024),
+            &n,
+            0.99,
+        )
+        .unwrap();
+        assert_eq!(c.model, "small", "{}", c.why);
+        let mid = c.ranking.iter().find(|r| r.model == "mid").unwrap();
+        assert!(mid.excluded.as_deref().unwrap().contains("locked"));
     }
 
     #[test]

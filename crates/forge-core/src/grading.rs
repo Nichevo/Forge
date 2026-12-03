@@ -368,6 +368,14 @@ pub fn pick_judge(
             ));
             continue;
         }
+        // A look-alike scores its twin too kindly. Only for the settings'
+        // choices: a review model you pick for one answer is used as asked.
+        if wanted.is_none() {
+            if let Ok(Some(twin)) = crate::variety::too_alike(store, author, &model) {
+                why.push(twin);
+                continue;
+            }
+        }
         if bc.cloud {
             if cfg.cloud.price(&model).is_none() {
                 why.push(format!(
@@ -392,13 +400,38 @@ pub fn pick_judge(
             cloud: bc.cloud,
         });
     }
+    // Both choices are near twins of the author: the best-scoring local
+    // model far from it on the variety map, if there is one.
+    if wanted.is_none() {
+        if let (Some(model), Some(name)) = (
+            crate::variety::far_judge(store, author).ok().flatten(),
+            default_backend,
+        ) {
+            if cfg
+                .find(&name)
+                .is_some_and(|b| !b.cloud && b.kind != BackendKind::Human)
+            {
+                return Ok(Judge {
+                    backend: name,
+                    model,
+                    cloud: false,
+                });
+            }
+        }
+    }
     Err(why.join("; "))
 }
 
 /// Titles of re-runs carry a marker; scoring and matching ignore it.
 pub fn strip_test_prefix(title: &str) -> &str {
     let t = title.trim_start();
-    for p in ["[trial] ", "[bake-off] ", "[replay] "] {
+    for p in [
+        "[trial] ",
+        "[bake-off] ",
+        "[replay] ",
+        crate::minds::MARKS[0],
+        crate::minds::MARKS[1],
+    ] {
         if let Some(rest) = t.strip_prefix(p) {
             return rest;
         }
@@ -407,7 +440,7 @@ pub fn strip_test_prefix(title: &str) -> &str {
 }
 
 /// Re-runs of the same task (trials, bake-offs, the original) share this.
-fn same_task_key(t: &Task) -> (String, String) {
+pub(crate) fn same_task_key(t: &Task) -> (String, String) {
     (
         strip_test_prefix(&t.title).trim().to_lowercase(),
         t.spec.trim().to_string(),
@@ -439,6 +472,8 @@ pub fn wanted_automatically(
     s.everything
         || replay
         || (s.trials && is_test_batch(task))
+        // Two minds' answers: their scores teach the variety map.
+        || (s.trials && task.minds == 2)
         || (s.try_forge && is_try_forge(task))
         || (s.ab_tests && prompt_test_running && run_used_prompts)
 }
@@ -1242,6 +1277,32 @@ mod tests {
             e.contains("cap") && e.contains("never scores its own"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn a_near_twin_does_not_score() {
+        let cfg = ForgeConfig::parse("").unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let s = GradingSettings {
+            model: Some("qwen3:32b".into()),
+            second_model: Some("gemma3:27b".into()),
+            ..Default::default()
+        };
+        // Same family, not measured yet: counts as a twin.
+        let j = pick_judge(&cfg, &s, &store, "qwen3:30b-a3b", None).unwrap();
+        assert_eq!(j.model, "gemma3:27b");
+        // You picked it for this answer: used as asked.
+        let j = pick_judge(
+            &cfg,
+            &s,
+            &store,
+            "qwen3:30b-a3b",
+            Some(("local", "qwen3:32b")),
+        )
+        .unwrap();
+        assert_eq!(j.model, "qwen3:32b");
+        let j = pick_judge(&cfg, &s, &store, "mistral-small3.2:24b", None).unwrap();
+        assert_eq!(j.model, "qwen3:32b");
     }
 
     #[test]

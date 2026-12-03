@@ -187,6 +187,12 @@ pub fn escalation_to(
     to: Option<&str>,
 ) -> Result<(String, String), String> {
     let cloud = &cfg.cloud;
+    if crate::variety::lock_for(store, task).is_ok_and(|l| l.local_only) {
+        return Err(
+            "its epic is set to local models only; change that on the epic's Setup card to allow the cloud"
+                .into(),
+        );
+    }
     let Some(name) = to.or(cloud.backend.as_deref()) else {
         return Err("no cloud backend is set under [cloud] backend".into());
     };

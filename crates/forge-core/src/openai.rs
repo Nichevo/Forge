@@ -284,6 +284,33 @@ impl OpenAiClient {
         Ok(resp.json::<ModelsResponse>().await?.data)
     }
 
+    /// Turn texts into vectors with an embedding model (`/embeddings`).
+    pub async fn embed(&self, model: &str, input: &[String]) -> Result<Vec<Vec<f32>>> {
+        #[derive(serde::Deserialize)]
+        struct Item {
+            embedding: Vec<f32>,
+        }
+        #[derive(serde::Deserialize)]
+        struct EmbedResponse {
+            data: Vec<Item>,
+        }
+        let resp = self
+            .request(reqwest::Method::POST, "/embeddings")
+            .json(&serde_json::json!({ "model": model, "input": input }))
+            .timeout(Duration::from_secs(300))
+            .send()
+            .await
+            .with_context(|| format!("could not reach the server at {}", self.base))?;
+        let resp = check_status(resp).await?;
+        Ok(resp
+            .json::<EmbedResponse>()
+            .await?
+            .data
+            .into_iter()
+            .map(|i| i.embedding)
+            .collect())
+    }
+
     /// Stream a chat. Speed is measured from the first token to the last,
     /// since these servers do not report generation time.
     pub async fn chat(

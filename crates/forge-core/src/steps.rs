@@ -148,7 +148,8 @@ pub fn depth(store: &Store, task: &Task) -> Result<usize> {
 
 /// Whether a task may still be split (by you or a model).
 pub fn may_split(store: &Store, task: &Task) -> bool {
-    !matches!(task.kind.as_str(), "plan" | "replan" | "verify")
+    task.minds == 0
+        && !matches!(task.kind.as_str(), "plan" | "replan" | "verify")
         && depth(store, task).is_ok_and(|d| d < MAX_DEPTH)
         && store.children_of(task.id).is_ok_and(|c| c.is_empty())
 }

@@ -302,6 +302,32 @@ pub async fn set_epic_space(
     Ok(Json(json!({"epic": store.get_epic(id)?})))
 }
 
+/// Lock an epic to chosen models (or unlock it): its steps, retries and
+/// reviewers keep to them, and "local only" keeps it off the cloud.
+pub async fn set_epic_models(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<forge_core::variety::ModelLock>,
+) -> ApiResult {
+    let store = shared.store()?;
+    if store.get_epic(id)?.is_none() {
+        return Err(ApiError(StatusCode::NOT_FOUND, format!("no epic {id}")));
+    }
+    let lock = b.tidy();
+    for role in lock.roles.keys() {
+        forge_core::roles::find_role(&shared.env.config.roles, role)
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    }
+    store.set_epic_models(id, &lock)?;
+    store.add_epic_log(
+        id,
+        "models",
+        &format!("You set the models it uses: {}.", lock.describe()),
+    )?;
+    shared.wake.notify_one();
+    Ok(Json(json!({"epic": store.get_epic(id)?})))
+}
+
 fn apply_space(
     store: &forge_core::store::Store,
     id: i64,

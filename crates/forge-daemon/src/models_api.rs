@@ -261,6 +261,7 @@ pub async fn remove(
         .await
         .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
     shared.store()?.forget_model(&b.backend, &b.model)?;
+    shared.store()?.forget_variety_model(&b.model)?;
     Ok(Json(json!({"removed": b.model, "backend": b.backend})))
 }
 

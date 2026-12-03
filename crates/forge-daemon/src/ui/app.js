@@ -796,6 +796,7 @@ async function home() {
   const python = select(await pythonOptions(), "", { "data-keep": "new-python", title: "Where this task's Python runs" });
   const model = select(await modelOptions(), "", { "data-keep": "new-model", title: "Which model does it. Forge picks the best one for this kind of work unless you choose." });
   const when = select(WHEN_OPTIONS, "", { "data-keep": "new-when", title: "When it starts. For a repeating task, use Schedules." });
+  const minds = h("input", { type: "checkbox", "data-keep": "new-minds" });
   const docPacks = await readyDocs();
   const docsPick = docPacks.length ? select([["", "Docs: as set up"], ...docPacks.map((p) => [p.slug, "Docs: + " + p.name])], "", { "data-keep": "new-docs", title: "Reference docs it can search, on top of the ones its project and role use (see Docs)" }) : null;
   let tries = null;
@@ -833,6 +834,7 @@ async function home() {
         h("div", {}, python),
         docsPick && h("div", {}, docsPick),
         h("div", {}, when),
+        h("label", { class: "row small", style: "gap:6px;margin:0", title: "Two models that answer differently each answer, then a merge keeps the best of both. Takes about twice as long. See Models › How differently your models answer." }, minds, "Two minds"),
         h("button", { class: "primary", onclick: act(async () => {
           const text = prompt.value.trim();
           if (!text) throw new Error("Say what you want done first.");
@@ -841,8 +843,10 @@ async function home() {
             project: currentProject || "inbox", title: firstLine, spec: text, role: role.value || null, queue: true,
             model: model.value || null, at: when.value || null, ...pythonChoice(python.value),
             docs: docsPick && docsPick.value ? [docsPick.value] : [],
+            minds: minds.checked,
           });
           prompt.value = "";
+          minds.checked = false;
           location.hash = "#/tasks/" + t.id;
           return t;
         }, (t) => t.away ? "Starts when you're away from the PC" : t.not_before ? "Starts " + localTime(t.not_before) : "Started") }, "Start"))),
@@ -1611,6 +1615,10 @@ async function task(id, fresh) {
       moveSelect(t),
       pythonPicker(id, t.sandbox, await pythonOptions(!!t.epic_id), !!t.epic_id),
       t.backend !== "you" && modelPicker(id, t.model, await modelOptions("Model: best for the task")),
+      t.backend !== "you" && t.minds !== 2 && !["plan", "replan", "verify"].includes(t.kind) && !(d.children || []).length && !t.parent_id &&
+        h("button", { class: "small chip-toggle" + (t.minds === 1 ? " on" : ""), title: "Two models that answer differently each answer, then a merge keeps the best of both. Applies from its next run.",
+          onclick: act(() => api("POST", `/api/tasks/${id}/minds`, { on: t.minds !== 1 }), t.minds === 1 ? "One model from now on" : "Two minds from its next run") },
+          t.minds === 1 ? "Two minds: on" : "Two minds: off"),
       taskTotals(d.costs)),
     isLive(id) && status.running.find((r) => String(r.task_id) === String(id)).paused && h("div", { class: "banner aside", style: "margin-top:14px" },
       "Paused: Forge is stepping aside because " + status.running.find((r) => String(r.task_id) === String(id)).paused + "."),
@@ -1627,7 +1635,8 @@ async function task(id, fresh) {
       h("strong", {}, "Waiting to start: "), waitingReason(t), " ",
       h("a", { href: "#/system" }, "See this PC")),
     d.parent && h("div", { class: "muted small", style: "margin-top:10px" }, "Part of ", h("a", { href: "#/tasks/" + d.parent.id }, "#" + d.parent.id + " " + d.parent.title), ", which finishes up once all its parts are done."),
-    (d.children || []).length ? childSteps(d.children) : "",
+    (d.minds || []).length ? mindsCard(t, d.minds) : (d.children || []).length ? childSteps(d.children) : "",
+    t.minds === 2 && d.parent && h("div", { class: "muted small", style: "margin-top:10px" }, "One of two answers for ", h("a", { href: "#/tasks/" + d.parent.id }, "#" + d.parent.id), "; it may read but not change anything."),
     !running && d.may_split && !d.proposal && !["done", "cancelled"].includes(t.status) && splitBox(t),
     !running && latest && assumptionsCard(t, latest),
     !running && d.feedback && d.feedback.ask_claude && askClaudeCard(t, d.feedback.ask_claude),
@@ -1829,6 +1838,22 @@ function childSteps(kids) {
         return h("div", { class: "act-item clickable row spread", onclick: () => (location.hash = "#/tasks/" + k.id) },
           h("span", {}, h("span", { class: "outline-num" }, String(i + 1)), "#" + k.id + " " + k.title, how && h("span", { class: "muted small" }, "  " + how)), pill(k.status));
       })));
+}
+
+// Two minds: the two answers side by side; the merge is this task's own
+// answer in the conversation below.
+function mindsCard(t, minds) {
+  const done = minds.filter((m) => m.status === "done").length;
+  return h("div", {}, h("h2", {}, "Two minds"),
+    h("div", { class: "card" },
+      h("div", { class: "muted small" }, done < minds.length
+        ? done + " of " + minds.length + " answers ready. This task then runs again to merge them: it checks both, keeps what is right and says where each part came from."
+        : "Both answers are in. The merged answer is this task's own answer below, with a \"Where it came from\" list."),
+      h("div", { class: "minds" }, minds.map((m, i) => h("div", { class: "mind" },
+        h("div", { class: "row spread" },
+          h("a", { href: "#/tasks/" + m.id }, h("strong", {}, "Mind " + (i + 1) + ": " + (m.model || "picking a model"))),
+          h("span", { class: "row" }, m.score !== null && m.score !== undefined && h("span", { class: "small" }, m.score.toFixed(1) + " / 10"), pill(m.status))),
+        m.answer ? h("pre", { class: "mind-answer" }, m.answer) : h("div", { class: "muted small" }, m.status === "done" ? "No answer recorded." : "Not answered yet."))))));
 }
 
 // Split a step that is too big into smaller ones yourself: one per line.
@@ -2520,6 +2545,7 @@ async function models() {
   scores.sort((a, b) => a.key.localeCompare(b.key) || b.score - a.score);
   return h("div", {},
     h("h1", {}, "Models"),
+    await varietySection(),
     await qualitySection(),
     installedSection(),
     await costSection(),
@@ -2535,6 +2561,147 @@ async function models() {
         h("td", { class: "num" }, s.handed_back), h("td", { class: "num" }, s.thumbs_up + "/" + s.thumbs_down),
         h("td", { class: "num" }, s.tokens_per_second ? s.tokens_per_second.toFixed(1) : "")))))
       : empty("No finished runs yet. Scores appear as tasks finish."));
+}
+
+// ---------- Variety map ----------
+// How differently the models answer (see variety.rs): close dots make the
+// same mistakes, so asking both adds little.
+
+let varietySkill = "all";
+const MAKER_COLOURS = { Qwen: "#2f7de1", Google: "#d9a400", Mistral: "#e4572e", DeepSeek: "#7a5cd6", OpenAI: "#00a37a",
+  Meta: "#1aa3b8", Microsoft: "#8a8f98", Anthropic: "#c46a3c", IBM: "#3f5fa8", Zhipu: "#a0527a", Other: "#9a8f86" };
+
+function svgEl(tag, attrs, ...children) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v !== null && v !== undefined && v !== false) el.setAttribute(k, v);
+  for (const c of children.flat(Infinity)) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+function varietyScatter(map) {
+  const W = 640, H = 420, padX = 90, padTop = 50, padBottom = 50;
+  // Fit the dots to the box, the same scale both ways so distances stay true.
+  const xs = map.dots.map((d) => d.x), ys = map.dots.map((d) => d.y);
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  const k = Math.min((W - 2 * padX) / Math.max(maxX - minX, 1e-6), (H - padTop - padBottom) / Math.max(maxY - minY, 1e-6), 400);
+  const X = (v) => W / 2 + (v - (minX + maxX) / 2) * k, Y = (v) => padTop + (H - padTop - padBottom) / 2 - (v - (minY + maxY) / 2) * k;
+  const pos = {};
+  map.dots.forEach((d) => { pos[d.model] = [X(d.x), Y(d.y)]; });
+  // Labels: beside each dot, moved up or down when they would overlap.
+  const radius = (d) => 6 + Math.sqrt((d.size_mb || 4000) / 1024) * 1.6;
+  // Dots count as taken space too, so a label never sits on another dot.
+  const placed = map.dots.map((d) => ({ x: pos[d.model][0] - radius(d), y: pos[d.model][1] + 4, w: 2 * radius(d) }));
+  const labelAt = {};
+  map.dots.slice().sort((a, b) => pos[a.model][1] - pos[b.model][1]).forEach((d) => {
+    const [x, y] = pos[d.model];
+    const r = radius(d);
+    const right = x < W - 170;
+    const w = d.model.length * 7.4;
+    const own = placed[map.dots.indexOf(d)];
+    const x0 = right ? x + r + 6 : x - r - 6 - w;
+    let ly = y + 4;
+    for (const step of [0, 16, -16, 32, -32, 48]) {
+      const t = y + 4 + step;
+      if (!placed.some((b) => b !== own && t > b.y - 15 && t < b.y + 15 && x0 < b.x + b.w && x0 + w > b.x)) { ly = t; break; }
+    }
+    placed.push({ x: x0, y: ly, w });
+    labelAt[d.model] = { x: right ? x + r + 6 : x - r - 6, y: ly, anchor: right ? "start" : "end" };
+  });
+  const lines = map.twins.filter((p) => pos[p.a] && pos[p.b]).map((p) => svgEl("line", {
+    x1: pos[p.a][0], y1: pos[p.a][1], x2: pos[p.b][0], y2: pos[p.b][1], class: "vm-twin" }));
+  const dots = map.dots.map((d) => {
+    const [x, y] = pos[d.model];
+    const r = 6 + Math.sqrt((d.size_mb || 4000) / 1024) * 1.6;
+    const tip = [d.model + " (" + d.maker + (d.built_on !== d.maker ? ", built on " + d.built_on : "") + ")",
+      d.nearest ? "Nearest: " + d.nearest[0] + " (" + Math.round(d.nearest[1]) + ")" : "Nearest: not measured yet",
+      d.furthest ? "Furthest: " + d.furthest[0] + " (" + Math.round(d.furthest[1]) + ")" : "",
+      d.quality !== null && d.quality !== undefined ? "Quality: " + d.quality.toFixed(1) + " / 10" : "",
+      d.answers + " answer" + (d.answers === 1 ? "" : "s") + " kept"].filter(Boolean).join("\n");
+    return svgEl("g", { class: "vm-dot" }, svgEl("title", {}, tip),
+      svgEl("circle", { cx: x, cy: y, r, fill: MAKER_COLOURS[d.maker] || MAKER_COLOURS.Other, "fill-opacity": (0.3 + 0.65 * d.confidence).toFixed(2) }),
+      svgEl("text", { x: labelAt[d.model].x, y: labelAt[d.model].y, "text-anchor": labelAt[d.model].anchor }, d.model));
+  });
+  const makers = [...new Set(map.dots.map((d) => d.maker))];
+  const legend = makers.map((m, i) => svgEl("g", {},
+    svgEl("circle", { cx: 16 + i * 92, cy: H - 16, r: 6, fill: MAKER_COLOURS[m] || MAKER_COLOURS.Other }),
+    svgEl("text", { x: 26 + i * 92, y: H - 12, class: "vm-small" }, m)));
+  return svgEl("svg", { viewBox: `0 0 ${W} ${H}`, class: "vm-svg", role: "img", "aria-label": "Scatter of models: closer dots answer more alike" },
+    svgEl("text", { x: 12, y: 20, class: "vm-small" }, "Closer = answer more alike · bigger = more VRAM · faded = little data yet"),
+    lines, dots, legend);
+}
+
+function pairLine(p, cls) {
+  const bits = [];
+  if (p.mistakes !== null && p.mistakes !== undefined) bits.push("mistakes " + Math.round(p.mistakes));
+  if (p.approach !== null && p.approach !== undefined) bits.push("approach " + Math.round(p.approach));
+  return h("div", { class: "vm-pair " + cls },
+    h("strong", {}, p.a + " + " + p.b), " ", h("span", { class: "num" }, Math.round(p.distance)),
+    h("div", { class: "muted small" }, bits.join(" · ") + " · " + p.items + " answer" + (p.items === 1 ? "" : "s") + " in common"));
+}
+
+async function varietySection() {
+  const v = await api("GET", "/api/variety?skill=" + encodeURIComponent(varietySkill));
+  const m = v.map, s = v.settings;
+  const skills = [["all", "All work"], ...["coding", "reasoning", "writing", "research", "general"].map((k) => [k, SKILL_TEXT[k]])];
+  const skill = select(skills, varietySkill, { "aria-label": "Kind of work", style: "width:auto" });
+  skill.addEventListener("change", () => { varietySkill = skill.value; render(); });
+  const since = m.last_answer ? new Date(m.last_answer).toLocaleString() : "never";
+  const gaps = m.gaps.filter((g) => g.state !== "ok");
+  const table = m.dots.length > 1 && h("details", {}, h("summary", {}, "Distance table (0 = answer the same, 100 = nothing in common)"),
+    h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}), m.dots.map((d) => h("th", { class: "num" }, d.model.split(":")[0]))),
+      m.dots.map((a) => h("tr", {}, h("th", {}, a.model), m.dots.map((b) => {
+        if (a.model === b.model) return h("td", { class: "num muted" }, "·");
+        const p = m.pairs.find((p) => (p.a === a.model && p.b === b.model) || (p.a === b.model && p.b === a.model));
+        const d = p && p.distance;
+        return h("td", { class: "num" + (d !== null && d !== undefined && d < m.twin_below ? " vm-hot" : "") }, d === null || d === undefined ? "–" : Math.round(d));
+      }))))));
+  const on = h("input", { type: "checkbox", checked: s.on });
+  const below = h("input", { type: "number", min: 5, max: 60, step: 1, value: s.twin_below, style: "width:5em" });
+  const embed = h("input", { type: "text", value: s.embed_model, style: "width:14em" });
+  const mindsSet = (await api("GET", "/api/minds")).settings;
+  const merge = select(await modelOptions("The best model for the task"), mindsSet.merge_model || "", { style: "width:auto" });
+  return h("div", {},
+    h("h2", {}, "How differently your models answer"),
+    h("p", { class: "muted small" }, "Forge compares how often two models make the same mistakes (counts most) and how alike their answers read. It starts with " +
+      m.probes + " probe questions asked while the PC is idle, then learns from every task two models answer. Close dots add little as second opinions of each other, so scoring, reviews and Two minds keep them apart."),
+    v.warnings.map((w) => h("div", { class: "banner attention" }, w)),
+    v.unreachable && h("div", { class: "banner attention" }, "Could not list the models: " + v.unreachable),
+    h("div", { class: "row" }, skill,
+      h("button", { onclick: act(() => api("POST", "/api/variety/now"), "Mapping started: probes run one model at a time.") }, "Map now"),
+      h("span", { class: "muted small" }, "Learned from " + m.probes + " probes + " + m.task_items + " real task" + (m.task_items === 1 ? "" : "s") + " · last answer " + since +
+        (v.doing ? " · now " + v.doing : ""))),
+    m.waiting.length > 0 && h("p", { class: "muted small" }, "Not mapped yet: " + m.waiting.join(", ") + ". Their probes run while the PC is idle, or press Map now."),
+    m.dots.length === 0 ? empty("No chat models found to map yet.") :
+      h("div", { class: "vm-grid" },
+        h("div", { class: "card vm-plot" }, varietyScatter(m)),
+        h("div", { class: "vm-side" },
+          h("h3", {}, "Near twins"),
+          h("p", { class: "muted small" }, "Closer than " + m.twin_below + ": not used as second opinions of each other."),
+          m.twins.length ? m.twins.slice(0, 5).map((p) => pairLine(p, "twin")) : h("p", { class: "muted small" }, "None measured on this kind of work."),
+          m.twins.length > 5 && h("p", { class: "muted small" }, "and " + (m.twins.length - 5) + " more in the distance table below."),
+          h("h3", {}, "Best pairs"),
+          h("p", { class: "muted small" }, "Far apart and both score well: what Two minds picks."),
+          m.best_pairs.length ? m.best_pairs.map((p) => pairLine(p, "far")) : h("p", { class: "muted small" }, "Needs scored answers from at least two good models."),
+          h("h3", {}, "Gaps"),
+          gaps.length === 0 ? h("p", { class: "muted small" }, "Every kind of work has a model that does it well.") :
+            gaps.map((g) => h("div", { class: "vm-pair " + (g.state === "gap" ? "twin" : "") },
+              h("strong", {}, SKILL_TEXT[g.skill] || g.skill), g.state === "gap" ? " · weak" : " · not known yet",
+              h("div", { class: "muted small" }, g.what_to_do))))),
+    table,
+    h("details", {}, h("summary", {}, "Variety map settings"),
+      h("div", { class: "card" },
+        h("label", { class: "row" }, on, "Run the probes while the PC is idle, and learn from tasks two models did"),
+        h("label", { class: "row" }, "Near twins are closer than ", below),
+        h("label", { class: "row" }, "Embedding model ", embed, h("span", { class: "muted small" }, "downloaded on first use; changing it measures answers again")),
+        h("label", { class: "row" }, "Two minds merges with ", merge, h("span", { class: "muted small" }, "the model that reads both answers and finishes the task")),
+        h("button", { onclick: act(async () => {
+          await api("POST", "/api/minds", { merge_model: merge.value || null });
+          return api("POST", "/api/variety", Object.assign({}, s, { on: on.checked, twin_below: Number(below.value), embed_model: embed.value }));
+        }, "Saved.") }, "Save"))));
 }
 
 // ---------- Answer scores ----------
@@ -3430,8 +3597,58 @@ async function epicSetup(c, byId, picks) {
     note && h("p", { class: "muted small" }, note),
     h("div", { class: "row small", style: "gap:6px;flex-wrap:wrap;margin-top:4px" }, h("span", {}, "Python:"), h("span", {}, python)),
     change,
+    await epicModels(c),
     h("p", { class: "muted small" }, "Freedom is what a step may do: its permission profile, from its role unless you pick another. It can be changed until the step starts."),
     table ? h("div", { class: "table-wrap" }, table) : h("p", { class: "muted small" }, "Steps appear here once the plan is written."));
+}
+
+// The models an epic may use: any, or only the ones you tick, a model per
+// role, local only, and Two minds on its steps.
+async function epicModels(c) {
+  const id = c.epic.id;
+  const lock = c.epic.models || { only: [], roles: {}, local_only: false, minds: false };
+  const names = (await modelOptions()).slice(1).map(([v]) => v);
+  let twins = {};
+  try { twins = (await api("GET", "/api/variety/twins")).twins || {}; } catch (e) { if (e instanceof NeedToken) throw e; }
+  const locked = h("input", { type: "checkbox", checked: lock.only.length > 0 || Object.keys(lock.roles).length > 0 });
+  const ticks = names.map((n) => ({ n, box: h("input", { type: "checkbox", checked: lock.only.includes(n) }) }));
+  const roles = [...new Set((c.setup.planned || []).concat(c.setup.tasks || []).map((r) => r.role).filter(Boolean))];
+  const rolePicks = roles.map((r) => ({ r, sel: select([["", "any of the ticked models"], ...names.map((n) => [n, n])], lock.roles[r] || "", { class: "small", style: "width:auto" }) }));
+  const local = h("input", { type: "checkbox", checked: lock.local_only });
+  const minds = h("input", { type: "checkbox", checked: lock.minds });
+  const warn = h("div", { class: "muted small" });
+  const check = () => {
+    const on = ticks.filter((t) => t.box.checked).map((t) => t.n);
+    const pairs = [];
+    on.forEach((a, i) => on.slice(i + 1).forEach((b) => { if ((twins[a] || []).includes(b)) pairs.push(a + " and " + b); }));
+    warn.textContent = pairs.length ? "Near twins on the variety map: " + pairs.join("; ") + ". They tend to make the same mistakes, so Two minds and reviews gain little from both." : "";
+  };
+  ticks.forEach((t) => t.box.addEventListener("change", check));
+  check();
+  const describe = () => {
+    const bits = [];
+    if (lock.only.length) bits.push("only " + lock.only.join(", "));
+    Object.entries(lock.roles).forEach(([r, m]) => bits.push(r + " uses " + m));
+    if (lock.local_only) bits.push("local models only");
+    if (lock.minds) bits.push("Two minds on its steps");
+    return bits.length ? bits.join("; ") : "any model (Forge picks the best for each step)";
+  };
+  return h("details", { class: "space-change" },
+    h("summary", {}, "Models: " + describe()),
+    h("label", { class: "row small" }, locked, "Only use the models I tick"),
+    h("div", { class: "row small", style: "flex-wrap:wrap;gap:4px 14px;margin:4px 0 8px 22px" },
+      ticks.map((t) => h("label", { class: "row", style: "gap:4px;margin:0" }, t.box, t.n))),
+    warn,
+    rolePicks.length > 0 && h("div", { class: "small" }, h("div", { class: "muted" }, "A model for a role:"),
+      rolePicks.map((p) => h("div", { class: "row", style: "gap:8px;margin:2px 0" }, h("span", { style: "min-width:90px" }, p.r), p.sel))),
+    h("label", { class: "row small" }, local, "Local models only: never Claude or Gemini, even when a step is stuck"),
+    h("label", { class: "row small" }, minds, "Two minds on its steps: two different models answer each step, then a merge"),
+    h("p", { class: "muted small" }, "Retries move to the next ticked model, not outside the list. A step whose model is outside the list uses one in it. Steps already running keep their model."),
+    h("button", { class: "primary small", onclick: act(() => api("POST", "/api/epics/" + id + "/models", {
+      only: locked.checked ? ticks.filter((t) => t.box.checked).map((t) => t.n) : [],
+      roles: locked.checked ? Object.fromEntries(rolePicks.filter((p) => p.sel.value).map((p) => [p.r, p.sel.value])) : {},
+      local_only: local.checked, minds: minds.checked,
+    }), "Saved the epic's models") }, "Save"));
 }
 
 // ---------- Morning report ----------

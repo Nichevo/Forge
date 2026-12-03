@@ -35,6 +35,7 @@ mod schedule_api;
 pub mod tray;
 mod try_api;
 mod ui;
+mod variety_api;
 mod worker;
 
 use std::collections::HashMap;
@@ -452,6 +453,7 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
         tokio::spawn(worker::run_schedules(shared.clone())),
         tokio::spawn(grading_api::run_scoring(shared.clone())),
         tokio::spawn(feedback_api::run_lookback(shared.clone())),
+        tokio::spawn(variety_api::run_variety(shared.clone())),
         tokio::spawn(memory_api::keep_in_sync(shared.clone())),
         tokio::spawn(noticed_api::watch(shared.clone())),
         tokio::spawn(worker::check_updates(shared)),

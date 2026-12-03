@@ -376,6 +376,20 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
                 continue;
             }
         }
+        // Two minds: the two answers are made first; this task merges them.
+        match split_minds(shared, &mut store, &task).await {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(e) => {
+                store.add_note(
+                    task.id,
+                    "forge",
+                    "message",
+                    &format!("Two minds could not start, so one model does it: {e:#}"),
+                )?;
+                store.set_task_minds(task.id, 0)?;
+            }
+        }
         // Kinds of work you send to Claude: routed there before the first run.
         let task = match forge_core::feedback::route_always(&store, &shared.env.config, &task) {
             Ok(Some(t)) => t,
@@ -528,6 +542,63 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
         start(shared, task, backend, choice.model, Some(choice.why))?;
     }
     Ok(())
+}
+
+/// Two minds: pick the best model and a partner far from it on the
+/// variety map, and make their two answers as child steps. True when it
+/// did (the task then waits for them).
+async fn split_minds(
+    shared: &Arc<Shared>,
+    store: &mut forge_core::store::Store,
+    task: &Task,
+) -> Result<bool> {
+    if !forge_core::minds::needs_split(store, task)? {
+        return Ok(false);
+    }
+    let role_backend = shared
+        .env
+        .role_for(task)
+        .ok()
+        .flatten()
+        .and_then(|r| r.backend);
+    let pinned = task.backend.as_deref().or(role_backend.as_deref());
+    let cfg = shared.env.config.pick(pinned)?.clone();
+    if cfg.kind == BackendKind::Human {
+        return Ok(false);
+    }
+    let backend = Backend::connect_with(&cfg, Some(&shared.env.secrets))?;
+    let Some(choice) = forge_core::router::pick_model(store, &shared.env, &backend, task).await?
+    else {
+        return Ok(false);
+    };
+    let mut candidates: Vec<String> = choice
+        .ranking
+        .iter()
+        .filter(|c| c.excluded.is_none())
+        .map(|c| c.model.clone())
+        .collect();
+    if candidates.is_empty() {
+        candidates = backend
+            .list_models()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| m.name)
+            .filter(|m| !m.to_ascii_lowercase().contains("embed"))
+            .collect();
+    }
+    let lock = forge_core::variety::lock_for(store, task)?;
+    candidates.retain(|m| lock.allows(m));
+    let skill = if choice.skill.is_empty() {
+        forge_core::reputation::skill_for(task.role.as_deref(), &task.kind, &task.title, &task.spec)
+            .to_string()
+    } else {
+        choice.skill.clone()
+    };
+    let (partner, why) = forge_core::variety::partner(store, &choice.model, &candidates, &skill)?;
+    forge_core::minds::split(store, task, &choice.model, partner.as_deref(), &why)?;
+    shared.wake.notify_one();
+    Ok(true)
 }
 
 /// The quiet hours set in the window, such as 18 to 23, if any.

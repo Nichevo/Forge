@@ -173,6 +173,23 @@ Finishing a task is not the same as doing it well, so a review model can score e
 - **On a task's page** the score card shows each point, the reason, and the same task done by other models. **Score with…** asks another review model; **I disagree** records your own score, which counts over the review model's.
 - A score never changes a task's outcome. Prompt A/B tests show each version's average answer score too. One notification says how a trial or bake-off went once all its answers are scored.
 
+### How differently your models answer
+
+Two models that make the same mistakes add little as second opinions of each other, and a review model scores look-alikes of itself too kindly. **Models › How differently your models answer** draws your installed chat models as a scatter: close dots answer alike, far dots give real second opinions.
+
+- **What it measures.** For every pair: how often they are right or wrong on the same questions beyond what their accuracy alone would give (error consistency, which counts most), and how alike their answers read (from a small local embedding model, `nomic-embed-text`, downloaded on first use). Models of one family, or built on the same base model (DeepSeek-R1's smaller sizes are Qwen or Llama underneath), count as near twins until there is data.
+- **Where the data comes from.** 24 short probe questions (half with a known answer) asked of each model while the PC is idle, one model at a time; **Map now** starts without waiting. Then every task two models answered (Two minds, trials, bake-offs, a retry on another model) adds a point, with its answer score saying right or wrong. Recent answers count more, so the map follows model updates.
+- **Near twins, best pairs and gaps.** Pairs closer than 25 (change it in the map's settings) are listed and joined with a dashed line; best pairs are far apart and both score well; gaps are the kinds of work where even the best installed model averages under 6 out of 10, with what to do about it. `forge models map --kind coding` prints the same.
+- **Used when Forge picks a second model.** The review model that scores answers skips a near twin of the answer's author (falling back to the best-scoring mapped model far from it), the reviewer role avoids twins of the model it checks, and the page warns when your review model or `[screen]` model is a twin of models doing the work.
+
+### Two minds
+
+Tick **Two minds** on the ask box (or switch it on for a task) and two different models answer, then a merge keeps the best of both. Forge picks the best model for the task, and a partner far from it on the variety map that scores within a point of it on this kind of work. Research on mixing models finds quality matters more than variety, so when no model is close enough the best model answers twice, the second time asked to try another approach. The two answers are read-only steps shown side by side on the task's page; then the task runs again, checks both, settles where they disagree, does the work and ends with a **Where it came from** list. It takes about twice as long. Pick the merge model under the map's settings. Not for an epic's planning or final check.
+
+### Locking an epic to its models
+
+An epic's **Setup › Models** keeps it to the models you tick, gives a role its own model, keeps it to **local models only** (no Claude or Gemini, even when stuck) and can turn on Two minds for every step. Retries move to the next ticked model rather than outside the list; a step whose own model is outside the list uses one in it. Ticked near twins are pointed out.
+
 ### The feedback loop
 
 Forge checks work inside each task and learns from finished ones. **Settings › Feedback loop** turns each part on or off.
@@ -807,3 +824,4 @@ GPU readings use NVIDIA's NVML, which ships with the driver. Without it, everyth
 | Epic space (0.36.0) | Pick where an epic works (a folder of its own, a folder on this PC, the project's folder), one container for its steps, steps told what folder they are in and able to ask for space, each step's freedom shown and picked before you approve, Open folder, and everything its steps need from you answered on the epic's page | Epic steps build on each other's files, and you can see and set what each may do |
 | Commands that don't ask (0.37.0) | Read-only commands inside the task folder go ahead without asking; switches for commands that only change files in the folder and for Python in the container; Always allow on the card; the second opinion can send any of them back; a log of what ran without asking | You are asked only about commands that matter |
 | Fewer silly asks (0.37.1) | `--version` and `--help` probes go ahead, even by full path; Always allow on more cards, and a note on why when it can't be; editable harmless and harmful word lists; the check model decides commands Forge can't read; tasks told their environment up front | Forge stops asking about harmless checks, and models stop poking around the PC |
+| Model variety (0.40.0) | A scatter map of how differently your models answer (shared mistakes and approach) that learns from every task two models did, near twins kept apart when picking review models and reviewers, gaps where no local model is good, Two minds (two different models answer, then a merge), epics locked to chosen models or local only | Second opinions come from models that really think differently |

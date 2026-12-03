@@ -176,6 +176,9 @@ pub struct Epic {
     pub python: String,
     /// Archived: hidden from the epics list.
     pub archived: bool,
+    /// The models its steps may use (empty: any).
+    #[serde(default)]
+    pub models: crate::variety::ModelLock,
 }
 
 /// Read the planner's JSON answer.

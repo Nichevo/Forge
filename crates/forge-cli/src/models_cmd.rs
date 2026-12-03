@@ -29,6 +29,13 @@ pub enum ModelsCmd {
     },
     /// Let Forge pick a model again, even one it avoids on its own
     Allow { name: String },
+    /// How differently your models answer: near twins, best pairs for
+    /// second opinions, and kinds of work no model does well
+    Map {
+        /// Only this kind of work: coding, reasoning, writing, research
+        #[arg(long)]
+        kind: Option<String>,
+    },
 }
 
 fn gb(mb: u64) -> String {
@@ -156,6 +163,57 @@ pub async fn run(cfg: &ForgeConfig, wanted: Option<&str>, cmd: ModelsCmd) -> Res
             });
             forge_core::reputation::save_avoid(&store, &s)?;
             println!("Forge won't pick {name}.");
+            Ok(())
+        }
+        ModelsCmd::Map { kind } => {
+            let store = forge_core::Store::open(&db)?;
+            let backend = cfg.pick(wanted)?.name.clone();
+            let models: Vec<(String, Option<u64>)> = store
+                .list_models(Some(&backend))?
+                .into_iter()
+                .filter(|m| {
+                    !m.capabilities.iter().any(|c| c == "embedding") && !m.name.contains("embed")
+                })
+                .map(|m| (m.name, m.size_mb))
+                .collect();
+            let map = forge_core::variety::build(&store, &models, kind.as_deref())?;
+            println!(
+                "Learned from {} probes and {} tasks two models did.",
+                map.probes, map.task_items
+            );
+            let show = |p: &forge_core::variety::Pair| {
+                format!(
+                    "  {:<28} {:<28} {:>5}  ({} in common)",
+                    p.a,
+                    p.b,
+                    p.distance.map(|d| format!("{d:.0}")).unwrap_or("-".into()),
+                    p.items
+                )
+            };
+            println!("\nNear twins (closer than {}):", map.twin_below);
+            if map.twins.is_empty() {
+                println!("  none measured");
+            }
+            for p in &map.twins {
+                println!("{}", show(p));
+            }
+            println!("\nBest pairs for second opinions:");
+            if map.best_pairs.is_empty() {
+                println!("  needs scored answers from at least two good models");
+            }
+            for p in &map.best_pairs {
+                println!("{}", show(p));
+            }
+            println!("\nKinds of work:");
+            for g in &map.gaps {
+                println!("  {:<10} {:<8} {}", g.skill, g.state, g.what_to_do);
+            }
+            if !map.waiting.is_empty() {
+                println!(
+                    "\nNot mapped yet: {} (probes run while the PC is idle, or press Map now on Models).",
+                    map.waiting.join(", ")
+                );
+            }
             Ok(())
         }
         ModelsCmd::Allow { name } => {
