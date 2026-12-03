@@ -1,6 +1,7 @@
 //! The Containers page: Docker's state, the containers Forge runs, the
 //! container profiles, and how each task runs Python.
 
+use forge_core::Locked;
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
@@ -27,7 +28,7 @@ pub async fn overview(State(shared): State<Arc<Shared>>) -> ApiResult {
     for p in sandbox::profiles(&cfg, &extra) {
         let image = sandbox::image_name(&p);
         let built = docker.running && sandbox::image_exists(&cfg.docker, &image).await;
-        let building = shared.building.lock().unwrap().contains(&p.name);
+        let building = shared.building.locked().contains(&p.name);
         profiles.push(json!({
             "name": p.name,
             "description": p.description,
@@ -164,7 +165,7 @@ pub async fn build(
                 format!("no container profile {name}"),
             )
         })?;
-    if !shared.building.lock().unwrap().insert(name.clone()) {
+    if !shared.building.locked().insert(name.clone()) {
         return Ok(Json(json!({"building": name})));
     }
     let sh = shared.clone();
@@ -177,7 +178,7 @@ pub async fn build(
         if let Err(e) = r {
             sh.error("container image", &e);
         }
-        sh.building.lock().unwrap().remove(&p.name);
+        sh.building.locked().remove(&p.name);
     });
     Ok(Json(json!({"building": name})))
 }

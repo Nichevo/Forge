@@ -6,6 +6,7 @@
 //! opens a small box to jot down a new task (quick capture). It asks the background
 //! service for news every few seconds; only one copy runs at a time.
 
+use forge_core::Locked;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -135,7 +136,7 @@ pub fn run(paths: Paths, cfg: ForgeConfig) -> Result<()> {
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         return Ok(());
     }
-    *STATE.lock().unwrap() = Some(State::default());
+    *STATE.locked() = Some(State::default());
     let (tx, rx) = mpsc::unbounded_channel();
     let _ = COMMANDS.set(tx);
 
@@ -224,7 +225,7 @@ fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
 }
 
 fn tooltip() -> String {
-    let state = STATE.lock().unwrap();
+    let state = STATE.locked();
     let Some(s) = state.as_ref() else {
         return "Forge".into();
     };
@@ -267,7 +268,7 @@ fn add_icon(hwnd: HWND, how: u32) {
 
 fn show_news(hwnd: HWND) {
     let news: Vec<_> = {
-        let mut state = STATE.lock().unwrap();
+        let mut state = STATE.locked();
         let Some(s) = state.as_mut() else { return };
         let news: Vec<_> = s.news.drain(..).collect();
         if let Some(last) = news.last() {
@@ -317,7 +318,7 @@ fn show_news(hwnd: HWND) {
             });
         }
     }
-    if let Some(s) = STATE.lock().unwrap().as_mut() {
+    if let Some(s) = STATE.locked().as_mut() {
         s.delivered = Some((shown, windows.to_string(), title.clone(), error));
     }
 }
@@ -342,7 +343,7 @@ fn windows_state() -> &'static str {
 }
 
 fn show_menu(hwnd: HWND) {
-    let on_hold = STATE.lock().unwrap().as_ref().is_some_and(|s| s.on_hold);
+    let on_hold = STATE.locked().as_ref().is_some_and(|s| s.on_hold);
     // SAFETY: the menu and its strings live until TrackPopupMenu returns,
     // and the menu is destroyed after.
     let chosen = unsafe {
@@ -481,7 +482,7 @@ async fn poll(paths: Paths, cfg: ForgeConfig, mut rx: mpsc::UnboundedReceiver<Co
                 }
                 .await;
                 {
-                    let mut state = STATE.lock().unwrap();
+                    let mut state = STATE.locked();
                     let Some(s) = state.as_mut() else { break };
                     match &got {
                         Some(v) => {

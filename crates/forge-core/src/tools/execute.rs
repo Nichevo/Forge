@@ -1,6 +1,7 @@
 //! Running a tool call once it is allowed.
 
 use super::*;
+use crate::Locked;
 
 impl Toolbox {
     pub(super) async fn execute_inner(&self, call: &ToolCall) -> Result<ToolOutput> {
@@ -133,7 +134,7 @@ impl Toolbox {
                 crate::connections::change(&c, &s("method"), &s("path"), &s("body"), &ctx).await,
             )
         };
-        self.connection_log.lock().unwrap().push((
+        self.connection_log.locked().push((
             name,
             what,
             r.as_ref().map(|t| t.clone()).map_err(|e| format!("{e:#}")),
@@ -321,7 +322,7 @@ impl Toolbox {
         let made = match (&self.image_cloud, comfy.reachable().await) {
             (Some(c), false) => {
                 let cost = c.usd_per_image * req.count.clamp(1, 4) as f64;
-                let so_far: f64 = self.spent.lock().unwrap().iter().map(|s| s.2).sum();
+                let so_far: f64 = self.spent.locked().iter().map(|s| s.2).sum();
                 if so_far + cost > self.image_budget_usd {
                     bail!(
                         "ComfyUI isn't running, and making this in the cloud (${cost:.2}) would pass the spend cap"

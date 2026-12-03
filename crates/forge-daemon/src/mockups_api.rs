@@ -2,6 +2,7 @@
 //! pinned on it, "Ask for changes" (back to the task that made it) and
 //! "Approve" (which lets a playbook go on to building it).
 
+use forge_core::Locked;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -74,7 +75,7 @@ const TICKET_SECS: u64 = 600;
 pub async fn ticket(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
     get(&shared, id)?;
     let ticket = crate::auth::new_token()?;
-    let mut map = shared.frame_tickets.lock().unwrap();
+    let mut map = shared.frame_tickets.locked();
     map.retain(|_, (_, at)| at.elapsed().as_secs() < TICKET_SECS);
     map.insert(ticket.clone(), (id, std::time::Instant::now()));
     Ok(Json(json!({"url": format!("/frame/{ticket}")})))
@@ -111,7 +112,7 @@ pub async fn frame(State(shared): State<Arc<Shared>>, Path(t): Path<String>) -> 
             .expect("valid response")
     };
     let id = {
-        let map = shared.frame_tickets.lock().unwrap();
+        let map = shared.frame_tickets.locked();
         match map.get(&t) {
             Some((id, at)) if at.elapsed().as_secs() < TICKET_SECS => *id,
             _ => return not_found(),

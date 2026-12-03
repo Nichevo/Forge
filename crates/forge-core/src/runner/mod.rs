@@ -6,6 +6,7 @@
 //! so a run can be replayed, and a task can be rewound to any step and
 //! forked with a correction.
 
+use crate::Locked;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -706,11 +707,11 @@ pub async fn run_task<H: RunHooks>(
             }
             // Step aside while something important uses the PC.
             if let Some(flag) = &opts.step_aside {
-                let why = flag.lock().unwrap().clone();
+                let why = flag.locked().clone();
                 if let Some(why) = why {
                     store.add_event(run_id, "paused", &json!({"why": why}))?;
                     hooks.paused(Some(&why));
-                    while flag.lock().unwrap().is_some() {
+                    while flag.locked().is_some() {
                         tokio::time::sleep(Duration::from_secs(3)).await;
                     }
                     store.add_event(run_id, "resumed", &json!({}))?;
@@ -1490,8 +1491,7 @@ pub async fn run_task<H: RunHooks>(
                                 }
                                 let out = toolbox.execute(&call).await;
                                 images = out.images;
-                                let spent: Vec<_> =
-                                    toolbox.spent.lock().unwrap().drain(..).collect();
+                                let spent: Vec<_> = toolbox.spent.locked().drain(..).collect();
                                 for (b, m, usd) in &spent {
                                     store.add_spend(
                                         Some(task.id),
@@ -1505,13 +1505,12 @@ pub async fn run_task<H: RunHooks>(
                                 }
                                 // Keep the budget right after recording.
                                 toolbox.image_budget_usd -= spent.iter().map(|s| s.2).sum::<f64>();
-                                let read: Vec<_> =
-                                    toolbox.readings.lock().unwrap().drain(..).collect();
+                                let read: Vec<_> = toolbox.readings.locked().drain(..).collect();
                                 for r in &read {
                                     store.add_event(run_id, "read", r)?;
                                 }
                                 let used: Vec<_> =
-                                    toolbox.connection_log.lock().unwrap().drain(..).collect();
+                                    toolbox.connection_log.locked().drain(..).collect();
                                 for (name, what, r) in used {
                                     let r = r.map_err(|e| anyhow::anyhow!(e));
                                     crate::connections::record(

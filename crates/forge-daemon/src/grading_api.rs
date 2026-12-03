@@ -2,6 +2,7 @@
 //! view on the Models page, a task's scores, and the loop that scores
 //! answers in the background (see `forge_core::grading`).
 
+use forge_core::Locked;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -122,7 +123,7 @@ pub async fn task_scores(State(shared): State<Arc<Shared>>, Path(id): Path<i64>)
         "criteria": s.criteria,
         "per_usd": currency.per_usd,
         "currency": currency.currency,
-        "scoring": shared.scoring.lock().unwrap().iter().copied().collect::<Vec<_>>(),
+        "scoring": shared.scoring.locked().iter().copied().collect::<Vec<_>>(),
     })))
 }
 
@@ -139,7 +140,7 @@ pub async fn score_now(
     Path(run_id): Path<i64>,
     Json(b): Json<ScoreNow>,
 ) -> ApiResult {
-    if !shared.scoring.lock().unwrap().insert(run_id) {
+    if !shared.scoring.locked().insert(run_id) {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "This answer is being scored now; wait a moment.".into(),
@@ -167,7 +168,7 @@ pub async fn score_now(
         wanted.as_ref().map(|(b, m)| (b.as_str(), m.as_str())),
     )
     .await;
-    shared.scoring.lock().unwrap().remove(&run_id);
+    shared.scoring.locked().remove(&run_id);
     let g = result?;
     Ok(Json(json!({"grade": g})))
 }
@@ -209,7 +210,7 @@ pub(crate) async fn run_scoring(shared: Arc<Shared>) {
 
 /// Score up to three due answers.
 async fn score_some(shared: &Shared, said: &mut HashSet<String>) -> anyhow::Result<()> {
-    if *shared.on_hold.lock().unwrap() {
+    if *shared.on_hold.locked() {
         return Ok(());
     }
     let cfg = &shared.env.config;
@@ -236,18 +237,18 @@ async fn score_some(shared: &Shared, said: &mut HashSet<String>) -> anyhow::Resu
             }
         };
         if !judge.cloud {
-            let busy = !shared.running.lock().unwrap().is_empty()
-                || shared.stepping_aside.lock().unwrap().is_some();
+            let busy =
+                !shared.running.locked().is_empty() || shared.stepping_aside.locked().is_some();
             if busy {
                 continue;
             }
         }
-        if !shared.scoring.lock().unwrap().insert(run.id) {
+        if !shared.scoring.locked().insert(run.id) {
             continue;
         }
         let result =
             grading::score_run(&shared.paths.db, cfg, &shared.env.secrets, run.id, None).await;
-        shared.scoring.lock().unwrap().remove(&run.id);
+        shared.scoring.locked().remove(&run.id);
         done += 1;
         if let Err(e) = result {
             let p = forge_core::problems::NewProblem::new(

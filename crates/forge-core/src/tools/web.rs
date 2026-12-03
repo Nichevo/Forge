@@ -1,6 +1,7 @@
 //! The web: search, fetching pages and repositories, HTTP requests and the browser.
 
 use super::*;
+use crate::Locked;
 
 /// Most one web response may be.
 pub(super) const MAX_RESPONSE_BYTES: u64 = 5_000_000;
@@ -268,7 +269,7 @@ impl Toolbox {
         }
         let mut r = reader.read(p).await?;
         r.file = rel(p, self.guard.workspace());
-        self.readings.lock().unwrap().push(r.summary());
+        self.readings.locked().push(r.summary());
         Ok(ToolOutput {
             text: r.for_model(),
             from_web: false,
@@ -298,7 +299,7 @@ impl Toolbox {
         }
         let started = std::time::Instant::now();
         if self.vision {
-            self.readings.lock().unwrap().push(json!({
+            self.readings.locked().push(json!({
                 "file": shown, "kind": "picture", "how": "Shown to the model.",
                 "method": "direct", "seconds": 0.0, "problems": []}));
             return Ok(ToolOutput {
@@ -308,7 +309,7 @@ impl Toolbox {
             });
         }
         let (text, model) = crate::ocr::describe(reader, &p.to_string_lossy(), question).await?;
-        self.readings.lock().unwrap().push(json!({
+        self.readings.locked().push(json!({
             "file": shown, "kind": "picture",
             "how": format!("Described by the vision model {model}."),
             "method": "vision",

@@ -16,6 +16,7 @@
 //!    Needs `BWS_ACCESS_TOKEN`.
 
 use crate::quiet::NoWindow;
+use crate::Locked;
 use std::collections::HashMap;
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
@@ -127,7 +128,7 @@ impl Secrets {
             ..Default::default()
         });
         {
-            let mut known = s.known.lock().unwrap();
+            let mut known = s.known.locked();
             for (k, v) in values {
                 known.insert(k.to_string(), v.to_string());
             }
@@ -144,7 +145,7 @@ impl Secrets {
         if !valid_name(name) {
             bail!("'{name}' is not a valid secret name (letters, digits, - _ . only)");
         }
-        if let Some(v) = self.known.lock().unwrap().get(name) {
+        if let Some(v) = self.known.locked().get(name) {
             return Ok((v.clone(), Source::Memory));
         }
         let found = self.lookup(name)?;
@@ -211,7 +212,7 @@ impl Secrets {
 
     /// Forget values held in memory and in the Credential Manager cache.
     pub fn clear_cache(&self, names: &[String]) {
-        self.known.lock().unwrap().clear();
+        self.known.locked().clear();
         for n in names {
             let _ = credential_manager::delete(n);
         }
@@ -220,7 +221,7 @@ impl Secrets {
     /// Mask every secret value this process has seen, and anything shaped
     /// like a common API key or private key.
     pub fn redact(&self, text: &str) -> String {
-        let known = self.known.lock().unwrap();
+        let known = self.known.locked();
         let mut pairs: Vec<(&String, &String)> =
             known.iter().filter(|(_, v)| v.len() >= 6).collect();
         // Longest first, so a value that contains another is masked whole.
@@ -236,7 +237,7 @@ impl Secrets {
 
     /// True if `text` contains a value this process holds as a secret.
     pub fn contains_secret(&self, text: &str) -> Option<String> {
-        let known = self.known.lock().unwrap();
+        let known = self.known.locked();
         known
             .iter()
             .filter(|(_, v)| v.len() >= 6)

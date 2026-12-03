@@ -2,6 +2,7 @@
 //! runs and what it cost this month; new projects; colour, priority and
 //! defaults; moving a task and "do this next".
 
+use forge_core::Locked;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -333,7 +334,7 @@ pub async fn clean_branches(
     // the store cannot be held across one).
     let in_use: Vec<String> = {
         let store = shared.store()?;
-        let running = shared.running.lock().unwrap();
+        let running = shared.running.locked();
         wanted
             .iter()
             .filter(|br| {

@@ -79,3 +79,38 @@ pub use backend::{Backend, BackendConfig, ForgeConfig};
 pub use monitor::Monitor;
 pub use ollama::OllamaClient;
 pub use store::Store;
+
+/// Lock a mutex even if a thread panicked while holding it. The data a
+/// Forge mutex guards (caches, live status, open handles) stays usable
+/// after such a panic, and one failed request must not take every later
+/// request down with it, as `lock().unwrap()` would.
+pub trait Locked<T> {
+    fn locked(&self) -> std::sync::MutexGuard<'_, T>;
+}
+
+impl<T> Locked<T> for std::sync::Mutex<T> {
+    fn locked(&self) -> std::sync::MutexGuard<'_, T> {
+        self.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod locked_tests {
+    use super::Locked;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_poisoned_lock_still_opens() {
+        let m = Arc::new(Mutex::new(1));
+        let m2 = m.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = m2.locked();
+            panic!("a request failed while holding the lock");
+        })
+        .join();
+        assert!(m.is_poisoned());
+        *m.locked() += 1;
+        assert_eq!(*m.locked(), 2);
+    }
+}

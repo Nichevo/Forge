@@ -4,6 +4,7 @@
 //! copying a patch and opening the work in VS Code. See
 //! `forge_core::history` for how the history is kept.
 
+use forge_core::Locked;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -44,7 +45,7 @@ fn history_of(shared: &Shared, task: &Task) -> Result<History, ApiError> {
 
 /// True if a running task works in this folder.
 fn folder_busy(shared: &Shared, folder: &std::path::Path) -> Result<bool, ApiError> {
-    let ids: Vec<i64> = shared.running.lock().unwrap().keys().copied().collect();
+    let ids: Vec<i64> = shared.running.locked().keys().copied().collect();
     let store = shared.store()?;
     for id in ids {
         if let Some(t) = store.get_task(id)? {
@@ -126,7 +127,7 @@ pub async fn overview(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
             pending = !t.is_empty();
         }
     }
-    let running = shared.running.lock().unwrap().contains_key(&id);
+    let running = shared.running.locked().contains_key(&id);
     let steps: Vec<_> = steps
         .into_iter()
         .map(|s| {

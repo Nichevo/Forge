@@ -1,5 +1,6 @@
 //! The JSON API used by the CLI on this PC and by paired devices.
 
+use forge_core::Locked;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -554,7 +555,7 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
     queued_list.sort_by_key(|t| t.id);
     let all = store.list_tasks(None)?;
     let queue_why = {
-        let reasons = shared.waiting_reasons.lock().unwrap().clone();
+        let reasons = shared.waiting_reasons.locked().clone();
         crate::gui_api::queue_reasons(&all, &reasons)
     };
     let to_read = crate::gui_api::to_read(&store, &all)?;
@@ -616,7 +617,7 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
             .collect::<Vec<_>>(),
         "pending_approvals": store.list_approvals(Some(ApprovalStatus::Pending))?,
         "suggested": suggested_tasks(&store)?,
-        "missed_schedules": *shared.missed.lock().unwrap(),
+        "missed_schedules": *shared.missed.locked(),
         // Which project each running task and each approval belongs to,
         // so the window can show one project at a time.
         "task_projects": task_projects,
@@ -634,7 +635,7 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "queued_tasks": queued_tasks,
         "limits": shared.env.config.limits,
         "cloud_ready": shared.env.config.cloud.backend.is_some(),
-        "stepping_aside": *shared.stepping_aside.lock().unwrap(),
+        "stepping_aside": *shared.stepping_aside.locked(),
         "problems_unseen": store.unseen_problems()?,
         "noticed": crate::noticed_api::showing(&store, 5),
         "bench": forge_core::bench::headline(&store).ok().flatten(),
@@ -648,15 +649,15 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
             .filter(|b| b.cloud)
             .map(|b| b.name.clone())
             .collect::<Vec<_>>(),
-        "on_hold": *shared.on_hold.lock().unwrap(),
+        "on_hold": *shared.on_hold.locked(),
         "tray": shared.tray_running(),
         "tray_notify": crate::gui_api::tray_notify(&store)?,
-        "tray_report": *shared.tray_report.lock().unwrap(),
-        "latest_notice": shared.notices.lock().unwrap().back().map(|n| n.id),
+        "tray_report": *shared.tray_report.locked(),
+        "latest_notice": shared.notices.locked().back().map(|n| n.id),
         "agents": agents(&shared).await,
         "version": forge_core::update::CURRENT_VERSION,
-        "update_available": *shared.update.lock().unwrap(),
-        "update_checked": *shared.update_checked.lock().unwrap(),
+        "update_available": *shared.update.locked(),
+        "update_checked": *shared.update_checked.locked(),
     })))
 }
 
@@ -696,7 +697,7 @@ async fn shutdown(
 ) -> ApiResult {
     require_local(&device)?;
     let force = body.map(|b| b.0.force).unwrap_or_default();
-    let running = shared.running.lock().unwrap().len();
+    let running = shared.running.locked().len();
     if running > 0 && !force {
         return Err(conflict(&format!(
             "{running} task(s) are running; wait for them or stop anyway (they will run again afterwards)"
@@ -1772,7 +1773,7 @@ fn carry_on(
     note: Option<String>,
 ) -> anyhow::Result<bool> {
     let id = approval.id;
-    let sender = shared.approvals.lock().unwrap().remove(&id);
+    let sender = shared.approvals.locked().remove(&id);
     let resumed_live = match sender {
         Some(tx) => {
             let answer = if allow {

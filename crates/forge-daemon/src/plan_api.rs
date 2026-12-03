@@ -2,6 +2,7 @@
 //! task to the cloud, cloud spend, the morning report, stepping aside and
 //! the failure log.
 
+use forge_core::Locked;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -920,9 +921,9 @@ pub async fn report(State(shared): State<Arc<Shared>>, Query(q): Query<ReportQue
 pub async fn step_aside(State(shared): State<Arc<Shared>>) -> ApiResult {
     let limits = &shared.env.config.limits;
     Ok(Json(json!({
-        "now": *shared.stepping_aside.lock().unwrap(),
+        "now": *shared.stepping_aside.locked(),
         "enabled": limits.step_aside,
-        "list": *shared.step_aside_list.lock().unwrap(),
+        "list": *shared.step_aside_list.locked(),
         "from_config": limits.step_aside_for,
         "others": shared.reading().map(|r| r.others),
     })))
@@ -951,7 +952,7 @@ pub async fn set_step_aside(
     shared
         .store()?
         .set_setting("step_aside_for", &json!(list))?;
-    *shared.step_aside_list.lock().unwrap() = list.clone();
+    *shared.step_aside_list.locked() = list.clone();
     Ok(Json(json!({"list": list})))
 }
 
@@ -996,7 +997,7 @@ pub async fn diagnostics(
         .collect();
     let live = json!({
         "running": running,
-        "waiting_reasons": *shared.waiting_reasons.lock().unwrap(),
+        "waiting_reasons": *shared.waiting_reasons.locked(),
         "pc": shared.pc_now(),
         "others": shared.reading().map(|r| r.others),
     });
@@ -1096,7 +1097,7 @@ pub async fn split_task(
     Path(id): Path<i64>,
     Json(b): Json<SplitIn>,
 ) -> ApiResult {
-    if shared.running.lock().unwrap().contains_key(&id) {
+    if shared.running.locked().contains_key(&id) {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "the task is running; stop it first, or let it finish".into(),
@@ -1146,7 +1147,7 @@ pub async fn split_decision(
     Path(id): Path<i64>,
     Json(b): Json<SplitDecision>,
 ) -> ApiResult {
-    if shared.running.lock().unwrap().contains_key(&id) {
+    if shared.running.locked().contains_key(&id) {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "the task is running; stop it first, or let it finish".into(),

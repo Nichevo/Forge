@@ -1,5 +1,6 @@
 //! The queue worker and the scheduler.
 
+use forge_core::Locked;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,7 +23,7 @@ struct DaemonHooks {
 
 impl RunHooks for DaemonHooks {
     fn token(&mut self, text: &str) {
-        if let Some((t, _)) = self.shared.running.lock().unwrap().get_mut(&self.task_id) {
+        if let Some((t, _)) = self.shared.running.locked().get_mut(&self.task_id) {
             t.live.push_str(text);
             let len = t.live.chars().count();
             if len > 4000 {
@@ -32,7 +33,7 @@ impl RunHooks for DaemonHooks {
     }
 
     fn paused(&mut self, why: Option<&str>) {
-        if let Some((t, _)) = self.shared.running.lock().unwrap().get_mut(&self.task_id) {
+        if let Some((t, _)) = self.shared.running.locked().get_mut(&self.task_id) {
             t.paused = why.map(str::to_string);
             // Time spent stepping aside does not count towards the run time limit.
             match why {
@@ -44,12 +45,12 @@ impl RunHooks for DaemonHooks {
 
     fn event(&mut self, kind: &str, data: &Value) {
         if kind == "context" {
-            if let Some((t, _)) = self.shared.running.lock().unwrap().get_mut(&self.task_id) {
+            if let Some((t, _)) = self.shared.running.locked().get_mut(&self.task_id) {
                 t.context = data["used"].as_u64().zip(data["window"].as_u64());
             }
         }
         if kind == "decision" {
-            if let Some((t, _)) = self.shared.running.lock().unwrap().get_mut(&self.task_id) {
+            if let Some((t, _)) = self.shared.running.locked().get_mut(&self.task_id) {
                 let action = data["action"].as_str().unwrap_or("").trim();
                 if !action.is_empty() {
                     t.step = Some(forge_core::tools::truncate_middle(action, 160));
@@ -57,7 +58,7 @@ impl RunHooks for DaemonHooks {
             }
         }
         if kind == "tool-call" {
-            if let Some((t, _)) = self.shared.running.lock().unwrap().get_mut(&self.task_id) {
+            if let Some((t, _)) = self.shared.running.locked().get_mut(&self.task_id) {
                 t.steps += 1;
                 t.live.push_str(&format!(
                     "\n[tool] {}\n",
@@ -75,7 +76,7 @@ impl RunHooks for DaemonHooks {
         details: &forge_core::explain::Details,
     ) -> impl std::future::Future<Output = Answer> + Send {
         let (tx, rx) = oneshot::channel();
-        self.shared.approvals.lock().unwrap().insert(id, tx);
+        self.shared.approvals.locked().insert(id, tx);
         let clock = self
             .shared
             .running
@@ -102,7 +103,7 @@ impl RunHooks for DaemonHooks {
                 Ok(Ok(a)) => a,
                 _ => Answer::Later,
             };
-            shared.approvals.lock().unwrap().remove(&id);
+            shared.approvals.locked().remove(&id);
             if let Some(c) = &clock {
                 c.resume();
             }
@@ -117,7 +118,7 @@ impl RunHooks for DaemonHooks {
 async fn check_room(shared: &Shared, backend: &Backend, model: &str) -> Result<(), String> {
     let config = &shared.env.config;
     let (busy, total) = {
-        let running = shared.running.lock().unwrap();
+        let running = shared.running.locked();
         let busy = running
             .values()
             .filter(|(t, _)| t.backend == backend.name())
@@ -139,7 +140,7 @@ async fn check_room(shared: &Shared, backend: &Backend, model: &str) -> Result<(
     };
     // What is running now, so a wait names what it waits for.
     let running_now = {
-        let running = shared.running.lock().unwrap();
+        let running = shared.running.locked();
         let mut list: Vec<String> = running
             .values()
             .map(|(t, _)| {
@@ -263,7 +264,7 @@ async fn supervise_epics(shared: &Arc<Shared>) -> Result<()> {
                 forge_core::epics::supervise(&store, &shared.env.config.roles, e.id)?;
             }
         }
-        let mut seen = shared.epic_log_seen.lock().unwrap();
+        let mut seen = shared.epic_log_seen.locked();
         let from = match *seen {
             Some(id) => id,
             // Nothing from before the service started.
@@ -303,10 +304,10 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
         .into_iter()
         .map(|p| (p.name, p.priority))
         .collect();
-    let last_start = shared.last_start.lock().unwrap().clone();
+    let last_start = shared.last_start.locked().clone();
     let candidates = forge_core::queue::order(candidates, &priority, &last_start, Utc::now());
     for task in candidates {
-        if shared.running.lock().unwrap().contains_key(&task.id) {
+        if shared.running.locked().contains_key(&task.id) {
             continue;
         }
         // A playbook or epic step waits for the steps before it.
@@ -411,7 +412,7 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
             Vec::new()
         };
         if workers.len() > 1 {
-            if *shared.on_hold.lock().unwrap() {
+            if *shared.on_hold.locked() {
                 shared.set_waiting_reason(
                     task.id,
                     Some("new tasks are on hold; resume them from the tray or Home".into()),
@@ -527,7 +528,7 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
                 continue;
             }
         };
-        if *shared.on_hold.lock().unwrap() {
+        if *shared.on_hold.locked() {
             shared.set_waiting_reason(
                 task.id,
                 Some("new tasks are on hold; resume them from the tray or Home".into()),
@@ -651,7 +652,7 @@ fn start(
     let sh = shared.clone();
     let task_id = task.id;
     // Hold the lock while spawning so the job cannot finish before it is listed.
-    let mut running = shared.running.lock().unwrap();
+    let mut running = shared.running.locked();
     let minutes = sh.env.config.limits.max_task_minutes.max(1);
     let handle = tokio::spawn(async move {
         // A run that works too long is stopped, so a stuck model or a
@@ -678,7 +679,7 @@ fn start(
             r = job => r.unwrap_or_else(|_| crashed(&sh, task_id)),
             _ = watchdog => timed_out(&sh, task_id, minutes),
         };
-        let info = sh.running.lock().unwrap().remove(&task_id).map(|(t, _)| t);
+        let info = sh.running.locked().remove(&task_id).map(|(t, _)| t);
         if let Err(e) = result {
             let mut p =
                 forge_core::problems::NewProblem::from_error("task", &e).task(task_id, None);
@@ -880,7 +881,7 @@ pub(crate) async fn watch_stepping_aside(shared: Arc<Shared>) {
     let mut unloaded = false;
     loop {
         tokio::time::sleep(Duration::from_secs(3)).await;
-        let why = shared.stepping_aside.lock().unwrap().clone();
+        let why = shared.stepping_aside.locked().clone();
         let Some(why) = why else {
             if told {
                 shared.wake.notify_one();
@@ -938,7 +939,7 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
             loop {
                 let limits = &shared.env.config.limits;
                 let mut list = limits.step_aside_for.clone();
-                list.extend(shared.step_aside_list.lock().unwrap().iter().cloned());
+                list.extend(shared.step_aside_list.locked().iter().cloned());
                 let r = sampler.read(&list, limits.lower_model_priority);
                 let generating = shared
                     .running
@@ -948,7 +949,7 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                     .any(|(t, _)| t.paused.is_none());
                 let why = r.step_aside(limits, generating);
                 {
-                    let mut now = shared.stepping_aside.lock().unwrap();
+                    let mut now = shared.stepping_aside.locked();
                     match why {
                         Some(why) => {
                             clear = 0;
@@ -968,7 +969,7 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                 }
                 minute.push(r.clone());
                 if minute.len() >= 30 {
-                    let tasks = shared.running.lock().unwrap().len();
+                    let tasks = shared.running.locked().len();
                     if let Some(m) = forge_core::usage::summarise(&minute, tasks) {
                         if let Err(e) = shared.store().and_then(|s| s.add_usage_minute(&m)) {
                             eprintln!("could not keep a minute of use: {e:#}");
@@ -977,7 +978,7 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                     minute.clear();
                 }
                 {
-                    let mut readings = shared.readings.lock().unwrap();
+                    let mut readings = shared.readings.locked();
                     readings.push_back(r);
                     while readings.len() > crate::READINGS_KEPT {
                         readings.pop_front();
@@ -1007,7 +1008,7 @@ pub(crate) fn pause_running(shared: &Shared, task_id: i64) -> Result<()> {
 }
 
 fn end_run(shared: &Shared, task_id: i64, why: &str, then: TaskStatus) -> Result<()> {
-    let entry = shared.running.lock().unwrap().remove(&task_id);
+    let entry = shared.running.locked().remove(&task_id);
     let Some((_, handle)) = entry else {
         return Err(anyhow!("task {task_id} is not running"));
     };
@@ -1099,7 +1100,7 @@ async fn trial_finished(shared: &Shared, batch: &str, model: &str) {
 
 /// Start a new model's overnight trial when one is due (see `[models]`).
 async fn trials_if_due(shared: &Shared) -> Result<()> {
-    if *shared.on_hold.lock().unwrap() {
+    if *shared.on_hold.locked() {
         return Ok(());
     }
     let queued = forge_core::models::queue_due_trials(&shared.paths.db, &shared.env.config).await?;
@@ -1112,7 +1113,7 @@ async fn trials_if_due(shared: &Shared) -> Result<()> {
 async fn tidy_containers(shared: &Shared) -> Result<()> {
     let store = shared.store()?;
     let (cfg, _) = forge_core::sandbox::effective(&store, &shared.env.config.sandbox)?;
-    let running: Vec<i64> = shared.running.lock().unwrap().keys().copied().collect();
+    let running: Vec<i64> = shared.running.locked().keys().copied().collect();
     // An epic's container stays while the epic can still run steps.
     let live: Vec<i64> = store
         .list_epics()?
@@ -1247,7 +1248,7 @@ async fn tidy_memory_if_due(shared: &Arc<Shared>, started: chrono::DateTime<Utc>
         return Ok(());
     }
     // Tidying uses a model too: only while no task runs and the PC has room.
-    if !shared.running.lock().unwrap().is_empty() {
+    if !shared.running.locked().is_empty() {
         return Ok(());
     }
     if let Some(r) = shared.reading() {
@@ -1328,7 +1329,7 @@ pub(crate) async fn fire_due(shared: &Arc<Shared>) -> Result<Vec<i64>> {
                     due.last.with_timezone(&chrono::Local).format("%a %d %b %H:%M"),
                 );
                 store.add_note(f.task.id, "forge", "message", &msg)?;
-                shared.missed.lock().unwrap().push(Missed {
+                shared.missed.locked().push(Missed {
                     schedule: s.name.clone(),
                     missed: due.missed(),
                     first: due.first,
@@ -1384,7 +1385,7 @@ pub(crate) async fn check_for_update(shared: &Shared) -> Result<forge_core::upda
     let (found, release) = match found {
         Ok(f) => f,
         Err(e) => {
-            *shared.update_checked.lock().unwrap() = Some(UpdateCheck {
+            *shared.update_checked.locked() = Some(UpdateCheck {
                 at,
                 error: Some(format!("{e:#}")),
                 building: None,
@@ -1392,19 +1393,19 @@ pub(crate) async fn check_for_update(shared: &Shared) -> Result<forge_core::upda
             return Err(e);
         }
     };
-    *shared.update_checked.lock().unwrap() = Some(UpdateCheck {
+    *shared.update_checked.locked() = Some(UpdateCheck {
         at,
         error: None,
         building: (found == Found::StillBuilding).then(|| release.version.clone()),
     });
     if found != Found::Available {
         if found == Found::UpToDate {
-            *shared.update.lock().unwrap() = None;
+            *shared.update.locked() = None;
         }
         return Ok(found);
     }
     let already_told = {
-        let mut current = shared.update.lock().unwrap();
+        let mut current = shared.update.locked();
         let told = current
             .as_ref()
             .is_some_and(|u| u.version == release.version);
@@ -1429,7 +1430,7 @@ pub(crate) async fn check_for_update(shared: &Shared) -> Result<forge_core::upda
 
 /// Put running tasks back in the queue (used when Forge stops to update).
 pub(crate) fn requeue_running(shared: &Shared, why: &str) -> Result<usize> {
-    let ids: Vec<i64> = shared.running.lock().unwrap().keys().copied().collect();
+    let ids: Vec<i64> = shared.running.locked().keys().copied().collect();
     for &id in &ids {
         stop_task(shared, id, why)?;
         let store = shared.store()?;

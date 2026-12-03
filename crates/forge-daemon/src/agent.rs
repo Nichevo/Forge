@@ -6,6 +6,7 @@
 //! It answers only with a token made by `forge agent token`, stored here as
 //! a hash, and listens only on this PC or a Tailscale address.
 
+use forge_core::Locked;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -72,7 +73,7 @@ async fn gpu(
         ));
     }
     let (gpus, sys) = {
-        let mut m = s.monitor.lock().unwrap();
+        let mut m = s.monitor.locked();
         (m.gpus(), m.system())
     };
     Ok(Json(AgentReport {

@@ -1,6 +1,7 @@
 //! The Models page's model management: each PC's installed models,
 //! downloading and removing them, and trying a model on past tasks.
 
+use forge_core::Locked;
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -34,7 +35,7 @@ fn bad(msg: impl Into<String>) -> ApiError {
 /// Every PC's models, and the downloads going on.
 pub async fn installed(State(shared): State<Arc<Shared>>) -> ApiResult {
     let list = models::overview(&shared.paths.db, &shared.env.config).await?;
-    let pulls: Vec<Pull> = shared.pulls.lock().unwrap().values().cloned().collect();
+    let pulls: Vec<Pull> = shared.pulls.locked().values().cloned().collect();
     let store = shared.store()?;
     // What the router would pick for each kind of work, per PC.
     let mut choice = serde_json::Map::new();
@@ -167,7 +168,7 @@ pub async fn pull(
     let be = backend(&shared, &b.backend)?;
     let key = format!("{}/{model}", b.backend);
     {
-        let mut pulls = shared.pulls.lock().unwrap();
+        let mut pulls = shared.pulls.locked();
         if pulls.get(&key).is_some_and(|p| !p.done) {
             return Err(ApiError(
                 StatusCode::CONFLICT,
@@ -191,7 +192,7 @@ pub async fn pull(
     let backend_name = b.backend.clone();
     tokio::spawn(async move {
         let progress = |status: &str, completed: Option<u64>, total: Option<u64>| {
-            if let Some(p) = s.pulls.lock().unwrap().get_mut(&key) {
+            if let Some(p) = s.pulls.locked().get_mut(&key) {
                 p.status = status.to_string();
                 if total.is_some() {
                     p.completed = completed;
@@ -220,7 +221,7 @@ pub async fn pull(
                 "white_check_mark",
             );
         }
-        if let Some(p) = s.pulls.lock().unwrap().get_mut(&key) {
+        if let Some(p) = s.pulls.locked().get_mut(&key) {
             p.done = true;
             match result {
                 Ok(()) => p.status = "done".into(),

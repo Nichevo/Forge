@@ -7,6 +7,7 @@
 //! Forge is not stepping aside and the PC has been idle for a while,
 //! unless you press Map now.
 
+use forge_core::Locked;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -36,13 +37,13 @@ const PROBES_AT_ONCE: usize = 6;
 const EMBED_AT_ONCE: usize = 32;
 
 fn doing(text: &str) {
-    *DOING.lock().unwrap() = text.to_string();
+    *DOING.locked() = text.to_string();
 }
 
 pub(crate) fn busy(shared: &Shared) -> bool {
-    !shared.running.lock().unwrap().is_empty()
-        || shared.stepping_aside.lock().unwrap().is_some()
-        || *shared.on_hold.lock().unwrap()
+    !shared.running.locked().is_empty()
+        || shared.stepping_aside.locked().is_some()
+        || *shared.on_hold.locked()
 }
 
 /// The backend the map is for.
@@ -136,7 +137,7 @@ pub async fn map(State(shared): State<Arc<Shared>>, Query(q): Query<MapQuery>) -
         "map": map,
         "settings": s,
         "builtin_probes": variety::builtin_probes().len(),
-        "doing": DOING.lock().unwrap().clone(),
+        "doing": DOING.locked().clone(),
         "warnings": warnings,
         "unreachable": reach,
     })))

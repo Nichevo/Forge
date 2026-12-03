@@ -2,6 +2,7 @@
 //! models, roles and playbooks, walkthroughs, ratings, memory and updates.
 //! Memory and updates are for this PC only; memory stays private.
 
+use forge_core::Locked;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -496,8 +497,8 @@ pub async fn check_update(State(shared): State<Arc<Shared>>) -> ApiResult {
     Ok(Json(json!({
         "found": found,
         "version": forge_core::update::CURRENT_VERSION,
-        "update_available": *shared.update.lock().unwrap(),
-        "checked": *shared.update_checked.lock().unwrap(),
+        "update_available": *shared.update.locked(),
+        "checked": *shared.update_checked.locked(),
     })))
 }
 
@@ -533,7 +534,7 @@ pub async fn install_update(
 ) -> ApiResult {
     require_local(&device)?;
     let now = body.map(|b| b.0.now).unwrap_or_default();
-    let running = shared.running.lock().unwrap().len();
+    let running = shared.running.locked().len();
     if running > 0 && !now {
         return Err(crate::api::conflict(&format!(
             "{running} task(s) are running; wait for them or update now (they run again afterwards)"
@@ -648,7 +649,7 @@ pub async fn resources(State(shared): State<Arc<Shared>>) -> ApiResult {
             })
         })
         .collect();
-    let reasons = shared.waiting_reasons.lock().unwrap().clone();
+    let reasons = shared.waiting_reasons.locked().clone();
     let store = shared.store()?;
     let mut waiting = Vec::new();
     for (id, why) in reasons {
@@ -714,11 +715,11 @@ pub async fn notices(
     Query(q): Query<NoticesQuery>,
 ) -> ApiResult {
     if q.tray {
-        *shared.tray_seen.lock().unwrap() = Some(std::time::Instant::now());
+        *shared.tray_seen.locked() = Some(std::time::Instant::now());
     }
     // The tray shows nothing when its notifications are turned off.
     let quiet = q.tray && !tray_notify(&shared.store()?)?;
-    let list = shared.notices.lock().unwrap();
+    let list = shared.notices.locked();
     let latest = list.back().map_or(0, |n| n.id);
     let new: Vec<_> = match q.after {
         None => Vec::new(),
@@ -732,9 +733,9 @@ pub async fn notices(
     Ok(Json(json!({
         "latest": latest,
         "notices": new,
-        "on_hold": *shared.on_hold.lock().unwrap(),
-        "running": shared.running.lock().unwrap().len(),
-        "stepping_aside": *shared.stepping_aside.lock().unwrap(),
+        "on_hold": *shared.on_hold.locked(),
+        "running": shared.running.locked().len(),
+        "stepping_aside": *shared.stepping_aside.locked(),
     })))
 }
 
@@ -907,7 +908,7 @@ pub async fn tray_report(
             context: json!({"windows_state": b.windows}),
         });
     }
-    *shared.tray_report.lock().unwrap() = Some(json!({
+    *shared.tray_report.locked() = Some(json!({
         "at": chrono::Utc::now(),
         "shown": b.shown,
         "windows": b.windows,
@@ -941,7 +942,7 @@ pub async fn set_hold(State(shared): State<Arc<Shared>>, Json(b): Json<Hold>) ->
     shared
         .store()?
         .set_setting("on_hold", &Value::Bool(b.on_hold))?;
-    *shared.on_hold.lock().unwrap() = b.on_hold;
+    *shared.on_hold.locked() = b.on_hold;
     if !b.on_hold {
         shared.wake.notify_one();
     }
@@ -1026,7 +1027,7 @@ pub async fn activity(State(shared): State<Arc<Shared>>) -> ApiResult {
         .values()
         .map(|(t, _)| t.snapshot())
         .collect();
-    let reasons = shared.waiting_reasons.lock().unwrap().clone();
+    let reasons = shared.waiting_reasons.locked().clone();
     let tasks = store.list_tasks(None)?;
     let brief = |t: &forge_core::store::Task| {
         json!({
