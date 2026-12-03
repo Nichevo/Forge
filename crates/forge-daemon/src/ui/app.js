@@ -1128,7 +1128,7 @@ async function board() {
 let rolesCache = null;
 async function roleOptions() {
   if (!rolesCache) rolesCache = await api("GET", "/api/roles");
-  return [["", "Any (chat)"], ...rolesCache.map((r) => [r.name, r.name + " · " + r.description])];
+  return [["", "Forge decides (chat, or the web for links and look-ups)"], ...rolesCache.map((r) => [r.name, r.name + " · " + r.description])];
 }
 
 let modelsCache = null;
@@ -1195,7 +1195,7 @@ async function home() {
     h("span", { class: "ib-r1" }, h("b", {}, it.title), it.at ? h("small", {}, ago(it.at)) : ""),
     h("span", { class: "ib-r2" }, h("span", { class: "ib-tag " + it.tag[1] }, it.tag[0]), !currentProject && it.project ? projectTag(it.project) : "", it.sub));
   const list = h("div", { class: "ib-list", role: "list" },
-    h("button", { type: "button", class: "ib-new" + (inboxSel === "new" ? " on" : ""), onclick: pick("new") }, h("span", {}, "What do you want done?"), h("span", { class: "muted small" }, "New task")),
+    h("button", { type: "button", class: "ib-new" + (inboxSel === "new" ? " on" : ""), onclick: pick("new") }, h("span", {}, "+ New"), h("span", { class: "muted small" }, "Task, epic or schedule")),
     groups.map(([name, rows, none]) => rows.length || none ? h("div", { class: "ib-group" },
       h("div", { class: "ib-head" }, h("span", {}, name), name === "Forge noticed" && s.noticed.count > rows.length ? h("a", { href: "#/noticed" }, "all " + s.noticed.count) : h("span", {}, rows.length || "")),
       rows.length ? rows.map(row) : h("div", { class: "ib-none" }, none)) : ""));
@@ -1203,8 +1203,9 @@ async function home() {
     h("div", { class: "row spread", style: "margin-bottom:10px" },
       here ? projectHeader(here, projects.currency) : h("h1", { style: "margin:0" }, "Inbox"),
       h("span", { class: "row small" },
-        h("a", { href: "#/epics" }, "Plan an epic"),
-        !s.on_hold && h("button", { class: "small", title: "Running tasks carry on; nothing new starts", onclick: act(() => api("POST", "/api/hold", { on_hold: true }), "New tasks are on hold") }, "Hold new tasks"),
+        h("label", { class: "switch small", title: "Off holds new tasks: running ones carry on, nothing new starts until you turn it back on" },
+          h("input", { type: "checkbox", role: "switch", checked: !s.on_hold || null, onchange: (e) => act(() => api("POST", "/api/hold", { on_hold: !e.target.checked }), e.target.checked ? "New tasks start again" : "New tasks are on hold")() }),
+          h("span", {}, s.on_hold ? "New tasks: held" : "New tasks: on")),
         s.bench && s.bench.judged ? h("a", { href: "#/models", title: "Last bench round: your fixed set of test tasks, run while you were away" },
           "Bench " + s.bench.passed + "/" + s.bench.judged + (s.bench.before ? benchArrow(s.bench.passed / s.bench.judged, s.bench.before[0] / Math.max(1, s.bench.before[1])) : "")) : "",
         h("a", { href: "#/report" }, "Morning report"))),
@@ -1310,55 +1311,113 @@ async function inboxPane(it, ctx) {
 }
 
 // The ask box, with what else used to sit on Home.
+// The ask box at the top of the Inbox: one box, for a task, an epic or a
+// schedule. A task's options fold under one plain line.
+let askMode = readStore("forge-ask-mode") || "task";
+let askOptionsOpen = false;
 async function newTaskCard(ctx) {
   const s = status;
-  const { projects, here, queuedHere } = ctx;
-  const prompt = h("textarea", { "data-keep": "new-prompt", spellcheck: "true", placeholder: "What do you want done? e.g. Compare SQLite and DuckDB for a small app. Start with @coder, @researcher or another role to pick who does it." });
-  const role = select(here ? [["", "Project default" + (here.defaults.role ? " (" + here.defaults.role + ")" : "")], ...(await roleOptions()).slice(1)] : await roleOptions(), "", { "data-keep": "new-role" });
-  const python = select(await pythonOptions(), "", { "data-keep": "new-python", title: "Where this task's Python runs" });
-  const model = select(await modelOptions(), "", { "data-keep": "new-model", title: "Which model does it. Forge picks the best one for this kind of work unless you choose." });
-  const when = select(WHEN_OPTIONS, "", { "data-keep": "new-when", title: "When it starts. For a repeating task, use Schedules." });
-  const minds = h("input", { type: "checkbox", "data-keep": "new-minds" });
-  const docPacks = await readyDocs();
-  const docsPick = docPacks.length ? select([["", "Docs: as set up"], ...docPacks.map((p) => [p.slug, "Docs: + " + p.name])], "", { "data-keep": "new-docs", title: "Reference docs it can search, on top of the ones its project and role use (see Docs)" }) : null;
+  const { projects, here } = ctx;
+  const setMode = (m) => () => { askMode = m; writeStore("forge-ask-mode", m); render(); };
+  const modes = h("div", { class: "seg ask-modes", role: "tablist", "aria-label": "What to start" },
+    [["task", "Task", "One thing, done now or later"], ["epic", "Epic", "A big goal, planned into steps"], ["schedule", "Schedule", "Work that repeats or waits for something"]].map(([m, name, say]) =>
+      h("button", { type: "button", role: "tab", "aria-selected": askMode === m ? "true" : "false", class: askMode === m ? "on" : "", title: say, onclick: setMode(m) }, name)));
   let tries = null;
   try { tries = await api("GET", "/api/try"); } catch (e) { if (e instanceof NeedToken) throw e; }
-  keyed(prompt, "r");
-  const webNote = webHint(prompt, role);
+  const body = askMode === "epic" ? await askEpic() : askMode === "schedule" ? h("div", { class: "ask-sched" }, newScheduleForm(true)) : await askTask(here);
   return h("div", {},
-    h("div", { class: "card" },
-      askChips(prompt, role, python),
-      prompt,
-      webNote,
-      h("div", { class: "row", style: "margin-top:8px" },
-        h("div", { class: "grow", style: "min-width:200px" }, role),
-        h("div", {}, model),
-        h("div", {}, python),
-        docsPick && h("div", {}, docsPick),
-        h("div", {}, when),
-        h("label", { class: "row small", style: "gap:6px;margin:0", title: "Two models that answer differently each answer, then a merge keeps the best of both. Takes about twice as long. See Models › How differently your models answer." }, minds, "Two minds"),
-        h("button", { class: "primary", onclick: act(async () => {
-          const text = prompt.value.trim();
-          if (!text) throw new Error("Say what you want done first.");
-          const firstLine = text.split("\n")[0].slice(0, 80);
-          const t = await api("POST", "/api/tasks", {
-            project: currentProject || "inbox", title: firstLine, spec: text, role: role.value || null, queue: true,
-            model: model.value || null, at: when.value || null, ...pythonChoice(python.value),
-            docs: docsPick && docsPick.value ? [docsPick.value] : [],
-            minds: minds.checked,
-          });
-          prompt.value = "";
-          minds.checked = false;
-          location.hash = "#/tasks/" + t.id;
-          return t;
-        }, (t) => (t.away ? "Starts when you're away from the PC" : t.not_before ? "Starts " + localTime(t.not_before) : "Started") + (t.web_why ? "; it may read the web because " + t.web_why : "")) }, "Start"))),
+    h("div", { class: "card ask-card" }, modes, body),
     !currentProject && projectCards(projects),
-    tries && tries.enabled && !currentProject && tryForge(tries.examples),
+    tries && tries.enabled && !currentProject && tryCard(tries.examples),
     here && projectExtras(here),
     (s.missed_schedules || []).length ? h("div", {},
       h("h2", {}, "Caught up"),
       s.missed_schedules.map((m) => h("div", { class: "card small" },
         `Schedule "${m.schedule}" missed ${m.missed} time(s) while the PC was off; ran once as task #${m.caught_up_as_task}.`))) : "");
+}
+
+// Try Forge, folded away once you have asked for a few things yourself.
+function tryCard(examples) {
+  const used = (status.to_read || []).length + (status.waiting || []).length + (status.running || []).length > 2;
+  if (!used) return tryForge(examples);
+  return h("details", { class: "card try-folded" }, h("summary", { class: "small muted" }, "Try Forge: ready-made examples"), tryForge(examples));
+}
+
+async function askTask(here) {
+  const prompt = h("textarea", { "data-keep": "new-prompt", spellcheck: "true", placeholder: "What do you want done? e.g. Compare SQLite and DuckDB for a small app. Start with @coder, @researcher or another role to pick who does it." });
+  const role = select(here ? [["", "Project default" + (here.defaults.role ? " (" + here.defaults.role + ")" : "")], ...(await roleOptions()).slice(1)] : await roleOptions(), "", { "data-keep": "new-role" });
+  const python = select(await pythonOptions(), "", { "data-keep": "new-python", title: "Where this task's Python runs" });
+  const model = select(await modelOptions(), "", { "data-keep": "new-model", title: "Which model does it. Forge picks the best one for this kind of work unless you choose." });
+  const when = select(WHEN_OPTIONS, "", { "data-keep": "new-when", title: "When it starts. For a repeating task, use Schedule above." });
+  const minds = h("input", { type: "checkbox", "data-keep": "new-minds" });
+  const docPacks = await readyDocs();
+  const docsPick = docPacks.length ? select([["", "Docs: as set up"], ...docPacks.map((p) => [p.slug, "Docs: + " + p.name])], "", { "data-keep": "new-docs", title: "Reference docs it can search, on top of the ones its project and role use (see Docs)" }) : null;
+  keyed(prompt, "r");
+  const webNote = webHint(prompt, role);
+  // The options in one line of plain words; click to change them.
+  const summary = h("span", {});
+  const say = () => {
+    const pickText = (sel) => sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : "";
+    const parts = [
+      role.value ? "as " + role.value : "Forge picks who",
+      model.value ? "with " + model.value : "and the best model",
+      when.value ? pickText(when).toLowerCase() : "starts now",
+      python.value ? "Python: " + pickText(python) : "",
+      docsPick && docsPick.value ? pickText(docsPick) : "",
+      minds.checked ? "two minds" : "",
+    ].filter(Boolean);
+    summary.textContent = parts.join(" · ");
+  };
+  for (const el of [role, model, when, python, docsPick, minds]) if (el) el.addEventListener("change", say);
+  say();
+  const options = h("details", { class: "ask-options", open: askOptionsOpen || null, ontoggle: (e) => { askOptionsOpen = e.currentTarget.open; } },
+    h("summary", { class: "small" }, h("span", { class: "muted" }, "Options: "), summary),
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("div", { class: "grow", style: "min-width:200px" }, role),
+      h("div", {}, model), h("div", {}, python), docsPick && h("div", {}, docsPick), h("div", {}, when),
+      h("label", { class: "row small", style: "gap:6px;margin:0", title: "Two models that answer differently each answer, then a merge keeps the best of both. Takes about twice as long. See Models › How differently your models answer." }, minds, "Two minds")),
+    askChips(prompt, role, python));
+  return h("div", {},
+    prompt,
+    webNote,
+    h("div", { class: "row spread ask-foot" }, options,
+      h("button", { class: "primary", onclick: act(async () => {
+        const text = prompt.value.trim();
+        if (!text) throw new Error("Say what you want done first.");
+        const firstLine = text.split("\n")[0].slice(0, 80);
+        const t = await api("POST", "/api/tasks", {
+          project: currentProject || "inbox", title: firstLine, spec: text, role: role.value || null, queue: true,
+          model: model.value || null, at: when.value || null, ...pythonChoice(python.value),
+          docs: docsPick && docsPick.value ? [docsPick.value] : [],
+          minds: minds.checked,
+        });
+        prompt.value = "";
+        minds.checked = false;
+        location.hash = "#/tasks/" + t.id;
+        return t;
+      }, (t) => (t.away ? "Starts when you're away from the PC" : t.not_before ? "Starts " + localTime(t.not_before) : "Started") + (t.web_why ? "; it may read the web because " + t.web_why : "")) }, "Start")));
+}
+
+// An epic from the Inbox: the goal, notes, where it works, and whether you
+// see the plan before it starts.
+async function askEpic() {
+  const goal = h("textarea", { "data-keep": "epic-goal", spellcheck: "true", placeholder: "A big goal, e.g. A recipe app with search and a shopping list" });
+  const notes = h("textarea", { "data-keep": "epic-notes", rows: 2, spellcheck: "true", placeholder: "Notes (optional): constraints, what done looks like" });
+  const review = h("input", { type: "checkbox", checked: "checked" });
+  const where = await spaceChooser("own");
+  return h("div", {},
+    h("p", { class: "muted small", style: "margin:0 0 6px" }, "Forge plans it as requirements and small steps, then runs them. You can add to or change it later from its page."),
+    goal, h("div", { style: "margin-top:6px" }, notes),
+    h("details", { class: "ask-options" }, h("summary", { class: "small" }, h("span", { class: "muted" }, "Where it works: "), "its own folder and container (change)"), where.el),
+    h("div", { class: "row spread ask-foot" },
+      h("label", { class: "row small", style: "gap:6px;margin:0" }, review, "Let me review the plan first"),
+      h("button", { class: "primary", onclick: act(async () => {
+        if (!goal.value.trim()) throw new Error("Say what the goal is first.");
+        const r = await api("POST", "/api/epics", Object.assign({ goal: goal.value, spec: notes.value, project: currentProject || "inbox", review: review.checked }, where.value()));
+        goal.value = ""; notes.value = "";
+        location.hash = "#/epics/" + r.epic.id;
+        return r;
+      }, "Planning") }, "Start planning")));
 }
 
 // Inbox keys, unless you are typing somewhere.
@@ -1690,7 +1749,7 @@ function weekView(up) {
       h("strong", {}, a.at_local + " is busy: "), "“" + a.title + "” and “" + b.title + "” start within a few minutes of each other. Forge runs them one after the other.")));
 }
 
-function newScheduleForm() {
+function newScheduleForm(inline) {
   const ask = h("textarea", { "data-keep": "sched-ask", placeholder: "What should Forge do? e.g. Fix the failing tests on the ui branch" });
   const f = (key, ph, w) => h("input", { "data-keep": "sched-" + key, placeholder: ph, style: w ? "width:" + w : null });
   const when = f("when", { once: "tonight at 23:30", timetable: "every weekday at 7am", retry: "now", watch: "every 6 hours", rounds: "now" }[schedKind]);
@@ -1742,8 +1801,8 @@ function newScheduleForm() {
     rounds: [lab("Start", when), lab("Good enough when", doneWhen), lab("Check command (optional)", check), lab("and review score at least", minScore),
       lab("Stop after", maxRuns, "rounds"), lab("or after", noGain, "rounds in a row with no gain")],
   }[schedKind];
-  return h("div", { class: "card sched-new" },
-    h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "New schedule"), h("button", { class: "small", onclick: () => { schedForm = false; render(); } }, "Close")),
+  return h("div", { class: inline ? "sched-new inline" : "card sched-new" },
+    !inline && h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "New schedule"), h("button", { class: "small", onclick: () => { schedForm = false; render(); } }, "Close")),
     h("label", {}, "What should Forge do?"), ask,
     h("div", { class: "kind-cards", role: "group", "aria-label": "How it runs" },
       SCHED_KINDS.map((k) => h("button", { class: "kind-card" + (k.kind === schedKind ? " on" : ""), "aria-pressed": k.kind === schedKind ? "true" : "false",
@@ -2544,7 +2603,7 @@ async function task(id, fresh) {
   // The reply box under the conversation; "Mark done" sends what is in it.
   const message = { get value() { const b = document.querySelector('[data-keep="reply-' + id + '"]'); return b ? b.value : ""; } };
   const actions = h("div", { class: "row" },
-    !running && t.status !== "queued" && t.backend !== "you" && (d.waiting && d.waiting.kind === "question"
+    !running && t.status !== "queued" && t.status !== "paused" && t.backend !== "you" && (d.waiting && d.waiting.kind === "question"
       ? h("button", { title: "The model goes with its recommended answers (or makes a sensible assumption), says what it went with, and carries on", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Carrying on") }, "Carry on without answering")
       : h("button", { class: "primary", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Queued") }, t.status === "done" ? "Run again" : "Run")),
     (running || ["queued", "handed-back", "waiting", "ready"].includes(t.status)) && t.backend !== "you" &&
