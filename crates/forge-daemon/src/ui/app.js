@@ -5524,8 +5524,13 @@ async function backupSettings() {
 // ---------- Updates ----------
 
 // Settings › Updates: its own tab, so it is easy to find.
-function updatesPage() {
-  return h("div", {}, h("h1", {}, "Updates"), updateCard(status));
+async function updatesPage() {
+  let mine = null;
+  try { mine = await api("GET", "/api/changelog"); } catch (e) { if (e instanceof NeedToken) throw e; }
+  return h("div", {}, h("h1", {}, "Updates"), updateCard(status),
+    mine && mine.notes && h("div", {},
+      h("h2", {}, "What's new in " + mine.version),
+      h("div", { class: "card changelog" }, markdown(mine.notes))));
 }
 
 // An update started from this window: { from, to, stage, message, log }.
@@ -5548,7 +5553,7 @@ function updateCard(s) {
     u ? h("div", {},
       h("h3", {}, "Forge " + u.version + " is available"),
       h("p", { class: "muted small" }, "You have " + s.version + ". Update now downloads it, restarts Forge and the tray icon, and this window reconnects by itself. Running tasks start again afterwards."),
-      u.notes && h("pre", {}, u.notes.slice(0, 2000)),
+      u.notes && h("div", { class: "changelog" }, markdown(u.notes.slice(0, 4000))),
       h("div", { class: "row" },
         h("button", { class: "primary", disabled: !!updateWatch, onclick: act(startUpdate) }, "Update now"),
         checkBtn,

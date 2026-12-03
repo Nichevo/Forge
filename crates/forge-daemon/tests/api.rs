@@ -3978,3 +3978,22 @@ async fn starter_schedules_are_added_and_removed_together() {
     let (_, all) = c.get("/api/schedules").await;
     assert!(all.as_array().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn this_version_has_a_changelog_entry() {
+    let paths = temp_paths("changelog");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (code, r) = c.get("/api/changelog").await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["version"], env!("CARGO_PKG_VERSION"));
+    assert!(
+        r["notes"].as_str().unwrap().starts_with("- "),
+        "add a section for this version to CHANGELOG.md: {r}"
+    );
+}

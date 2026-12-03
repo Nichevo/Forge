@@ -91,9 +91,20 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
+      - name: Release notes from the changelog
+        run: |
+          v="${TAG#v}"
+          # The lines under "## <version>", up to the next version.
+          awk -v v="$v" '$0 ~ "^## " { on = ($2 == v); next } on' src/CHANGELOG.md > notes.md
+          echo "Notes for $v:"; cat notes.md
       - name: Checksums
         run: sha256sum forge-*.zip Forge-Setup-*.exe > SHA256SUMS && cat SHA256SUMS
       - name: Create the release
@@ -103,5 +114,5 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release upload "$TAG" forge-*.zip Forge-Setup-*.exe SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$TAG" forge-*.zip Forge-Setup-*.exe SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "Forge ${TAG#v}" --generate-notes
+            gh release create "$TAG" forge-*.zip Forge-Setup-*.exe SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "Forge ${TAG#v}" $( [ -s notes.md ] && echo "--notes-file notes.md" || echo "--generate-notes" )
           fi

@@ -1,0 +1,213 @@
+# Changelog
+
+What changed in each version of Forge, newest first. Each release's notes on
+GitHub, and the **What's new** section in Settings › Updates, come from this
+file, so every pull request adds its lines under the version it will ship in.
+
+## 0.45.2
+
+- **No false "did not shut down cleanly" warning after updates.** A second copy of the service started by the update now stops before it touches anything, the updater starts the service before the tray, and a Windows restart is worded as one.
+- **Model scout says what it waits for.** The card explains that Forge downloads the picks itself during the trial hours once the PC is idle, shows the total download size against free disk, shows download progress, and has **Try now** and **Skip** for each waiting model.
+- **Web search works without a Brave key.** It searches DuckDuckGo instead, in the browser on this PC when there is one, so models no longer call the tool broken. Settings › Tools inside tasks says which search is used and how to add a key (`forge secrets set brave`).
+- **Missing sections are asked for in the run.** A researcher's good answer that lacks a heading is asked once to add it, instead of being handed back.
+- **Asks that need the web get it.** An ask with a link, a repository or "look up" gets the research permissions (shown under the ask box); a new `get_repo` tool downloads a public repository for a task to read; **Allow web and run again** on a task that needed the web.
+- **Pause, Close and Reopen.** Pause keeps what a task did and Resume (now, tonight or tomorrow) carries on; Close says a conversation is finished; Stop is now Cancel; status words say who a task waits on.
+- **The answer grows inside the conversation.** While a task works, what it writes is its reply bubble in the conversation, formatted, instead of a raw Live box above it, with one page scroll.
+- **One ask box in the Inbox** for a task, an epic or a schedule, with a task's options folded under one plain line, Hold new tasks as an on/off switch, and Try Forge folded away once used.
+- **"Show full answer" stays open** in the Inbox instead of closing again.
+- **Ideas to try** on Schedules: eight ready-made schedules (local AI news, Forge repo check, power vs cloud, disk check, what I asked this week, a releases watch, NZ tech news, week wrap-up) to add in one click and remove together. A `forge_activity` tool and drive space in `system_info` support them.
+- **This changelog**, used for release notes and What's new.
+
+## 0.45.1
+
+- Archived and stopped epics show as stopped, and archiving stops steps still running.
+- Add to an epic in a sentence and its plan grows instead of being replaced.
+- No tall "New output" bar on the Inbox after you answer.
+- No more flashing console windows from step history or the VS Code button.
+- Updates is its own tab in Settings, with a dot when one is out.
+- Pages use the whole width of a wide screen.
+- This PC › Live use shows use over 1 hour to 30 days: averages, peaks and when, busiest hours of the day.
+
+## 0.45.0
+
+- Better results from local models: the nightly bench, lean tools, a context window sized to the GPU, fixes inside the same run, and a monthly model scout. (#56)
+
+## 0.44.0
+
+- A calmer window: Inbox home with a reading pane, a tidy sidebar, a Board of work by where it runs, a Day timeline on Schedules. (#55)
+
+## 0.43.0
+
+- Connections: link your other tools once, and tell models what they can use. (#54)
+
+## 0.42.0
+
+- Code view: each step's changes, diffs, who wrote each line, undo, compare attempts. (#53)
+
+## 0.41.0
+
+- Smarter schedules: five kinds, runs and outcomes, a week view and tool tracking. (#52)
+
+## 0.40.0
+
+- A map of how differently your models answer, Two minds, and epic model locks. (#51)
+
+## 0.39.0
+
+- Clearer Noticed cards that keep themselves up to date. (#50)
+
+## 0.37.3
+
+- No false unclean-shutdown warning after updates. (#49)
+
+## 0.37.2
+
+- Console windows hidden, epics can be edited, archived and deleted, recommendations optional. (#48)
+
+## 0.37.1
+
+- Fewer asks about harmless commands. (#47)
+
+## 0.37.0
+
+- Commands that don't ask: safe commands go ahead, Always allow, a safety check. (#46)
+
+## 0.36.0
+
+- Epic space: its own folder and container, steps that ask for space, freedom per step. (#43)
+
+## 0.35.0
+
+- The feedback loop: proof before done, look back, wished-for tools, Ask Claude. (#45)
+
+## 0.34.0
+
+- Forge noticed: problems it could solve for you. (#44)
+
+## 0.33.0
+
+- Smarter splitting and a live view. (#42)
+
+## 0.32.0
+
+- Tasks use Forge's schedule tools instead of searching files. (#40)
+
+## 0.31.0
+
+- Approval cards that say why and what the command does. (#41)
+
+## 0.29.0
+
+- Read anything: OCR, Office files, email and recordings. (#39)
+
+## 0.28.0
+
+- Clearer questions with answers to pick. (#38)
+
+## 0.27.0
+
+- Update Forge from inside the window. (#37)
+
+## 0.26.1
+
+- Steps for you in epics fixed, and queued tasks say what they wait for. (#36)
+
+## 0.26.0
+
+- Answer scores from a review model. (#35)
+
+## 0.25.1
+
+- The task stays in view when a conversation outgrows the model's window. (#34)
+
+## 0.25.0
+
+- Measure and compare: prompt A/B tests, a metrics page, cloud fallback for pictures. (#33)
+
+## 0.24.0
+
+- Memory on your other PCs. (#32)
+
+## 0.23.0
+
+- More tools inside tasks: your MCP servers, coding agents, a second opinion on approvals. (#31)
+
+## 0.22.0
+
+- Memory that keeps itself right. (#30)
+
+## 0.21.0
+
+- Tidier git work: squash merge, branch cleanup, `.forgeignore`. (#29)
+
+## 0.20.0
+
+- Tasks as conversations. (#28)
+
+## 0.19.0
+
+- A docs library for models to search. (#27)
+
+## 0.18.0
+
+- Safer power tools: keys by placeholder, undo without git, code mode. (#26)
+
+## 0.17.0
+
+- Work with other tools: Forge as an MCP server, Claude Code and Codex session costs. (#25)
+
+## 0.16.0
+
+- See the work: an Activity page, numbered epic steps, steps that split. (#24)
+
+## 0.15.0
+
+- Everyday polish. (#23)
+
+## 0.14.0
+
+- Small models finish cleanly. (#22)
+
+## 0.13.0
+
+- The right model for each task. (#21)
+
+## 0.12.0
+
+- Helpers for small models: a code map, @role, TASKS.md. (#20)
+
+## 0.11.0
+
+- Memory you can trust. (#19)
+
+## 0.10.0
+
+- Epics that finish on their own. (#18)
+
+## 0.9.0
+
+- A mockup studio. (#17)
+
+## 0.8.0
+
+- Projects and priority. (#16)
+
+## 0.7.0
+
+- A second PC, Gemini, and schedules. (#15)
+
+## 0.6.1
+
+- Shows when a run waits for you and carries on when run again; asking and assumptions, notifications, Try Forge. (#13, #14)
+
+## 0.6.0
+
+- Model management. (#12)
+
+## 0.5.0
+
+- Everyday tools, costs, Python containers, change review and the tray icon; costs in your own currency. (#10, #11)
+
+## 0.4.0
+
+- Planned epics, capped cloud fallback, and staying out of the PC's way. (#8, #9)

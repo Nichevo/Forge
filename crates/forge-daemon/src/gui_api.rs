@@ -1378,3 +1378,26 @@ pub fn mark_read(shared: &Shared, ids: &[i64]) -> anyhow::Result<()> {
     store.set_setting(INBOX_READ, &Value::Object(map))?;
     Ok(())
 }
+
+/// This version's part of CHANGELOG.md, for Settings › Updates.
+const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
+
+pub fn changelog_for(version: &str) -> String {
+    let mut out = Vec::new();
+    let mut on = false;
+    for line in CHANGELOG.lines() {
+        if let Some(head) = line.strip_prefix("## ") {
+            on = head.split_whitespace().next() == Some(version);
+            continue;
+        }
+        if on {
+            out.push(line);
+        }
+    }
+    out.join("\n").trim().to_string()
+}
+
+pub async fn changelog() -> ApiResult {
+    let v = forge_core::update::CURRENT_VERSION;
+    Ok(Json(json!({"version": v, "notes": changelog_for(v)})))
+}
