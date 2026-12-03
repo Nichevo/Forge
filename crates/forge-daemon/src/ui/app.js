@@ -314,7 +314,7 @@ function drawSidebar() {
   drawMeters();
   const v = document.getElementById("version");
   v.replaceChildren("Forge " + status.version,
-    status.update_available && !updateWatch ? h("div", {}, h("a", { href: "#/settings" }, "Update to " + status.update_available.version)) : "");
+    status.update_available && !updateWatch ? h("div", {}, h("a", { href: "#/updates" }, "Update to " + status.update_available.version)) : "");
   const approvals = status.pending_approvals || [];
   const asking = new Set(approvals.map((a) => a.task_id));
   const waiting = approvals.length + (status.waiting || []).filter((t) => !asking.has(t.id)).length;
@@ -340,7 +340,7 @@ const PAGE_GROUPS = [
   { nav: "schedules", tabs: [] },
   { nav: "library", tabs: [["memory", "#/memory", "Memory"], ["docs", "#/docs", "Docs"], ["mockups", "#/mockups", "Mockups"], ["playbooks", "#/playbooks", "Playbooks"]] },
   { nav: "system", tabs: [["system", "#/system", "Live use"], ["models", "#/models", "Models"], ["containers", "#/containers", "Containers"]] },
-  { nav: "settings", tabs: [["settings", "#/settings", "General"], ["connections", "#/connections", "Connections"], ["lookback", "#/lookback", "Look back"], ["problems", "#/problems", "Problems"]] },
+  { nav: "settings", tabs: [["settings", "#/settings", "General"], ["updates", "#/updates", "Updates"], ["connections", "#/connections", "Connections"], ["lookback", "#/lookback", "Look back"], ["problems", "#/problems", "Problems"]] },
 ];
 // Detail pages and the tab they belong under.
 const PAGE_OF = { task: "tasks", codeView: "tasks", compareView: "tasks", codeLog: "epics", epic: "epics", report: "home", projectSettings: "home", studio: "mockups", capture: "home" };
@@ -351,7 +351,7 @@ function pageGroup(name) {
 function pageTabs(name) {
   const g = pageGroup(name);
   if (!g.tabs.some((t) => t[0] === name)) return null;
-  const counts = { noticed: (status.noticed && status.noticed.count) || 0, problems: status.problems_unseen || 0 };
+  const counts = { noticed: (status.noticed && status.noticed.count) || 0, problems: status.problems_unseen || 0, updates: status.update_available ? 1 : 0 };
   return h("nav", { class: "page-tabs", "aria-label": "Pages" }, g.tabs.map(([key, href, label]) =>
     h("a", { href, class: key === name ? "on" : null, "aria-current": key === name ? "page" : null }, label,
       counts[key] ? h("span", { class: "count" }, counts[key]) : "")));
@@ -365,7 +365,7 @@ const JUMP_PAGES = [
   ["Schedules", "#/schedules", "Day, week and list"], ["Quiet hours", "#/schedules", "Schedules"],
   ["Memory", "#/memory", "Library"], ["Docs", "#/docs", "Library"], ["Mockups", "#/mockups", "Library"], ["Playbooks", "#/playbooks", "Library"],
   ["This PC", "#/system", "Live use"], ["Models", "#/models", "This PC"], ["Containers", "#/containers", "This PC"],
-  ["Settings", "#/settings", "General"], ["Connections", "#/connections", "Settings"], ["Look back", "#/lookback", "Settings"], ["Problems", "#/problems", "Settings"],
+  ["Settings", "#/settings", "General"], ["Updates", "#/updates", "Settings"], ["Check for updates", "#/updates", "Settings"], ["Connections", "#/connections", "Settings"], ["Look back", "#/lookback", "Settings"], ["Problems", "#/problems", "Settings"],
   ["Morning report", "#/report", "Inbox"], ["New project", "#/projects/new", "Projects"], ["Quick capture", "#/capture", "Press N"],
 ];
 let jumpTasks = null;
@@ -433,7 +433,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { home, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, system, problems, settings, schedules, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
+  const views = { home, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, system, problems, settings, updates: updatesPage, schedules, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
   const fn = views[view.name] || home;
   try {
     let node = await fn(view.arg, fresh);
@@ -5234,6 +5234,11 @@ async function backupSettings() {
 
 // ---------- Updates ----------
 
+// Settings › Updates: its own tab, so it is easy to find.
+function updatesPage() {
+  return h("div", {}, h("h1", {}, "Updates"), updateCard(status));
+}
+
 // An update started from this window: { from, to, stage, message, log }.
 // It is followed through GET /api/update/progress while Forge restarts.
 let updateWatch = null;
@@ -5618,7 +5623,6 @@ async function settings() {
   if (!tailscaleInfo) tailscaleInfo = await api("GET", "/api/devices/address").catch(() => ({ installed: false }));
   const ts = tailscaleInfo;
   const address = h("input", { placeholder: "https://your-pc.your-tailnet.ts.net", "data-keep": "dev-address", value: ts.address || "" });
-  const u = s.update_available;
   return h("div", {},
     h("h1", {}, "Settings"),
     h("h2", {}, "Tasks"),
@@ -5632,8 +5636,6 @@ async function settings() {
     await trySettings(),
     h("h2", {}, "Backups"),
     await backupSettings(),
-    h("h2", {}, "Updates"),
-    updateCard(s),
     h("h2", {}, "Devices"),
     h("p", { class: "muted small" }, "A phone or iPad can open Forge through Tailscale. Pair it here, then scan the QR code with its camera and choose Add to Home Screen."),
     tailscaleNote(ts),
