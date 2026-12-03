@@ -18,6 +18,7 @@ pub mod explain;
 pub mod feedback;
 pub mod forgeignore;
 pub mod grading;
+pub mod history;
 pub mod images;
 pub mod lookback;
 pub mod mcp_client;

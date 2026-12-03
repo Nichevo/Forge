@@ -685,6 +685,22 @@ pub async fn run_task<H: RunHooks>(
         .as_ref()
         .map(|w| w.path.clone())
         .unwrap_or_else(|| env.data_dir.join("scratch"));
+    // Step history for the code view: the folder before this step.
+    let step_meta = crate::history::Meta {
+        task_id: Some(task.id),
+        run_id: Some(run_id),
+        title: task.title.trim().to_string(),
+        model: Some(opts.model.clone()),
+        backend: Some(backend.name().to_string()),
+        role: task.role.clone(),
+        outcome: None,
+    };
+    if let Some(w) = ws.as_ref() {
+        crate::history::prune(&env.data_dir, 30);
+        if let Some(why) = crate::history::before_run(&env.data_dir, &w.path, &step_meta).await {
+            store.add_event(run_id, "note", &json!({ "history": why }))?;
+        }
+    }
 
     let mut guard = Guard::new(profile.clone(), &ws_path);
     guard.set_rules(crate::allow::CommandRules::load(store));
@@ -2133,6 +2149,16 @@ pub async fn run_task<H: RunHooks>(
         }
     };
 
+    // Step history: what this step changed.
+    if let Some(w) = ws.as_ref() {
+        let meta = crate::history::Meta {
+            outcome: Some(outcome_name(&outcome).to_string()),
+            ..step_meta.clone()
+        };
+        if let Some(why) = crate::history::after_run(&env.data_dir, &w.path, &meta).await {
+            store.add_event(run_id, "note", &json!({ "history": why }))?;
+        }
+    }
     store.finish_run(
         run_id,
         run_status,
