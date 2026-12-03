@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/forge-core", "crates/forge-cli", "crates/forge-daemon"]
+members = ["crates/forge-core", "crates/forge-files", "crates/forge-cli", "crates/forge-daemon"]
 resolver = "2"
 
 [workspace.package]

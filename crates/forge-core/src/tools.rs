@@ -2585,7 +2585,7 @@ pub fn page_to_text(body: &[u8], content_type: &str) -> Result<String> {
         head.contains("<html") || head.contains("<!doctype html")
     };
     if looks_html {
-        return Ok(html2text::from_read(body, 100));
+        return Ok(forge_files::html::plain(body, 100));
     }
     if ct.is_empty() || ct.starts_with("text/") || ct.contains("json") || ct.contains("xml") {
         return Ok(String::from_utf8_lossy(body).into_owned());
