@@ -14,8 +14,9 @@
 
 use std::collections::HashSet;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::roles::{all_roles, Role};
 use crate::store::{NewTask, Store, Task, TaskStatus};
@@ -230,15 +231,140 @@ pub fn plan_schema() -> serde_json::Value {
     })
 }
 
-/// Read the planner's JSON answer.
+/// Read the planner's JSON answer. Small models often get the shape
+/// slightly wrong in ways that are easy to read anyway (a milestone by its
+/// name, step numbers counted from 0 or written as text, one requirement
+/// as a string), so those are put right before the plan is read. What is
+/// still wrong is said in plain words, for the planner to fix.
 pub fn parse_plan(reply: &str) -> Result<Plan> {
     let start = reply
         .find('{')
-        .ok_or_else(|| anyhow!("the answer has no JSON"))?;
+        .ok_or_else(|| anyhow!("the answer has no JSON object"))?;
     let end = reply
         .rfind('}')
-        .ok_or_else(|| anyhow!("the answer has no JSON"))?;
-    serde_json::from_str(&reply[start..=end]).context("the plan is not in the JSON shape asked for")
+        .ok_or_else(|| anyhow!("the answer has no JSON object"))?;
+    let mut v: Value = serde_json::from_str(&reply[start..=end])
+        .map_err(|e| anyhow!("the plan is not valid JSON ({e})"))?;
+    tidy_plan_json(&mut v);
+    serde_json::from_value(v).map_err(|e| anyhow!("{}", plan_shape_problem(&e)))
+}
+
+/// Put right the shape mistakes [`parse_plan`] can read past.
+fn tidy_plan_json(v: &mut Value) {
+    let milestones: Vec<String> = v["milestones"]
+        .as_array()
+        .map(|a| a.iter().map(|m| text_of(m).to_lowercase()).collect())
+        .unwrap_or_default();
+    let Some(tasks) = v.get_mut("tasks").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let titles: Vec<String> = tasks
+        .iter()
+        .map(|t| text_of(&t["title"]).trim().to_lowercase())
+        .collect();
+    // "after" counted from 0: a 0 anywhere gives it away.
+    let from_zero = tasks.iter().any(|t| match &t["after"] {
+        Value::Array(a) => a.iter().any(|x| written_number(x) == Some(0)),
+        x => written_number(x) == Some(0),
+    });
+    for t in tasks.iter_mut() {
+        let Some(t) = t.as_object_mut() else { continue };
+        for (wrong, right) in [
+            ("name", "title"),
+            ("description", "spec"),
+            ("depends_on", "after"),
+        ] {
+            if !t.contains_key(right) {
+                if let Some(x) = t.remove(wrong) {
+                    t.insert(right.into(), x);
+                }
+            }
+        }
+        if let Some(m) = t.get_mut("milestone") {
+            *m = match &*m {
+                Value::String(s) => s
+                    .trim()
+                    .trim_start_matches(|c: char| !c.is_ascii_digit())
+                    .parse::<usize>()
+                    .ok()
+                    .or_else(|| {
+                        let s = s.trim().to_lowercase();
+                        milestones.iter().position(|m| *m == s).map(|i| i + 1)
+                    })
+                    .map_or(Value::Null, Value::from),
+                other => other.clone(),
+            };
+        }
+        if let Some(a) = t.get_mut("after") {
+            let items = match a.take() {
+                Value::Array(items) => items,
+                Value::Null => Vec::new(),
+                one => vec![one],
+            };
+            let numbers: Vec<Value> = items
+                .iter()
+                .filter_map(|x| match written_number(x) {
+                    Some(n) => Some(if from_zero { n + 1 } else { n }),
+                    None => step_by_title(x, &titles),
+                })
+                .map(Value::from)
+                .collect();
+            *a = Value::Array(numbers);
+        }
+        if let Some(c) = t.get_mut("covers") {
+            if let Value::String(s) = &*c {
+                *c = Value::Array(
+                    s.split(',')
+                        .map(|x| Value::from(x.trim()))
+                        .filter(|x| x.as_str() != Some(""))
+                        .collect(),
+                );
+            }
+        }
+    }
+}
+
+/// A step number as the planner wrote it: 3, "3" or "task 3".
+fn written_number(x: &Value) -> Option<usize> {
+    match x {
+        Value::Number(n) => n.as_u64().map(|n| n as usize),
+        Value::String(s) => s
+            .trim()
+            .trim_start_matches(|c: char| !c.is_ascii_digit())
+            .parse()
+            .ok(),
+        _ => None,
+    }
+}
+
+/// A step named by its title, as its number from 1.
+fn step_by_title(x: &Value, titles: &[String]) -> Option<usize> {
+    let s = x.as_str()?.trim().to_lowercase();
+    titles.iter().position(|t| *t == s).map(|i| i + 1)
+}
+
+fn text_of(v: &Value) -> String {
+    v.as_str().map(str::to_string).unwrap_or_default()
+}
+
+/// A serde error about the plan's shape, in words a person (or a small
+/// model) can act on.
+fn plan_shape_problem(e: &serde_json::Error) -> String {
+    let msg = e.to_string();
+    if msg.contains("missing field `tasks`") {
+        return "the plan has no \"tasks\" list; give the steps as \"tasks\": [{\"title\": ..., \"spec\": ...}]".into();
+    }
+    if msg.contains("missing field `title`") {
+        return "a step has no \"title\"; every step needs a short title and a spec".into();
+    }
+    if let Some(field) = msg
+        .split('`')
+        .nth(1)
+        .filter(|_| msg.starts_with("missing field"))
+    {
+        return format!("the plan is missing \"{field}\"");
+    }
+    format!("the plan is not in the JSON shape asked for: {msg}")
 }
 
 /// Words that mark a step as a decision for you rather than work only you
@@ -1176,5 +1302,39 @@ mod tests {
         let p = problems(&bad, &all_roles(&[])).join("; ");
         assert!(p.contains("only come after earlier tasks"), "{p}");
         assert!(p.contains("there are 2 milestones"), "{p}");
+    }
+
+    #[test]
+    fn small_slips_in_the_plan_shape_are_read_anyway() {
+        let reply = r#"Plan:
+        {"requirements": [{"id": "R1", "text": "a"}, {"id": "R2", "text": "b"}],
+         "milestones": ["Build", "Check"],
+         "tasks": [
+           {"name": "Make it", "description": "do it", "covers": "R1", "milestone": "Build"},
+           {"title": "Test it", "spec": "test", "covers": ["R2"], "milestone": "2", "after": [0]},
+           {"title": "Ship it", "spec": "ship", "covers": ["R2"], "milestone": 2, "after": ["Test it"]}
+         ]}"#;
+        let plan = parse_plan(reply).unwrap();
+        assert_eq!(plan.tasks[0].title, "Make it");
+        assert_eq!(plan.tasks[0].spec, "do it");
+        assert_eq!(plan.tasks[0].covers, vec!["R1"]);
+        assert_eq!(plan.tasks[0].milestone, Some(1));
+        assert_eq!(plan.tasks[1].milestone, Some(2));
+        // Counted from 0: step 0 is the first step.
+        assert_eq!(plan.tasks[1].after, Some(vec![1]));
+        // By title: "Test it" is step 2, whatever the numbers count from.
+        assert_eq!(plan.tasks[2].after, Some(vec![2]));
+    }
+
+    #[test]
+    fn a_plan_with_no_steps_says_so_in_words() {
+        let e = parse_plan(r#"{"requirements": []}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("no \"tasks\" list"), "{e}");
+        let e = parse_plan("I could not make a plan.")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("no JSON object"), "{e}");
     }
 }
