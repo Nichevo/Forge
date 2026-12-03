@@ -276,7 +276,7 @@ If the review model under Scoring answers is a local one, it then reads up to fi
 
 ### Talking to a task
 
-Each task reads as a conversation: what you asked on the right, the model's answers, questions and errors on the left. The model, time, tokens, cost and why that model was picked sit behind **Details** under each answer, and each run's full steps and checks are under **Runs** further down.
+Each task reads as a conversation: what you asked on the right, the model's answers, questions and errors on the left. While it works, what it is writing grows as its reply in the conversation, formatted, with the tools it has used above it; the page follows it unless you scroll up (then **New output** takes you back down). The model, time, tokens, cost and why that model was picked sit behind **Details** under each answer, and each run's full steps and checks are under **Runs** further down.
 
 - **Reply** in the box under the conversation. If the task has finished, your reply runs it again and the model sees what it said before, so you can follow up ("now add tax") without starting a new task. If it is working, it reads your message at its next step. If it asked you something, your reply is the answer. Ctrl+Enter sends.
 - **Pause, Close and Cancel.** A line under the title says what the task is doing and who it waits on (working, paused, waiting for you, will try again, finished, closed). **Pause** stops it for now and keeps what it has done; **Resume**, **Resume tonight** or **Resume tomorrow** carries on from there. **Close** says you are done with a conversation: it leaves the Inbox, stops waiting for you and won't try again; reply or **Reopen** to carry on. **Cancel** stops it for good.

@@ -1269,7 +1269,7 @@ async function inboxPane(it, ctx) {
       h("div", { class: "row spread" }, h("h3", {}, "#" + r.task_id + " " + r.title), h("span", { class: "muted small" }, r.model + " on " + r.backend + " · " + ago(r.started_at))),
       r.step && !r.paused ? h("div", { class: "small" }, "Now: " + r.step + (r.steps ? " · step " + r.steps : "")) : null,
       r.paused ? h("div", { class: "muted small" }, "Paused while Forge steps aside.") :
-      r.live ? h("pre", { class: "live" }, r.live) : h("div", { class: "muted small" }, "Starting..."),
+      r.live ? h("div", { class: "live live-reply" }, liveReply(r.live)) : h("div", { class: "muted small" }, "Starting..."),
       contextGauge(r.context),
       h("div", { class: "row", style: "margin-top:8px" }, open(r.task_id),
         h("button", { title: "Stop for now and keep what it has done", onclick: act(() => api("POST", `/api/tasks/${r.task_id}/pause`), "Paused") }, "Pause"),
@@ -2283,7 +2283,24 @@ function taskCard(t) {
 // Answers you opened with "Show full answer", by task and message, so the
 // redraw every few seconds does not fold them away again.
 const shownInFull = new Set();
-function chatView(t, conv, clamp) {
+// What a running task is writing, as its reply bubble: the text after its
+// last tool call, rendered, with the tools it used so far as a small line.
+// Thinking is not shown, only that it is thinking.
+function liveReply(live) {
+  const text = String(live || "");
+  const tools = [...text.matchAll(/^\[tool\] (.+)$/gm)].map((m) => m[1].trim()).filter(Boolean);
+  let now = text.split(/^\[tool\] .*$/m).pop();
+  const thinking = /<think>(?![\s\S]*<\/think>)/.test(now);
+  now = now.replace(/<think>[\s\S]*?(<\/think>|$)/g, "").trim();
+  const used = [];
+  for (const n of tools) if (used[used.length - 1] !== n) used.push(n);
+  return h("div", {},
+    used.length > 0 && h("div", { class: "live-tools muted small" }, "Used: " + used.slice(-8).join(", ") + (used.length > 8 ? " and " + (used.length - 8) + " more" : "")),
+    now ? h("div", { class: "live-text" }, markdown(now))
+      : h("div", { class: "muted" }, thinking ? "Thinking…" : tools.length ? "Working with " + tools[tools.length - 1] + "…" : "On it…"));
+}
+
+function chatView(t, conv, clamp, live) {
   const cur = status.currency || "";
   // The question the task waits on: the last one, with no reply after it.
   const lastAsk = conv.map((m) => m.who).lastIndexOf("ask");
@@ -2293,7 +2310,7 @@ function chatView(t, conv, clamp) {
     if (m.who === "ask" && hasChoices(m.asked) && !clamp)
       return h("div", { class: "event msg ask" }, h("div", { class: "who" }, "Forge asks you" + (m.at ? " · " + ago(m.at) : "")), questionCard(t, m, i === openAsk));
     if (m.who === "forge") return h("div", { class: "msg-note muted small" }, m.body);
-    if (m.who === "working") return h("div", { class: "msg model working" }, h("div", { class: "who" }, "Working" + (m.run ? " · " + m.run.model : "")), h("div", { class: "bubble muted" }, "On it…"));
+    if (m.who === "working") return h("div", { class: "msg model working" }, h("div", { class: "who" }, "Writing now" + (m.run ? " · " + m.run.model : "")), h("div", { class: "bubble" }, live !== undefined ? liveReply(live) : h("span", { class: "muted" }, "On it…")));
     const who = { you: "You", model: "Forge", ask: "Forge asks you", error: "What went wrong" }[m.who] || m.author || "Forge";
     const fullKey = t.id + ":" + i;
     const long = clamp && m.who === "model" && m.body.length > 420;
@@ -2565,10 +2582,11 @@ async function task(id, fresh) {
       // The conversation, with what it is doing now and its checklist
       // beside it (under it on a narrow window).
       const panel = workingNow(t, d);
+      // What it is writing now is its reply in the conversation, not a
+      // box of its own; the page follows it as it grows.
       const main = h("div", { class: "task-main" },
-        d.live && h("div", {}, h("h2", {}, "Live"), h("pre", { class: "live" }, d.live)),
         h("h2", {}, "Conversation"),
-        h("div", { class: "card chat-card" }, chatView(t, d.conversation || [], false)));
+        h("div", { class: "card chat-card" }, chatView(t, d.conversation || [], false, d.live === null ? undefined : d.live)));
       return panel ? h("div", { class: "task-grid" }, main, h("div", { class: "task-side" }, panel)) : main;
     })(),
     t.workspace && codeLink(t, running),
