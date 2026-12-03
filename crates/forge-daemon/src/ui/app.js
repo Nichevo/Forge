@@ -3378,6 +3378,7 @@ async function models() {
   return h("div", {},
     h("h1", {}, "Models"),
     await benchSection(),
+    await scoutSection(),
     await varietySection(),
     await qualitySection(),
     installedSection(),
@@ -3479,6 +3480,39 @@ async function benchSection() {
             h("td", { class: "muted" }, t.checks.join("; ")),
             h("td", {}, !t.task.built_in && h("button", { class: "small", onclick: act(() => api("DELETE", "/api/bench/tasks/" + encodeURIComponent(t.task.key)), "Removed from the bench") }, "Remove")));
         })))));
+}
+
+// ---------- Model scout ----------
+// Once a month: new models from Ollama's library that fill the gaps, tried
+// on the bench overnight, kept only if you say so (see scout.rs).
+
+async function scoutSection() {
+  const r = await api("GET", "/api/scout");
+  const s = r.scout;
+  const on = h("input", { type: "checkbox", checked: s.on });
+  on.addEventListener("change", act(() => api("POST", "/api/scout", { on: on.checked }), on.checked ? "The model scout looks once a month" : "Model scout off"));
+  const when = (t) => new Date(t).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+  const busy = s.trials.some((t) => ["waiting", "downloading", "on the bench"].includes(t.state));
+  return h("div", { class: "card scout" },
+    h("div", { class: "row spread" },
+      h("h2", { style: "margin:0" }, "Model scout"),
+      h("label", { class: "row small", style: "gap:6px" }, on, "Look every " + s.every_days + " days")),
+    h("p", { class: "muted small" }, "Once a month the scout reads the newest models with tools in Ollama's library, picks up to " + s.try_at_most + " that fit your GPU (" + s.max_gb + " GB at most) and fill the gaps on the variety map, then downloads each and runs the bench on it at night. Nothing stays on the PC unless you press Keep."),
+    h("div", { class: "muted small" },
+      s.last_look ? "Last look " + when(s.last_look) + (r.next_look ? " · next " + when(r.next_look) : "") : "No look yet: the first one runs tonight while you are away."),
+    s.last_note && h("p", { class: "small" }, s.last_note),
+    s.trials.length ? h("div", { class: "table-wrap" }, h("table", { class: "small" },
+      h("tr", {}, h("th", {}, "Model"), h("th", {}, "Why"), h("th", {}, "State"), h("th", {}, "Result"), h("th", {}, "")),
+      s.trials.map((t, i) => h("tr", {},
+        h("td", {}, h("b", {}, t.model), t.gb ? h("div", { class: "muted" }, t.gb + " GB") : ""),
+        h("td", { class: "muted" }, t.why),
+        h("td", {}, t.state),
+        h("td", {}, r.verdicts[i] || ""),
+        h("td", {}, (t.state === "tried" || t.state === "failed") && h("span", { class: "row", style: "gap:6px" },
+          h("button", { class: "small primary", onclick: act(() => api("POST", "/api/scout/decide", { model: t.model, keep: true }), t.model + " kept") }, "Keep"),
+          h("button", { class: "small danger", onclick: act(() => api("POST", "/api/scout/decide", { model: t.model, keep: false }), t.model + " removed from the PC") }, "Remove"))))))) : "",
+    h("div", { class: "row", style: "margin-top:10px" },
+      h("button", { disabled: busy, onclick: act(() => api("POST", "/api/scout/now"), (x) => x.scout.last_note || "Looked") }, "Look now")));
 }
 
 // ---------- Variety map ----------

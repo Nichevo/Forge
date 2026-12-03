@@ -3670,3 +3670,71 @@ async fn the_bench_runs_a_round_and_takes_your_own_tasks() {
     let (_, b) = c.get("/api/bench").await;
     assert_eq!(b["tasks"].as_array().unwrap().len(), n + 1);
 }
+
+#[tokio::test]
+async fn the_model_scout_keeps_only_what_you_say() {
+    let paths = temp_paths("scout");
+    let data = paths.data_dir.clone();
+    let (base, shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (code, s) = c.get("/api/scout").await;
+    assert_eq!(code, 200, "{s}");
+    assert_eq!(s["scout"]["on"], true);
+    assert_eq!(s["scout"]["every_days"], 30);
+    let (code, s) = c
+        .post("/api/scout", json!({"on": false, "max_gb": 500}))
+        .await;
+    assert_eq!(code, 200, "{s}");
+    assert_eq!(s["scout"]["on"], false);
+    assert_eq!(s["scout"]["max_gb"], 200.0, "kept to a sane size");
+
+    // A tried model: keep it.
+    {
+        let store = shared.store().unwrap();
+        forge_core::scout::start_look(
+            &store,
+            vec![forge_core::scout::Trial {
+                model: "newmodel:8b".into(),
+                gb: Some(5.0),
+                why: "test".into(),
+                state: "on the bench".into(),
+                batch: None,
+                passed: None,
+                judged: None,
+                note: String::new(),
+            }],
+            "Trying newmodel:8b",
+        )
+        .unwrap();
+    }
+    let (code, e) = c
+        .post(
+            "/api/scout/decide",
+            json!({"model": "newmodel:8b", "keep": true}),
+        )
+        .await;
+    assert_eq!(code, 400, "still on the bench: {e}");
+    forge_core::scout::update(&shared.store().unwrap(), "newmodel:8b", |t| {
+        t.state = "tried".into();
+        t.passed = Some(10);
+        t.judged = Some(16);
+    })
+    .unwrap();
+    let (code, t) = c
+        .post(
+            "/api/scout/decide",
+            json!({"model": "newmodel:8b", "keep": true}),
+        )
+        .await;
+    assert_eq!(code, 200, "{t}");
+    assert_eq!(t["trial"]["state"], "kept");
+    let (_, s) = c.get("/api/scout").await;
+    assert!(
+        s["verdicts"][0].as_str().unwrap().contains("10 of 16"),
+        "{s}"
+    );
+}

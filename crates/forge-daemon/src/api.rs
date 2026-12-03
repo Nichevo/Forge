@@ -315,6 +315,12 @@ pub fn router(shared: Arc<Shared>) -> Router {
             post(crate::bench_api::set_active).delete(crate::bench_api::remove),
         )
         .route("/api/tasks/:id/bench", post(crate::bench_api::from_task))
+        .route(
+            "/api/scout",
+            get(crate::scout_api::page).post(crate::scout_api::save_settings),
+        )
+        .route("/api/scout/now", post(crate::scout_api::look_now))
+        .route("/api/scout/decide", post(crate::scout_api::decide))
         .route("/api/variety/twins", get(crate::variety_api::twins))
         .route(
             "/api/reading",
