@@ -478,6 +478,34 @@ let noticedLooking = false;
 const noticedEditing = new Set();
 const NOTICED_FROM = { forge: "Forge's own history", projects: "project folder", pc: "This PC", apps: "apps on this PC", folders: "watched folder", memory: "memory", news: "news for you", day: "your day" };
 
+// What the main button on a finding does, for when the look did not say.
+function noticedOutcome(f) {
+  if (f.outcome) return f.outcome;
+  if (f.fix) return "Starts a task" + (f.project ? " in " + f.project : "") + " with the instructions under Edit first. Nothing runs until you press it.";
+  return f.link ? "Nothing to run. Show me opens where you can deal with it." : "Nothing to run; it is here for you to know.";
+}
+
+// Found when, seen on how many looks, and what changed since.
+function noticedSeen(f) {
+  const parts = ["Found " + localTime(f.found_at)];
+  if (f.looks > 1) parts.push("seen on " + f.looks + " looks");
+  if (f.updated_at && f.status !== "gone") parts.push("updated " + ago(f.updated_at) + (f.was ? " (was \u201c" + f.was + "\u201d)" : ""));
+  return parts.join(" \u00b7 ");
+}
+
+// The tasks, files, log lines or numbers behind a finding.
+function noticedEvidence(list, open) {
+  if (!list || !list.length) return "";
+  const line = (e) => h("li", {},
+    e.link ? h("a", Object.assign({ href: e.link }, /^https?:/.test(e.link) ? { target: "_blank", rel: "noopener" } : {}), e.text) : e.text,
+    e.at ? h("span", { class: "muted" }, " \u00b7 " + localTime(e.at)) : "");
+  const first = list.slice(0, 4), rest = list.slice(4);
+  const body = h("ul", { class: "evidence" }, first.map(line),
+    rest.length ? h("li", { class: "more" }, h("details", {}, h("summary", { class: "muted" }, rest.length + " more"), h("ul", { class: "evidence" }, rest.map(line)))) : "");
+  return h("details", Object.assign({ class: "noticed-found" }, open ? { open: true } : {}),
+    h("summary", {}, "What it found (" + list.length + ")"), body);
+}
+
 function noticedCard(f, opts) {
   opts = opts || {};
   const editing = noticedEditing.has(f.id);
@@ -491,7 +519,12 @@ function noticedCard(f, opts) {
       h("h3", {}, f.title),
       h("span", { class: "muted small" }, "from: " + (f.project && f.source === "projects" ? f.project : from))),
     f.detail && h("div", { class: "small noticed-detail" }, f.detail),
-    f.estimate && h("div", { class: "muted small" }, f.estimate),
+    noticedEvidence(f.evidence, !opts.compact),
+    h("div", { class: "noticed-outcome small" },
+      h("b", {}, f.fix ? (f.kind === "habit" ? "If you press Make the schedule: " : "If you press Do it: ") : "What to do: "),
+      noticedOutcome(f),
+      f.estimate ? h("span", { class: "muted" }, " (" + f.estimate + ")") : ""),
+    h("div", { class: "muted small" }, noticedSeen(f)),
     editing && h("div", { style: "margin-top:8px" }, h("label", { class: "small" }, "The task will do this. Change it as you like."), fix),
     h("div", { class: "row", style: "margin-top:8px;flex-wrap:wrap;gap:8px" },
       f.fix && h("button", { class: "primary", onclick: act(async () => {
@@ -590,11 +623,14 @@ async function noticedPage() {
         h("li", {}, "Only when the PC has been idle " + s.idle_minutes + " minutes and no task runs"),
         h("li", {}, "Looks only, never changes anything"),
         h("li", {}, "Local models only; only news uses the internet"),
+        h("li", {}, "Each look updates what is showing and puts away what it no longer sees"),
         h("li", {}, "\u201cNot interested\u201d teaches it to stop")),
       learnedKinds.length ? h("div", { class: "muted small", style: "margin-top:6px" }, "No longer shown: " + learnedKinds.join(", ")) : ""),
     h("div", { class: "card small" },
       h("div", { class: "label-caps" }, "Last look"),
-      last.at ? h("div", {}, (last.by_hand ? "By hand " : "") + localTime(last.at) + " · " + last.checked.length + " sources in " + Math.max(1, Math.round(last.seconds / 60)) + " min · " + last.found + " findings, kept " + last.kept)
+      last.at ? h("div", {}, (last.by_hand ? "By hand " : "") + localTime(last.at) + " · " + last.checked.length + " sources in " + Math.max(1, Math.round(last.seconds / 60)) + " min · " + last.found + " findings, kept " + last.kept + " new"
+        + (last.refreshed && last.refreshed.updated ? ", updated " + last.refreshed.updated : "")
+        + (last.refreshed && last.refreshed.gone ? ", " + last.refreshed.gone + " no longer seen" : ""))
         : h("div", { class: "muted" }, "Not yet. The first look is tonight, or press Look now."),
       last.at && h("details", { style: "margin-top:6px" }, h("summary", {}, "What it looked at"),
         last.checked.map((c) => h("div", { style: "margin-top:6px" },
@@ -613,7 +649,7 @@ async function noticedPage() {
         n.recent.length ? h("details", { style: "margin-top:16px" }, h("summary", { class: "small muted" }, "Dealt with lately (" + n.recent.length + ")"),
           n.recent.map((f) => h("div", { class: "small row spread", style: "margin:4px 0" },
             h("span", {}, f.title),
-            h("span", { class: "muted" }, f.status === "dropped" ? "not interested" : f.task_id ? h("a", { href: "#/tasks/" + f.task_id }, "task #" + f.task_id) : f.status)))) : ""),
+            h("span", { class: "muted" }, f.status === "dropped" ? "not interested" : f.status === "gone" ? "no longer seen " + ago(f.updated_at) : f.task_id ? h("a", { href: "#/tasks/" + f.task_id }, "task #" + f.task_id) : f.status)))) : ""),
       aside));
 }
 

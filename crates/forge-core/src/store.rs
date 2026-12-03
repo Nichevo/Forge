@@ -12,7 +12,7 @@ use crate::monitor::Sample;
 use crate::ollama::ChatStats;
 
 /// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 21;
+const SCHEMA_VERSION: i64 = 22;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -347,6 +347,16 @@ ALTER TABLE epics ADD COLUMN python TEXT NOT NULL DEFAULT '';
 /// Schema 21: epics you archived, hidden from the list.
 const MIGRATION_21: &str = r#"
 ALTER TABLE epics ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+"#;
+
+/// Schema 22: what a noticed finding is based on, what acting on it does,
+/// and how later looks kept it up to date.
+const MIGRATION_22: &str = r#"
+ALTER TABLE noticed ADD COLUMN evidence TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE noticed ADD COLUMN outcome TEXT NOT NULL DEFAULT '';
+ALTER TABLE noticed ADD COLUMN updated_at TEXT;
+ALTER TABLE noticed ADD COLUMN looks INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE noticed ADD COLUMN was TEXT;
 "#;
 
 /// Version 10: epics that finish on their own. An epic has a stage, may
@@ -708,7 +718,7 @@ pub struct Store {
     conn: Connection,
 }
 
-const FINDING_COLS: &str = "id, key, source, kind, title, detail, fix, project, link, estimate, score, status, found_at, until, task_id";
+const FINDING_COLS: &str = "id, key, source, kind, title, detail, fix, project, link, estimate, score, status, found_at, until, task_id, evidence, outcome, updated_at, looks, was";
 
 fn finding_row(r: &rusqlite::Row) -> rusqlite::Result<crate::noticed::Finding> {
     let found: String = r.get(12)?;
@@ -733,6 +743,16 @@ fn finding_row(r: &rusqlite::Row) -> rusqlite::Result<crate::noticed::Finding> {
             .transpose()
             .map_err(to_sql_err)?,
         task_id: r.get(14)?,
+        evidence: serde_json::from_str(&r.get::<_, String>(15)?).unwrap_or_default(),
+        outcome: r.get(16)?,
+        updated_at: r
+            .get::<_, Option<String>>(17)?
+            .as_deref()
+            .map(parse_time)
+            .transpose()
+            .map_err(to_sql_err)?,
+        looks: r.get(18)?,
+        was: r.get(19)?,
     })
 }
 
@@ -844,6 +864,9 @@ impl Store {
         }
         if version < 21 {
             self.conn.execute_batch(MIGRATION_21)?;
+        }
+        if version < 22 {
+            self.conn.execute_batch(MIGRATION_22)?;
         }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -1785,12 +1808,22 @@ impl Store {
         score: f64,
     ) -> Result<crate::noticed::Finding> {
         self.conn.execute(
-            "INSERT INTO noticed (key, source, kind, title, detail, fix, project, link, estimate, score, status, found_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'new', ?11)",
+            "INSERT INTO noticed (key, source, kind, title, detail, fix, project, link, estimate, score, status, found_at, evidence, outcome)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'new', ?11, ?12, ?13)",
             params![
-                f.key, f.source, f.kind, f.title, f.detail, f.fix, f.project, f.link, f.estimate,
+                f.key,
+                f.source,
+                f.kind,
+                f.title,
+                f.detail,
+                f.fix,
+                f.project,
+                f.link,
+                f.estimate,
                 score,
-                now()
+                now(),
+                serde_json::to_string(&f.evidence)?,
+                f.outcome
             ],
         )?;
         let id = self.conn.last_insert_rowid();
@@ -1825,6 +1858,48 @@ impl Store {
         ))?;
         let rows = stmt.query_map(params![key], finding_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Bring an open finding up to date with what a later look saw. Counts
+    /// the look; `changed` also records when and what the title was.
+    pub fn refresh_finding(
+        &self,
+        id: i64,
+        f: &crate::noticed::Candidate,
+        changed: bool,
+        was: Option<&str>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE noticed SET title = ?2, detail = ?3, fix = ?4, project = ?5, link = ?6,
+                 estimate = ?7, evidence = ?8, outcome = ?9, looks = looks + 1,
+                 updated_at = CASE WHEN ?10 THEN ?11 ELSE updated_at END,
+                 was = CASE WHEN ?10 AND ?12 IS NOT NULL THEN ?12 ELSE was END
+             WHERE id = ?1",
+            params![
+                id,
+                f.title,
+                f.detail,
+                f.fix,
+                f.project,
+                f.link,
+                f.estimate,
+                serde_json::to_string(&f.evidence)?,
+                f.outcome,
+                changed,
+                now(),
+                was
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// A later look no longer saw what an open finding is about.
+    pub fn finding_gone(&self, id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE noticed SET status = 'gone', until = NULL, updated_at = ?2 WHERE id = ?1",
+            params![id, now()],
+        )?;
+        Ok(())
     }
 
     /// What you did with a finding: `new`, `later` (with when it comes

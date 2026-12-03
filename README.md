@@ -707,6 +707,10 @@ Once a night (after 3:00 by default), when the PC has been idle for 10 minutes a
 - **Later** brings it back in 3 days. **Got it** clears something with nothing to run.
 - **Not interested** hides it and is remembered: the same thing never comes back, and after three of a kind with none started, that kind stops. Starting one makes its kind show more.
 
+Every card shows **What it found**: the actual tasks, files, log lines, models or numbers behind it, each linked to where it lives and dated when that is known. A shaded line says, in plain words, **what pressing the button does**: what the task will do, where, what it leaves alone and what you get back (or that there is nothing to run and where Show me goes).
+
+Cards keep themselves up to date. Each look refreshes the ones still showing with what it sees now (a count that grew, new files, a fresh date) and notes it under the card: "seen on 4 looks · updated 3 h ago (was "3 tasks failed the same way this week")". When a source runs cleanly and no longer sees the problem (checks pass again, the crashes stopped, the drive has room), the card moves to **Dealt with lately** as "no longer seen". News and suggestions from your day stay until you deal with them; a newer day summary replaces the old one. Something that comes back after it was gone shows again after two days.
+
 **Look now** runs the look straight away. **What it looked at** under Last look lists every source, what it read and anything it could not reach.
 
 Where it may look, each one on or off on the Noticed page:

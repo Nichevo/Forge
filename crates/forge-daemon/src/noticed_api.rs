@@ -163,8 +163,18 @@ async fn look_inner(shared: &Arc<Shared>, by_hand: bool) -> Result<noticed::Last
     }
     let store = shared.store()?;
     let total = found.len();
+    // First bring what is already showing up to date, then add what is new.
+    let refreshed = noticed::refresh(&store, &found, &checked, Utc::now())?;
     let kept = noticed::keep(&store, &settings, found, Utc::now(), zone)?;
-    let last = noticed::finish(&store, started, checked, total, kept.len(), by_hand)?;
+    let last = noticed::finish(
+        &store,
+        started,
+        checked,
+        total,
+        kept.len(),
+        by_hand,
+        refreshed,
+    )?;
     if !kept.is_empty() {
         let titles: Vec<String> = kept.iter().map(|f| f.title.clone()).collect();
         shared
