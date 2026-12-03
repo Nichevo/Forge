@@ -2582,16 +2582,39 @@ function svgEl(tag, attrs, ...children) {
 }
 
 function varietyScatter(map) {
-  const W = 640, H = 420, pad = 70;
-  const X = (v) => pad + (v + 1) / 2 * (W - 2 * pad), Y = (v) => pad + (1 - (v + 1) / 2) * (H - 2 * pad);
+  const W = 640, H = 420, padX = 90, padTop = 50, padBottom = 50;
+  // Fit the dots to the box, the same scale both ways so distances stay true.
+  const xs = map.dots.map((d) => d.x), ys = map.dots.map((d) => d.y);
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  const k = Math.min((W - 2 * padX) / Math.max(maxX - minX, 1e-6), (H - padTop - padBottom) / Math.max(maxY - minY, 1e-6), 400);
+  const X = (v) => W / 2 + (v - (minX + maxX) / 2) * k, Y = (v) => padTop + (H - padTop - padBottom) / 2 - (v - (minY + maxY) / 2) * k;
   const pos = {};
   map.dots.forEach((d) => { pos[d.model] = [X(d.x), Y(d.y)]; });
+  // Labels: beside each dot, moved up or down when they would overlap.
+  const radius = (d) => 6 + Math.sqrt((d.size_mb || 4000) / 1024) * 1.6;
+  // Dots count as taken space too, so a label never sits on another dot.
+  const placed = map.dots.map((d) => ({ x: pos[d.model][0] - radius(d), y: pos[d.model][1] + 4, w: 2 * radius(d) }));
+  const labelAt = {};
+  map.dots.slice().sort((a, b) => pos[a.model][1] - pos[b.model][1]).forEach((d) => {
+    const [x, y] = pos[d.model];
+    const r = radius(d);
+    const right = x < W - 170;
+    const w = d.model.length * 7.4;
+    const own = placed[map.dots.indexOf(d)];
+    const x0 = right ? x + r + 6 : x - r - 6 - w;
+    let ly = y + 4;
+    for (const step of [0, 16, -16, 32, -32, 48]) {
+      const t = y + 4 + step;
+      if (!placed.some((b) => b !== own && t > b.y - 15 && t < b.y + 15 && x0 < b.x + b.w && x0 + w > b.x)) { ly = t; break; }
+    }
+    placed.push({ x: x0, y: ly, w });
+    labelAt[d.model] = { x: right ? x + r + 6 : x - r - 6, y: ly, anchor: right ? "start" : "end" };
+  });
   const lines = map.twins.filter((p) => pos[p.a] && pos[p.b]).map((p) => svgEl("line", {
     x1: pos[p.a][0], y1: pos[p.a][1], x2: pos[p.b][0], y2: pos[p.b][1], class: "vm-twin" }));
   const dots = map.dots.map((d) => {
     const [x, y] = pos[d.model];
     const r = 6 + Math.sqrt((d.size_mb || 4000) / 1024) * 1.6;
-    const right = x < W - 170;
     const tip = [d.model + " (" + d.maker + (d.built_on !== d.maker ? ", built on " + d.built_on : "") + ")",
       d.nearest ? "Nearest: " + d.nearest[0] + " (" + Math.round(d.nearest[1]) + ")" : "Nearest: not measured yet",
       d.furthest ? "Furthest: " + d.furthest[0] + " (" + Math.round(d.furthest[1]) + ")" : "",
@@ -2599,7 +2622,7 @@ function varietyScatter(map) {
       d.answers + " answer" + (d.answers === 1 ? "" : "s") + " kept"].filter(Boolean).join("\n");
     return svgEl("g", { class: "vm-dot" }, svgEl("title", {}, tip),
       svgEl("circle", { cx: x, cy: y, r, fill: MAKER_COLOURS[d.maker] || MAKER_COLOURS.Other, "fill-opacity": (0.3 + 0.65 * d.confidence).toFixed(2) }),
-      svgEl("text", { x: right ? x + r + 6 : x - r - 6, y: y + 4, "text-anchor": right ? "start" : "end" }, d.model));
+      svgEl("text", { x: labelAt[d.model].x, y: labelAt[d.model].y, "text-anchor": labelAt[d.model].anchor }, d.model));
   });
   const makers = [...new Set(map.dots.map((d) => d.maker))];
   const legend = makers.map((m, i) => svgEl("g", {},
@@ -2658,7 +2681,8 @@ async function varietySection() {
         h("div", { class: "vm-side" },
           h("h3", {}, "Near twins"),
           h("p", { class: "muted small" }, "Closer than " + m.twin_below + ": not used as second opinions of each other."),
-          m.twins.length ? m.twins.map((p) => pairLine(p, "twin")) : h("p", { class: "muted small" }, "None measured on this kind of work."),
+          m.twins.length ? m.twins.slice(0, 5).map((p) => pairLine(p, "twin")) : h("p", { class: "muted small" }, "None measured on this kind of work."),
+          m.twins.length > 5 && h("p", { class: "muted small" }, "and " + (m.twins.length - 5) + " more in the distance table below."),
           h("h3", {}, "Best pairs"),
           h("p", { class: "muted small" }, "Far apart and both score well: what Two minds picks."),
           m.best_pairs.length ? m.best_pairs.map((p) => pairLine(p, "far")) : h("p", { class: "muted small" }, "Needs scored answers from at least two good models."),
