@@ -540,6 +540,25 @@ pub async fn change_goal(
     Ok(Json(json!({"epic": id, "change": c})))
 }
 
+#[derive(Deserialize)]
+pub struct EpicAdd {
+    text: String,
+}
+
+/// Add to an epic in a sentence: the plan is built on, not replaced. Steps
+/// still to finish are told, and new steps wait for your OK.
+pub async fn add_to_epic(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<EpicAdd>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let c = forge_core::epics::add_to(&store, &shared.env.config.roles, id, &b.text)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    shared.wake.notify_one();
+    Ok(Json(json!({"epic": id, "change": c})))
+}
+
 #[derive(Deserialize, Default)]
 pub struct Archive {
     #[serde(default = "yes")]

@@ -32,11 +32,14 @@ pub const GOAL_CHANGED: &str = "Goal changed: yes";
 
 /// Added to the planner's instructions for a re-plan after you changed the
 /// goal or its notes, in place of [`REPLAN`].
-pub const REPLAN_GOAL: &str = "\n\nThis is a re-plan because the person changed the goal or its notes. Part of the work may be done. \
-Read the new goal and notes, then give the full \"requirements\" list for the new goal: keep the id and wording of each one that still \
-applies, reword ones that changed, leave out ones that no longer apply, and add new ones with new ids (the next free R number). \
-Then plan only what is left so that every requirement not met by the done steps is covered, including redoing or undoing \
-anything the done steps made that no longer fits.";
+pub const REPLAN_GOAL: &str = "\n\nThis is a re-plan because the person changed the goal or added to it. Build on the plan \
+that is there; do not start over. Part of the work may be done, and the steps under \"Planned, not done yet\" stay as they are \
+(they have been told about the change). Read the new goal and notes, then give the full \"requirements\" list: keep the id and \
+wording of each one that still applies, reword ones that changed, leave out ones that no longer apply, and add new ones with new \
+ids (the next free R number). Then give only the NEW steps needed: for new or reworded requirements that no step covers, and to \
+redo or undo anything done that no longer fits. Do not repeat a planned step. If a planned step no longer fits at all, list its \
+number in \"drop\" (for example \"drop\": [12]); leave \"drop\" out when every planned step still fits. If nothing new is needed, \
+give an empty \"tasks\" list.";
 
 const ACTIVE: [TaskStatus; 2] = [TaskStatus::Running, TaskStatus::Checking];
 
@@ -294,6 +297,7 @@ fn replan_task(
     }
     let mut done = Vec::new();
     let mut not_done = Vec::new();
+    let mut gone = Vec::new();
     for t in planner::steps(&c.tasks) {
         if t.status == TaskStatus::Done {
             let r = result_of(store, t.id)?;
@@ -302,18 +306,39 @@ fn replan_task(
             let err = last_error(store, t.id)?
                 .map(|e| format!(": {}", short(&e, 300)))
                 .unwrap_or_default();
-            not_done.push(format!(
-                "- #{} {} ({}){err}",
+            let line = format!(
+                "- #{} {} ({}{}){err}",
                 t.id,
                 t.title,
-                t.status.as_str()
-            ));
+                t.status.as_str(),
+                if t.covers.is_empty() {
+                    String::new()
+                } else {
+                    format!(", covers {}", t.covers.join(", "))
+                }
+            );
+            if goal_changed && finished(t.status) {
+                gone.push(line);
+            } else {
+                not_done.push(line);
+            }
         }
+    }
+    if !gone.is_empty() {
+        spec.push_str(&format!(
+            "\n\nFailed or cancelled (not kept; cover their requirements again if they still apply):\n{}",
+            gone.join("\n")
+        ));
     }
     if !done.is_empty() {
         spec.push_str(&format!("\n\nDone so far:\n{}", done.join("\n")));
     }
-    if !not_done.is_empty() {
+    if !not_done.is_empty() && goal_changed {
+        spec.push_str(&format!(
+            "\n\nPlanned, not done yet (these stay; put a number in \"drop\" only if it no longer fits):\n{}",
+            not_done.join("\n")
+        ));
+    } else if !not_done.is_empty() {
         spec.push_str(&format!(
             "\n\nNot done (your plan replaces these):\n{}",
             not_done.join("\n")
@@ -332,7 +357,7 @@ fn replan_task(
     let task = store.add_task(&NewTask {
         project: epic.project.clone(),
         title: if goal_changed {
-            format!("Re-plan for the new goal: {}", epic.goal)
+            format!("Plan the change: {}", epic.goal)
         } else {
             format!("Re-plan {round}: {}", epic.goal)
         },
@@ -350,7 +375,7 @@ fn replan_task(
         epic.id,
         "replan",
         &if goal_changed {
-            format!("Re-planning the rest for the new goal; you approve it before anything changes: {why}.")
+            format!("Planning steps for the change, keeping the plan there; you approve them before anything changes: {why}.")
         } else {
             format!("Re-planning the rest (round {round} of {MAX_ROUNDS}): {why}.")
         },
@@ -403,12 +428,68 @@ pub fn change_goal(
     };
     store.set_epic_goal(epic_id, goal, spec)?;
     store.add_epic_log(epic_id, "goal", &format!("You changed {what}."))?;
-    let epic = store
-        .get_epic(epic_id)?
-        .ok_or_else(|| anyhow!("epic {epic_id} vanished"))?;
     let mut message = format!("The epic's {what} changed. Goal now: {goal}");
     if !spec.is_empty() {
         message.push_str(&format!("\nNotes now:\n{spec}"));
+    }
+    retell(store, custom_roles, epic_id, what, &message)
+}
+
+/// The heading in an epic's notes above what you added after it started.
+pub const ADDED_HEADING: &str = "Added later:";
+
+/// Add something to an epic in a sentence ("also do X", "change Y"): it
+/// goes into the notes under "Added later:", steps still to finish are
+/// told, and new steps are planned for it, built on the plan there, for
+/// you to approve. A stopped, finished or archived epic comes back to do it.
+pub fn add_to(
+    store: &Store,
+    custom_roles: &[Role],
+    epic_id: i64,
+    text: &str,
+) -> Result<GoalChange> {
+    let epic = store
+        .get_epic(epic_id)?
+        .ok_or_else(|| anyhow!("there is no epic {epic_id}"))?;
+    let text = text.trim();
+    if text.is_empty() {
+        anyhow::bail!("say what to add or change first");
+    }
+    let line = format!("- {}", text.replace('\n', " "));
+    let mut spec = epic.spec.trim().to_string();
+    if spec.lines().any(|l| l.trim() == ADDED_HEADING) {
+        spec.push_str(&format!("\n{line}"));
+    } else {
+        if !spec.is_empty() {
+            spec.push_str("\n\n");
+        }
+        spec.push_str(&format!("{ADDED_HEADING}\n{line}"));
+    }
+    store.set_epic_goal(epic_id, &epic.goal, &spec)?;
+    store.add_epic_log(epic_id, "goal", &format!("You added: {text}"))?;
+    let message = format!(
+        "You added to the epic: {text}\nGoal: {}\nNotes now:\n{spec}",
+        epic.goal.trim()
+    );
+    retell(store, custom_roles, epic_id, "the notes", &message)
+}
+
+/// After the goal or notes changed: steps still to finish are told, and the
+/// planner writes the rest again for you to approve.
+fn retell(
+    store: &Store,
+    custom_roles: &[Role],
+    epic_id: i64,
+    what: &str,
+    message: &str,
+) -> Result<GoalChange> {
+    let message = message.to_string();
+    let epic = store
+        .get_epic(epic_id)?
+        .ok_or_else(|| anyhow!("epic {epic_id} vanished"))?;
+    // Changing an archived epic brings it back: it has work to do again.
+    if epic.archived {
+        store.set_epic_archived(epic_id, false)?;
     }
     let tasks = store.tasks_for_epic(epic_id)?;
     // Steps still to finish read it at their next step.
@@ -1033,6 +1114,83 @@ mod tests {
             store.get_task(steps[1].id).unwrap().unwrap().kind,
             "replaced"
         );
+    }
+
+    #[test]
+    fn adding_to_an_epic_keeps_the_plan_and_adds_steps() {
+        let store = Store::open_in_memory().unwrap();
+        let (epic, plan) =
+            start(&store, &[], "p", "Shopping", "", None, None, false, false).unwrap();
+        let Accepted::Started(steps) = accept(&store, &[], &plan, PLAN).unwrap() else {
+            panic!()
+        };
+        store.set_task_status(plan.id, TaskStatus::Done).unwrap();
+        store
+            .set_task_status(steps[0].id, TaskStatus::Done)
+            .unwrap();
+        store.set_epic_archived(epic.id, true).unwrap();
+        assert!(add_to(&store, &[], epic.id, "  ").is_err());
+        let c = add_to(&store, &[], epic.id, "Also export it as CSV").unwrap();
+        assert_eq!(c.then, "replan");
+        assert_eq!(c.told, vec![steps[1].id]);
+        let e = store.get_epic(epic.id).unwrap().unwrap();
+        assert!(!e.archived);
+        assert_eq!(e.spec, "Added later:\n- Also export it as CSV");
+        add_to(&store, &[], epic.id, "Sort by aisle").ok();
+        let e = store.get_epic(epic.id).unwrap().unwrap();
+        assert_eq!(
+            e.spec,
+            "Added later:\n- Also export it as CSV\n- Sort by aisle"
+        );
+        let replan = store
+            .tasks_for_epic(epic.id)
+            .unwrap()
+            .into_iter()
+            .filter(|t| t.kind == "replan" && t.status == TaskStatus::Queued)
+            .max_by_key(|t| t.id)
+            .unwrap();
+        assert!(is_goal_replan(&replan));
+        assert!(
+            replan.spec.contains("Planned, not done yet"),
+            "{}",
+            replan.spec
+        );
+        // The planner keeps R1 and R2 and adds only a step for R3.
+        let more = r#"{"requirements": [{"id": "R1", "text": "A list"}, {"id": "R2", "text": "A total"}, {"id": "R3", "text": "A CSV export"}],
+          "tasks": [{"title": "Export as CSV", "spec": "x", "covers": ["R3"]}]}"#;
+        assert!(matches!(
+            accept(&store, &[], &replan, more).unwrap(),
+            Accepted::Proposed
+        ));
+        let d = diff(&store, epic.id).unwrap().unwrap();
+        assert!(d.dropped.is_empty(), "{d:?}");
+        assert_eq!(d.kept.len(), 2, "{d:?}");
+        assert_eq!(d.added, vec!["Export as CSV"]);
+        assert_eq!(d.reqs_added, vec!["R3: A CSV export"]);
+        let new = approve(&store, &[], epic.id, &[], None).unwrap();
+        assert_eq!(new.len(), 1);
+        let t = store.get_task(steps[1].id).unwrap().unwrap();
+        assert_ne!(t.kind, "replaced");
+        // A plan that covers nothing new is not missing its steps; a planned
+        // step can be dropped by number.
+        add_to(&store, &[], epic.id, "Drop the total").unwrap();
+        let replan = store
+            .tasks_for_epic(epic.id)
+            .unwrap()
+            .into_iter()
+            .filter(|t| t.kind == "replan" && t.status == TaskStatus::Queued)
+            .max_by_key(|t| t.id)
+            .unwrap();
+        let fewer = format!(
+            r##"{{"requirements": [{{"id": "R1", "text": "A list"}}, {{"id": "R3", "text": "A CSV export"}}], "tasks": [], "drop": ["#{}"]}}"##,
+            steps[1].id
+        );
+        assert!(matches!(
+            accept(&store, &[], &replan, &fewer).unwrap(),
+            Accepted::Proposed
+        ));
+        let d = diff(&store, epic.id).unwrap().unwrap();
+        assert_eq!(d.dropped, vec![format!("#{} Add the total", steps[1].id)]);
     }
 
     #[test]

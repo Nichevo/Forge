@@ -4227,7 +4227,7 @@ async function epic(id) {
   return h("div", {},
     h("div", { class: "row spread" }, h("h1", {}, "Epic #" + e.id + " " + e.goal), h("span", {}, e.archived && h("span", { class: "pill", style: "margin-right:6px" }, "archived"), pill(c.status))),
     h("div", { class: "banner" + (c.status === "stuck" ? " warn" : "") },
-      e.proposal && e.proposal.kind === "replan" ? (e.proposal.goal_change ? "You changed the goal, so the rest was re-planned. Approve the new steps to go on; until then the steps carry on as they were." : "A step could not be done, so the rest was re-planned. Approve the new steps to go on.") : EPIC_STATUS[c.status] || c.status,
+      e.proposal && e.proposal.kind === "replan" ? (e.proposal.goal_change ? "You changed or added to the goal, so the plan was built on: what is there stays, with new steps for the change. Approve it to go on; until then the steps carry on as they were." : "A step could not be done, so the rest was re-planned. Approve the new steps to go on.") : EPIC_STATUS[c.status] || c.status,
       c.status === "stuck" && lastStuck ? " " + lastStuck.text : ""),
     approvals.length + waiting.length > 0 && h("div", { class: "epic-waiting" },
       h("h2", {}, "Waiting for you", h("span", { class: "h2-note" }, "answer here, or open the step")),
@@ -4304,11 +4304,24 @@ function goalCard(c) {
   const e = c.epic;
   const editing = epicEditing.has(e.id);
   if (!editing) {
+    // The quick way to change things: one sentence, and the plan grows.
+    const firstPlan = e.proposal && e.proposal.kind === "plan";
+    const more = h("textarea", { rows: 2, "data-keep": "epic-add-" + e.id, placeholder: "Add or change something, e.g. \"also export it as CSV\" or \"use euros, not dollars\"" });
+    const revive = e.archived ? " It comes back from the archive." : e.stage === "stopped" || e.stage === "done" ? " The epic starts again for it." : "";
     return h("div", { class: "card" },
       h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "Goal"),
-        !["stopped"].includes(e.stage) && h("button", { class: "small", onclick: () => { epicEditing.add(e.id); render(); } }, "Edit goal")),
+        h("button", { class: "small", onclick: () => { epicEditing.add(e.id); render(); } }, "Edit goal and notes")),
       h("p", { style: "margin:6px 0 0" }, e.goal),
-      e.spec && h("pre", { style: "margin-top:8px" }, e.spec));
+      e.spec && h("pre", { style: "margin-top:8px" }, e.spec),
+      h("div", { class: "epic-add", style: "margin-top:12px" },
+        more,
+        h("div", { class: "row", style: "margin-top:6px;gap:8px;align-items:center" },
+          h("button", { class: "primary small", onclick: act(async () => {
+            const r = await api("POST", "/api/epics/" + e.id + "/add", { text: more.value });
+            more.value = "";
+            return r;
+          }, (r) => r.change.then === "told" ? "Added; the planner still writing was told" : "Added; planning the new steps") }, firstPlan ? "Add to the plan" : "Add to the epic"),
+          h("span", { class: "muted small grow" }, "Nothing is thrown away: done and planned steps stay, the steps still to run are told, and only new steps are planned for it. You approve them first." + revive))));
   }
   const goal = h("textarea", { rows: 3, "data-keep": "epic-goal-" + e.id, "aria-label": "Goal" });
   goal.value = e.goal;
@@ -4397,7 +4410,7 @@ function replanReview(c) {
   const list = (items, cls, label) => items.length > 0 && h("div", {},
     h("h3", {}, label), h("ul", { class: "diff-list" }, items.map((x) => h("li", { class: cls }, x))));
   return h("div", { class: "card review-plan" },
-    h("h2", { style: "margin-top:0" }, d.goal_change ? "Approve the plan for the new goal" : "Approve the re-plan"),
+    h("h2", { style: "margin-top:0" }, d.goal_change ? "Approve the changes to the plan" : "Approve the re-plan"),
     p.reason && h("p", {}, "Why: " + p.reason),
     d.goal_change && (d.reqs_added.length + d.reqs_changed.length + d.reqs_dropped.length === 0
       ? h("p", { class: "muted small" }, "The requirements stay as they were.")
@@ -4405,7 +4418,7 @@ function replanReview(c) {
         list(d.reqs_added, "added", "New requirements"),
         list(d.reqs_changed, "kept", "Reworded requirements"),
         list(d.reqs_dropped, "dropped", "Requirements dropped"))),
-    list(d.kept, "kept", "Kept (done)"),
+    list(d.kept, "kept", d.goal_change ? "Kept (done or still to do)" : "Kept (done)"),
     list(d.dropped, "dropped", "Dropped"),
     (d.stops || []).length > 0 && h("p", { class: "bad-text small" }, "Approving stops " + d.stops.join(", ") + ", which is still running."),
     list(d.added, "added", "New steps"),
