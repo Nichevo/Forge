@@ -3495,7 +3495,9 @@ async fn forge_noticed_finds_repeat_failures_and_news_and_learns() {
     let mut page = Value::Null;
     for _ in 0..100 {
         let (_, p) = c.get("/api/noticed").await;
-        if !p["last"]["at"].is_null() && p["looking"] == false {
+        // The looking flag is shared, and a look of its own may have
+        // finished first: wait for the one asked for here.
+        if p["last"]["by_hand"] == true && p["looking"] == false {
             page = p;
             break;
         }
