@@ -209,6 +209,7 @@ pub fn parse(text: &str, custom_roles: &[Role]) -> Result<(Option<String>, Plan)
         tasks: plan_tasks,
         questions: Vec::new(),
         milestones,
+        drop: Vec::new(),
     };
     let wrong = planner::problems(&plan, &all_roles(custom_roles));
     if !wrong.is_empty() {

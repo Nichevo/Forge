@@ -1531,6 +1531,33 @@ async fn a_goal_is_planned_into_an_epic_and_every_requirement_is_met() {
 }
 
 #[tokio::test]
+async fn use_over_time_comes_from_the_minutes_kept() {
+    let paths = temp_paths("usage-history");
+    let data = paths.data_dir.clone();
+    let (base, shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let m = forge_core::usage::Minute {
+        at: chrono::Utc::now() - chrono::Duration::minutes(5),
+        cpu_avg: 30.0,
+        cpu_max: 88.0,
+        ram_total_mb: 16000.0,
+        ..Default::default()
+    };
+    shared.store().unwrap().add_usage_minute(&m).unwrap();
+    let (code, r) = c.get("/api/resources/history?range=1h").await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["over"]["minutes"], 1, "{r}");
+    assert_eq!(r["over"]["peaks"]["cpu"]["value"], 88.0, "{r}");
+    assert_eq!(r["over"]["hours"].as_array().unwrap().len(), 24);
+    let (code, _) = c.get("/api/resources/history?range=2y").await;
+    assert_eq!(code, 400);
+}
+
+#[tokio::test]
 async fn epics_can_be_archived_and_deleted() {
     let paths = temp_paths("epic-delete");
     let data = paths.data_dir.clone();
@@ -1569,8 +1596,11 @@ async fn epics_can_be_archived_and_deleted() {
     );
     let (_, list) = c.get("/api/epics?archived=true").await;
     assert_eq!(list[0]["id"], a, "{list}");
+    // Archived means stopped, never "running".
+    assert_eq!(list[0]["status"], "stopped", "{list}");
     let (_, e) = c.get(&format!("/api/epics/{a}")).await;
     assert_eq!(e["epic"]["stage"], "stopped", "{e}");
+    assert_eq!(e["status"], "stopped", "{e}");
     c.post(&format!("/api/epics/{a}/archive"), json!({"on": false}))
         .await;
     let (_, list) = c.get("/api/epics").await;
@@ -3465,7 +3495,9 @@ async fn forge_noticed_finds_repeat_failures_and_news_and_learns() {
     let mut page = Value::Null;
     for _ in 0..100 {
         let (_, p) = c.get("/api/noticed").await;
-        if !p["last"]["at"].is_null() && p["looking"] == false {
+        // The looking flag is shared, and a look of its own may have
+        // finished first: wait for the one asked for here.
+        if p["last"]["by_hand"] == true && p["looking"] == false {
             page = p;
             break;
         }

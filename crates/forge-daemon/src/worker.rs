@@ -933,6 +933,8 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
             // Hits and clear readings in a row, so Forge neither jumps at a
             // moment's spike nor carries on the moment it dips.
             let (mut hits, mut clear) = (0u32, 0u32);
+            // Readings since the last minute was kept (This PC > Over time).
+            let mut minute: Vec<forge_core::resources::Reading> = Vec::new();
             loop {
                 let limits = &shared.env.config.limits;
                 let mut list = limits.step_aside_for.clone();
@@ -963,6 +965,16 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                             }
                         }
                     }
+                }
+                minute.push(r.clone());
+                if minute.len() >= 30 {
+                    let tasks = shared.running.lock().unwrap().len();
+                    if let Some(m) = forge_core::usage::summarise(&minute, tasks) {
+                        if let Err(e) = shared.store().and_then(|s| s.add_usage_minute(&m)) {
+                            eprintln!("could not keep a minute of use: {e:#}");
+                        }
+                    }
+                    minute.clear();
                 }
                 {
                     let mut readings = shared.readings.lock().unwrap();

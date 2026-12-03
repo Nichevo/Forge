@@ -540,13 +540,33 @@ pub async fn change_goal(
     Ok(Json(json!({"epic": id, "change": c})))
 }
 
+#[derive(Deserialize)]
+pub struct EpicAdd {
+    text: String,
+}
+
+/// Add to an epic in a sentence: the plan is built on, not replaced. Steps
+/// still to finish are told, and new steps wait for your OK.
+pub async fn add_to_epic(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<EpicAdd>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let c = forge_core::epics::add_to(&store, &shared.env.config.roles, id, &b.text)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    shared.wake.notify_one();
+    Ok(Json(json!({"epic": id, "change": c})))
+}
+
 #[derive(Deserialize, Default)]
 pub struct Archive {
     #[serde(default = "yes")]
     on: bool,
 }
 
-/// Archive an epic: it is stopped if still going, and hidden from the list.
+/// Archive an epic: it is stopped if still going (running steps too), and
+/// hidden from the list.
 pub async fn archive_epic(
     State(shared): State<Arc<Shared>>,
     Path(id): Path<i64>,
@@ -561,6 +581,24 @@ pub async fn archive_epic(
     if on && !matches!(e.stage.as_str(), "done" | "stopped") {
         stopped = forge_core::epics::stop(&store, id)?;
     }
+    // An archived epic runs nothing: steps still running are stopped too.
+    if on {
+        let running: Vec<i64> = store
+            .tasks_for_epic(id)?
+            .into_iter()
+            .filter(|t| matches!(t.status, TaskStatus::Running | TaskStatus::Checking))
+            .map(|t| t.id)
+            .collect();
+        drop(store);
+        for t in running {
+            if crate::worker::stop_task(&shared, t, "its epic was archived").is_ok() {
+                stopped += 1;
+            }
+        }
+    } else {
+        drop(store);
+    }
+    let store = shared.store()?;
     store.set_epic_archived(id, on)?;
     store.add_epic_log(
         id,

@@ -124,6 +124,29 @@ pub struct Plan {
     pub questions: Vec<Question>,
     #[serde(default)]
     pub milestones: Vec<String>,
+    /// After you changed or added to the goal: planned steps (by task id)
+    /// that no longer fit and go. Every other planned step stays.
+    #[serde(
+        default,
+        deserialize_with = "step_ids",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub drop: Vec<i64>,
+}
+
+/// Step ids as numbers or text such as "#12".
+fn step_ids<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<i64>, D::Error> {
+    let v = match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Array(v) => v,
+        one => vec![one],
+    };
+    Ok(v.iter()
+        .filter_map(|x| match x {
+            serde_json::Value::Number(n) => n.as_i64(),
+            serde_json::Value::String(t) => t.trim().trim_start_matches('#').trim().parse().ok(),
+            _ => None,
+        })
+        .collect())
 }
 
 /// A plan or re-plan waiting for you to approve it.
@@ -501,27 +524,62 @@ pub fn accept(
     let roles = all_roles(custom_roles);
     let replan = plan_task.kind == "replan";
     let goal_change = crate::epics::is_goal_replan(plan_task);
-    let (wrong, replaces, reason) = if replan {
+    let (wrong, replaces, reason) = if replan && goal_change {
+        // You changed or added to the goal: the plan grows. Steps planned
+        // and not done stay, unless the planner drops them as no longer
+        // fitting; the new steps cover what nothing kept covers.
         let c = coverage(store, epic_id).map_err(|e| format!("{e:#}"))?;
-        let open: Vec<String> = if goal_change {
-            // The new goal's requirements: those no done step covers.
-            if plan.requirements.is_empty() {
-                plan.requirements = epic.requirements.clone();
+        if plan.requirements.is_empty() {
+            plan.requirements = epic.requirements.clone();
+        }
+        let pending: Vec<&Task> = steps(&c.tasks)
+            .filter(|t| {
+                !matches!(
+                    t.status,
+                    TaskStatus::Done | TaskStatus::Failed | TaskStatus::Cancelled
+                )
+            })
+            .collect();
+        plan.drop.retain(|id| pending.iter().any(|t| t.id == *id));
+        // A step for requirements that all went goes too.
+        for t in &pending {
+            let gone = !t.covers.is_empty()
+                && t.covers
+                    .iter()
+                    .all(|x| !plan.requirements.iter().any(|r| &r.id == x));
+            if gone && !plan.drop.contains(&t.id) {
+                plan.drop.push(t.id);
             }
-            plan.requirements
-                .iter()
-                .filter(|r| {
-                    !steps(&c.tasks).any(|t| {
-                        t.status == TaskStatus::Done && t.covers.iter().any(|x| x == &r.id)
-                    }) || epic
-                        .requirements
-                        .iter()
-                        .find(|o| o.id == r.id)
-                        .map_or(true, |o| o.text.trim() != r.text.trim())
-                })
-                .map(|r| r.id.clone())
-                .collect()
-        } else {
+        }
+        let kept: Vec<&&Task> = pending
+            .iter()
+            .filter(|t| !plan.drop.contains(&t.id))
+            .collect();
+        let open: Vec<String> = plan
+            .requirements
+            .iter()
+            .filter(|r| {
+                let reworded = epic
+                    .requirements
+                    .iter()
+                    .find(|o| o.id == r.id)
+                    .map_or(true, |o| o.text.trim() != r.text.trim());
+                let by_kept = kept.iter().any(|t| t.covers.iter().any(|x| x == &r.id));
+                let by_done = steps(&c.tasks)
+                    .any(|t| t.status == TaskStatus::Done && t.covers.iter().any(|x| x == &r.id));
+                !by_kept && (!by_done || reworded)
+            })
+            .map(|r| r.id.clone())
+            .collect();
+        let mut wrong = problems_covering(&plan, &roles, &open);
+        if open.is_empty() {
+            // Nothing new to cover: keeping the plan as it is, is fine.
+            wrong.retain(|w| w != "there are no tasks");
+        }
+        (wrong, plan.drop.clone(), reason_of(plan_task))
+    } else if replan {
+        let c = coverage(store, epic_id).map_err(|e| format!("{e:#}"))?;
+        let open: Vec<String> = {
             // A re-plan keeps the epic's requirements and covers the open ones.
             plan.requirements = epic.requirements.clone();
             crate::epics::open_of(plan_task).unwrap_or_else(|| {
@@ -862,7 +920,7 @@ pub fn coverage(store: &Store, epic_id: i64) -> Result<Coverage> {
     };
     let needs_you = [TaskStatus::Waiting, TaskStatus::NeedsReview];
     let status = match epic.stage.as_str() {
-        "review" | "checking" | "stuck" | "done" => epic.stage.clone(),
+        "review" | "checking" | "stuck" | "done" | "stopped" => epic.stage.clone(),
         "planning" if any(&[TaskStatus::Failed, TaskStatus::Cancelled]) => "failed".into(),
         "planning" if any(&needs_you) => "waiting".into(),
         "planning" => "planning".into(),

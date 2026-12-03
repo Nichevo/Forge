@@ -12,7 +12,7 @@ use crate::monitor::Sample;
 use crate::ollama::ChatStats;
 
 /// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 25;
+const SCHEMA_VERSION: i64 = 26;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -367,6 +367,32 @@ CREATE TABLE connection_reads (
     at          TEXT NOT NULL
 );
 CREATE INDEX idx_connection_reads ON connection_reads(connection, at);
+"#;
+
+/// Schema 26: this PC's use, one row a minute (average and peak), kept
+/// for 30 days, for This PC > Over time (see `usage.rs`).
+const MIGRATION_26: &str = r#"
+CREATE TABLE usage_minutes (
+    at            TEXT PRIMARY KEY,
+    cpu_avg       REAL NOT NULL,
+    cpu_max       REAL NOT NULL,
+    ram_avg_mb    REAL NOT NULL,
+    ram_max_mb    REAL NOT NULL,
+    ram_total_mb  REAL NOT NULL,
+    vram_avg_mb   REAL,
+    vram_max_mb   REAL,
+    vram_total_mb REAL,
+    gpu_avg       REAL,
+    gpu_max       REAL,
+    power_avg_w   REAL,
+    down_avg_kbps REAL NOT NULL,
+    down_max_kbps REAL NOT NULL,
+    up_avg_kbps   REAL NOT NULL,
+    up_max_kbps   REAL NOT NULL,
+    models_max_mb REAL NOT NULL,
+    forge_max_mb  REAL NOT NULL,
+    tasks         INTEGER NOT NULL DEFAULT 0
+);
 "#;
 
 const MIGRATION_24: &str = r#"
@@ -790,7 +816,7 @@ pub struct ResourceSummary {
 }
 
 pub struct Store {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 /// One read of a connection, for its log.
@@ -964,6 +990,9 @@ impl Store {
         }
         if version < 25 {
             self.conn.execute_batch(MIGRATION_25)?;
+        }
+        if version < 26 {
+            self.conn.execute_batch(MIGRATION_26)?;
         }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;

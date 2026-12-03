@@ -314,7 +314,7 @@ function drawSidebar() {
   drawMeters();
   const v = document.getElementById("version");
   v.replaceChildren("Forge " + status.version,
-    status.update_available && !updateWatch ? h("div", {}, h("a", { href: "#/settings" }, "Update to " + status.update_available.version)) : "");
+    status.update_available && !updateWatch ? h("div", {}, h("a", { href: "#/updates" }, "Update to " + status.update_available.version)) : "");
   const approvals = status.pending_approvals || [];
   const asking = new Set(approvals.map((a) => a.task_id));
   const waiting = approvals.length + (status.waiting || []).filter((t) => !asking.has(t.id)).length;
@@ -340,7 +340,7 @@ const PAGE_GROUPS = [
   { nav: "schedules", tabs: [] },
   { nav: "library", tabs: [["memory", "#/memory", "Memory"], ["docs", "#/docs", "Docs"], ["mockups", "#/mockups", "Mockups"], ["playbooks", "#/playbooks", "Playbooks"]] },
   { nav: "system", tabs: [["system", "#/system", "Live use"], ["models", "#/models", "Models"], ["containers", "#/containers", "Containers"]] },
-  { nav: "settings", tabs: [["settings", "#/settings", "General"], ["connections", "#/connections", "Connections"], ["lookback", "#/lookback", "Look back"], ["problems", "#/problems", "Problems"]] },
+  { nav: "settings", tabs: [["settings", "#/settings", "General"], ["updates", "#/updates", "Updates"], ["connections", "#/connections", "Connections"], ["lookback", "#/lookback", "Look back"], ["problems", "#/problems", "Problems"]] },
 ];
 // Detail pages and the tab they belong under.
 const PAGE_OF = { task: "tasks", codeView: "tasks", compareView: "tasks", codeLog: "epics", epic: "epics", report: "home", projectSettings: "home", studio: "mockups", capture: "home" };
@@ -351,7 +351,7 @@ function pageGroup(name) {
 function pageTabs(name) {
   const g = pageGroup(name);
   if (!g.tabs.some((t) => t[0] === name)) return null;
-  const counts = { noticed: (status.noticed && status.noticed.count) || 0, problems: status.problems_unseen || 0 };
+  const counts = { noticed: (status.noticed && status.noticed.count) || 0, problems: status.problems_unseen || 0, updates: status.update_available ? 1 : 0 };
   return h("nav", { class: "page-tabs", "aria-label": "Pages" }, g.tabs.map(([key, href, label]) =>
     h("a", { href, class: key === name ? "on" : null, "aria-current": key === name ? "page" : null }, label,
       counts[key] ? h("span", { class: "count" }, counts[key]) : "")));
@@ -365,7 +365,7 @@ const JUMP_PAGES = [
   ["Schedules", "#/schedules", "Day, week and list"], ["Quiet hours", "#/schedules", "Schedules"],
   ["Memory", "#/memory", "Library"], ["Docs", "#/docs", "Library"], ["Mockups", "#/mockups", "Library"], ["Playbooks", "#/playbooks", "Library"],
   ["This PC", "#/system", "Live use"], ["Models", "#/models", "This PC"], ["Containers", "#/containers", "This PC"],
-  ["Settings", "#/settings", "General"], ["Connections", "#/connections", "Settings"], ["Look back", "#/lookback", "Settings"], ["Problems", "#/problems", "Settings"],
+  ["Settings", "#/settings", "General"], ["Updates", "#/updates", "Settings"], ["Check for updates", "#/updates", "Settings"], ["Connections", "#/connections", "Settings"], ["Look back", "#/lookback", "Settings"], ["Problems", "#/problems", "Settings"],
   ["Morning report", "#/report", "Inbox"], ["New project", "#/projects/new", "Projects"], ["Quick capture", "#/capture", "Press N"],
 ];
 let jumpTasks = null;
@@ -433,7 +433,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { home, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, system, problems, settings, schedules, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
+  const views = { home, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, system, problems, settings, updates: updatesPage, schedules, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
   const fn = views[view.name] || home;
   try {
     let node = await fn(view.arg, fresh);
@@ -509,7 +509,9 @@ function putPlace(main, was) {
     if (!b || el.tagName === "TEXTAREA") continue;
     if (b.bottom) { el.scrollTop = el.scrollHeight; continue; }
     el.scrollTop = b.top;
-    if (b.unseen || el.scrollHeight > b.height + 4) newOutputButton(el);
+    // Only boxes of output get "New output"; a list that changed (the
+    // Inbox after you answer, say) just keeps your place.
+    if (el.matches(FOLLOW) && (b.unseen || el.scrollHeight > b.height + 4)) newOutputButton(el);
   }
   const d = document.documentElement;
   if (was.bottom) window.scrollTo(0, d.scrollHeight);
@@ -4227,7 +4229,7 @@ async function epic(id) {
   return h("div", {},
     h("div", { class: "row spread" }, h("h1", {}, "Epic #" + e.id + " " + e.goal), h("span", {}, e.archived && h("span", { class: "pill", style: "margin-right:6px" }, "archived"), pill(c.status))),
     h("div", { class: "banner" + (c.status === "stuck" ? " warn" : "") },
-      e.proposal && e.proposal.kind === "replan" ? (e.proposal.goal_change ? "You changed the goal, so the rest was re-planned. Approve the new steps to go on; until then the steps carry on as they were." : "A step could not be done, so the rest was re-planned. Approve the new steps to go on.") : EPIC_STATUS[c.status] || c.status,
+      e.proposal && e.proposal.kind === "replan" ? (e.proposal.goal_change ? "You changed or added to the goal, so the plan was built on: what is there stays, with new steps for the change. Approve it to go on; until then the steps carry on as they were." : "A step could not be done, so the rest was re-planned. Approve the new steps to go on.") : EPIC_STATUS[c.status] || c.status,
       c.status === "stuck" && lastStuck ? " " + lastStuck.text : ""),
     approvals.length + waiting.length > 0 && h("div", { class: "epic-waiting" },
       h("h2", {}, "Waiting for you", h("span", { class: "h2-note" }, "answer here, or open the step")),
@@ -4279,7 +4281,7 @@ function epicRemoveCard(c) {
       h("div", { class: "grow" },
         h("h3", { style: "margin-top:0" }, e.archived ? "Bring it back" : "Archive"),
         h("p", { class: "muted small" }, e.archived ? "It shows in the epics list again. It stays stopped; re-plan it to carry on."
-          : "Stops it if it is still going (steps not started are cancelled" + (running ? ", running ones finish" : "") + ") and hides it from the list. Nothing is deleted; Show archived finds it."),
+          : "Stops it if it is still going (steps not started are cancelled" + (running ? ", and the " + running + " running now " + (running === 1 ? "is" : "are") + " stopped" : "") + ") and hides it from the list. Nothing is deleted; Show archived finds it."),
         h("button", { onclick: act(() => api("POST", "/api/epics/" + id + "/archive", { on: !e.archived }), e.archived ? "Back in the list" : "Archived") }, e.archived ? "Unarchive" : "Archive")),
       h("div", { class: "grow" },
         h("h3", { style: "margin-top:0" }, "Delete"),
@@ -4304,11 +4306,24 @@ function goalCard(c) {
   const e = c.epic;
   const editing = epicEditing.has(e.id);
   if (!editing) {
+    // The quick way to change things: one sentence, and the plan grows.
+    const firstPlan = e.proposal && e.proposal.kind === "plan";
+    const more = h("textarea", { rows: 2, "data-keep": "epic-add-" + e.id, placeholder: "Add or change something, e.g. \"also export it as CSV\" or \"use euros, not dollars\"" });
+    const revive = e.archived ? " It comes back from the archive." : e.stage === "stopped" || e.stage === "done" ? " The epic starts again for it." : "";
     return h("div", { class: "card" },
       h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "Goal"),
-        !["stopped"].includes(e.stage) && h("button", { class: "small", onclick: () => { epicEditing.add(e.id); render(); } }, "Edit goal")),
+        h("button", { class: "small", onclick: () => { epicEditing.add(e.id); render(); } }, "Edit goal and notes")),
       h("p", { style: "margin:6px 0 0" }, e.goal),
-      e.spec && h("pre", { style: "margin-top:8px" }, e.spec));
+      e.spec && h("pre", { style: "margin-top:8px" }, e.spec),
+      h("div", { class: "epic-add", style: "margin-top:12px" },
+        more,
+        h("div", { class: "row", style: "margin-top:6px;gap:8px;align-items:center" },
+          h("button", { class: "primary small", onclick: act(async () => {
+            const r = await api("POST", "/api/epics/" + e.id + "/add", { text: more.value });
+            more.value = "";
+            return r;
+          }, (r) => r.change.then === "told" ? "Added; the planner still writing was told" : "Added; planning the new steps") }, firstPlan ? "Add to the plan" : "Add to the epic"),
+          h("span", { class: "muted small grow" }, "Nothing is thrown away: done and planned steps stay, the steps still to run are told, and only new steps are planned for it. You approve them first." + revive))));
   }
   const goal = h("textarea", { rows: 3, "data-keep": "epic-goal-" + e.id, "aria-label": "Goal" });
   goal.value = e.goal;
@@ -4397,7 +4412,7 @@ function replanReview(c) {
   const list = (items, cls, label) => items.length > 0 && h("div", {},
     h("h3", {}, label), h("ul", { class: "diff-list" }, items.map((x) => h("li", { class: cls }, x))));
   return h("div", { class: "card review-plan" },
-    h("h2", { style: "margin-top:0" }, d.goal_change ? "Approve the plan for the new goal" : "Approve the re-plan"),
+    h("h2", { style: "margin-top:0" }, d.goal_change ? "Approve the changes to the plan" : "Approve the re-plan"),
     p.reason && h("p", {}, "Why: " + p.reason),
     d.goal_change && (d.reqs_added.length + d.reqs_changed.length + d.reqs_dropped.length === 0
       ? h("p", { class: "muted small" }, "The requirements stay as they were.")
@@ -4405,7 +4420,7 @@ function replanReview(c) {
         list(d.reqs_added, "added", "New requirements"),
         list(d.reqs_changed, "kept", "Reworded requirements"),
         list(d.reqs_dropped, "dropped", "Requirements dropped"))),
-    list(d.kept, "kept", "Kept (done)"),
+    list(d.kept, "kept", d.goal_change ? "Kept (done or still to do)" : "Kept (done)"),
     list(d.dropped, "dropped", "Dropped"),
     (d.stops || []).length > 0 && h("p", { class: "bad-text small" }, "Approving stops " + d.stops.join(", ") + ", which is still running."),
     list(d.added, "added", "New steps"),
@@ -4736,12 +4751,17 @@ function drawMeters() {
 }
 
 // A line chart on a canvas. `series` is [{label, color, values}]; nulls are gaps.
-function chart(series, max, format) {
+// opts: { legend: "peak" to show each line's highest value instead of its
+// last, labels: [left, right] under the graph }. A series with dash: true
+// is drawn dashed (an average under its peak).
+function chart(series, max, format, opts) {
+  opts = opts || {};
   const canvas = h("canvas", { class: "chart", height: "140" });
   const legend = h("div", { class: "legend" }, series.map((s) => {
-    const last = [...s.values].reverse().find((v) => v !== null && v !== undefined);
-    return h("span", {}, h("i", { style: "background:" + s.color }), s.label + " " + (last === undefined ? "–" : format(last)));
-  }));
+    const vals = s.values.filter((v) => v !== null && v !== undefined);
+    const shown = opts.legend === "peak" ? (vals.length ? Math.max(...vals) : undefined) : [...s.values].reverse().find((v) => v !== null && v !== undefined);
+    return h("span", {}, h("i", { style: "background:" + s.color + (s.dash ? ";opacity:.55" : "") }), s.label + " " + (shown === undefined ? "–" : format(shown)));
+  }), opts.labels && h("span", { class: "chart-span muted" }, opts.labels[0] + " → " + opts.labels[1]));
   requestAnimationFrame(() => {
     const ratio = window.devicePixelRatio || 1;
     const w = canvas.clientWidth || 400, hgt = 140;
@@ -4759,7 +4779,7 @@ function chart(series, max, format) {
     }
     for (const s of series) {
       const n = s.values.length;
-      c.strokeStyle = s.color; c.lineWidth = 2; c.beginPath();
+      c.strokeStyle = s.color; c.lineWidth = s.dash ? 1.5 : 2; c.setLineDash(s.dash ? [4, 3] : []); c.globalAlpha = s.dash ? 0.7 : 1; c.beginPath();
       let pen = false;
       s.values.forEach((v, i) => {
         if (v === null || v === undefined) { pen = false; return; }
@@ -4769,12 +4789,92 @@ function chart(series, max, format) {
         pen = true;
       });
       c.stroke();
+      c.setLineDash([]); c.globalAlpha = 1;
     }
   });
   return h("div", {}, canvas, legend);
 }
 
 const COLORS = { a: "#d9661f", b: "#2f6fb0", c: "#2f8a4c", d: "#8e5bb5" };
+
+// This PC over an hour to a month, from the minute Forge keeps (30 days).
+const USAGE_RANGES = [["1h", "1 hour"], ["6h", "6 hours"], ["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"]];
+let usageRange = "24h";
+try { usageRange = localStorage.getItem("forge-usage-range") || "24h"; } catch (e) { /* private window */ }
+let usageCache = null;
+async function usageOverTime(g) {
+  // The page redraws every 2 s; the minutes change once a minute.
+  if (!usageCache || usageCache.range !== usageRange || Date.now() - usageCache.got > 30000) {
+    usageCache = { range: usageRange, got: Date.now(), data: (await api("GET", "/api/resources/history?range=" + usageRange)).over };
+  }
+  const o = usageCache.data;
+  const chips = h("div", { class: "chip-row" }, USAGE_RANGES.map(([k, label]) =>
+    h("button", { class: "small" + (k === usageRange ? " primary" : ""), onclick: () => {
+      usageRange = k; try { localStorage.setItem("forge-usage-range", k); } catch (e) { /* fine */ }
+      render();
+    } }, label)));
+  const head = h("div", { class: "row spread" }, h("h2", {}, "Over time"), chips);
+  if (!o.minutes) return h("div", {}, head, empty("Forge keeps a minute of use at a time from version 0.45.1. The first shows here a minute after it starts."));
+  // One slot per step, so a time Forge was off shows as a gap.
+  const since = new Date(o.since).getTime();
+  const slots = Math.ceil((new Date(o.until).getTime() - since) / (o.step_s * 1000));
+  const line = (k) => {
+    const out = new Array(slots).fill(null);
+    for (const p of o.points) {
+      const i = Math.floor((new Date(p.at).getTime() - since) / (o.step_s * 1000));
+      if (i >= 0 && i < slots) out[i] = p[k];
+    }
+    return out;
+  };
+  const long = usageRange === "7d" || usageRange === "30d";
+  const at = (iso) => new Date(iso).toLocaleString([], long ? { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" } : { hour: "numeric", minute: "2-digit" });
+  const labels = [at(o.since), "now"];
+  const pk = o.peaks || {};
+  const peakTile = (name, key, fmt, of) => pk[key] && h("div", { class: "card tile" },
+    h("div", { class: "muted small" }, "Highest " + name), h("div", { class: "big" }, fmt(pk[key].value) + (of ? " / " + of : "")), h("div", { class: "muted small" }, at(pk[key].at)));
+  const gpuName = g ? g.name.replace("NVIDIA GeForce ", "") : "GPU";
+  const card = (title, c) => h("div", { class: "card" }, h("h3", {}, title), c);
+  const pct = (v) => Math.round(v) + "%";
+  // Busiest hours of the day (your time), averaged over the range.
+  const hours = o.hours || [];
+  const strip = (label, key, top, fmt) => {
+    const has = hours.some((x) => x.minutes && x[key] !== null && x[key] !== undefined);
+    if (!has) return null;
+    return h("div", { class: "hour-row" }, h("span", { class: "hour-label small muted" }, label),
+      hours.map((x) => {
+        const v = x[key];
+        const f = x.minutes && v !== null && v !== undefined ? Math.min(1, v / (top || 1)) : null;
+        return h("span", { class: "hour-cell" + (f === null ? " none" : ""), style: f === null ? null : "--f:" + f.toFixed(2),
+          title: x.hour + ":00 · " + (f === null ? "no readings" : fmt(v) + " on average over " + x.minutes + " min") });
+      }));
+  };
+  return h("div", {},
+    head,
+    h("p", { class: "muted small" }, "Solid lines are the peaks, dashed the averages, each point " + (o.step_s >= 3600 ? Math.round(o.step_s / 360) / 10 + " h" : Math.round(o.step_s / 60) + " min") + ". Forge keeps 30 days."),
+    h("div", { class: "grid tiles" },
+      peakTile("CPU", "cpu", pct),
+      peakTile("RAM", "ram_mb", (v) => gb(v), o.ram_total_mb && gb(o.ram_total_mb) + " GB"),
+      peakTile("VRAM", "vram_mb", (v) => gb(v), o.vram_total_mb && gb(o.vram_total_mb) + " GB"),
+      peakTile("GPU busy", "gpu", pct),
+      peakTile("GPU power", "power_w", (v) => Math.round(v) + " W"),
+      peakTile("download", "down_kbps", rate)),
+    h("div", { class: "grid charts", style: "margin-top:12px" },
+      card("CPU", chart([{ label: "Peak", color: COLORS.a, values: line("cpu_max") }, { label: "Average", color: COLORS.a, dash: true, values: line("cpu_avg") }], 100, pct, { legend: "peak", labels })),
+      card("RAM", chart([{ label: "Peak", color: COLORS.a, values: line("ram_max_mb") }, { label: "Average", color: COLORS.a, dash: true, values: line("ram_avg_mb") },
+        { label: "Models", color: COLORS.b, values: line("models_max_mb") }, { label: "Forge", color: COLORS.c, values: line("forge_max_mb") }], o.ram_total_mb, mb, { legend: "peak", labels })),
+      o.vram_total_mb && card("VRAM, " + gpuName, chart([{ label: "Peak", color: COLORS.a, values: line("vram_max_mb") }, { label: "Average", color: COLORS.a, dash: true, values: line("vram_avg_mb") }], o.vram_total_mb, mb, { legend: "peak", labels })),
+      pk.gpu && card("GPU busy", chart([{ label: "Peak", color: COLORS.b, values: line("gpu_max") }, { label: "Average", color: COLORS.b, dash: true, values: line("gpu_avg") }], 100, pct, { legend: "peak", labels })),
+      card("Network", chart([{ label: "Down", color: COLORS.b, values: line("down_max_kbps") }, { label: "Up", color: COLORS.d, values: line("up_max_kbps") }], 0, rate, { legend: "peak", labels })),
+      card("Tasks running", chart([{ label: "Most at once", color: COLORS.c, values: line("tasks") }], 2, (v) => String(Math.round(v)), { legend: "peak", labels }))),
+    h("h3", {}, "Busiest hours of the day"),
+    h("p", { class: "muted small" }, "The average for each hour of the day over the " + USAGE_RANGES.find((r) => r[0] === usageRange)[1] + ", in your time. Darker is busier; point at a square for the number."),
+    h("div", { class: "card hours" },
+      h("div", { class: "hour-row" }, h("span", { class: "hour-label" }), hours.map((x) => h("span", { class: "hour-cell head small muted" }, x.hour % 3 === 0 ? String(x.hour) : ""))),
+      strip("CPU", "cpu", 100, pct),
+      strip("GPU", "gpu", 100, pct),
+      strip("RAM", "ram_mb", o.ram_total_mb, (v) => gb(v) + " GB"),
+      strip("VRAM", "vram_mb", o.vram_total_mb, (v) => gb(v) + " GB")));
+}
 
 async function system() {
   const [d, spend, aside] = await Promise.all([api("GET", "/api/resources"), api("GET", "/api/spend"), api("GET", "/api/step-aside")]);
@@ -4788,7 +4888,7 @@ async function system() {
     h("div", { class: "muted small" }, name), h("div", { class: "big" }, value), h("div", { class: "muted small" }, sub || ""));
   return h("div", {},
     h("h1", {}, "This PC"),
-    h("p", { class: "muted" }, "What this PC is doing now and over the last ten minutes, what Forge itself uses, and the limits Forge keeps to. A task waits rather than start when starting it would cross a limit."),
+    h("p", { class: "muted" }, "What this PC is doing now, over the last ten minutes and over up to 30 days (with its peaks and busiest hours), what Forge itself uses, and the limits Forge keeps to. A task waits rather than start when starting it would cross a limit."),
     h("div", { class: "grid tiles" },
       tile("CPU, whole PC", Math.round(r.cpu_percent) + "%", "Forge " + r.forge.cpu_percent.toFixed(1) + "% · models " + r.model_server.cpu_percent.toFixed(1) + "%"),
       tile("RAM, whole PC", gb(r.ram_used_mb) + " / " + gb(r.ram_total_mb) + " GB", "Forge " + mb(r.forge.ram_mb) + " · models " + mb(r.model_server.ram_mb)),
@@ -4811,6 +4911,7 @@ async function system() {
       h("div", { class: "card" }, h("h3", {}, "Network"), chart([
         { label: "Down", color: COLORS.b, values: col("net_down_kbps") },
         { label: "Up", color: COLORS.d, values: col("net_up_kbps") }], 0, rate))),
+    await usageOverTime(g),
     h("h2", {}, "Running tasks"),
     d.running.length ? h("div", { class: "table-wrap" }, h("table", {},
       h("tr", {}, h("th", {}, "Task"), h("th", {}, "Model"), h("th", { class: "num" }, "VRAM"), h("th", { class: "num" }, "RAM"), h("th", { class: "num" }, "Downloaded"), h("th", {}, "Started")),
@@ -5219,6 +5320,11 @@ async function backupSettings() {
 
 // ---------- Updates ----------
 
+// Settings › Updates: its own tab, so it is easy to find.
+function updatesPage() {
+  return h("div", {}, h("h1", {}, "Updates"), updateCard(status));
+}
+
 // An update started from this window: { from, to, stage, message, log }.
 // It is followed through GET /api/update/progress while Forge restarts.
 let updateWatch = null;
@@ -5603,7 +5709,6 @@ async function settings() {
   if (!tailscaleInfo) tailscaleInfo = await api("GET", "/api/devices/address").catch(() => ({ installed: false }));
   const ts = tailscaleInfo;
   const address = h("input", { placeholder: "https://your-pc.your-tailnet.ts.net", "data-keep": "dev-address", value: ts.address || "" });
-  const u = s.update_available;
   return h("div", {},
     h("h1", {}, "Settings"),
     h("h2", {}, "Tasks"),
@@ -5617,8 +5722,6 @@ async function settings() {
     await trySettings(),
     h("h2", {}, "Backups"),
     await backupSettings(),
-    h("h2", {}, "Updates"),
-    updateCard(s),
     h("h2", {}, "Devices"),
     h("p", { class: "muted small" }, "A phone or iPad can open Forge through Tailscale. Pair it here, then scan the QR code with its camera and choose Add to Home Screen."),
     tailscaleNote(ts),
