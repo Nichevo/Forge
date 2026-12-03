@@ -98,6 +98,22 @@ pub struct ChatOptions {
     pub num_ctx: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
+    /// A JSON schema the reply must follow (Ollama's `format`). Not a
+    /// model option, so not sent inside `options`.
+    #[serde(skip)]
+    pub format: Option<serde_json::Value>,
+    /// How long Ollama keeps the model loaded after this request, e.g. `30m`.
+    #[serde(skip)]
+    pub keep_alive: Option<String>,
+    /// Turn a thinking model's thinking on or off (Ollama's `think`). Only
+    /// for models that can think: others refuse it.
+    #[serde(skip)]
+    pub think: Option<bool>,
+    /// A side call (a review, a score, a second opinion): if the model is
+    /// already loaded with a bigger window, use that, so a running task's
+    /// model is not reloaded.
+    #[serde(skip)]
+    pub reuse_window: bool,
 }
 
 /// Token counts and timings for one chat. Backends fill what they can;

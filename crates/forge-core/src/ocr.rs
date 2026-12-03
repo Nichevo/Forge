@@ -321,6 +321,7 @@ pub(crate) async fn ask_vision(
     let opts = ChatOptions {
         num_ctx: Some(8192),
         temperature: Some(0.0),
+        ..Default::default()
     };
     let reply = tokio::time::timeout(
         std::time::Duration::from_secs(300),

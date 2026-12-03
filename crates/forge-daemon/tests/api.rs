@@ -820,7 +820,11 @@ async fn mockups_are_kept_commented_on_and_approved() {
         "{last}"
     );
     assert!(last.contains("Overall: Calmer colours"));
-    assert_eq!(t["task"]["status"], "queued");
+    // Queued, or waiting here as the test PC has no models.
+    assert!(
+        ["queued", "waiting"].contains(&t["task"]["status"].as_str().unwrap()),
+        "{t}"
+    );
 
     // Approving finishes your approval step and tells the build step.
     let (code, r) = c
@@ -3606,4 +3610,131 @@ async fn two_minds_answer_then_merge_and_epics_lock_their_models() {
     let (code, v) = c.get("/api/variety").await;
     assert_eq!(code, 200, "{v}");
     assert!(v["map"]["gaps"].as_array().unwrap().len() >= 4, "{v}");
+}
+
+#[tokio::test]
+async fn the_bench_runs_a_round_and_takes_your_own_tasks() {
+    let paths = temp_paths("bench");
+    let data = paths.data_dir.clone();
+    // Hold new tasks so the round stays queued here.
+    let (base, _shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    c.post("/api/hold", json!({"on_hold": true})).await;
+    let (code, b) = c.get("/api/bench").await;
+    assert_eq!(code, 200, "{b}");
+    let n = b["tasks"].as_array().unwrap().len();
+    assert!(n >= 12, "{b}");
+    assert_eq!(b["settings"]["nightly"], true);
+    assert!(b["tasks"][0]["checks"][0].is_string());
+
+    // Turn all but one off, then run.
+    for t in b["tasks"].as_array().unwrap().iter().skip(1) {
+        let key = t["task"]["key"].as_str().unwrap();
+        c.post(&format!("/api/bench/tasks/{key}"), json!({"active": false}))
+            .await;
+    }
+    let (code, r) = c.post("/api/bench/run", json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    let task = r["round"]["outcomes"][0]["task_id"].as_i64().unwrap();
+    let (_, t) = c.get(&format!("/api/tasks/{task}")).await;
+    assert_eq!(t["task"]["project"], "bench");
+    // Queued, or waiting here as the test PC has no models.
+    assert!(
+        ["queued", "waiting"].contains(&t["task"]["status"].as_str().unwrap()),
+        "{t}"
+    );
+    // One round at a time.
+    let (code, _) = c.post("/api/bench/run", json!({})).await;
+    assert_eq!(code, 400);
+    let batch = r["round"]["batch"].as_str().unwrap().to_string();
+    let (code, _) = c.post("/api/bench/stop", json!({"batch": batch})).await;
+    assert_eq!(code, 200);
+    let (_, b) = c.get("/api/bench").await;
+    assert_eq!(b["rounds"][0]["done"], true);
+
+    // A task of your own goes on the bench, judged by a score.
+    let (_, made) = c
+        .post(
+            "/api/tasks",
+            json!({"title": "Draft a note to the landlord", "project": "home"}),
+        )
+        .await;
+    let id = made["id"].as_i64().or(made["task"]["id"].as_i64()).unwrap();
+    let (code, r) = c.post(&format!("/api/tasks/{id}/bench"), json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["task"]["checks"][0]["kind"], "score");
+    let (_, b) = c.get("/api/bench").await;
+    assert_eq!(b["tasks"].as_array().unwrap().len(), n + 1);
+}
+
+#[tokio::test]
+async fn the_model_scout_keeps_only_what_you_say() {
+    let paths = temp_paths("scout");
+    let data = paths.data_dir.clone();
+    let (base, shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (code, s) = c.get("/api/scout").await;
+    assert_eq!(code, 200, "{s}");
+    assert_eq!(s["scout"]["on"], true);
+    assert_eq!(s["scout"]["every_days"], 30);
+    let (code, s) = c
+        .post("/api/scout", json!({"on": false, "max_gb": 500}))
+        .await;
+    assert_eq!(code, 200, "{s}");
+    assert_eq!(s["scout"]["on"], false);
+    assert_eq!(s["scout"]["max_gb"], 200.0, "kept to a sane size");
+
+    // A tried model: keep it.
+    {
+        let store = shared.store().unwrap();
+        forge_core::scout::start_look(
+            &store,
+            vec![forge_core::scout::Trial {
+                model: "newmodel:8b".into(),
+                gb: Some(5.0),
+                why: "test".into(),
+                state: "on the bench".into(),
+                batch: None,
+                passed: None,
+                judged: None,
+                note: String::new(),
+            }],
+            "Trying newmodel:8b",
+        )
+        .unwrap();
+    }
+    let (code, e) = c
+        .post(
+            "/api/scout/decide",
+            json!({"model": "newmodel:8b", "keep": true}),
+        )
+        .await;
+    assert_eq!(code, 400, "still on the bench: {e}");
+    forge_core::scout::update(&shared.store().unwrap(), "newmodel:8b", |t| {
+        t.state = "tried".into();
+        t.passed = Some(10);
+        t.judged = Some(16);
+    })
+    .unwrap();
+    let (code, t) = c
+        .post(
+            "/api/scout/decide",
+            json!({"model": "newmodel:8b", "keep": true}),
+        )
+        .await;
+    assert_eq!(code, 200, "{t}");
+    assert_eq!(t["trial"]["state"], "kept");
+    let (_, s) = c.get("/api/scout").await;
+    assert!(
+        s["verdicts"][0].as_str().unwrap().contains("10 of 16"),
+        "{s}"
+    );
 }

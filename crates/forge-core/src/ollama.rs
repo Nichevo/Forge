@@ -160,6 +160,12 @@ struct ChatRequest<'a> {
     options: &'a ChatOptions,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<WireTool<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    format: Option<&'a serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keep_alive: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    think: Option<bool>,
 }
 
 /// A message as Ollama's `/api/chat` sends and receives it.
@@ -460,11 +466,32 @@ impl OllamaClient {
         options: &ChatOptions,
         mut on_token: impl FnMut(&str),
     ) -> Result<ChatResult> {
+        // Ollama reloads a model to change its context window. When it is
+        // already loaded with a bigger one, use that: a side call (a
+        // review, a second opinion) then never makes a running task's
+        // model reload.
+        let mut opts = options.clone();
+        if let Some(want) = opts.num_ctx.filter(|_| opts.reuse_window) {
+            if let Ok(loaded) = self.running_models().await {
+                if let Some(have) = loaded
+                    .iter()
+                    .find(|m| m.name == model)
+                    .and_then(|m| m.context_length)
+                {
+                    if have > want as u64 {
+                        opts.num_ctx = Some(have.min(u32::MAX as u64) as u32);
+                    }
+                }
+            }
+        }
         let body = ChatRequest {
             model,
             messages: messages.iter().map(WireMessage::from).collect(),
             stream: true,
-            options,
+            options: &opts,
+            format: options.format.as_ref(),
+            keep_alive: options.keep_alive.as_deref(),
+            think: options.think,
             tools: tools
                 .iter()
                 .map(|t| WireTool {

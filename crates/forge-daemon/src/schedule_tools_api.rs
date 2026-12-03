@@ -195,6 +195,7 @@ async fn tick_inner(shared: &Arc<Shared>) -> anyhow::Result<()> {
     let opts = ChatOptions {
         num_ctx: Some(4096),
         temperature: Some(0.0),
+        ..Default::default()
     };
     for d in schedule_plan::drills() {
         if busy(shared) {

@@ -13,6 +13,7 @@
 mod agent;
 mod api;
 mod auth;
+mod bench_api;
 mod code_api;
 mod connections_api;
 pub mod desktop;
@@ -34,6 +35,7 @@ mod review_api;
 mod sandbox_api;
 mod schedule_api;
 mod schedule_tools_api;
+mod scout_api;
 #[cfg(windows)]
 pub mod tray;
 mod try_api;
@@ -457,6 +459,8 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
         tokio::spawn(grading_api::run_scoring(shared.clone())),
         tokio::spawn(feedback_api::run_lookback(shared.clone())),
         tokio::spawn(variety_api::run_variety(shared.clone())),
+        tokio::spawn(bench_api::run_bench(shared.clone())),
+        tokio::spawn(scout_api::run_scout(shared.clone())),
         tokio::spawn(schedule_tools_api::run_practice(shared.clone())),
         tokio::spawn(memory_api::keep_in_sync(shared.clone())),
         tokio::spawn(noticed_api::watch(shared.clone())),

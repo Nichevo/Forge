@@ -640,6 +640,36 @@ impl Backend {
         Ok(out)
     }
 
+    /// A chat whose answer must be a JSON object. The model answers freely
+    /// first (a schema from the start can make small models give valid but
+    /// wrong answers); only if no JSON object can be read is it asked once
+    /// more, held to `schema` where the server can do that (Ollama).
+    pub async fn chat_json(
+        &self,
+        model: &str,
+        messages: &[ChatMessage],
+        options: &ChatOptions,
+        schema: serde_json::Value,
+    ) -> Result<ChatResult> {
+        let first = self.chat(model, messages, &[], options, |_| {}).await?;
+        if json_object_in(&first.content) {
+            return Ok(first);
+        }
+        let mut again = messages.to_vec();
+        again.push(ChatMessage::assistant(first.content.clone(), Vec::new()));
+        again.push(ChatMessage::user(
+            "That could not be read as JSON. Reply with only the JSON object, in the shape asked for.",
+        ));
+        let mut o = options.clone();
+        if self.config.kind == BackendKind::Ollama {
+            o.format = Some(schema);
+        }
+        let mut second = self.chat(model, &again, &[], &o, |_| {}).await?;
+        second.stats.prompt_tokens += first.stats.prompt_tokens;
+        second.stats.completion_tokens += first.stats.completion_tokens;
+        Ok(second)
+    }
+
     pub async fn chat(
         &self,
         model: &str,
@@ -755,5 +785,28 @@ cloud = true
         assert_eq!(cfg.secrets.bitwarden_folder, "Keys");
         assert_eq!(cfg.daemon.listen, "127.0.0.1:9000");
         assert!(ForgeConfig::parse("default_profile='nope'\n").is_err());
+    }
+}
+
+/// Does `text` (thinking left out) hold a JSON object Forge can read?
+pub fn json_object_in(text: &str) -> bool {
+    let t = crate::runner::visible(text);
+    match (t.find('{'), t.rfind('}')) {
+        (Some(a), Some(b)) if a < b => {
+            serde_json::from_str::<serde_json::Value>(&t[a..=b]).is_ok_and(|v| v.is_object())
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod json_tests {
+    #[test]
+    fn json_objects_are_found_past_thinking_and_words() {
+        assert!(super::json_object_in(
+            "<think>{maybe}</think>Sure: {\"a\": 1}"
+        ));
+        assert!(!super::json_object_in("{not json}"));
+        assert!(!super::json_object_in("no braces"));
     }
 }

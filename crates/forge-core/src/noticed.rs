@@ -2190,6 +2190,7 @@ async fn rate_with_model(
             &crate::chat::ChatOptions {
                 num_ctx: Some(8192),
                 temperature: Some(0.1),
+                ..Default::default()
             },
             |_| {},
         )
@@ -2251,6 +2252,7 @@ pub async fn topics_from_memory(
             &crate::chat::ChatOptions {
                 num_ctx: Some(8192),
                 temperature: Some(0.2),
+                ..Default::default()
             },
             |_| {},
         )

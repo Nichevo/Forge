@@ -96,6 +96,14 @@ pub fn parse_verdict(text: &str) -> Result<Verdict> {
     })
 }
 
+fn verdict_schema() -> serde_json::Value {
+    serde_json::json!({"type": "object", "properties": {
+        "verdict": {"type": "string", "enum": ["accept", "hand_back"]},
+        "reasons": {"type": "array", "items": {"type": "string"}},
+        "unmet": {"type": "array", "items": {"type": "string"}}},
+        "required": ["verdict", "reasons", "unmet"]})
+}
+
 /// Ask `model` on `backend` to review a result.
 #[allow(clippy::too_many_arguments)]
 pub async fn review(
@@ -115,9 +123,12 @@ pub async fn review(
     let opts = ChatOptions {
         num_ctx: Some(16_384),
         temperature: Some(0.0),
+        ..Default::default()
     };
-    let reply = backend.chat(model, &messages, &[], &opts, |_| {}).await?;
-    parse_verdict(&reply.content)
+    let reply = backend
+        .chat_json(model, &messages, &opts, verdict_schema())
+        .await?;
+    parse_verdict(&crate::runner::visible(&reply.content))
 }
 
 #[cfg(test)]

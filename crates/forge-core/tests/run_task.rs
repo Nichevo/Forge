@@ -476,8 +476,16 @@ async fn risky_actions_wait_for_a_person_and_can_resume() {
 
 #[tokio::test]
 async fn a_failing_check_hands_the_task_back() {
-    let (url, _) =
-        scripted_server(vec![("application/x-ndjson", final_chunk("Done, I think"))]).await;
+    // The failure goes back to the model first; it answers without trying
+    // again, so the task is handed back.
+    let (url, seen) = scripted_server(vec![
+        ("application/x-ndjson", final_chunk("Done, I think")),
+        (
+            "application/x-ndjson",
+            final_chunk("It was failing before."),
+        ),
+    ])
+    .await;
     let client = backend("local", BackendKind::Ollama, &url);
     let mut env = Env::ephemeral();
     env.data_dir = temp_dir("check");
@@ -512,6 +520,75 @@ async fn a_failing_check_hands_the_task_back() {
     let t = store.get_task(task.id).unwrap().unwrap();
     assert_eq!(t.status, TaskStatus::HandedBack);
     assert_eq!(t.handbacks, 1);
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].contains("Forge ran `exit 1` and it failed"));
+}
+
+#[tokio::test]
+async fn a_failing_check_is_fixed_in_the_same_run() {
+    // The check passes once fixed.txt exists: the model writes it after
+    // seeing the failure, and the task is done in one run.
+    let (url, seen) = scripted_server(vec![
+        ("application/x-ndjson", final_chunk("Done")),
+        (
+            "application/x-ndjson",
+            tool_chunk(
+                "write_file",
+                serde_json::json!({"path":"fixed.txt","content":"ok"}),
+            ),
+        ),
+        (
+            "application/x-ndjson",
+            final_chunk("Fixed it; the check passes."),
+        ),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("fix-in-run");
+    let project_dir = temp_dir("fix-in-run-project");
+    let mut store = Store::open_in_memory().unwrap();
+    let check = if cfg!(windows) {
+        "if exist fixed.txt (exit 0) else (exit 1)"
+    } else {
+        "test -f fixed.txt"
+    };
+    store
+        .set_project("p", Some(&project_dir.to_string_lossy()), Some(check))
+        .unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: "Make the check pass".into(),
+            profile: Some("coder".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert!(report.check.unwrap().passed);
+    let requests = seen.lock().unwrap().clone();
+    assert!(
+        requests[0].contains("run_check"),
+        "the model can run the check itself"
+    );
+    assert!(requests[1].contains("and it failed"));
+    let events = store.list_events(report.run_id).unwrap();
+    let rounds: Vec<_> = events
+        .iter()
+        .filter(|e| e.kind == "note" && e.data.get("check_in_run").is_some())
+        .collect();
+    assert_eq!(rounds.len(), 2, "failed once, then passed");
 }
 
 #[tokio::test]
@@ -812,6 +889,7 @@ async fn a_hand_back_tells_the_next_try_what_the_last_one_did() {
             tool_chunk("list_dir", serde_json::json!({"path":"."})),
         ),
         ("application/x-ndjson", final_chunk("Done, I think")),
+        ("application/x-ndjson", final_chunk("Still done, I think")),
     ])
     .await;
     let client = backend("local", BackendKind::Ollama, &url);
@@ -1050,4 +1128,66 @@ async fn read_only_commands_run_without_asking_and_are_logged() {
     .unwrap();
     assert!(matches!(out.outcome, Outcome::Waiting(_)), "{out:?}");
     assert_eq!(later.asked, vec!["run `echo read-only-ok`"]);
+}
+
+#[tokio::test]
+async fn lean_tools_hide_what_a_step_does_not_need_but_keep_it_one_call_away() {
+    let (url, seen) = scripted_server(vec![
+        (
+            "application/x-ndjson",
+            tool_chunk("more_tools", serde_json::json!({})),
+        ),
+        // A hidden tool called by its name just works.
+        (
+            "application/x-ndjson",
+            tool_chunk("calculate", serde_json::json!({"expression": "6*7"})),
+        ),
+        ("application/x-ndjson", final_chunk("It is 42.")),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("lean");
+    let mut store = Store::open_in_memory().unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "notes".into(),
+            title: "Fix the parser".into(),
+            profile: Some("coder".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let requests = seen.lock().unwrap().clone();
+    let tools = |i: usize| -> Vec<String> {
+        let v: serde_json::Value = serde_json::from_str(&requests[i]).unwrap();
+        v["tools"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|t| t["function"]["name"].as_str().unwrap().to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let first = tools(0);
+    assert!(first.contains(&"read_file".to_string()), "{first:?}");
+    assert!(first.contains(&"more_tools".to_string()), "{first:?}");
+    assert!(!first.contains(&"create_schedule".to_string()), "{first:?}");
+    assert!(!first.contains(&"calculate".to_string()), "{first:?}");
+    // more_tools listed the hidden ones.
+    assert!(requests[1].contains("create_schedule:"), "{}", requests[1]);
+    // calculate was turned on and ran.
+    assert!(tools(2).contains(&"calculate".to_string()));
+    assert!(requests[2].contains("42"));
 }

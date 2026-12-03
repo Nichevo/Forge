@@ -4,8 +4,9 @@
 //! then the router, then `default_model`. The router takes the models
 //! installed on the task's backend, keeps those that can use tools (when the
 //! task needs them) and fit in the backend's VRAM, and ranks them by their
-//! scorecard for this kind of work. About one run in ten tries a model with
-//! too few runs to judge, so new models get a chance. When scores are close
+//! scorecard for this kind of work. On the bench, about one run in five tries
+//! a model with too few runs to judge, so new models get a chance; your own
+//! tasks get the best known model unless `explore_real_work` is set. When scores are close
 //! it prefers a model that is already loaded, to save a reload. A model that
 //! has failed this task twice is skipped, so a retry goes to the next best.
 
@@ -28,6 +29,9 @@ pub struct RouterConfig {
     pub explore: f64,
     /// Prefer a loaded model when its score is this close to the best.
     pub prefer_loaded_within: f64,
+    /// Also try less-proven models on your own tasks, not only on the
+    /// bench.
+    pub explore_real_work: bool,
 }
 
 impl Default for RouterConfig {
@@ -36,6 +40,7 @@ impl Default for RouterConfig {
             enabled: true,
             explore: 0.2,
             prefer_loaded_within: 0.05,
+            explore_real_work: false,
         }
     }
 }
@@ -413,7 +418,13 @@ async fn route(
         }
     }
     let scores = crate::reputation::scores_for_skill(&all_scores, skill);
-    let roll = random_unit();
+    // Trying a less-proven model happens on the bench, not on your work,
+    // unless `[router] explore_real_work` says otherwise.
+    let roll = if crate::bench::is_bench(task) || env.config.router.explore_real_work {
+        random_unit()
+    } else {
+        1.0
+    };
     Ok(rank(
         &env.config.router,
         backend.name(),

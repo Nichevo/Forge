@@ -1,0 +1,383 @@
+//! The model scout (see `forge_core::scout`): once a month, at night while
+//! you are away, read Ollama's newest models, pick the few that best fill
+//! your gaps and fit the GPU, download each and run the bench on it. The
+//! results wait on Models › Bench with Keep or Remove.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::{Extension, Json};
+use chrono::Timelike;
+use forge_core::backend::{Backend, BackendKind};
+use forge_core::scout::{self, Trial};
+use forge_core::store::Device;
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::api::{require_local, ApiError, ApiResult};
+use crate::variety_api::{busy, chat_models, IDLE_FOR};
+use crate::Shared;
+
+/// What the scout card shows.
+pub async fn page(State(shared): State<Arc<Shared>>) -> ApiResult {
+    let s = scout::load(&shared.store()?)?;
+    let verdicts: Vec<String> = s
+        .trials
+        .iter()
+        .map(|t| scout::verdict(t, s.to_beat))
+        .collect();
+    let next = s
+        .last_look
+        .map(|t| t + chrono::Duration::days(s.every_days.max(1)));
+    Ok(Json(
+        json!({"scout": s, "verdicts": verdicts, "next_look": next}),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct SettingsBody {
+    pub on: bool,
+    #[serde(default)]
+    pub every_days: Option<i64>,
+    #[serde(default)]
+    pub try_at_most: Option<usize>,
+    #[serde(default)]
+    pub max_gb: Option<f64>,
+}
+
+pub async fn save_settings(
+    State(shared): State<Arc<Shared>>,
+    Json(b): Json<SettingsBody>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let mut s = scout::load(&store)?;
+    s.on = b.on;
+    if let Some(d) = b.every_days {
+        s.every_days = d.clamp(1, 365);
+    }
+    if let Some(n) = b.try_at_most {
+        s.try_at_most = n.clamp(1, 5);
+    }
+    if let Some(g) = b.max_gb {
+        s.max_gb = g.clamp(1.0, 200.0);
+    }
+    scout::save(&store, &s)?;
+    Ok(Json(json!({"scout": s})))
+}
+
+/// Look now, whatever the date: the trials still wait for the night.
+pub async fn look_now(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+) -> ApiResult {
+    require_local(&device)?;
+    if let Some(t) = scout::load(&shared.store()?)?.busy() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!(
+                "the scout is still trying {}; wait for it to finish",
+                t.model
+            ),
+        ));
+    }
+    let s = look(&shared)
+        .await
+        .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    Ok(Json(json!({"scout": s})))
+}
+
+#[derive(Deserialize)]
+pub struct DecideBody {
+    pub model: String,
+    pub keep: bool,
+}
+
+/// Keep a tried model, or remove it from the PC.
+pub async fn decide(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Json(b): Json<DecideBody>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let t = scout::decide(&store, &b.model, b.keep)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    if !b.keep {
+        let be = scout_backend(&shared)?;
+        // A failed download may have left nothing to remove.
+        if let Err(e) = be.delete_model(&b.model).await {
+            if be.list_models().await?.iter().any(|m| m.name == b.model) {
+                return Err(ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")));
+            }
+        }
+        store.forget_model(be.name(), &b.model)?;
+        store.forget_variety_model(&b.model)?;
+    }
+    Ok(Json(json!({"trial": t})))
+}
+
+/// The backend the scout downloads to: the variety map's, which must be
+/// an Ollama on this PC.
+fn scout_backend(shared: &Shared) -> anyhow::Result<Backend> {
+    let s = forge_core::variety::load(&shared.store()?)?;
+    let be = crate::variety_api::backend(shared, &s)?;
+    let cfg = be.config();
+    if cfg.kind != BackendKind::Ollama || !cfg.is_local() {
+        anyhow::bail!(
+            "the model scout downloads to an Ollama on this PC, and '{}' is not one; \
+             pick one for the variety map in Models › Variety",
+            be.name()
+        );
+    }
+    Ok(be)
+}
+
+fn http() -> anyhow::Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .user_agent(concat!("forge/", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(30))
+        .build()?)
+}
+
+async fn get_text(url: &str) -> anyhow::Result<String> {
+    let r = http()?.get(url).send().await?;
+    if !r.status().is_success() {
+        anyhow::bail!("{url} answered {}", r.status());
+    }
+    Ok(r.text().await?)
+}
+
+/// Read the library and choose what to try.
+async fn look(shared: &Arc<Shared>) -> anyhow::Result<scout::State> {
+    let be = scout_backend(shared)?;
+    let store = shared.store()?;
+    let s = scout::load(&store)?;
+    let html = match get_text(scout::SEARCH_URL).await {
+        Ok(h) => h,
+        Err(e) => {
+            return scout::start_look(
+                &store,
+                Vec::new(),
+                &format!("Could not read Ollama's library ({e:#}). The scout will look again next month, or press Look now."),
+            );
+        }
+    };
+    let listings = scout::parse_search(&html);
+    if listings.is_empty() {
+        return scout::start_look(
+            &store,
+            Vec::new(),
+            "Ollama's library page has changed and the scout could not read it. Nothing was downloaded.",
+        );
+    }
+    let models = chat_models(shared, &be).await.unwrap_or_default();
+    let installed: Vec<String> = be
+        .list_models()
+        .await
+        .map(|l| l.into_iter().map(|m| m.name).collect())
+        .unwrap_or_default();
+    let gaps: Vec<String> = forge_core::variety::build(&store, &models, None)
+        .map(|m| {
+            m.gaps
+                .into_iter()
+                .filter(|g| g.state == "gap")
+                .map(|g| g.skill)
+                .collect()
+        })
+        .unwrap_or_default();
+    let vram_gb = forge_core::router::vram_mb(&be).map_or(24.0, |m| m as f64 / 1024.0);
+    let picks = scout::pick(
+        &listings,
+        &installed,
+        &s.seen,
+        &gaps,
+        vram_gb,
+        s.max_gb,
+        s.try_at_most,
+    );
+    let mut trials = Vec::new();
+    for (name, billions, why) in picks {
+        let url = scout::TAGS_URL.replace("{}", &name);
+        let tags = get_text(&url)
+            .await
+            .map(|h| scout::parse_tags(&h, &name))
+            .unwrap_or_default();
+        let (model, gb) = scout::tag_for(&name, billions, &tags);
+        if gb.is_some_and(|g| g > s.max_gb) {
+            continue;
+        }
+        trials.push(Trial {
+            model,
+            gb,
+            why,
+            state: "waiting".into(),
+            batch: None,
+            passed: None,
+            judged: None,
+            note: String::new(),
+        });
+    }
+    let gap_words = if gaps.is_empty() {
+        "no clear gaps yet".to_string()
+    } else {
+        format!("gaps: {}", gaps.join(", "))
+    };
+    let note = if trials.is_empty() {
+        format!(
+            "Read {} models with tools; none new that fit your GPU ({gap_words}).",
+            listings.len()
+        )
+    } else {
+        format!(
+            "Read {} models with tools ({gap_words}). Trying {} on the bench tonight.",
+            listings.len(),
+            trials
+                .iter()
+                .map(|t| t.model.clone())
+                .collect::<Vec<_>>()
+                .join(" and ")
+        )
+    };
+    scout::start_look(&store, trials, &note)
+}
+
+/// Every few minutes: finish trials whose bench round ended, start the
+/// next one at night, and look once a month.
+pub(crate) async fn run_scout(shared: Arc<Shared>) {
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    loop {
+        if let Err(e) = tick(&shared).await {
+            shared.error("the model scout", &e);
+        }
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        if Arc::strong_count(&shared) == 1 {
+            return;
+        }
+    }
+}
+
+async fn tick(shared: &Arc<Shared>) -> anyhow::Result<()> {
+    let store = shared.store()?;
+    let s = scout::load(&store)?;
+    // A trial on the bench: done when its round is.
+    if let Some(t) = s.trials.iter().find(|t| t.state == "on the bench") {
+        let round = forge_core::bench::rounds(&store)?
+            .into_iter()
+            .find(|r| Some(&r.batch) == t.batch.as_ref());
+        match round {
+            Some(r) if !r.done() => return Ok(()),
+            Some(r) => {
+                scout::update(&store, &t.model, |t| {
+                    t.state = "tried".into();
+                    t.passed = Some(r.passed());
+                    t.judged = Some(r.judged());
+                })?;
+            }
+            None => {
+                scout::update(&store, &t.model, |t| {
+                    t.state = "failed".into();
+                    t.note = "its bench round was stopped".into();
+                })?;
+            }
+        }
+        report_if_done(shared).await?;
+        return Ok(());
+    }
+    let night = shared
+        .env
+        .config
+        .models
+        .in_trial_hours(chrono::Local::now().hour());
+    let away = forge_core::resources::idle_seconds().map_or(true, |s| s >= IDLE_FOR);
+    let bench_running = forge_core::bench::rounds(&store)?.iter().any(|r| !r.done());
+    if !night || !away || busy(shared) || bench_running {
+        return Ok(());
+    }
+    let s = scout::load(&store)?;
+    if let Some(t) = s.trials.iter().find(|t| t.state == "waiting").cloned() {
+        return try_one(shared, t).await;
+    }
+    if s.due() {
+        look(shared).await?;
+    }
+    Ok(())
+}
+
+/// Download one model and put it on the bench.
+async fn try_one(shared: &Arc<Shared>, t: Trial) -> anyhow::Result<()> {
+    let store = shared.store()?;
+    let be = scout_backend(shared)?;
+    scout::update(&store, &t.model, |t| t.state = "downloading".into())?;
+    let pulled = be.pull_model(&t.model, |_, _, _| {}).await;
+    if let Err(e) = pulled {
+        scout::update(&store, &t.model, |t| {
+            t.state = "failed".into();
+            t.note = format!("download failed: {e:#}");
+        })?;
+        report_if_done(shared).await?;
+        return Ok(());
+    }
+    let facts = be.model_facts(&t.model).await.ok().flatten();
+    let size = be
+        .list_models()
+        .await
+        .ok()
+        .and_then(|l| l.into_iter().find(|m| m.name == t.model))
+        .and_then(|m| m.size_bytes)
+        .map(|b| b / 1_048_576);
+    store.upsert_model(be.name(), &t.model, size, facts.as_ref())?;
+    match forge_core::bench::start_round(
+        &store,
+        &shared.paths.data_dir,
+        "scout",
+        Some(&t.model),
+        Some(be.name()),
+    ) {
+        Ok(r) => {
+            scout::update(&store, &t.model, |t| {
+                t.state = "on the bench".into();
+                t.batch = Some(r.batch.clone());
+            })?;
+            shared.wake.notify_one();
+        }
+        // Another round started meanwhile: try again next time.
+        Err(_) => {
+            scout::update(&store, &t.model, |t| t.state = "waiting".into())?;
+        }
+    }
+    Ok(())
+}
+
+/// When every trial of this look is over, say how they did.
+async fn report_if_done(shared: &Arc<Shared>) -> anyhow::Result<()> {
+    let s = scout::load(&shared.store()?)?;
+    let open = s
+        .trials
+        .iter()
+        .any(|t| matches!(t.state.as_str(), "waiting" | "downloading" | "on the bench"));
+    let fresh: Vec<&Trial> = s
+        .trials
+        .iter()
+        .filter(|t| matches!(t.state.as_str(), "tried" | "failed"))
+        .collect();
+    if open || fresh.is_empty() {
+        return Ok(());
+    }
+    let lines: Vec<String> = fresh
+        .iter()
+        .map(|t| format!("{}: {}", t.model, scout::verdict(t, s.to_beat)))
+        .collect();
+    shared
+        .notify(
+            "Model scout results",
+            &format!(
+                "{}. Keep or Remove them in Models › Bench; a model you remove is deleted from the PC.",
+                lines.join(". ")
+            ),
+            "mag",
+        )
+        .await;
+    Ok(())
+}

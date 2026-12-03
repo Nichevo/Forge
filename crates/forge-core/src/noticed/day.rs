@@ -404,6 +404,7 @@ pub async fn advise(
             &crate::chat::ChatOptions {
                 num_ctx: Some(4096),
                 temperature: Some(0.2),
+                ..Default::default()
             },
             |_| {},
         )

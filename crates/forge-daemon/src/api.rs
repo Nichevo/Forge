@@ -302,6 +302,25 @@ pub fn router(shared: Arc<Shared>) -> Router {
             get(crate::variety_api::map).post(crate::variety_api::save_settings),
         )
         .route("/api/variety/now", post(crate::variety_api::map_now))
+        .route(
+            "/api/bench",
+            get(crate::bench_api::page).post(crate::bench_api::save_settings),
+        )
+        .route("/api/bench/run", post(crate::bench_api::run_now))
+        .route("/api/bench/lean", post(crate::bench_api::save_lean))
+        .route("/api/bench/stop", post(crate::bench_api::stop))
+        .route("/api/bench/tasks", post(crate::bench_api::put_task))
+        .route(
+            "/api/bench/tasks/:key",
+            post(crate::bench_api::set_active).delete(crate::bench_api::remove),
+        )
+        .route("/api/tasks/:id/bench", post(crate::bench_api::from_task))
+        .route(
+            "/api/scout",
+            get(crate::scout_api::page).post(crate::scout_api::save_settings),
+        )
+        .route("/api/scout/now", post(crate::scout_api::look_now))
+        .route("/api/scout/decide", post(crate::scout_api::decide))
         .route("/api/variety/twins", get(crate::variety_api::twins))
         .route(
             "/api/reading",
@@ -576,6 +595,7 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "stepping_aside": *shared.stepping_aside.lock().unwrap(),
         "problems_unseen": store.unseen_problems()?,
         "noticed": crate::noticed_api::showing(&store, 5),
+        "bench": forge_core::bench::headline(&store).ok().flatten(),
         "currency": forge_core::costs::effective(&store, &shared.env.config.costs)?.currency,
         "cloud_backend": shared.env.config.cloud.backend,
         "cloud_backends": shared
