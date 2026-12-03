@@ -4751,12 +4751,17 @@ function drawMeters() {
 }
 
 // A line chart on a canvas. `series` is [{label, color, values}]; nulls are gaps.
-function chart(series, max, format) {
+// opts: { legend: "peak" to show each line's highest value instead of its
+// last, labels: [left, right] under the graph }. A series with dash: true
+// is drawn dashed (an average under its peak).
+function chart(series, max, format, opts) {
+  opts = opts || {};
   const canvas = h("canvas", { class: "chart", height: "140" });
   const legend = h("div", { class: "legend" }, series.map((s) => {
-    const last = [...s.values].reverse().find((v) => v !== null && v !== undefined);
-    return h("span", {}, h("i", { style: "background:" + s.color }), s.label + " " + (last === undefined ? "–" : format(last)));
-  }));
+    const vals = s.values.filter((v) => v !== null && v !== undefined);
+    const shown = opts.legend === "peak" ? (vals.length ? Math.max(...vals) : undefined) : [...s.values].reverse().find((v) => v !== null && v !== undefined);
+    return h("span", {}, h("i", { style: "background:" + s.color + (s.dash ? ";opacity:.55" : "") }), s.label + " " + (shown === undefined ? "–" : format(shown)));
+  }), opts.labels && h("span", { class: "chart-span muted" }, opts.labels[0] + " → " + opts.labels[1]));
   requestAnimationFrame(() => {
     const ratio = window.devicePixelRatio || 1;
     const w = canvas.clientWidth || 400, hgt = 140;
@@ -4774,7 +4779,7 @@ function chart(series, max, format) {
     }
     for (const s of series) {
       const n = s.values.length;
-      c.strokeStyle = s.color; c.lineWidth = 2; c.beginPath();
+      c.strokeStyle = s.color; c.lineWidth = s.dash ? 1.5 : 2; c.setLineDash(s.dash ? [4, 3] : []); c.globalAlpha = s.dash ? 0.7 : 1; c.beginPath();
       let pen = false;
       s.values.forEach((v, i) => {
         if (v === null || v === undefined) { pen = false; return; }
@@ -4784,12 +4789,92 @@ function chart(series, max, format) {
         pen = true;
       });
       c.stroke();
+      c.setLineDash([]); c.globalAlpha = 1;
     }
   });
   return h("div", {}, canvas, legend);
 }
 
 const COLORS = { a: "#d9661f", b: "#2f6fb0", c: "#2f8a4c", d: "#8e5bb5" };
+
+// This PC over an hour to a month, from the minute Forge keeps (30 days).
+const USAGE_RANGES = [["1h", "1 hour"], ["6h", "6 hours"], ["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"]];
+let usageRange = "24h";
+try { usageRange = localStorage.getItem("forge-usage-range") || "24h"; } catch (e) { /* private window */ }
+let usageCache = null;
+async function usageOverTime(g) {
+  // The page redraws every 2 s; the minutes change once a minute.
+  if (!usageCache || usageCache.range !== usageRange || Date.now() - usageCache.got > 30000) {
+    usageCache = { range: usageRange, got: Date.now(), data: (await api("GET", "/api/resources/history?range=" + usageRange)).over };
+  }
+  const o = usageCache.data;
+  const chips = h("div", { class: "chip-row" }, USAGE_RANGES.map(([k, label]) =>
+    h("button", { class: "small" + (k === usageRange ? " primary" : ""), onclick: () => {
+      usageRange = k; try { localStorage.setItem("forge-usage-range", k); } catch (e) { /* fine */ }
+      render();
+    } }, label)));
+  const head = h("div", { class: "row spread" }, h("h2", {}, "Over time"), chips);
+  if (!o.minutes) return h("div", {}, head, empty("Forge keeps a minute of use at a time from version 0.45.1. The first shows here a minute after it starts."));
+  // One slot per step, so a time Forge was off shows as a gap.
+  const since = new Date(o.since).getTime();
+  const slots = Math.ceil((new Date(o.until).getTime() - since) / (o.step_s * 1000));
+  const line = (k) => {
+    const out = new Array(slots).fill(null);
+    for (const p of o.points) {
+      const i = Math.floor((new Date(p.at).getTime() - since) / (o.step_s * 1000));
+      if (i >= 0 && i < slots) out[i] = p[k];
+    }
+    return out;
+  };
+  const long = usageRange === "7d" || usageRange === "30d";
+  const at = (iso) => new Date(iso).toLocaleString([], long ? { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" } : { hour: "numeric", minute: "2-digit" });
+  const labels = [at(o.since), "now"];
+  const pk = o.peaks || {};
+  const peakTile = (name, key, fmt, of) => pk[key] && h("div", { class: "card tile" },
+    h("div", { class: "muted small" }, "Highest " + name), h("div", { class: "big" }, fmt(pk[key].value) + (of ? " / " + of : "")), h("div", { class: "muted small" }, at(pk[key].at)));
+  const gpuName = g ? g.name.replace("NVIDIA GeForce ", "") : "GPU";
+  const card = (title, c) => h("div", { class: "card" }, h("h3", {}, title), c);
+  const pct = (v) => Math.round(v) + "%";
+  // Busiest hours of the day (your time), averaged over the range.
+  const hours = o.hours || [];
+  const strip = (label, key, top, fmt) => {
+    const has = hours.some((x) => x.minutes && x[key] !== null && x[key] !== undefined);
+    if (!has) return null;
+    return h("div", { class: "hour-row" }, h("span", { class: "hour-label small muted" }, label),
+      hours.map((x) => {
+        const v = x[key];
+        const f = x.minutes && v !== null && v !== undefined ? Math.min(1, v / (top || 1)) : null;
+        return h("span", { class: "hour-cell" + (f === null ? " none" : ""), style: f === null ? null : "--f:" + f.toFixed(2),
+          title: x.hour + ":00 · " + (f === null ? "no readings" : fmt(v) + " on average over " + x.minutes + " min") });
+      }));
+  };
+  return h("div", {},
+    head,
+    h("p", { class: "muted small" }, "Solid lines are the peaks, dashed the averages, each point " + (o.step_s >= 3600 ? Math.round(o.step_s / 360) / 10 + " h" : Math.round(o.step_s / 60) + " min") + ". Forge keeps 30 days."),
+    h("div", { class: "grid tiles" },
+      peakTile("CPU", "cpu", pct),
+      peakTile("RAM", "ram_mb", (v) => gb(v), o.ram_total_mb && gb(o.ram_total_mb) + " GB"),
+      peakTile("VRAM", "vram_mb", (v) => gb(v), o.vram_total_mb && gb(o.vram_total_mb) + " GB"),
+      peakTile("GPU busy", "gpu", pct),
+      peakTile("GPU power", "power_w", (v) => Math.round(v) + " W"),
+      peakTile("download", "down_kbps", rate)),
+    h("div", { class: "grid charts", style: "margin-top:12px" },
+      card("CPU", chart([{ label: "Peak", color: COLORS.a, values: line("cpu_max") }, { label: "Average", color: COLORS.a, dash: true, values: line("cpu_avg") }], 100, pct, { legend: "peak", labels })),
+      card("RAM", chart([{ label: "Peak", color: COLORS.a, values: line("ram_max_mb") }, { label: "Average", color: COLORS.a, dash: true, values: line("ram_avg_mb") },
+        { label: "Models", color: COLORS.b, values: line("models_max_mb") }, { label: "Forge", color: COLORS.c, values: line("forge_max_mb") }], o.ram_total_mb, mb, { legend: "peak", labels })),
+      o.vram_total_mb && card("VRAM, " + gpuName, chart([{ label: "Peak", color: COLORS.a, values: line("vram_max_mb") }, { label: "Average", color: COLORS.a, dash: true, values: line("vram_avg_mb") }], o.vram_total_mb, mb, { legend: "peak", labels })),
+      pk.gpu && card("GPU busy", chart([{ label: "Peak", color: COLORS.b, values: line("gpu_max") }, { label: "Average", color: COLORS.b, dash: true, values: line("gpu_avg") }], 100, pct, { legend: "peak", labels })),
+      card("Network", chart([{ label: "Down", color: COLORS.b, values: line("down_max_kbps") }, { label: "Up", color: COLORS.d, values: line("up_max_kbps") }], 0, rate, { legend: "peak", labels })),
+      card("Tasks running", chart([{ label: "Most at once", color: COLORS.c, values: line("tasks") }], 2, (v) => String(Math.round(v)), { legend: "peak", labels }))),
+    h("h3", {}, "Busiest hours of the day"),
+    h("p", { class: "muted small" }, "The average for each hour of the day over the " + USAGE_RANGES.find((r) => r[0] === usageRange)[1] + ", in your time. Darker is busier; point at a square for the number."),
+    h("div", { class: "card hours" },
+      h("div", { class: "hour-row" }, h("span", { class: "hour-label" }), hours.map((x) => h("span", { class: "hour-cell head small muted" }, x.hour % 3 === 0 ? String(x.hour) : ""))),
+      strip("CPU", "cpu", 100, pct),
+      strip("GPU", "gpu", 100, pct),
+      strip("RAM", "ram_mb", o.ram_total_mb, (v) => gb(v) + " GB"),
+      strip("VRAM", "vram_mb", o.vram_total_mb, (v) => gb(v) + " GB")));
+}
 
 async function system() {
   const [d, spend, aside] = await Promise.all([api("GET", "/api/resources"), api("GET", "/api/spend"), api("GET", "/api/step-aside")]);
@@ -4803,7 +4888,7 @@ async function system() {
     h("div", { class: "muted small" }, name), h("div", { class: "big" }, value), h("div", { class: "muted small" }, sub || ""));
   return h("div", {},
     h("h1", {}, "This PC"),
-    h("p", { class: "muted" }, "What this PC is doing now and over the last ten minutes, what Forge itself uses, and the limits Forge keeps to. A task waits rather than start when starting it would cross a limit."),
+    h("p", { class: "muted" }, "What this PC is doing now, over the last ten minutes and over up to 30 days (with its peaks and busiest hours), what Forge itself uses, and the limits Forge keeps to. A task waits rather than start when starting it would cross a limit."),
     h("div", { class: "grid tiles" },
       tile("CPU, whole PC", Math.round(r.cpu_percent) + "%", "Forge " + r.forge.cpu_percent.toFixed(1) + "% · models " + r.model_server.cpu_percent.toFixed(1) + "%"),
       tile("RAM, whole PC", gb(r.ram_used_mb) + " / " + gb(r.ram_total_mb) + " GB", "Forge " + mb(r.forge.ram_mb) + " · models " + mb(r.model_server.ram_mb)),
@@ -4826,6 +4911,7 @@ async function system() {
       h("div", { class: "card" }, h("h3", {}, "Network"), chart([
         { label: "Down", color: COLORS.b, values: col("net_down_kbps") },
         { label: "Up", color: COLORS.d, values: col("net_up_kbps") }], 0, rate))),
+    await usageOverTime(g),
     h("h2", {}, "Running tasks"),
     d.running.length ? h("div", { class: "table-wrap" }, h("table", {},
       h("tr", {}, h("th", {}, "Task"), h("th", {}, "Model"), h("th", { class: "num" }, "VRAM"), h("th", { class: "num" }, "RAM"), h("th", { class: "num" }, "Downloaded"), h("th", {}, "Started")),

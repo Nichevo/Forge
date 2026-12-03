@@ -159,6 +159,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/move", post(crate::projects_api::move_task))
         .route("/api/tasks/:id/bump", post(crate::projects_api::bump))
         .route("/api/resources", get(gui_api::resources))
+        .route("/api/resources/history", get(gui_api::resources_history))
         .route("/api/activity", get(gui_api::activity))
         .route("/api/inbox/read", post(gui_api::inbox_read))
         .route("/api/sessions", get(gui_api::sessions))

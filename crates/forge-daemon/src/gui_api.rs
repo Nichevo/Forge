@@ -672,6 +672,33 @@ pub async fn resources(State(shared): State<Arc<Shared>>) -> ApiResult {
 }
 
 #[derive(Deserialize)]
+pub struct UsageRange {
+    /// 1h, 6h, 24h, 7d or 30d.
+    #[serde(default = "day")]
+    range: String,
+}
+
+fn day() -> String {
+    "24h".into()
+}
+
+/// This PC's use over a range, from the minutes kept: averages and peaks,
+/// the highest each went and when, and the busiest hours of the day.
+pub async fn resources_history(
+    State(shared): State<Arc<Shared>>,
+    Query(q): Query<UsageRange>,
+) -> ApiResult {
+    let seconds = forge_core::usage::range_seconds(&q.range).ok_or_else(|| {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            "range is one of 1h, 6h, 24h, 7d, 30d".into(),
+        )
+    })?;
+    let o = forge_core::usage::over_time(&shared.store()?, chrono::Utc::now(), seconds, 240)?;
+    Ok(Json(json!({"range": q.range, "over": o})))
+}
+
+#[derive(Deserialize)]
 pub struct NoticesQuery {
     /// Only notifications after this one. Left out, none are returned:
     /// just the latest id, so nothing old pops up.
