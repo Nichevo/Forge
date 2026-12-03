@@ -34,7 +34,9 @@ pub(super) async fn ask_stronger(
     {
         Ok((answer, stats)) => {
             let usd = env.config.cloud.cost(model, &stats).unwrap_or(0.0);
-            let _ = store.add_spend(
+            // Unrecorded spend would slip past the spend cap: say so on the
+            // Problems page rather than lose it quietly.
+            if let Err(e) = store.add_spend(
                 Some(task.id),
                 Some(run_id),
                 backend,
@@ -42,7 +44,12 @@ pub(super) async fn ask_stronger(
                 stats.prompt_tokens,
                 stats.completion_tokens,
                 usd,
-            );
+            ) {
+                let p = crate::problems::NewProblem::from_error("cloud", &e)
+                    .task(task.id, Some(run_id))
+                    .context(json!({"model": model, "usd": usd, "what": "spend not recorded"}));
+                let _ = store.add_problem(&p);
+            }
             let _ = store.add_event(
                 run_id,
                 "asked-stronger",
