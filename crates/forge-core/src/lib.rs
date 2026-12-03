@@ -51,6 +51,7 @@ pub mod rules;
 pub mod runner;
 pub mod sandbox;
 pub mod schedule;
+pub mod schedule_plan;
 pub mod screen;
 pub mod secrets;
 pub mod service;

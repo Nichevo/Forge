@@ -122,6 +122,17 @@ pub fn from_words(text: &str) -> Result<String> {
     let t = t.replace(',', " ").replace(" and ", " ");
     let words: Vec<&str> = t.split_whitespace().collect();
     let has = |w: &str| words.contains(&w);
+    // "every 6 hours"
+    if let Some(i) = words.iter().position(|w| *w == "hours") {
+        let n: u32 = words
+            .get(i.wrapping_sub(1))
+            .and_then(|w| w.parse().ok())
+            .unwrap_or(0);
+        if (1..24).contains(&n) {
+            return Ok(format!("0 */{n} * * *"));
+        }
+        bail!("say how many hours apart, from 1 to 23, e.g. \"every 6 hours\"");
+    }
     // "every hour", "hourly", "every 30 minutes"
     if has("hourly") || (has("hour") && !has("at")) {
         return Ok("0 * * * *".into());
@@ -217,6 +228,11 @@ pub fn describe(cron: &str) -> String {
     if let Some(n) = min.strip_prefix("*/") {
         if hour == "*" && dom == "*" && month == "*" && dow == "*" {
             return format!("every {n} minutes");
+        }
+    }
+    if let Some(n) = hour.strip_prefix("*/") {
+        if dom == "*" && month == "*" && dow == "*" && min == "0" {
+            return format!("every {n} hours");
         }
     }
     if hour == "*" && dom == "*" && month == "*" && dow == "*" {
@@ -358,8 +374,13 @@ pub fn name_for(ask: &str) -> String {
 pub struct Change {
     /// The new cron time, already read from plain words.
     pub cron: Option<String>,
+    /// The new time in words, for a schedule with no cron time ("tonight
+    /// at 23:30"), or when the words are not a repeating time.
+    pub when: Option<String>,
     pub ask: Option<String>,
     pub paused: Option<bool>,
+    /// Skip the next timetable run (true), or don't (false).
+    pub skip_next: Option<bool>,
 }
 
 impl Change {
@@ -372,13 +393,23 @@ impl Change {
                 .filter(|t| !t.is_empty())
                 .map(str::to_string)
         };
+        let when = text("when");
+        let cron = when.as_deref().and_then(|w| from_words(w).ok());
+        // Words that are neither a repeating time nor a start time.
+        if let Some(w) = &when {
+            if cron.is_none() && start_time(w, Local::now()).is_err() {
+                from_words(w)?;
+            }
+        }
         let change = Self {
-            cron: text("when").map(|w| from_words(&w)).transpose()?,
+            when: if cron.is_some() { None } else { when },
+            cron,
             ask: text("ask"),
             paused: a.get("paused").and_then(serde_json::Value::as_bool),
+            skip_next: a.get("skip_next").and_then(serde_json::Value::as_bool),
         };
         if change == Self::default() {
-            bail!("say what to change: when, ask or paused");
+            bail!("say what to change: when, ask, paused or skip_next");
         }
         Ok(change)
     }
@@ -389,6 +420,9 @@ impl Change {
         if let Some(c) = &self.cron {
             parts.push(format!("run {}", describe(c)));
         }
+        if let Some(w) = &self.when {
+            parts.push(format!("start {w}"));
+        }
         if let Some(a) = &self.ask {
             parts.push(format!("ask \"{}\"", crate::tools::truncate_middle(a, 120)));
         }
@@ -397,23 +431,84 @@ impl Change {
             Some(false) => parts.push("resume it".into()),
             None => {}
         }
+        match self.skip_next {
+            Some(true) => parts.push("skip its next run".into()),
+            Some(false) => parts.push("don't skip its next run".into()),
+            None => {}
+        }
         parts.join(", ")
     }
 }
 
 /// What a task sees from list_schedules.
 pub fn listing(schedules: &[crate::store::Schedule]) -> String {
+    listing_with(schedules, &std::collections::HashMap::new())
+}
+
+/// list_schedules from the store, with each schedule's last outcomes.
+pub fn listing_from(store: &crate::store::Store) -> Result<String> {
+    let all = store.list_schedules()?;
+    let mut recent = std::collections::HashMap::new();
+    for s in &all {
+        let runs: Vec<String> = store
+            .schedule_runs(s.id, 3)?
+            .into_iter()
+            .map(|r| r.outcome.replace('_', " "))
+            .collect();
+        recent.insert(s.id, runs);
+    }
+    Ok(listing_with(&all, &recent))
+}
+
+/// The status of a schedule in a few words.
+pub fn status_words(s: &crate::store::Schedule) -> String {
+    if let Some(why) = &s.state.finished {
+        return format!("finished: {why}");
+    }
+    if !s.enabled {
+        return match (&s.state.paused_why, s.state.paused_until) {
+            (Some(why), _) => format!("paused itself, needs you: {why}"),
+            (None, Some(t)) => format!(
+                "paused until {}",
+                t.with_timezone(&Local).format("%a %d %b %H:%M")
+            ),
+            _ => "paused".into(),
+        };
+    }
+    "on".into()
+}
+
+fn listing_with(
+    schedules: &[crate::store::Schedule],
+    recent: &std::collections::HashMap<i64, Vec<String>>,
+) -> String {
     if schedules.is_empty() {
         return "Forge has no schedules yet.".into();
     }
+    let now = Utc::now();
     schedules
         .iter()
         .map(|s| {
+            let next = s
+                .next_run(now)
+                .map(|t| {
+                    format!(
+                        ", next {}",
+                        t.with_timezone(&Local).format("%a %d %b %H:%M")
+                    )
+                })
+                .unwrap_or_default();
+            let last = recent
+                .get(&s.id)
+                .filter(|r| !r.is_empty())
+                .map(|r| format!(" Last runs (newest first): {}.", r.join(", ")))
+                .unwrap_or_default();
             format!(
-                "- {}: {}{}, in project {}. Asks: {}",
+                "- {} [{}]: {} Status: {}{next}, in project {}.{last} Asks: {}",
                 s.name,
-                describe(&s.cron),
-                if s.enabled { "" } else { " (paused)" },
+                s.plan.kind.as_str(),
+                s.summary(),
+                status_words(s),
                 s.template.project,
                 crate::tools::truncate_middle(
                     if s.template.spec.trim().is_empty() {

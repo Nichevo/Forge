@@ -885,6 +885,13 @@ pub async fn run_task<H: RunHooks>(
     let fb = crate::feedback::load(store)?;
     let planning = PLANNING_KINDS.contains(&task.kind.as_str());
     toolbox.can_request_tool = fb.tool_gaps && !planning;
+    // A run of a schedule says how it went; any task may ask to be picked
+    // up again later instead of waiting.
+    let schedule_kind = store
+        .schedule_run_for_task(task.id)?
+        .map(|(s, _)| s.plan.kind);
+    toolbox.schedule_run = schedule_kind.is_some() && !planning;
+    toolbox.can_check_back = !planning;
     let stronger: Option<(String, String)> = (fb.ask_claude && !cloud && !planning)
         .then(|| crate::cloud::escalation(&env.config, store, &task).ok())
         .flatten();
@@ -961,6 +968,11 @@ pub async fn run_task<H: RunHooks>(
         about.push_str(&space_note);
     }
     // Rules you saved for this project, or for all of them.
+    // How to use schedules, so even small models pick the right kind.
+    if specs.iter().any(|s| s.name == "create_schedule") {
+        about.push_str("\n\n");
+        about.push_str(crate::schedule_plan::GUIDE);
+    }
     if let Some(rules) = crate::rules::paragraph(store, &task.project) {
         about.push_str("\n\n");
         about.push_str(&rules);
@@ -1051,6 +1063,11 @@ pub async fn run_task<H: RunHooks>(
     // and tool errors and gaps noticed in this run.
     let mut last_checklist: Option<Value> = None;
     let mut proof_nudged = false;
+    // report_outcome: whether this run said how it went, and whether it was
+    // reminded to. check_back_later: when to pick the task up again.
+    let mut reported = false;
+    let mut outcome_nudged = false;
+    let mut check_back: Option<(chrono::DateTime<chrono::Utc>, String)> = None;
     let mut tool_errors: std::collections::HashMap<String, usize> = Default::default();
     let mut gaps_noted: std::collections::HashSet<String> = Default::default();
     // Tokens in use after the last turn, to shorten older steps in time.
@@ -1271,6 +1288,27 @@ pub async fn run_task<H: RunHooks>(
                         messages.push(ask);
                         continue;
                     }
+                }
+                // A run of a looping schedule that has not said how it
+                // went: remind it once.
+                if toolbox.schedule_run
+                    && schedule_kind.is_some_and(|k| k.loops())
+                    && !reported
+                    && !outcome_nudged
+                    && check_back.is_none()
+                {
+                    outcome_nudged = true;
+                    store.add_event(run_id, "nudge", &json!({"why": "no report_outcome"}))?;
+                    hooks.event("nudge", &json!({"why": "no report_outcome"}));
+                    let ask = ChatMessage::user(
+                        "Before you finish: this task is a run of a schedule that repeats until it is done. \
+                         Call report_outcome now: done (with evidence), not_yet (what is left and what to try next) \
+                         or stuck."
+                            .to_string(),
+                    );
+                    store.add_event(run_id, "message", &serde_json::to_value(&ask)?)?;
+                    messages.push(ask);
+                    continue;
                 }
                 break LoopEnd::Finished(reply.content);
             }
@@ -1506,6 +1544,12 @@ pub async fn run_task<H: RunHooks>(
                                     toolbox.undo(),
                                 );
                                 details.why = crate::explain::reason(&call.arguments, &said_before);
+                                if call.name == "create_schedule" {
+                                    if let Ok((plan, cron)) = crate::schedule_plan::plan_from_args(&call.arguments, chrono::Utc::now()) {
+                                        let when = cron.as_deref().map(crate::schedule::describe);
+                                        details.what = format!("{}: {}", plan.kind.label(), plan.describe(when.as_deref()));
+                                    }
+                                }
                                 // A word on your dangerous list: say so, and
                                 // never offer Always allow.
                                 if let Some(w) = dangerous_word(&rules, &actions) {
@@ -1556,9 +1600,57 @@ pub async fn run_task<H: RunHooks>(
                             }
                         }
                     };
+                    // How well models use schedules: a schedule you added
+                    // counts as the right kind, one you refused does not.
+                    if call.name == "create_schedule" {
+                        let said_no =
+                            matches!(&allowed, Err(t) if t.starts_with("The person said no"));
+                        if allowed.is_ok() || said_no {
+                            let kind = call
+                                .arguments
+                                .get("kind")
+                                .and_then(Value::as_str)
+                                .unwrap_or("timetable");
+                            store.add_tool_score(
+                                &opts.model,
+                                "kind",
+                                allowed.is_ok(),
+                                Some(task.id),
+                                "task",
+                                kind,
+                            )?;
+                        }
+                    }
                     match allowed {
+                        Ok(()) if call.name == "report_outcome" => {
+                            match crate::schedule_plan::Report::from_args(&call.arguments) {
+                                Ok(r) => {
+                                    reported = true;
+                                    store.add_note(
+                                        task.id,
+                                        &opts.model,
+                                        "outcome",
+                                        &serde_json::to_string(&r)?,
+                                    )?;
+                                    hooks.event("outcome", &json!({"outcome": r.outcome}));
+                                    format!(
+                                        "Noted: {}. Forge decides from this, with any check and review score, whether the schedule runs again. Now finish your turn with a short summary.",
+                                        r.outcome.replace('_', " ")
+                                    )
+                                }
+                                Err(e) => format!("Error: {e:#}"),
+                            }
+                        }
+                        Ok(()) if call.name == "check_back_later" => {
+                            check_back_from_call(store, &task, run_id, &opts.model, &call)
+                                .map(|(at, note, text)| {
+                                    check_back = Some((at, note));
+                                    text
+                                })
+                                .unwrap_or_else(|e| format!("Error: {e:#}"))
+                        }
                         Ok(()) if call.name == "create_schedule" => {
-                            add_schedule_from_call(store, &task, &call)
+                            add_schedule_from_call(store, &task, &opts.model, &call)
                                 .unwrap_or_else(|e| format!("Error: {e:#}"))
                         }
                         Ok(()) if call.name == "update_checklist" => {
@@ -1621,6 +1713,25 @@ pub async fn run_task<H: RunHooks>(
                                 .unwrap_or_else(|e| format!("Error: {e:#}"))
                         }
                         Ok(()) => {
+                            // Sleeping or polling in a command where
+                            // check_back_later fits.
+                            if call.name == "run_command" {
+                                let cmd = call
+                                    .arguments
+                                    .get("command")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("");
+                                if crate::schedule_plan::waits_in_command(cmd) {
+                                    store.add_tool_score(
+                                        &opts.model,
+                                        "wait",
+                                        false,
+                                        Some(task.id),
+                                        "task",
+                                        &crate::tools::truncate_middle(cmd, 200),
+                                    )?;
+                                }
+                            }
                             let out = toolbox.execute(&call).await;
                             images = out.images;
                             let spent: Vec<_> = toolbox.spent.lock().unwrap().drain(..).collect();
@@ -2309,20 +2420,26 @@ fn queue_task_from_call(
     ))
 }
 
-fn add_schedule_from_call(store: &Store, task: &Task, call: &ToolCall) -> Result<String> {
-    let arg = |k: &str| {
-        call.arguments
-            .get(k)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_string()
-    };
-    let cron = crate::schedule::from_words(&arg("when"))?;
-    let ask = arg("ask");
+fn add_schedule_from_call(
+    store: &Store,
+    task: &Task,
+    model: &str,
+    call: &ToolCall,
+) -> Result<String> {
+    let ask = call
+        .arguments
+        .get("ask")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     if ask.is_empty() {
         anyhow::bail!("create_schedule needs an 'ask'");
     }
+    let now = chrono::Utc::now();
+    let (mut plan, cron) = crate::schedule_plan::plan_from_args(&call.arguments, now)?;
+    plan.made_by_task = Some(task.id);
+    plan.made_by_model = model.to_string();
     let name = crate::schedule::name_for(&ask);
     let title: String = ask
         .lines()
@@ -2331,9 +2448,9 @@ fn add_schedule_from_call(store: &Store, task: &Task, call: &ToolCall) -> Result
         .chars()
         .take(80)
         .collect();
-    store.add_schedule(
+    store.add_schedule_with(
         &name,
-        &cron,
+        cron.as_deref().unwrap_or(""),
         &crate::store::TaskTemplate {
             project: task.project.clone(),
             title,
@@ -2341,18 +2458,77 @@ fn add_schedule_from_call(store: &Store, task: &Task, call: &ToolCall) -> Result
             profile: task.profile.clone(),
             ..Default::default()
         },
+        &plan,
     )?;
-    let next =
-        crate::schedule::next_after(&crate::schedule::parse_cron(&cron)?, chrono::Utc::now())
-            .map(|n| {
-                n.with_timezone(&chrono::Local)
-                    .format("%a %d %b %H:%M")
-                    .to_string()
-            })
-            .unwrap_or_else(|| "never".into());
+    let s = store
+        .get_schedule(&name)?
+        .ok_or_else(|| anyhow::anyhow!("the schedule was not saved"))?;
+    let next = s
+        .next_run(now)
+        .map(|n| {
+            n.with_timezone(&chrono::Local)
+                .format("%a %d %b %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|| "never".into());
     Ok(format!(
-        "Added schedule '{name}': {}. Next run {next}. The person can pause or delete it on the Schedules page.",
-        crate::schedule::describe(&cron)
+        "Added schedule '{name}' ({}): {} Next run {next}. The person can pause, skip or delete it on the Schedules page.",
+        plan.kind.as_str(),
+        s.summary()
+    ))
+}
+
+/// Most check_back_later calls per task.
+const MAX_CHECK_BACKS: usize = 3;
+
+/// check_back_later: when the task is picked up again, its note, and what
+/// the model is told. The worker puts the task back in the queue for that
+/// time once this run ends.
+fn check_back_from_call(
+    store: &Store,
+    task: &Task,
+    run_id: i64,
+    model: &str,
+    call: &ToolCall,
+) -> Result<(chrono::DateTime<chrono::Utc>, String, String)> {
+    let arg = |k: &str| {
+        call.arguments
+            .get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let now = chrono::Utc::now();
+    let at = crate::schedule::start_time(&arg("in"), chrono::Local::now())?;
+    if at - now > chrono::Duration::hours(24) {
+        anyhow::bail!("that is more than 24 hours away; for longer, ask the person with ask_human or suggest a schedule");
+    }
+    let earlier = store
+        .list_runs(Some(task.id))?
+        .iter()
+        .map(|r| {
+            store
+                .list_events(r.id)
+                .map(|e| e.iter().filter(|e| e.kind == "check-back").count())
+                .unwrap_or(0)
+        })
+        .sum::<usize>();
+    if earlier >= MAX_CHECK_BACKS {
+        anyhow::bail!("this task has already checked back {earlier} times; finish with what you have, or ask the person with ask_human");
+    }
+    let note = crate::tools::truncate_middle(&arg("note"), 400);
+    store.add_event(run_id, "check-back", &json!({"at": at, "note": note}))?;
+    store.add_tool_score(model, "wait", true, Some(task.id), "task", &note)?;
+    let local = at.with_timezone(&chrono::Local).format("%H:%M");
+    let mins = (at - now).num_minutes().max(1);
+    Ok((
+        at,
+        note,
+        format!(
+            "Forge will pick this task up again at {local} (in {}) with your note. The GPU is freed meanwhile. Finish your turn now: say briefly where you are and what is left.",
+            crate::schedule_plan::minutes_words(mins)
+        ),
     ))
 }
 

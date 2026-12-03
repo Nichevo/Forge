@@ -68,10 +68,7 @@ pub async fn overview(State(shared): State<Arc<Shared>>) -> ApiResult {
             let next = schedules
                 .iter()
                 .filter(|s| s.enabled && s.template.project == p.name)
-                .filter_map(|s| {
-                    let c = forge_core::schedule::parse_cron(&s.cron).ok()?;
-                    Some((forge_core::schedule::next_after(&c, now)?, s))
-                })
+                .filter_map(|s| Some((s.next_run(now)?, s)))
                 .min_by_key(|(at, _)| *at);
             json!({
                 "name": p.name,
