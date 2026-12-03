@@ -8,7 +8,13 @@ all-features = false
 # Security advisories from the RustSec database fail the check. Unmaintained
 # crates are reported only for crates Forge depends on directly.
 unmaintained = "workspace"
-ignore = []
+ignore = [
+    # chrono and chrono-tz were marked unmaintained in late 2026, with no
+    # security problem. Moving every date in Forge to jiff is its own piece
+    # of work; until then they stay.
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no known flaw; move to jiff later" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained, no known flaw; move to jiff later" },
+]
 
 [licenses]
 # Licences Forge's dependencies may use. Forge is not distributed under a

@@ -18,10 +18,10 @@ pdf-extract.workspace = true
 zip.workspace = true
 getrandom.workspace = true
 calamine = { version = "0.39", default-features = false, features = ["dates"] }
-quick-xml = "0.37"
+quick-xml = "0.42"
 cfb = "0.16"
 csv = "1"
-lopdf = "0.34"
+lopdf = "0.42"
 fax = "0.2.7"
 flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "webp", "gif", "bmp"] }

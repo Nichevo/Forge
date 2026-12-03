@@ -36,7 +36,7 @@ keyring.workspace = true
 
 [dev-dependencies]
 # Only to build sample files in tests; the readers themselves are in forge-files.
-lopdf = "0.34"
+lopdf = "0.42"
 flate2 = "1"
 cfb = "0.16"
 axum.workspace = true

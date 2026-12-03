@@ -205,7 +205,9 @@ pub fn raw_pixels(
         (8, 4) => {
             let px = data.get(..(w * h * 4) as usize).ok_or_else(bad)?;
             let rgb: Vec<u8> = px
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .flat_map(|c| {
                     let k = 255 - c[3] as u32;
                     [c[0], c[1], c[2]].map(|v| ((255 - v as u32) * k / 255) as u8)

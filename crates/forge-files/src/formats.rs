@@ -230,14 +230,15 @@ pub fn cut(text: &str, max: usize) -> String {
 /// The real kind of a ZIP-based file: Word, PowerPoint, Excel, ODF, EPUB.
 pub fn zip_kind(bytes: &[u8]) -> Option<Kind> {
     let z = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
-    let has = |n: &str| z.file_names().any(|f| f == n);
+    let names: Vec<String> = z.file_names().flatten().map(|f| f.into_owned()).collect();
+    let has = |n: &str| names.iter().any(|f| f == n);
     if has("word/document.xml") {
         Some(Kind::Word)
     } else if has("ppt/presentation.xml") {
         Some(Kind::PowerPoint)
     } else if has("xl/workbook.xml") {
         Some(Kind::Sheet)
-    } else if has("META-INF/container.xml") && z.file_names().any(|f| f.ends_with(".opf")) {
+    } else if has("META-INF/container.xml") && names.iter().any(|f| f.ends_with(".opf")) {
         Some(Kind::Epub)
     } else if has("content.xml") && has("mimetype") {
         // OpenDocument: the mimetype file says which.
@@ -295,18 +296,25 @@ pub fn md_table(rows: &[Vec<String>]) -> String {
     out
 }
 
-pub fn local_name(n: &[u8]) -> &[u8] {
-    match n.iter().position(|b| *b == b':') {
-        Some(i) => &n[i + 1..],
-        None => n,
-    }
+pub fn local_name(n: &str) -> &str {
+    n.rsplit_once(':').map_or(n, |(_, local)| local)
 }
 
-pub fn attr(e: &quick_xml::events::BytesStart, key: &[u8]) -> Option<String> {
+pub fn attr(e: &quick_xml::events::BytesStart, key: &str) -> Option<String> {
     e.attributes()
         .flatten()
         .find(|a| local_name(a.key.as_ref()) == key)
-        .map(|a| String::from_utf8_lossy(&a.value).into_owned())
+        .map(|a| {
+            quick_xml::escape::unescape(&a.value)
+                .map_or_else(|_| a.value.to_string(), |v| v.into_owned())
+        })
+}
+
+/// The text an entity reference such as `&amp;` or `&#233;` stands for.
+/// The XML reader hands these over on their own, between text events.
+pub fn entity(r: &quick_xml::events::BytesRef) -> String {
+    let raw = format!("&{};", r.xml10_content());
+    quick_xml::escape::unescape(&raw).map_or(raw.clone(), |s| s.into_owned())
 }
 
 /// Text from Office Open XML (`w:` and `a:` elements): paragraphs,
@@ -327,11 +335,11 @@ pub fn ooxml_text(xml: &str) -> String {
                     continue;
                 };
                 match local_name(e.name().as_ref()) {
-                    b"t" => in_text = !empty,
-                    b"tab" => para.push('\t'),
-                    b"br" | b"cr" => para.push('\n'),
-                    b"pStyle" => {
-                        let v = attr(&e, b"val").unwrap_or_default().to_ascii_lowercase();
+                    "t" => in_text = !empty,
+                    "tab" => para.push('\t'),
+                    "br" | "cr" => para.push('\n'),
+                    "pStyle" => {
+                        let v = attr(&e, "val").unwrap_or_default().to_ascii_lowercase();
                         if v == "title" {
                             prefix = "# ".into();
                         } else if let Some(n) = v
@@ -343,18 +351,18 @@ pub fn ooxml_text(xml: &str) -> String {
                             prefix = "- ".into();
                         }
                     }
-                    b"numPr" => {
+                    "numPr" => {
                         if prefix.is_empty() {
                             prefix = "- ".into();
                         }
                     }
-                    b"tbl" => tables.push(Vec::new()),
-                    b"tr" => {
+                    "tbl" => tables.push(Vec::new()),
+                    "tr" => {
                         if let Some(t) = tables.last_mut() {
                             t.push(Vec::new());
                         }
                     }
-                    b"tc" => {
+                    "tc" => {
                         if let Some(row) = tables.last_mut().and_then(|t| t.last_mut()) {
                             row.push(String::new());
                         }
@@ -362,12 +370,11 @@ pub fn ooxml_text(xml: &str) -> String {
                     _ => {}
                 }
             }
-            Ok(Event::Text(t)) if in_text => {
-                para.push_str(&t.unescape().map(|s| s.into_owned()).unwrap_or_default());
-            }
+            Ok(Event::Text(t)) if in_text => para.push_str(&t.xml10_content()),
+            Ok(Event::GeneralRef(g)) if in_text => para.push_str(&entity(&g)),
             Ok(Event::End(e)) => match local_name(e.name().as_ref()) {
-                b"t" => in_text = false,
-                b"p" => {
+                "t" => in_text = false,
+                "p" => {
                     let line = para.trim_end().to_string();
                     para.clear();
                     let p = std::mem::take(&mut prefix);
@@ -388,7 +395,7 @@ pub fn ooxml_text(xml: &str) -> String {
                         out.push_str(if p.starts_with('#') { "\n\n" } else { "\n" });
                     }
                 }
-                b"tbl" => {
+                "tbl" => {
                     if let Some(t) = tables.pop() {
                         let md = md_table(&t);
                         match tables
@@ -451,7 +458,7 @@ pub fn numbered(names: impl Iterator<Item = String>, prefix: &str) -> Vec<(usize
 pub fn powerpoint(bytes: &[u8]) -> Result<Reading> {
     let mut z = zip::ZipArchive::new(Cursor::new(bytes))
         .context("this PowerPoint file could not be opened")?;
-    let names: Vec<String> = z.file_names().map(str::to_string).collect();
+    let names: Vec<String> = z.file_names().flatten().map(|f| f.into_owned()).collect();
     let slides = numbered(names.iter().cloned(), "ppt/slides/slide");
     let notes = numbered(names.into_iter(), "ppt/notesSlides/notesSlide");
     let mut out = String::new();
@@ -493,31 +500,31 @@ pub fn open_document(bytes: &[u8], slides: bool) -> Result<Reading> {
     loop {
         match r.read_event() {
             Ok(Event::Start(e)) => match local_name(e.name().as_ref()) {
-                b"h" => {
+                "h" => {
                     depth_p += 1;
-                    let lvl: usize = attr(&e, b"outline-level")
+                    let lvl: usize = attr(&e, "outline-level")
                         .and_then(|v| v.parse().ok())
                         .unwrap_or(1);
                     prefix = format!("{} ", "#".repeat((lvl + 1).min(6)));
                 }
-                b"p" => {
+                "p" => {
                     depth_p += 1;
                     if in_list > 0 && prefix.is_empty() {
                         prefix = "- ".into();
                     }
                 }
-                b"list" => in_list += 1,
-                b"page" if slides => {
+                "list" => in_list += 1,
+                "page" if slides => {
                     slide += 1;
                     out.push_str(&format!("\n## Slide {slide}\n\n"));
                 }
-                b"table" => tables.push(Vec::new()),
-                b"table-row" => {
+                "table" => tables.push(Vec::new()),
+                "table-row" => {
                     if let Some(t) = tables.last_mut() {
                         t.push(Vec::new());
                     }
                 }
-                b"table-cell" => {
+                "table-cell" => {
                     if let Some(row) = tables.last_mut().and_then(|t| t.last_mut()) {
                         row.push(String::new());
                     }
@@ -525,16 +532,15 @@ pub fn open_document(bytes: &[u8], slides: bool) -> Result<Reading> {
                 _ => {}
             },
             Ok(Event::Empty(e)) => match local_name(e.name().as_ref()) {
-                b"s" => para.push(' '),
-                b"tab" => para.push('\t'),
-                b"line-break" => para.push('\n'),
+                "s" => para.push(' '),
+                "tab" => para.push('\t'),
+                "line-break" => para.push('\n'),
                 _ => {}
             },
-            Ok(Event::Text(t)) if depth_p > 0 => {
-                para.push_str(&t.unescape().map(|s| s.into_owned()).unwrap_or_default());
-            }
+            Ok(Event::Text(t)) if depth_p > 0 => para.push_str(&t.xml10_content()),
+            Ok(Event::GeneralRef(g)) if depth_p > 0 => para.push_str(&entity(&g)),
             Ok(Event::End(e)) => match local_name(e.name().as_ref()) {
-                b"h" | b"p" => {
+                "h" | "p" => {
                     depth_p = depth_p.saturating_sub(1);
                     if depth_p > 0 {
                         continue;
@@ -556,8 +562,8 @@ pub fn open_document(bytes: &[u8], slides: bool) -> Result<Reading> {
                         out.push_str(if p.starts_with('#') { "\n\n" } else { "\n" });
                     }
                 }
-                b"list" => in_list = in_list.saturating_sub(1),
-                b"table" => {
+                "list" => in_list = in_list.saturating_sub(1),
+                "table" => {
                     if let Some(t) = tables.pop() {
                         out.push('\n');
                         out.push_str(&md_table(&t));
@@ -913,8 +919,10 @@ pub fn outlook_msg(bytes: &[u8]) -> Result<(String, Vec<Inner>)> {
     };
     let utf16 = |v: Vec<u8>| -> String {
         let u: Vec<u16> = v
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .collect();
         String::from_utf16_lossy(&u)
             .trim_end_matches('\0')
@@ -985,7 +993,10 @@ pub fn unzip(bytes: &[u8]) -> Result<(String, Vec<Inner>)> {
         if f.is_dir() {
             continue;
         }
-        let name = f.name().to_string();
+        // Names that are not valid text, or that zip refuses as unsafe.
+        let Ok(name) = f.name().map(|n| n.into_owned()) else {
+            continue;
+        };
         let size = f.size();
         if i < 500 {
             listing.push_str(&format!("- {name} ({})\n", human_size(size)));
