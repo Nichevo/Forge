@@ -521,8 +521,15 @@ pub async fn serve(paths: Paths) -> Result<()> {
     let config = ForgeConfig::load(&paths.config)?;
     let addr = check_listen_address(&config.daemon.listen)?;
     std::fs::create_dir_all(&paths.data_dir)?;
+    // Take the port first. A second copy started at the same moment (the
+    // tray and an update both starting the service) stops here, before it
+    // touches the running marker or logs anything.
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("listening on {addr}; is Forge already running?"))?;
     start_log_afresh_if_big(&paths.data_dir, config.limits.max_log_mb);
     forge_core::problems::install_panic_hook(&paths.data_dir);
+    let restarted = forge_core::problems::pc_restarted_since_marker(&paths.data_dir);
     let unclean = forge_core::problems::mark_started(&paths.data_dir);
     if let Ok(dir) = forge_core::update::install_dir() {
         forge_core::update::remove_leftovers(&dir);
@@ -536,13 +543,14 @@ pub async fn serve(paths: Paths) -> Result<()> {
         shared.problem(forge_core::problems::NewProblem::new(
             forge_core::problems::Level::Warning,
             "service",
-            "The service did not shut down cleanly last time: it was ended from outside, crashed, or the PC lost power",
+            if restarted {
+                "Windows restarted or shut down while Forge was running, so it could not stop on its own; tasks that were running start again"
+            } else {
+                "The service did not shut down cleanly last time: it was ended from outside or crashed"
+            },
         ));
     }
 
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .with_context(|| format!("listening on {addr}; is Forge already running?"))?;
     println!(
         "Forge {} is running on http://{addr}",
         forge_core::update::CURRENT_VERSION

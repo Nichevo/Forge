@@ -1531,6 +1531,34 @@ async fn a_goal_is_planned_into_an_epic_and_every_requirement_is_met() {
 }
 
 #[tokio::test]
+async fn a_second_copy_of_the_service_leaves_no_trace() {
+    // The first copy holds the port and its marker.
+    let paths = temp_paths("second-copy");
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = held.local_addr().unwrap();
+    std::fs::write(&paths.config, format!("[daemon]\nlisten = \"{addr}\"\n")).unwrap();
+    let marker = forge_core::problems::running_marker(&paths.data_dir);
+    std::fs::write(&marker, "4294967000\nstarted\n").unwrap();
+    let data = paths.data_dir.clone();
+    let err = forge_daemon::serve(paths).await.unwrap_err();
+    assert!(format!("{err:#}").contains("already running"), "{err:#}");
+    // The second copy neither took the marker nor logged a problem.
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap(),
+        "4294967000\nstarted\n"
+    );
+    assert!(
+        !data.join("forge.db").exists()
+            || forge_core::store::Store::open(&data.join("forge.db"))
+                .unwrap()
+                .list_problems(10, true)
+                .map(|p| p.is_empty())
+                .unwrap_or(true)
+    );
+    drop(held);
+}
+
+#[tokio::test]
 async fn use_over_time_comes_from_the_minutes_kept() {
     let paths = temp_paths("usage-history");
     let data = paths.data_dir.clone();
