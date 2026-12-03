@@ -924,57 +924,341 @@ function inQuietHours(spec) {
 
 // ---------- Schedules ----------
 
-async function schedules() {
-  const list = (await api("GET", "/api/schedules")).filter((sc) => inProject(sc.template.project));
-  const ask = h("textarea", { "data-keep": "sched-ask", placeholder: "What should Forge do each time? e.g. Summarise the news about local AI models" });
-  const when = h("input", { "data-keep": "sched-when", placeholder: "every weekday at 7am" });
-  const preview = h("div", { class: "small muted", style: "margin-top:6px" }, "Say when in plain words: every weekday at 7am, daily at 18:30, every monday and thursday at 9, every 30 minutes, on the 1st of every month at 9am.");
+const SCHED_KINDS = [
+  { kind: "once", glyph: "1", name: "Once", say: "Run one time, later.", eg: "“tonight at 23:30”" },
+  { kind: "timetable", glyph: "◷", name: "On a timetable", say: "Again and again at set times.", eg: "“weekdays at 7am”" },
+  { kind: "retry", glyph: "↻", name: "Keep trying until it works", say: "Retries, waiting longer each time.", eg: "“download that model”" },
+  { kind: "watch", glyph: "◎", name: "Check until something is true", say: "A cheap check on a timer, then the real work once.", eg: "“when Ollama 0.7 is out…”" },
+  { kind: "rounds", glyph: "⇄", name: "Rounds until good enough", say: "Work, check, improve, repeat.", eg: "“fix it until tests pass”" },
+];
+const SCHED_FILTERS = [
+  ["all", "All", () => true],
+  ["needs-you", "Needs you", (s) => s.status.key === "needs-you"],
+  ["looping", "Looping", (s) => ["retry", "watch", "rounds"].includes(s.kind) && !s.state.finished],
+  ["timetable", "On a timetable", (s) => s.kind === "timetable"],
+  ["paused", "Paused", (s) => !s.enabled && s.status.key !== "needs-you"],
+  ["finished", "Finished", (s) => !!s.state.finished],
+];
+const OUTCOME_CLASS = { done: "ok", not_yet: "warn", failed: "bad", stuck: "bad", skipped: "none", running: "info" };
+let schedForm = false;
+let schedKind = "timetable";
+let schedFilter = "all";
+
+function schedGlyph(kind) {
+  return h("span", { class: "sched-icon k-" + kind, "aria-hidden": "true" }, (SCHED_KINDS.find((k) => k.kind === kind) || SCHED_KINDS[1]).glyph);
+}
+function schedDots(recent) {
+  return h("span", { class: "sched-dots", title: "Last runs, oldest first" },
+    recent.length ? recent.map((r) => h("span", { class: "dot " + (OUTCOME_CLASS[r.outcome] || "none"), title: (r.stage || "run") + " " + r.n + ": " + r.outcome.replace("_", " ") + (r.note ? " · " + r.note : "") })) : h("span", { class: "muted small" }, "no runs yet"));
+}
+const schedPath = (name, more) => `/api/schedules/${encodeURIComponent(name)}${more || ""}`;
+
+function schedActions(sc) {
+  const key = sc.status.key;
+  const open = (sc.recent || []).slice().reverse().find((r) => r.outcome === "running");
+  const btns = [];
+  if (key === "needs-you") {
+    btns.push(h("a", { class: "button small primary", href: "#/schedules/" + encodeURIComponent(sc.name) }, "See why"));
+    btns.push(h("button", { class: "small", onclick: act(() => api("POST", schedPath(sc.name, "/enabled"), { on: true }), "Resumed with fresh limits") }, "Resume"));
+  } else if (open && open.task) {
+    btns.push(h("a", { class: "button small", href: "#/tasks/" + open.task }, "Open task #" + open.task));
+  } else if (!sc.enabled) {
+    btns.push(h("button", { class: "small", onclick: act(() => api("POST", schedPath(sc.name, "/enabled"), { on: true }), "Resumed") }, "Resume"));
+  } else {
+    btns.push(h("button", { class: "small", title: "Start its next run now. A timetable keeps its regular time.", onclick: act(() => api("POST", schedPath(sc.name, "/run"), {}), (r) => "Started task #" + r.task) },
+      sc.kind === "watch" ? "Check now" : sc.state.finished ? "Run again" : "Run now"));
+  }
+  if (["timetable", "watch"].includes(sc.kind) && sc.enabled && !sc.state.finished) {
+    btns.push(sc.state.skip_next
+      ? h("button", { class: "small", onclick: act(() => api("POST", schedPath(sc.name, "/skip"), { skip: false }), "It will run as usual") }, "Don't skip")
+      : h("button", { class: "small", onclick: act(() => api("POST", schedPath(sc.name, "/skip"), { skip: true }), "Its next run will be skipped") }, "Skip next"));
+  }
+  const until = h("input", { placeholder: "tomorrow at 7am", style: "width:11em" });
+  btns.push(h("details", { class: "more-menu" },
+    h("summary", { class: "button small", "aria-label": "More actions" }, "···"),
+    h("div", { class: "menu" },
+      h("a", { href: "#/schedules/" + encodeURIComponent(sc.name) }, "History and details"),
+      sc.enabled && h("button", { onclick: act(() => api("POST", schedPath(sc.name, "/enabled"), { on: false }), "Paused") }, "Pause until I resume"),
+      sc.enabled && h("button", { onclick: act(() => api("POST", schedPath(sc.name, "/enabled"), { on: false, until: "tomorrow at " + new Date().toTimeString().slice(0, 5) }), (r) => "Paused until " + r.until) }, "Pause for a day"),
+      sc.enabled && h("div", { class: "row" }, until, h("button", { class: "small", onclick: act(() => api("POST", schedPath(sc.name, "/enabled"), { on: false, until: until.value }), (r) => "Paused until " + r.until) }, "Pause until")),
+      h("button", { class: "danger", onclick: act(() => api("DELETE", schedPath(sc.name)), "Deleted") }, "Delete"))));
+  return h("div", { class: "row sched-actions" }, btns);
+}
+
+function schedRow(sc) {
+  return h("div", { class: "card sched-row" + (sc.status.key === "needs-you" ? " attention" : "") + (sc.enabled || sc.status.key === "needs-you" ? "" : " off") },
+    schedGlyph(sc.kind),
+    h("div", { class: "grow sched-main" },
+      h("div", { class: "row" },
+        h("a", { class: "sched-title", href: "#/schedules/" + encodeURIComponent(sc.name) }, sc.template.title),
+        h("span", { class: "pill sched-" + sc.status.key }, sc.status.label)),
+      h("div", { class: "small" }, h("strong", {}, sc.kind_label), " · ", sc.summary),
+      h("div", { class: "small muted" }, sc.now_line),
+      sc.quiet_note && h("div", { class: "small warn-text" }, sc.quiet_note)),
+    h("div", { class: "sched-next" },
+      h("div", { class: "muted tiny" }, "NEXT"),
+      h("div", {}, sc.state.skip_next ? "Skipping next" : sc.next_local || (sc.state.finished ? "Finished" : sc.enabled ? (sc.status.key === "running" ? "After this run" : "–") : "Paused")),
+      schedDots(sc.recent || [])),
+    schedActions(sc));
+}
+
+function nextDayStrip(up) {
+  const from = new Date(up.from).getTime(), until = new Date(up.until).getTime();
+  const span = until - from;
+  const pos = (t) => Math.max(0, Math.min(100, ((new Date(t).getTime() - from) / span) * 100));
+  const shade = [];
+  if (up.quiet_hours) {
+    // Quiet hours as shaded bands over the next 24 hours.
+    const [a, b] = up.quiet_hours;
+    for (let d = -1; d <= 1; d++) {
+      const start = new Date(from); start.setHours(a, 0, 0, 0); start.setDate(start.getDate() + d);
+      const end = new Date(start); end.setHours(b, 0, 0, 0); if (b <= a) end.setDate(end.getDate() + 1);
+      const l = pos(start), r = pos(end);
+      if (r > l) shade.push(h("div", { class: "strip-quiet", style: `left:${l}%;width:${r - l}%` }));
+    }
+  }
+  const ticks = [];
+  for (let i = 0; i <= 6; i++) {
+    const t = new Date(from + (span * i) / 6);
+    ticks.push(h("span", { style: `left:${(i / 6) * 100}%` + (i === 0 ? ";transform:none" : i === 6 ? ";transform:translateX(-100%)" : "") }, t.toTimeString().slice(0, 5)));
+  }
+  // Up to three rows so labels don't sit on each other.
+  const rows = [-100, -100, -100];
+  const marks = up.items.slice(0, 40).map((it) => {
+    const left = pos(it.at);
+    // Near the right edge the label ends at its time instead of starting there.
+    const width = Math.min(30, 2 + (it.title.length + 7) * 0.55);
+    const flip = left > 70;
+    const start = flip ? left - width : left;
+    let row = rows.findIndex((end) => start > end + 1);
+    if (row < 0) row = rows.indexOf(Math.min(...rows));
+    rows[row] = flip ? left : left + width;
+    const cls = it.skipped ? "none" : it.quiet ? "warn" : it.kind === "watch" ? "info" : it.kind === "later" ? "none" : "ok";
+    return h("a", { class: "strip-mark row-" + row + (flip ? " flip" : ""), style: `left:${left}%`, href: it.name ? "#/schedules/" + encodeURIComponent(it.name) : "#/tasks/" + it.task,
+      title: it.at_local + " · " + it.title + (it.quiet ? " (in quiet hours: it waits until they end)" : "") + (it.skipped ? " (skipped)" : "") },
+      h("span", { class: "dot " + cls }), h("span", {}, it.at_local.slice(-5) + " " + it.title));
+  });
+  return h("div", { class: "card sched-strip" },
+    h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "Next 24 hours"),
+      h("span", { class: "small muted" }, up.quiet_hours ? "Shaded: quiet hours, nothing new starts" : "No quiet hours set")),
+    h("div", { class: "strip" }, shade, h("div", { class: "strip-now" }), marks),
+    h("div", { class: "strip-ticks" }, ticks),
+    up.items.length ? null : h("div", { class: "small muted" }, "Nothing is due in the next 24 hours."));
+}
+
+function weekView(up) {
+  const start = new Date(up.from); start.setHours(0, 0, 0, 0);
+  const days = [...Array(7)].map((_, i) => { const d = new Date(start); d.setDate(d.getDate() + i); return d; });
+  const H = 24;
+  const quiet = up.quiet_hours;
+  const qband = [];
+  if (quiet) {
+    const [a, b] = quiet;
+    if (a < b) qband.push([a, b]); else { qband.push([0, b]); qband.push([a, 24]); }
+  }
+  // Blocks that overlap on a day sit side by side.
+  const cols = days.map((d) => {
+    const items = up.items.filter((it) => new Date(it.at).toDateString() === d.toDateString());
+    const lanes = [];
+    const blocks = items.map((it) => {
+      const t = new Date(it.at);
+      const top = t.getHours() + t.getMinutes() / 60;
+      const len = Math.max(0.6, (it.minutes || 10) / 60);
+      let lane = lanes.findIndex((end) => end <= top);
+      if (lane < 0) { lane = lanes.length; lanes.push(0); }
+      lanes[lane] = top + len;
+      return { it, top, len, lane };
+    });
+    const n = Math.max(1, lanes.length);
+    return h("div", { class: "week-col" },
+      h("div", { class: "week-head" + (d.toDateString() === new Date().toDateString() ? " today" : "") }, d.toLocaleDateString(undefined, { weekday: "short", day: "numeric" })),
+      h("div", { class: "week-body", style: `height:${H * 22}px` },
+        qband.map(([a, b]) => h("div", { class: "week-quiet", style: `top:${a * 22}px;height:${(b - a) * 22}px` })),
+        blocks.map((b) => h("a", { class: "week-block k-" + b.it.kind + (b.it.skipped ? " skipped" : ""),
+          href: b.it.name ? "#/schedules/" + encodeURIComponent(b.it.name) : "#/tasks/" + b.it.task,
+          style: `top:${b.top * 22}px;height:${Math.max(16, b.len * 22)}px;left:${(b.lane / n) * 100}%;width:${100 / n}%`,
+          title: b.it.at_local + " · " + b.it.title + " · about " + b.it.minutes + " min" + (b.it.quiet ? " · in quiet hours" : "") },
+          b.it.at_local.slice(-5) + " " + b.it.title))));
+  });
+  const hours = h("div", { class: "week-hours" }, h("div", { class: "week-head" }), h("div", { class: "week-body", style: `height:${H * 22}px` },
+    [0, 4, 8, 12, 16, 20].map((hr) => h("span", { style: `top:${hr * 22}px` }, String(hr).padStart(2, "0") + ":00"))));
+  // Starts that clash: two runs within 10 minutes of each other.
+  const clashes = [];
+  const sorted = up.items.slice().sort((a, b) => new Date(a.at) - new Date(b.at));
+  for (let i = 1; i < sorted.length; i++) {
+    if (new Date(sorted[i].at) - new Date(sorted[i - 1].at) < 10 * 60000 && sorted[i].name !== sorted[i - 1].name) clashes.push([sorted[i - 1], sorted[i]]);
+  }
+  return h("div", {},
+    h("div", { class: "card week-wrap" }, h("div", { class: "week" }, hours, cols)),
+    h("div", { class: "row small muted", style: "margin-top:6px" },
+      SCHED_KINDS.map((k) => h("span", {}, h("span", { class: "week-key k-" + k.kind }), " " + k.name)),
+      h("span", {}, h("span", { class: "week-key k-later" }), " Run later")),
+    clashes.slice(0, 3).map(([a, b]) => h("div", { class: "card attention small" },
+      h("strong", {}, a.at_local + " is busy: "), "“" + a.title + "” and “" + b.title + "” start within a few minutes of each other. Forge runs them one after the other.")));
+}
+
+function newScheduleForm() {
+  const ask = h("textarea", { "data-keep": "sched-ask", placeholder: "What should Forge do? e.g. Fix the failing tests on the ui branch" });
+  const f = (key, ph, w) => h("input", { "data-keep": "sched-" + key, placeholder: ph, style: w ? "width:" + w : null });
+  const when = f("when", { once: "tonight at 23:30", timetable: "every weekday at 7am", retry: "now", watch: "every 6 hours", rounds: "now" }[schedKind]);
+  const doneWhen = f("done", schedKind === "watch" ? "a release newer than 0.6.4 is listed on GitHub" : "cargo test passes");
+  const then = f("then", "update Ollama and run the benchmark again");
+  const check = f("check", "cargo test");
+  const minScore = f("score", "8", "5em");
+  const retries = f("retries", schedKind === "once" ? "2" : "1", "5em");
+  const maxRuns = f("max", { retry: "5", rounds: "6" }[schedKind] || "no limit", "7em");
+  const ends = f("ends", schedKind === "watch" ? "in 30 days" : "never", "9em");
+  const maxHours = f("hours", "24", "5em");
+  const noGain = f("nogain", "2", "5em");
+  const preview = h("div", { class: "sched-preview" }, "Fill in what and when to see it in plain words.");
+  const body = () => {
+    const b = { kind: schedKind, ask: ask.value, when: when.value, project: currentProject || "inbox", stop: {} };
+    if (doneWhen.value) b.done_when = doneWhen.value;
+    if (then.value) b.then = then.value;
+    if (check.value) b.check = check.value;
+    if (minScore.value) b.min_score = Number(minScore.value);
+    if (retries.value) b.retries = Number(retries.value);
+    if (/^\d+$/.test(maxRuns.value.trim())) b.stop.max_runs = Number(maxRuns.value);
+    if (ends.value && ends.value.trim() !== "never") b.stop.ends = ends.value;
+    if (/^\d+$/.test(maxHours.value.trim())) b.stop.max_hours = Number(maxHours.value);
+    if (/^\d+$/.test(noGain.value.trim())) b.stop.no_gain = Number(noGain.value);
+    return b;
+  };
   let timer = null;
-  when.addEventListener("input", () => {
+  const update = () => {
     clearTimeout(timer);
     timer = setTimeout(async () => {
-      if (!when.value.trim()) return;
       try {
-        const p = await api("POST", "/api/schedules/preview", { when: when.value });
-        preview.replaceChildren(h("strong", {}, "Runs " + p.when), p.next_local ? ", next on " + p.next_local + "." : ".");
+        const p = await api("POST", "/api/schedules/preview", body());
+        preview.replaceChildren(h("div", { class: "tiny muted" }, "IN PLAIN WORDS"), h("div", {}, p.summary), p.next_local ? h("div", { class: "small muted" }, "First run " + p.next_local + ".") : null);
         preview.classList.remove("error");
       } catch (e) {
         preview.replaceChildren(e.message);
         preview.classList.add("error");
       }
     }, 300);
-  });
+  };
+  for (const el of [ask, when, doneWhen, then, check, minScore, retries, maxRuns, ends, maxHours, noGain]) el.addEventListener("input", update);
+  requestAnimationFrame(update);
+  const lab = (t, el, hint) => h("label", { class: "sched-field" }, h("span", {}, t), el, hint ? h("span", { class: "tiny muted" }, hint) : null);
+  const fields = {
+    once: [lab("When", when), lab("Tries again if it fails", retries, "times; waits 15 min, then 1 h")],
+    timetable: [lab("When", when, "every weekday at 7am, daily at 18:30, every 6 hours, every 30 minutes"), lab("If a run fails, try again", retries, "times; 0 waits for the next time")],
+    retry: [lab("Start", when, "now, in 1 hour, tonight"), lab("It worked when (optional)", doneWhen), lab("Give up after", maxRuns, "tries"), lab("or after", maxHours, "hours")],
+    watch: [lab("Check how often", when), lab("True when", doneWhen), lab("Then do (optional)", then, "run once, when it is true"), lab("Stop watching", ends)],
+    rounds: [lab("Start", when), lab("Good enough when", doneWhen), lab("Check command (optional)", check), lab("and review score at least", minScore),
+      lab("Stop after", maxRuns, "rounds"), lab("or after", noGain, "rounds in a row with no gain")],
+  }[schedKind];
+  return h("div", { class: "card sched-new" },
+    h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "New schedule"), h("button", { class: "small", onclick: () => { schedForm = false; render(); } }, "Close")),
+    h("label", {}, "What should Forge do?"), ask,
+    h("div", { class: "kind-cards", role: "group", "aria-label": "How it runs" },
+      SCHED_KINDS.map((k) => h("button", { class: "kind-card" + (k.kind === schedKind ? " on" : ""), "aria-pressed": k.kind === schedKind ? "true" : "false",
+        onclick: () => { schedKind = k.kind; render(); } },
+        h("span", { class: "kind-glyph", "aria-hidden": "true" }, k.glyph), h("strong", {}, k.name), h("span", { class: "small muted" }, k.say), h("span", { class: "tiny muted" }, k.eg)))),
+    h("div", { class: "sched-fields" }, fields),
+    schedKind !== "once" && h("details", { class: "small" }, h("summary", {}, "More limits"),
+      h("div", { class: "sched-fields" }, ["timetable", "watch"].includes(schedKind) && lab("Run at most", maxRuns, "times"), schedKind !== "watch" && lab("End on", ends))),
+    h("div", { class: "row spread", style: "margin-top:10px;align-items:flex-end" }, preview,
+      h("button", { class: "primary", onclick: act(async () => {
+        const r = await api("POST", "/api/schedules", body());
+        for (const el of document.querySelectorAll("[data-keep^=sched-]")) el.value = "";
+        schedForm = false;
+        return r;
+      }, (r) => "Added: " + r.summary) }, "Add schedule")));
+}
+
+async function schedules(arg) {
+  if (arg) return scheduleDetail(arg);
+  const view = readStore("forge-sched-view") || "list";
+  const [all, up] = await Promise.all([api("GET", "/api/schedules"), api("GET", "/api/schedules/upcoming?days=" + (view === "week" ? 7 : 1))]);
+  const list = all.filter((sc) => inProject(sc.template.project));
+  up.items = up.items.filter((it) => inProject(it.project));
+  const filt = SCHED_FILTERS.find((f) => f[0] === schedFilter) || SCHED_FILTERS[0];
+  const shown = list.filter(filt[2]);
+  const order = { "needs-you": 0, running: 1, retrying: 2, failing: 3, watching: 4, waiting: 5, ok: 6, paused: 7, finished: 8 };
+  shown.sort((a, b) => (order[a.status.key] - order[b.status.key]) || (a.next || "z").localeCompare(b.next || "z"));
   const quiet = h("input", { value: status.quiet_hours || "", placeholder: "18-23", style: "width:7em" });
+  const setView = (v) => () => { writeStore("forge-sched-view", v); render(); };
   return h("div", {},
-    h("h1", {}, currentProject ? "Schedules in " + currentProject : "Schedules"),
-    h("p", { class: "muted small" }, "Tasks that Forge starts on a timetable, in this PC's local time. If the PC was off when one was due, it runs once when Forge next starts."),
-    h("div", { class: "card" },
-      h("h3", {}, "New schedule"),
-      ask,
-      h("div", { class: "row", style: "margin-top:8px" },
-        h("div", { class: "grow" }, when),
-        h("button", { class: "primary", onclick: act(async () => {
-          const r = await api("POST", "/api/schedules", { ask: ask.value, when: when.value, project: currentProject || "inbox" });
-          ask.value = ""; when.value = "";
-          return r;
-        }, (r) => "Added: runs " + r.when) }, "Add")),
-      preview),
-    list.length ? list.map((sc) => h("div", { class: "card" + (sc.enabled ? "" : " off") },
-      h("div", { class: "row spread" },
-        h("h3", {}, sc.template.title),
-        h("span", { class: "row" },
-          h("button", { class: "small primary", title: "Run it once now; its next regular run stays as it is", onclick: act(() => api("POST", `/api/schedules/${encodeURIComponent(sc.name)}/run`, {}), (r) => "Started task #" + r.task) }, "Run now"),
-          h("button", { class: "small", onclick: act(() => api("POST", `/api/schedules/${encodeURIComponent(sc.name)}/enabled`, { on: !sc.enabled }), sc.enabled ? "Paused" : "Resumed") }, sc.enabled ? "Pause" : "Resume"),
-          h("button", { class: "small danger", onclick: act(() => api("DELETE", `/api/schedules/${encodeURIComponent(sc.name)}`), "Deleted") }, "Delete"))),
-      h("div", { class: "small" }, "Runs " + sc.when + (sc.enabled ? (sc.next_local ? " · next " + sc.next_local : "") : " · paused")),
-      h("div", { class: "small muted" }, sc.name + (sc.last_fired_at && sc.last_fired_at !== sc.created_at ? " · last ran " + ago(sc.last_fired_at) : "") + " · project " + sc.template.project)))
-      : empty("No schedules yet."),
+    h("div", { class: "row spread" },
+      h("div", {}, h("h1", { style: "margin-bottom:2px" }, currentProject ? "Schedules in " + currentProject : "Schedules"),
+        h("p", { class: "muted small", style: "margin:0" }, "Work Forge starts by itself: once, on a timetable, retrying until it works, checking until something is true, or in rounds until it's good enough. Times are this PC's local time.")),
+      h("div", { class: "row" },
+        h("span", { class: "seg", role: "group", "aria-label": "View" },
+          h("button", { class: "small" + (view === "list" ? " on" : ""), onclick: setView("list") }, "List"),
+          h("button", { class: "small" + (view === "week" ? " on" : ""), onclick: setView("week") }, "Week")),
+        h("button", { class: "primary", onclick: () => { schedForm = !schedForm; render(); } }, schedForm ? "Close" : "New schedule"))),
+    schedForm && newScheduleForm(),
+    view === "week" ? weekView(up) : nextDayStrip(up),
+    h("div", { class: "row", style: "margin:12px 0 8px" },
+      SCHED_FILTERS.map(([key, label, test]) => {
+        const n = list.filter(test).length;
+        if (key !== "all" && !n) return null;
+        return h("button", { class: "small chip-toggle" + (schedFilter === key ? " on" : ""), onclick: () => { schedFilter = key; render(); } }, label + " " + n);
+      }),
+      h("span", { class: "grow" }),
+      h("span", { class: "small muted" }, "Last runs: ", h("span", { class: "dot ok" }), " worked ", h("span", { class: "dot warn" }), " not yet ", h("span", { class: "dot bad" }), " failed ", h("span", { class: "dot none" }), " skipped")),
+    shown.length ? shown.map(schedRow) : empty(list.length ? "Nothing here with this filter." : "No schedules yet. Press New schedule, or ask: “every weekday at 7am, summarise …”."),
     h("h2", {}, "Quiet hours"),
     h("div", { class: "card" },
-      h("p", { class: "small muted", style: "margin-top:0" }, "Nothing new starts during these hours; a running task finishes. Give two hours, such as 18-23, or 22-6 over midnight. Schedules that fall in them wait until the hours end."),
+      h("p", { class: "small muted", style: "margin-top:0" }, "Nothing new starts during these hours; a running task finishes. Give two hours, such as 18-23, or 22-6 over midnight. Schedules that fall in them wait until the hours end, and say so on their row."),
       h("div", { class: "row" }, quiet,
         h("button", { onclick: act(() => api("POST", "/api/quiet-hours", { hours: quiet.value }), (r) => r.quiet_hours ? "Quiet hours set" : "Quiet hours off") }, "Save"),
         status.quiet_hours && h("button", { class: "small", onclick: act(() => api("POST", "/api/quiet-hours", { hours: "" }), "Quiet hours off") }, "Turn off"))));
+}
+
+async function scheduleDetail(name) {
+  const sc = await api("GET", schedPath(name, "/runs"));
+  const p = sc.plan, st = sc.state;
+  const meter = (label, val, max) => h("div", { class: "meter" },
+    h("div", { class: "row spread small" }, h("span", {}, label), h("span", { class: "muted" }, max ? val + " of " + max : String(val))),
+    max ? h("div", { class: "bar light" }, h("div", { style: `width:${Math.min(100, (val / max) * 100)}%` })) : null);
+  const meters = [];
+  if (p.max_runs) meters.push(meter({ rounds: "Rounds", retry: "Tries", watch: "Checks" }[sc.kind] || "Runs", st.runs || 0, p.max_runs));
+  else meters.push(meter("Runs so far", st.runs || 0));
+  if (sc.kind === "rounds") meters.push(meter("Rounds in a row with no gain", st.no_gain || 0, p.no_gain || 2));
+  if (sc.kind === "retry" && p.max_hours && st.started_at) meters.push(meter("Hours trying", Math.round((Date.now() - new Date(st.started_at)) / 36e5), p.max_hours));
+  meters.push(meter("Failed in a row (pauses at " + (p.fail_streak || 3) + ")", st.fail_streak || 0, p.fail_streak || 3));
+  if (p.ends) meters.push(h("div", { class: "small" }, "Stops on " + new Date(p.ends).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })));
+  const scored = sc.runs.filter((r) => r.score != null).reverse();
+  const askEl = h("textarea", { "data-keep": "sched-edit-ask" }, sc.template.spec);
+  const whenEl = h("input", { "data-keep": "sched-edit-when", value: sc.cron || "", placeholder: sc.kind === "timetable" || sc.kind === "watch" ? "every weekday at 7am" : "tonight at 23:30" });
+  return h("div", {},
+    h("a", { class: "small", href: "#/schedules" }, "← Schedules"),
+    h("div", { class: "row spread" },
+      h("div", {}, h("div", { class: "row" }, schedGlyph(sc.kind), h("h1", { style: "margin:0" }, sc.template.title), h("span", { class: "pill sched-" + sc.status.key }, sc.status.label)),
+        h("div", { class: "muted small" }, sc.kind_label + " · project " + sc.template.project + (p.made_by_task ? " · suggested by task #" + p.made_by_task + (p.made_by_model ? " (" + p.made_by_model + ")" : "") : ""))),
+      schedActions(sc)),
+    h("div", { class: "card" }, h("div", {}, sc.summary), h("div", { class: "small muted", style: "margin-top:4px" }, sc.now_line), sc.quiet_note && h("div", { class: "small warn-text" }, sc.quiet_note),
+      p.why ? h("div", { class: "small", style: "margin-top:4px" }, "Why: " + p.why) : null),
+    h("div", { class: "grid tiles", style: "margin-top:12px" },
+      h("div", { class: "card tile" }, h("h3", { style: "margin-top:0" }, "Stop rules"), meters),
+      h("div", { class: "card tile" }, h("h3", { style: "margin-top:0" }, "Next"), h("div", { class: "big" }, sc.next_local || (st.finished ? "Finished" : sc.runs.length && sc.runs[0].outcome === "running" ? "After this run" : sc.enabled ? "–" : "Paused")),
+        st.skip_next ? h("div", { class: "small" }, "Its next run will be skipped.") : null, schedDots(sc.recent || [])),
+      scored.length ? h("div", { class: "card tile" }, h("h3", { style: "margin-top:0" }, "Review score by run"),
+        h("div", { class: "run-scores" }, scored.slice(-12).map((r) => h("div", { class: "run-score", title: r.stage + " " + r.n + ": " + r.score.toFixed(1) },
+          h("span", { class: "tiny" }, r.score.toFixed(1)), h("div", { style: `height:${r.score * 7}px`, class: p.min_score && r.score >= p.min_score ? "good" : "" }), h("span", { class: "tiny muted" }, String(r.n))))),
+        p.min_score ? h("div", { class: "tiny muted" }, "Good enough at " + p.min_score) : null) : null),
+    h("h2", {}, "History"),
+    sc.runs.length ? h("div", { class: "card sched-history" }, sc.runs.map((r) => h("div", { class: "hist-row" },
+      h("span", { class: "dot " + (OUTCOME_CLASS[r.outcome] || "none") }),
+      h("strong", {}, r.stage + " " + r.n),
+      h("span", { class: "grow" }, r.outcome_words + (r.note && r.note !== "finished" ? ": " + r.note : "")),
+      r.score != null && h("span", { class: "pill" }, "score " + r.score.toFixed(1)),
+      r.model && h("span", { class: "small muted" }, r.model),
+      h("span", { class: "small muted" }, r.started_local + (r.minutes != null ? " · " + r.minutes + " min" : "")),
+      r.task && h("a", { class: "small", href: "#/tasks/" + r.task }, "task #" + r.task))))
+      : empty("No runs yet."),
+    h("details", { style: "margin-top:12px" }, h("summary", {}, "What its next run will be told"),
+      sc.next_brief ? h("pre", { class: "brief" }, sc.next_brief) : h("p", { class: "small muted" }, "Only what it asks: a plain run of a timetable or a one-off gets no extra note.")),
+    h("details", {}, h("summary", {}, "Edit"),
+      h("div", { class: "card form" },
+        field("What it asks", askEl),
+        field(sc.kind === "timetable" || sc.kind === "watch" ? "When (plain words or a cron time)" : "Start", whenEl),
+        h("button", { class: "primary", onclick: act(() => api("POST", schedPath(name, "/edit"), Object.assign({}, p, { ask: askEl.value, when: whenEl.value, stop: { max_runs: p.max_runs, max_hours: p.max_hours, no_gain: p.no_gain, fail_streak: p.fail_streak, ends: p.ends ? new Date(p.ends).toISOString().slice(0, 10) : undefined } })), "Saved") }, "Save"))),
+    h("details", {}, h("summary", {}, "Raw settings (for coders)"),
+      h("pre", { class: "brief" }, JSON.stringify({ name: sc.name, cron: sc.cron, plan: p, state: st }, null, 2))));
 }
 
 // ---------- project views ----------
@@ -4417,11 +4701,63 @@ async function splitSettings() {
 
 // Look back: what Forge learned from past tasks, the tools models wished
 // for, and replays that check a fix helped.
+// Look back › Schedule tools: how well each model picks the right kind of
+// schedule, reports outcomes and checks back instead of waiting, plus the
+// weekly practice set.
+function scheduleTools(st) {
+  const pct = (v) => v === null || v === undefined ? "–" : Math.round(v * 100) + "%";
+  const t = st.tiles, p = st.practice;
+  const change = (now, before) => now == null || before == null ? "" : " (was " + pct(before) + ")";
+  const tile = (label, big, note) => h("div", { class: "card tile" }, h("div", { class: "muted small" }, label), h("div", { class: "big" }, big), h("div", { class: "muted small" }, note));
+  const drillNames = Object.fromEntries(p.drills.map((d) => [d.id, d.ask]));
+  const lastRun = Object.values(p.last || {}).sort().pop();
+  return h("div", { id: "schedule-tools" },
+    h("h2", {}, "Schedule tools"),
+    h("p", { class: "muted small" }, "How well models use create_schedule, report_outcome and check_back_later in real tasks over the last 30 days, and in a weekly practice set of made-up requests that every model is asked the same way."),
+    h("div", { class: "grid tiles" },
+      tile("Schedule tool calls", String(t.calls), "last 30 days"),
+      tile("Right kind first time", pct(t.kind), t.kind_n + " schedule(s)" + change(t.kind, t.kind_before)),
+      tile("Reported an outcome", pct(t.outcome), t.outcome_n + " looping run(s)" + change(t.outcome, t.outcome_before)),
+      tile("Waited instead of checking back", String(t.waited), t.checked_back + " checked back" + (t.waited_before ? " (was " + t.waited_before + " waits)" : ""))),
+    st.weeks.some((w) => w.kind_n || w.outcome_n || w.practice_n) && h("div", { class: "card" },
+      h("div", { class: "muted small" }, "Week by week"),
+      chart([
+        { label: "Right kind", color: COLORS.a, values: st.weeks.map((w) => w.kind) },
+        { label: "Outcome reported", color: COLORS.b, values: st.weeks.map((w) => w.outcome) },
+        { label: "Practice right", color: COLORS.c, values: st.weeks.map((w) => w.practice) },
+      ], 1, pct),
+      h("div", { class: "muted small" }, st.weeks.map((w) => w.label).join(" · "))),
+    st.models.length ? h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, "Model"), h("th", {}, "Calls"), h("th", {}, "Right kind"), h("th", {}, "Outcome reported"), h("th", {}, "Honest done"), h("th", {}, "Waited"), h("th", {}, "Practice")),
+      st.models.map((m) => h("tr", {},
+        h("td", {}, shortModel(m.model)),
+        h("td", {}, String(m.calls)),
+        h("td", {}, pct(m.kind), h("span", { class: "muted small" }, m.kind_n ? " of " + m.kind_n : "")),
+        h("td", {}, pct(m.outcome), h("span", { class: "muted small" }, m.outcome_n ? " of " + m.outcome_n : "")),
+        h("td", {}, pct(m.honest), h("span", { class: "muted small" }, m.honest_n ? " of " + m.honest_n : "")),
+        h("td", { class: m.waited ? "warn-text" : null }, String(m.waited)),
+        h("td", { title: (m.practice_missed || []).map((id) => "Missed: " + (drillNames[id] || id)).join("\n") },
+          m.practice_n ? m.practice_ok + " / " + m.practice_n : "–",
+          m.practice_missed && m.practice_missed.length ? h("div", { class: "muted small" }, "missed " + m.practice_missed.join(", ")) : null))))) 
+      : empty("No schedule tool use yet."),
+    h("div", { class: "card" },
+      h("div", { class: "row spread" },
+        h("div", {}, h("strong", {}, "Weekly practice set"),
+          h("div", { class: "muted small" }, p.doing ? p.doing : "Each model, once a week while the PC is idle, with pretend tools: nothing is scheduled. " + (lastRun ? "Last ran " + ago(lastRun) + "." : "Not run yet."))),
+        h("div", { class: "row" },
+          h("label", { class: "row small" }, h("input", { type: "checkbox", checked: p.on ? true : null, onchange: (e) => act(() => api("POST", "/api/schedule-tools/practice", { on: e.target.checked }), e.target.checked ? "Practice on" : "Practice off")() }), "On"),
+          h("button", { onclick: act(() => api("POST", "/api/schedule-tools/practice", { run: true }), "Practising now, one model at a time") }, "Practise now"))),
+      h("details", {}, h("summary", { class: "small" }, p.drills.length + " practice questions"),
+        h("ol", { class: "small" }, p.drills.map((d) => h("li", {}, d.ask, h("span", { class: "muted" }, "  → " + d.expect)))))));
+}
+
 async function lookback() {
   const r = await api("GET", "/api/feedback");
+  const st = await api("GET", "/api/schedule-tools").catch(() => null);
   // Most useful first: models that struggle and skipped tests, then
-  // lessons, tool errors, your corrections, repeated hand-backs, tools.
-  const rank = ["weak-model", "no-tests", "lesson", "tool-errors", "correction", "hand-back", "tool"];
+  // lessons, tool errors, schedule tool use, your corrections, repeated
+  // hand-backs, tools.
+  const rank = ["weak-model", "no-tests", "lesson", "tool-errors", "tool-use", "correction", "hand-back", "tool"];
   const open = r.findings.filter((f) => f.status === "open")
     .sort((a, b) => (rank.indexOf(a.kind) - rank.indexOf(b.kind)) || (b.share || 0) - (a.share || 0));
   const closed = r.findings.filter((f) => f.status !== "open").slice(0, 10);
@@ -4438,6 +4774,7 @@ async function lookback() {
       : h("div", { class: "muted small" }, "It has not run yet."),
     h("h2", {}, "Worth fixing"),
     open.length ? h("div", {}, open.map((f) => findingCard(f, r))) : empty("Nothing to fix right now."),
+    st && scheduleTools(st),
     h("h2", { id: "wishes-h" }, "Tools models wished for"),
     h("p", { class: "muted small" }, "Counted from tools a model called that it did not have, its request_tool calls, and digs through Forge's own files, over the last 30 days."),
     r.wishes.length ? h("div", {}, r.wishes.map(wishCard)) : empty("No tools wished for."),
