@@ -1028,3 +1028,25 @@ pub fn human_size(n: u64) -> String {
         format!("{n} bytes")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn office_text_keeps_entities_and_headings() {
+        let xml = r#"<w:document><w:body>
+            <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Fish &amp; chips</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Caf&#233; &lt;open&gt;</w:t></w:r></w:p>
+        </w:body></w:document>"#;
+        let text = ooxml_text(xml);
+        assert!(text.contains("## Fish & chips"), "{text}");
+        assert!(text.contains("Café <open>"), "{text}");
+    }
+
+    #[test]
+    fn local_names_drop_the_prefix() {
+        assert_eq!(local_name("w:t"), "t");
+        assert_eq!(local_name("table"), "table");
+    }
+}
