@@ -37,8 +37,8 @@ use migrations::*;
 #[cfg(test)]
 mod tests;
 
-/// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 26;
+/// The schema version: how many migrations there are.
+const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -82,91 +82,38 @@ impl Store {
     }
 
     fn migrate(&self) -> Result<()> {
-        let version: i64 = self
+        if self.schema_version()? == SCHEMA_VERSION {
+            return Ok(());
+        }
+        // Two connections opening a new or older database at once must not
+        // both run the same migration: take the write lock first, then look
+        // at the version again. The other one waits, then sees it done.
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let result = self.migrate_locked();
+        let end = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
+        self.conn.execute_batch(end)?;
+        result
+    }
+
+    fn schema_version(&self) -> Result<i64> {
+        Ok(self
             .conn
-            .pragma_query_value(None, "user_version", |r| r.get(0))?;
+            .pragma_query_value(None, "user_version", |r| r.get(0))?)
+    }
+
+    fn migrate_locked(&self) -> Result<()> {
+        let version = self.schema_version()?;
         if version > SCHEMA_VERSION {
             bail!(
                 "database schema is version {version}, newer than this Forge (version {SCHEMA_VERSION}); please update Forge"
             );
         }
-        if version < 1 {
-            self.conn.execute_batch(MIGRATION_1)?;
-        }
-        if version < 2 {
-            self.conn.execute_batch(MIGRATION_2)?;
-        }
-        if version < 3 {
-            self.conn.execute_batch(MIGRATION_3)?;
-        }
-        if version < 4 {
-            self.conn.execute_batch(MIGRATION_4)?;
-        }
-        if version < 5 {
-            self.conn.execute_batch(MIGRATION_5)?;
-        }
-        if version < 6 {
-            self.conn.execute_batch(MIGRATION_6)?;
-        }
-        if version < 7 {
-            self.conn.execute_batch(MIGRATION_7)?;
-        }
-        if version < 8 {
-            self.conn.execute_batch(MIGRATION_8)?;
-        }
-        if version < 9 {
-            self.conn.execute_batch(MIGRATION_9)?;
-        }
-        if version < 10 {
-            self.conn.execute_batch(MIGRATION_10)?;
-        }
-        if version < 11 {
-            self.conn.execute_batch(MIGRATION_11)?;
-        }
-        if version < 12 {
-            self.conn.execute_batch(MIGRATION_12)?;
-        }
-        if version < 13 {
-            self.conn.execute_batch(MIGRATION_13)?;
-        }
-        if version < 14 {
-            self.conn.execute_batch(MIGRATION_14)?;
-        }
-        if version < 15 {
-            self.conn.execute_batch(MIGRATION_15)?;
-        }
-        if version < 16 {
-            self.conn.execute_batch(MIGRATION_16)?;
-        }
-        if version < 17 {
-            self.conn.execute_batch(MIGRATION_17)?;
-        }
-        if version < 18 {
-            self.conn.execute_batch(MIGRATION_18)?;
-        }
-        if version < 19 {
-            self.conn.execute_batch(MIGRATION_19)?;
-        }
-        if version < 20 {
-            self.conn.execute_batch(MIGRATION_20)?;
-        }
-        if version < 21 {
-            self.conn.execute_batch(MIGRATION_21)?;
-        }
-        if version < 22 {
-            self.conn.execute_batch(MIGRATION_22)?;
-        }
-        if version < 23 {
-            self.conn.execute_batch(MIGRATION_23)?;
-        }
-        if version < 24 {
-            self.conn.execute_batch(MIGRATION_24)?;
-        }
-        if version < 25 {
-            self.conn.execute_batch(MIGRATION_25)?;
-        }
-        if version < 26 {
-            self.conn.execute_batch(MIGRATION_26)?;
+        for (n, sql) in (1..).zip(MIGRATIONS) {
+            if version < n {
+                self.conn
+                    .execute_batch(sql)
+                    .with_context(|| format!("updating the database to schema {n}"))?;
+            }
         }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;

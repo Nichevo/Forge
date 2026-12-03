@@ -535,3 +535,34 @@ UPDATE epics SET stage = 'done'
    AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.epic_id = epics.id AND t.kind != 'plan'
                    AND t.status NOT IN ('done', 'cancelled'));
 "#;
+
+/// Every migration in order; the schema version is how many have run.
+/// Add a new one at the end.
+pub(super) const MIGRATIONS: [&str; 26] = [
+    MIGRATION_1,
+    MIGRATION_2,
+    MIGRATION_3,
+    MIGRATION_4,
+    MIGRATION_5,
+    MIGRATION_6,
+    MIGRATION_7,
+    MIGRATION_8,
+    MIGRATION_9,
+    MIGRATION_10,
+    MIGRATION_11,
+    MIGRATION_12,
+    MIGRATION_13,
+    MIGRATION_14,
+    MIGRATION_15,
+    MIGRATION_16,
+    MIGRATION_17,
+    MIGRATION_18,
+    MIGRATION_19,
+    MIGRATION_20,
+    MIGRATION_21,
+    MIGRATION_22,
+    MIGRATION_23,
+    MIGRATION_24,
+    MIGRATION_25,
+    MIGRATION_26,
+];

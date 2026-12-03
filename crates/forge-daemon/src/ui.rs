@@ -93,6 +93,9 @@ mod tests {
             .filter_map(|l| l.trim().strip_prefix("include_str!(\"ui/js/"))
             .filter_map(|l| l.strip_suffix("\"),"))
             .collect();
-        assert_eq!(listed, names, "list every ui/js file in SCRIPT, in name order");
+        assert_eq!(
+            listed, names,
+            "list every ui/js file in SCRIPT, in name order"
+        );
     }
 }

@@ -389,3 +389,29 @@ fn schedule_runs_and_tool_scores_are_kept() {
     store.delete_schedule("fix-it").unwrap();
     assert!(store.schedule_runs(id, 10).unwrap().is_empty());
 }
+
+#[test]
+fn opening_a_new_database_from_many_threads_at_once_migrates_it_once() {
+    for round in 0..5 {
+        let dir =
+            std::env::temp_dir().join(format!("forge-migrate-race-{}-{round}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("forge.db");
+        let gate = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let opened: Vec<_> = (0..8)
+            .map(|_| {
+                let (gate, path) = (gate.clone(), path.clone());
+                std::thread::spawn(move || {
+                    gate.wait();
+                    Store::open(&path).map(|_| ()).map_err(|e| format!("{e:#}"))
+                })
+            })
+            .collect();
+        for t in opened {
+            t.join().unwrap().unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

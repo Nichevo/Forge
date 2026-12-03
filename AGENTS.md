@@ -39,5 +39,5 @@ Tests must not need a real Ollama or GPU. Use the fake server pattern in `crates
 - The window's JavaScript builds every element with DOM calls and `textContent`, never `innerHTML`: task output comes from models and web pages.
 - `installer/forge.iss` is the Inno Setup script CI builds into `Forge-Setup-<version>.exe`.
 - Memory is private: it must never be written inside a project folder or committed to this repository, and keys or secrets are never stored in it.
-- Database changes go in a new migration in `store/migrations.rs`; bump `SCHEMA_VERSION`.
+- Database changes go in a new migration at the end of `MIGRATIONS` in `store/migrations.rs`; the schema version follows from it.
 - User-facing messages say what went wrong and what to do next.
