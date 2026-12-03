@@ -148,7 +148,7 @@ async function start() {
     try {
       await refreshStatus();
       if (busyOnPage()) return;
-      if (view.name === "home" || view.name === "activity" || view.name === "system" || (view.name === "task" && isLive(view.arg))) render();
+      if (view.name === "home" || view.name === "activity" || view.name === "board" || view.name === "system" || (view.name === "task" && isLive(view.arg))) render();
       else if (view.name === "noticed" && noticedLooking) render();
       else if (view.name === "epic" && (status.running || []).length) render();
     } catch (e) {
@@ -207,7 +207,7 @@ function drawProjectSwitch() {
   });
   el.replaceChildren(
     h("label", { for: "project-select" }, "Project"),
-    h("div", { class: "pswitch", style: "--pc:" + (currentProject ? projectColor(currentProject) : "#e9e2da") }, sel));
+    h("div", { class: "pswitch", style: "--pc:" + (currentProject ? projectColor(currentProject) : "#9aa1ad") }, sel));
 }
 
 async function refreshStatus() {
@@ -315,17 +315,103 @@ function drawSidebar() {
   const v = document.getElementById("version");
   v.replaceChildren("Forge " + status.version,
     status.update_available && !updateWatch ? h("div", {}, h("a", { href: "#/settings" }, "Update to " + status.update_available.version)) : "");
-  const waiting = (status.pending_approvals || []).length + (status.waiting || []).length;
-  const home = document.querySelector('#nav a[data-view="home"]');
-  home.replaceChildren("Home", waiting ? h("span", { class: "count" }, waiting) : "");
+  const approvals = status.pending_approvals || [];
+  const asking = new Set(approvals.map((a) => a.task_id));
+  const waiting = approvals.length + (status.waiting || []).filter((t) => !asking.has(t.id)).length;
+  const badge = (sel, label, n, title) => {
+    const a = document.querySelector(sel);
+    if (a) a.replaceChildren(label, n ? h("span", { class: "count", title }, n) : "");
+  };
+  badge('#nav a[data-view="home"]', "Inbox", waiting, "Waiting for you");
+  badge('#nav a[data-view="settings"]', "Settings", status.problems_unseen || 0, "New problems: Settings › Problems");
+  const working = (status.running || []).length;
+  const tasksLink = document.querySelector('#nav a[data-view="tasks"]');
+  if (tasksLink) tasksLink.replaceChildren("Tasks", working ? h("span", { class: "count quiet", title: working + " running" }, working + " running") : "");
   document.title = waiting ? `(${waiting}) Forge` : "Forge";
-  const problems = document.querySelector('#nav a[data-view="problems"]');
-  const unseen = status.problems_unseen || 0;
-  problems.replaceChildren("Problems", unseen ? h("span", { class: "count" }, unseen) : "");
-  const noticedLink = document.querySelector('#nav a[data-view="noticed"]');
-  const found = (status.noticed && status.noticed.count) || 0;
-  if (noticedLink) noticedLink.replaceChildren("Noticed", found ? h("span", { class: "count" }, found) : "");
 }
+
+// ---------- pages and their tabs ----------
+
+// The sidebar has five places plus Settings. Pages that used to have their
+// own sidebar link are tabs inside one of them; their old links still work.
+const PAGE_GROUPS = [
+  { nav: "home", tabs: [["home", "#/", "Inbox"], ["noticed", "#/noticed", "Noticed"]] },
+  { nav: "tasks", tabs: [["tasks", "#/tasks", "List"], ["board", "#/board", "Board"], ["epics", "#/epics", "Epics"], ["activity", "#/activity", "Activity"]] },
+  { nav: "schedules", tabs: [] },
+  { nav: "library", tabs: [["memory", "#/memory", "Memory"], ["docs", "#/docs", "Docs"], ["mockups", "#/mockups", "Mockups"], ["playbooks", "#/playbooks", "Playbooks"]] },
+  { nav: "system", tabs: [["system", "#/system", "Live use"], ["models", "#/models", "Models"], ["containers", "#/containers", "Containers"]] },
+  { nav: "settings", tabs: [["settings", "#/settings", "General"], ["connections", "#/connections", "Connections"], ["lookback", "#/lookback", "Look back"], ["problems", "#/problems", "Problems"]] },
+];
+// Detail pages and the tab they belong under.
+const PAGE_OF = { task: "tasks", codeView: "tasks", compareView: "tasks", codeLog: "epics", epic: "epics", report: "home", projectSettings: "home", studio: "mockups", capture: "home" };
+function pageGroup(name) {
+  const page = PAGE_OF[name] || name;
+  return PAGE_GROUPS.find((g) => g.nav === page || g.tabs.some((t) => t[0] === page)) || PAGE_GROUPS[0];
+}
+function pageTabs(name) {
+  const g = pageGroup(name);
+  if (!g.tabs.some((t) => t[0] === name)) return null;
+  const counts = { noticed: (status.noticed && status.noticed.count) || 0, problems: status.problems_unseen || 0 };
+  return h("nav", { class: "page-tabs", "aria-label": "Pages" }, g.tabs.map(([key, href, label]) =>
+    h("a", { href, class: key === name ? "on" : null, "aria-current": key === name ? "page" : null }, label,
+      counts[key] ? h("span", { class: "count" }, counts[key]) : "")));
+}
+
+// ---------- jump anywhere (Ctrl+K) ----------
+
+const JUMP_PAGES = [
+  ["Inbox", "#/", "What needs you, results to read, what's running"], ["Noticed", "#/noticed", "Inbox"],
+  ["Tasks", "#/tasks", "Tasks"], ["Board", "#/board", "Tasks: where work runs"], ["Epics", "#/epics", "Tasks"], ["Activity", "#/activity", "Tasks"],
+  ["Schedules", "#/schedules", "Day, week and list"], ["Quiet hours", "#/schedules", "Schedules"],
+  ["Memory", "#/memory", "Library"], ["Docs", "#/docs", "Library"], ["Mockups", "#/mockups", "Library"], ["Playbooks", "#/playbooks", "Library"],
+  ["This PC", "#/system", "Live use"], ["Models", "#/models", "This PC"], ["Containers", "#/containers", "This PC"],
+  ["Settings", "#/settings", "General"], ["Connections", "#/connections", "Settings"], ["Look back", "#/lookback", "Settings"], ["Problems", "#/problems", "Settings"],
+  ["Morning report", "#/report", "Inbox"], ["New project", "#/projects/new", "Projects"], ["Quick capture", "#/capture", "Press N"],
+];
+let jumpTasks = null;
+function openJump() {
+  if (!token || document.getElementById("jump-box")) return;
+  const input = h("input", { type: "text", placeholder: "Go to a page or task…", "aria-label": "Search pages and tasks", autocomplete: "off" });
+  const list = h("div", { class: "jump-list", role: "listbox" });
+  let rows = [], sel = 0;
+  const close = () => { box.remove(); };
+  const go = (href) => { close(); if (location.hash === href) render(true); else location.hash = href; };
+  const draw = () => {
+    const q = input.value.trim().toLowerCase();
+    const pages = JUMP_PAGES.filter(([n, , w]) => !q || n.toLowerCase().includes(q) || w.toLowerCase().includes(q)).map(([n, href, w]) => [n, href, w]);
+    const tasks = (jumpTasks || []).filter((t) => q && (String(t.id) === q.replace("#", "") || t.title.toLowerCase().includes(q))).slice(0, 8)
+      .map((t) => ["#" + t.id + " " + t.title, "#/tasks/" + t.id, t.status]);
+    rows = pages.concat(tasks).slice(0, 14);
+    sel = Math.min(sel, Math.max(0, rows.length - 1));
+    list.replaceChildren(...(rows.length ? rows.map(([n, href, w], i) => h("button", { type: "button", class: "jump-row" + (i === sel ? " on" : ""), role: "option", "aria-selected": i === sel ? "true" : "false",
+      onclick: () => go(href) }, h("span", {}, n), h("span", { class: "muted small" }, w)))
+      : [h("div", { class: "muted small", style: "padding:10px 14px" }, "Nothing matches.")]));
+  };
+  input.addEventListener("input", () => { sel = 0; draw(); });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { sel = Math.min(rows.length - 1, sel + 1); draw(); e.preventDefault(); }
+    else if (e.key === "ArrowUp") { sel = Math.max(0, sel - 1); draw(); e.preventDefault(); }
+    else if (e.key === "Enter" && rows[sel]) { go(rows[sel][1]); e.preventDefault(); }
+    else if (e.key === "Escape") { close(); e.preventDefault(); }
+  });
+  const box = h("div", { id: "jump-box", onclick: (e) => { if (e.target === box) close(); } },
+    h("div", { class: "jump-panel", role: "dialog", "aria-label": "Jump to" }, input, list,
+      h("div", { class: "jump-foot muted small" }, "↑ ↓ to pick · Enter to open · Esc to close")));
+  document.body.append(box);
+  draw();
+  input.focus();
+  if (!jumpTasks) api("GET", "/api/tasks").then((l) => { jumpTasks = l.sort((a, b) => b.id - a.id); draw(); }).catch(() => {});
+}
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "k" || e.key === "K")) {
+    e.preventDefault();
+    const open = document.getElementById("jump-box");
+    if (open) open.remove(); else { jumpTasks = null; openJump(); }
+  }
+});
+document.addEventListener("click", (e) => {
+  if (e.target.closest && e.target.closest("#jump")) { jumpTasks = null; openJump(); }
+});
 
 // ---------- routing ----------
 
@@ -335,8 +421,9 @@ function route() {
   const detail = { tasks: "task", epics: "epic", projects: "projectSettings", mockups: "studio", code: "codeView", compare: "compareView", codelog: "codeLog" };
   view = { name: parts[1] && detail[name] ? detail[name] : name, arg: parts[1] || null };
   if (view.arg) view.arg = decodeURIComponent(view.arg);
-  const section = { task: "tasks", codeView: "tasks", compareView: "tasks", codeLog: "epics", epic: "epics", report: "home", projectSettings: "home", studio: "mockups", capture: "home" }[view.name] || view.name;
-  for (const a of document.querySelectorAll("#nav a")) {
+  if (view.name === "task" && status) markRead([Number(view.arg)]).catch(() => {});
+  const section = pageGroup(view.name).nav;
+  for (const a of document.querySelectorAll("#nav a[data-view]")) {
     a.classList.toggle("active", a.dataset.view === section);
   }
   render(true);
@@ -346,11 +433,13 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { home, activity, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, system, problems, settings, schedules, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
+  const views = { home, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, system, problems, settings, schedules, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
   const fn = views[view.name] || home;
   try {
-    const node = await fn(view.arg, fresh);
+    let node = await fn(view.arg, fresh);
     if (seq !== renderSeq || !node) return;
+    const tabs = pageTabs(view.name);
+    if (tabs) node = h("div", {}, tabs, node);
     const main = document.getElementById("main");
     // Keep what the person is typing when the page refreshes itself.
     const keep = [...main.querySelectorAll("[data-keep]")].map((el) => [el.dataset.keep, el.type === "checkbox" ? el.checked : el.value]);
@@ -463,7 +552,7 @@ document.addEventListener("pointercancel", () => { pointerHeld = false; }, true)
 function busyOnPage() {
   const main = document.getElementById("main");
   if (!main) return false;
-  if (pointerHeld) return true;
+  if (pointerHeld || boardDrag) return true;
   const a = document.activeElement;
   if (a && main.contains(a) && (a.tagName === "SELECT" || ((a.tagName === "INPUT" || a.tagName === "TEXTAREA") && !a.dataset.keep && a.type !== "checkbox" && a.type !== "radio"))) return true;
   const sel = window.getSelection && window.getSelection();
@@ -943,6 +1032,90 @@ async function activity() {
           : h("div", { class: "muted small" }, "Nothing has finished in the last day."))));
 }
 
+// ---------- Board ----------
+
+// Work laid out by where it runs: waiting for any free place, each PC and
+// cloud place, you, and done today. Drag a card that has not started to
+// another column to move it there.
+let boardDrag = null;
+async function board() {
+  const a = await api("GET", "/api/activity");
+  const mine = (t) => !currentProject || t.project === currentProject;
+  const tp = status.task_projects || {};
+  const titles = status.task_titles || {};
+  const approvals = (status.pending_approvals || []).filter((x) => inProject(tp[String(x.task_id)]));
+  const asking = new Set(approvals.map((x) => x.task_id));
+  const gpuFor = (lane) => {
+    if (lane.local) return (status.gpus || [])[0];
+    const ag = (status.agents || []).find((x) => x.backend === lane.name);
+    return ag && ag.report && (ag.report.gpus || [])[0];
+  };
+  const lanes = a.lanes.filter((l) => l.running.length || l.queued.length || !l.cloud || l.name === status.cloud_backend);
+  const placeNames = lanes.map((l) => l.name);
+  const move = (id, backend) => act(() => api("POST", `/api/tasks/${id}/place`, { backend }),
+    backend ? "Moved to " + backend : "It runs wherever there is room")();
+  const toInbox = (key) => () => { inboxSel = key; location.hash = "#/"; };
+  const card = (t, meta, right, opts) => {
+    opts = opts || {};
+    const el = h("div", { class: "bd-card" + (opts.live ? " live-card" : ""), role: "button", tabindex: "0", draggable: opts.drag ? "true" : null,
+      onclick: (e) => { if (e.target.closest("select")) return; opts.go ? opts.go() : (location.hash = "#/tasks/" + t.id); },
+      onkeydown: (e) => { if (e.key === "Enter") e.currentTarget.click(); } },
+      h("div", { class: "bd-title" }, !currentProject && t.project && projectTag(t.project), "#" + t.id + " " + t.title),
+      h("div", { class: "bd-meta" }, h("span", {}, meta), right ? h("span", {}, right) : ""),
+      opts.drag ? select([["", "Run on: any free place"], ...placeNames.map((n) => [n, "Run on: " + n])], opts.here || "", {
+        class: "bd-move", "aria-label": "Where #" + t.id + " runs", onchange: (e) => move(t.id, e.target.value || null) }) : null);
+    if (opts.drag) {
+      el.addEventListener("dragstart", (e) => { boardDrag = t.id; e.dataTransfer.setData("text/plain", String(t.id)); e.dataTransfer.effectAllowed = "move"; el.classList.add("dragging"); });
+      el.addEventListener("dragend", () => { boardDrag = null; el.classList.remove("dragging"); for (const c of document.querySelectorAll(".bd-col.over")) c.classList.remove("over"); });
+    }
+    return el;
+  };
+  const column = (name, sub, extra, cards, drop) => {
+    const col = h("section", { class: "bd-col" + (drop === "you" ? " you" : ""), "aria-label": name },
+      h("div", { class: "bd-head" }, h("div", { class: "row spread" }, h("b", {}, name), h("span", { class: "muted small" }, cards.length || "")), extra || "", h("div", { class: "muted small" }, sub)),
+      cards.length ? cards : h("div", { class: "bd-empty muted small" }, drop === "you" ? "Nothing needs you." : drop !== undefined && drop !== "you" ? "Drop a waiting card here" : "Nothing here."));
+    if (drop !== undefined && drop !== "you") {
+      col.addEventListener("dragover", (e) => { if (boardDrag) { e.preventDefault(); col.classList.add("over"); } });
+      col.addEventListener("dragleave", (e) => { if (!col.contains(e.relatedTarget)) col.classList.remove("over"); });
+      col.addEventListener("drop", (e) => {
+        e.preventDefault(); col.classList.remove("over");
+        const id = Number(e.dataTransfer.getData("text/plain") || boardDrag);
+        boardDrag = null;
+        if (id) move(id, drop || null);
+      });
+    }
+    return col;
+  };
+  const queuedWhy = (t) => t.away ? "when you're away" : t.not_before && new Date(t.not_before) > new Date() ? "starts " + localTime(t.not_before) : t.why || "next when there is room";
+  const cols = [
+    column("Any free place", "Starts wherever there is room first", null,
+      a.queued.filter(mine).map((t) => card(t, queuedWhy(t), t.status === "handed-back" ? "handed back" : "", { drag: true })), ""),
+    ...lanes.map((l) => {
+      const g = gpuFor(l);
+      const pct = g && g.vram_total_mb ? Math.round((100 * g.vram_used_mb) / g.vram_total_mb) : null;
+      const running = l.running.filter(mine);
+      const extra = pct !== null ? h("div", { class: "gpu", title: g.name },
+        h("div", { class: "label" }, h("span", {}, g.name.replace("NVIDIA GeForce ", "")), h("span", {}, gb(g.vram_used_mb) + "/" + gb(g.vram_total_mb) + " GB")),
+        h("div", { class: "bar" }, h("div", { style: "width:" + pct + "%" }))) : null;
+      const sub = l.cloud ? "Cloud, within your spend caps" : l.local ? "This PC" : "Other PC";
+      return column(l.name, running.length ? sub + " · busy" : sub, extra, [
+        ...running.map((r) => card({ id: r.task_id, title: r.title, project: r.project }, r.paused ? "paused" : r.step ? r.step + (r.steps ? " · " + r.steps : "") : "starting", r.model, { live: true })),
+        ...l.queued.filter(mine).map((t) => card(t, queuedWhy(t), "", { drag: true, here: l.name })),
+      ], l.name);
+    }),
+    column("You", "Questions, approvals and your steps", null, [
+      ...approvals.map((x) => card({ id: x.task_id, title: titles[String(x.task_id)] || "Task", project: tp[String(x.task_id)] }, "wants your OK", ago(x.created_at), { go: toInbox("a:" + x.id) })),
+      ...a.waiting.filter((t) => mine(t) && !asking.has(t.id)).map((t) => card(t, t.why ? t.why.kind === "question" ? "has a question" : t.why.kind === "approval" ? "wants your OK" : "waiting for you" : "waiting for you", ago(t.updated_at), { go: toInbox("w:" + t.id) })),
+    ], "you"),
+    column("Done today", "Finished in the last day", null,
+      a.ended.filter(mine).map((t) => card(t, t.status.replace("-", " "), ago(t.updated_at)))),
+  ];
+  return h("div", {},
+    h("div", { class: "row spread" }, h("h1", {}, currentProject ? "Board for " + currentProject : "Board"),
+      h("span", { class: "muted small" }, "Drag a card that hasn't started to another place, or pick one under it. Updates every 2 seconds.")),
+    h("div", { class: "board", style: "--cols:" + cols.length }, cols));
+}
+
 // ---------- Home ----------
 
 let rolesCache = null;
@@ -959,34 +1132,79 @@ async function modelOptions(autoLabel) {
   return [["", autoLabel || "Best model for the task"], ...names.map((n) => [n, n])];
 }
 
+// ---------- Inbox (Home) ----------
+
+// Home is an inbox: a list of everything that needs you or finished for
+// you, and a reading pane for the one you picked. Keys: J and K move, A
+// allows, D refuses, R goes to the reply box, E files a result away, O
+// opens the task.
+let inboxSel = "";
+let inboxIdx = 0;
+const inboxTask = new Map();
 async function home() {
   const s = status;
   const tp = s.task_projects || {};
+  const titles = s.task_titles || {};
   const approvals = (s.pending_approvals || []).filter((a) => inProject(tp[String(a.task_id)]));
-  const waiting = (s.waiting || []).filter((t) => inProject(t.project));
+  // A task waiting on an approval shows once, as the approval.
+  const asking = new Set(approvals.map((a) => a.task_id));
+  const waiting = (s.waiting || []).filter((t) => inProject(t.project) && !asking.has(t.id));
   const suggested = (s.suggested || []).filter((t) => inProject(t.project));
   const running = (s.running || []).filter((r) => inProject(tp[String(r.task_id)]));
+  const toRead = (s.to_read || []).filter((t) => inProject(t.project));
+  const noticed = !currentProject && s.noticed ? s.noticed.top || [] : [];
   const projects = await loadProjects();
-  const splitOpts = waiting.some((t) => t.proposal) ? { roles: await roleOptions(), models: await modelOptions() } : null;
   const here = currentProject ? projectInfo(currentProject) : null;
   const queuedHere = (s.queued_tasks || []).filter((t) => !here || t.project === currentProject).sort((a, b) => (b.bump - a.bump) || (a.id - b.id));
-  const prompt = h("textarea", { "data-keep": "new-prompt", spellcheck: "true", placeholder: "What do you want done? e.g. Compare SQLite and DuckDB for a small app. Start with @coder, @researcher or another role to pick who does it." });
-  const role = select(here ? [["", "Project default" + (here.defaults.role ? " (" + here.defaults.role + ")" : "")], ...(await roleOptions()).slice(1)] : await roleOptions(), "", { "data-keep": "new-role" });
-  const python = select(await pythonOptions(), "", { "data-keep": "new-python", title: "Where this task's Python runs" });
-  const model = select(await modelOptions(), "", { "data-keep": "new-model", title: "Which model does it. Forge picks the best one for this kind of work unless you choose." });
-  const when = select(WHEN_OPTIONS, "", { "data-keep": "new-when", title: "When it starts. For a repeating task, use Schedules." });
-  const minds = h("input", { type: "checkbox", "data-keep": "new-minds" });
-  const docPacks = await readyDocs();
-  const docsPick = docPacks.length ? select([["", "Docs: as set up"], ...docPacks.map((p) => [p.slug, "Docs: + " + p.name])], "", { "data-keep": "new-docs", title: "Reference docs it can search, on top of the ones its project and role use (see Docs)" }) : null;
-  let tries = null;
-  try { tries = await api("GET", "/api/try"); } catch (e) { if (e instanceof NeedToken) throw e; }
+
+  // Every row of the list, in order, with what the pane shows for it.
+  const groups = [
+    ["Needs you", [
+      ...approvals.map((a) => ({ key: "a:" + a.id, tag: ["Approve", "risky"], title: "#" + a.task_id + " " + (titles[String(a.task_id)] || "Task"), sub: "Wants to " + (a.details && a.details.headline ? a.details.headline : a.action), at: a.created_at, project: tp[String(a.task_id)], a })),
+      ...waiting.map((t) => ({ key: "w:" + t.id, tag: t.proposal ? ["Split", "q"] : t.waiting && t.waiting.kind === "question" ? ["Question", "q"] : t.backend === "you" ? ["Your step", "q"] : ["Waiting", "q"],
+        title: "#" + t.id + " " + t.title, sub: t.proposal ? "Wants to split into steps" : t.waiting ? t.waiting.why.replace(/^It asked you: /, "") : "Waiting for you", at: t.updated_at, project: t.project, t })),
+    ], "Nothing needs you right now."],
+    ["To read", toRead.map((t) => ({ key: "r:" + t.id, tag: [t.status === "done" ? "Done" : t.status === "failed" ? "Failed" : "Check", t.status === "done" ? "ok" : "risky"], title: "#" + t.id + " " + t.title, sub: "Finished " + ago(t.updated_at), at: t.updated_at, project: t.project, t }))],
+    ["Forge noticed", noticed.map((f) => ({ key: "n:" + f.id, tag: ["Noticed", "plain"], title: f.title, sub: f.detail || f.fix || "", at: f.found_at, f }))],
+    ["Suggested", suggested.map((t) => ({ key: "s:" + t.id, tag: ["Suggested", "plain"], title: "#" + t.id + " " + t.title, sub: t.why || "", project: t.project, t }))],
+    ["Working", running.map((r) => ({ key: "run:" + r.task_id, tag: [r.backend, "work"], title: "#" + r.task_id + " " + r.title, sub: r.paused ? "Paused while Forge steps aside" : r.step ? r.step + (r.steps ? " · step " + r.steps : "") : "Starting…", at: r.started_at, project: tp[String(r.task_id)], r })),
+      queuedSummary(queuedHere, here)],
+    ["Queued", queuedHere.slice(0, 8).map((t) => ({ key: "q:" + t.id, tag: ["Queued", "plain"], title: "#" + t.id + " " + t.title, sub: t.bump ? "starts next" : t.why || waitingReason(t) || "waiting for room", project: t.project, t }))],
+  ];
+  const items = [{ key: "new" }, ...groups.flatMap((g) => g[1])];
+  let at = items.findIndex((i) => i.key === inboxSel);
+  if (at < 0) {
+    // What you had picked is gone (answered, say): take the row that moved
+    // into its place, or the first thing that needs you.
+    const firstNeed = items.findIndex((i) => /^(a|w):/.test(i.key));
+    at = inboxSel && inboxIdx < items.length ? inboxIdx : firstNeed > 0 ? firstNeed : 0;
+    inboxSel = items[at].key;
+  }
+  inboxIdx = at;
+  const sel = items[at];
+  const pick = (key) => () => { inboxSel = key; render(); };
+  const row = (it) => h("button", { type: "button", class: "ib-row" + (it.key === inboxSel ? " on" : ""), onclick: pick(it.key), "aria-current": it.key === inboxSel ? "true" : null },
+    h("span", { class: "ib-r1" }, h("b", {}, it.title), it.at ? h("small", {}, ago(it.at)) : ""),
+    h("span", { class: "ib-r2" }, h("span", { class: "ib-tag " + it.tag[1] }, it.tag[0]), !currentProject && it.project ? projectTag(it.project) : "", it.sub));
+  const list = h("div", { class: "ib-list", role: "list" },
+    h("button", { type: "button", class: "ib-new" + (inboxSel === "new" ? " on" : ""), onclick: pick("new") }, h("span", {}, "What do you want done?"), h("span", { class: "muted small" }, "New task")),
+    groups.map(([name, rows, none]) => rows.length || none ? h("div", { class: "ib-group" },
+      h("div", { class: "ib-head" }, h("span", {}, name), name === "Forge noticed" && s.noticed.count > rows.length ? h("a", { href: "#/noticed" }, "all " + s.noticed.count) : h("span", {}, rows.length || "")),
+      rows.length ? rows.map(row) : h("div", { class: "ib-none" }, none)) : ""));
   return h("div", {},
-    here ? projectHeader(here, projects.currency) : h("h1", {}, "Home"),
-    h("div", { class: "row spread small", style: "margin:-6px 0 12px" },
-      h("span", { class: "muted" }, "For a big goal, ", h("a", { href: "#/epics" }, "plan an epic"), "."),
-      h("span", { class: "row" },
+    h("div", { class: "row spread", style: "margin-bottom:10px" },
+      here ? projectHeader(here, projects.currency) : h("h1", { style: "margin:0" }, "Inbox"),
+      h("span", { class: "row small" },
+        h("a", { href: "#/epics" }, "Plan an epic"),
         !s.on_hold && h("button", { class: "small", title: "Running tasks carry on; nothing new starts", onclick: act(() => api("POST", "/api/hold", { on_hold: true }), "New tasks are on hold") }, "Hold new tasks"),
         h("a", { href: "#/report" }, "Morning report"))),
+    homeBanners(s),
+    h("div", { class: "inbox" }, list, h("div", { class: "ib-pane", id: "inbox-pane" }, await inboxPane(sel, { projects, here, queuedHere }))),
+    h("div", { class: "ib-keys muted small" }, "Keys: ", h("kbd", {}, "J"), " ", h("kbd", {}, "K"), " move · ", h("kbd", {}, "A"), " allow · ", h("kbd", {}, "D"), " refuse · ", h("kbd", {}, "R"), " reply · ", h("kbd", {}, "E"), " file away · ", h("kbd", {}, "O"), " open · ", h("kbd", {}, "N"), " quick capture · ", h("kbd", {}, "Ctrl K"), " jump"));
+}
+
+function homeBanners(s) {
+  return [
     s.on_hold && h("div", { class: "banner aside row spread" },
       h("span", {}, "New tasks are on hold. Running tasks carry on; queued ones wait until you resume."),
       h("button", { class: "small primary", onclick: act(() => api("POST", "/api/hold", { on_hold: false }), "Resumed") }, "Resume")),
@@ -1004,6 +1222,89 @@ async function home() {
       h("div", { class: "row" },
         h("a", { href: s.update_available.page, target: "_blank", rel: "noopener" }, "What's new"),
         h("button", { class: "small primary", onclick: act(startUpdate) }, "Update now"))),
+  ];
+}
+
+// Mark results read, so they leave To read.
+const readSent = new Set();
+function markRead(ids) {
+  const fresh = ids.filter((id) => (status.to_read || []).some((t) => t.id === id) && !readSent.has(id + "@" + status.to_read.find((t) => t.id === id).updated_at));
+  if (!fresh.length) return Promise.resolve();
+  for (const id of fresh) readSent.add(id + "@" + status.to_read.find((t) => t.id === id).updated_at);
+  return api("POST", "/api/inbox/read", { ids: fresh });
+}
+function keyed(el, key) { if (el) el.dataset.key = key; return el; }
+
+// What the reading pane shows for the row you picked.
+async function inboxPane(it, ctx) {
+  const open = (id) => keyed(h("a", { href: "#/tasks/" + id, class: "button" }, "Open task"), "o");
+  if (it.key === "new") return newTaskCard(ctx);
+  if (it.a) {
+    const card = approvalCard(it.a);
+    keyed(card.querySelector("button.primary"), "a");
+    keyed(card.querySelector("button.danger"), "d");
+    keyed(card.querySelector('a[href^="#/tasks/"]'), "o");
+    return card;
+  }
+  if (it.key.startsWith("w:")) {
+    const splitOpts = it.t.proposal ? { roles: await roleOptions(), models: await modelOptions() } : null;
+    const card = homeWaiting(it.t, splitOpts);
+    return h("div", {}, card, h("div", { class: "row" }, open(it.t.id)));
+  }
+  if (it.f) return noticedCard(it.f);
+  if (it.key.startsWith("s:")) return suggestedCards([it.t])[0];
+  if (it.r) {
+    const r = it.r;
+    return h("div", { class: "card" },
+      h("div", { class: "row spread" }, h("h3", {}, "#" + r.task_id + " " + r.title), h("span", { class: "muted small" }, r.model + " on " + r.backend + " · " + ago(r.started_at))),
+      r.step && !r.paused ? h("div", { class: "small" }, "Now: " + r.step + (r.steps ? " · step " + r.steps : "")) : null,
+      r.paused ? h("div", { class: "muted small" }, "Paused while Forge steps aside.") :
+      r.live ? h("pre", { class: "live" }, r.live) : h("div", { class: "muted small" }, "Starting..."),
+      contextGauge(r.context),
+      h("div", { class: "row", style: "margin-top:8px" }, open(r.task_id),
+        h("button", { class: "danger", onclick: act(() => api("POST", `/api/tasks/${r.task_id}/stop`), "Stopped") }, "Stop")));
+  }
+  if (it.key.startsWith("q:")) {
+    const t = it.t;
+    return h("div", { class: "card" },
+      h("h3", {}, "#" + t.id + " " + t.title),
+      h("div", { class: "muted small" }, t.bump ? "Starts next." : (t.why || waitingReason(t) || "Waiting for room") + "."),
+      h("div", { class: "row", style: "margin-top:10px" }, open(t.id),
+        !t.bump && h("button", { onclick: act(() => api("POST", `/api/tasks/${t.id}/bump`, { on: true }), "It starts next") }, "Do this next")));
+  }
+  // A result to read: the end of its conversation, with a reply box.
+  const t = it.t;
+  let d = inboxTask.get(t.id);
+  if (!d || d.at !== t.updated_at) {
+    d = { at: t.updated_at, data: await api("GET", "/api/tasks/" + t.id) };
+    inboxTask.set(t.id, d);
+  }
+  const conv = (d.data.conversation || []).slice(-3);
+  return h("div", { class: "card" },
+    h("div", { class: "row spread" }, h("h3", {}, "#" + t.id + " " + t.title), pill(t.status)),
+    h("div", { class: "muted small", style: "margin-bottom:8px" }, [t.project, "finished " + ago(t.updated_at)].join(" · ")),
+    chatView(d.data.task, conv, true),
+    h("div", { class: "row", style: "margin-top:10px" },
+      keyed(h("button", { onclick: act(() => markRead([t.id]), "Filed away") }, "File away"), "e"),
+      open(t.id)));
+}
+
+// The ask box, with what else used to sit on Home.
+async function newTaskCard(ctx) {
+  const s = status;
+  const { projects, here, queuedHere } = ctx;
+  const prompt = h("textarea", { "data-keep": "new-prompt", spellcheck: "true", placeholder: "What do you want done? e.g. Compare SQLite and DuckDB for a small app. Start with @coder, @researcher or another role to pick who does it." });
+  const role = select(here ? [["", "Project default" + (here.defaults.role ? " (" + here.defaults.role + ")" : "")], ...(await roleOptions()).slice(1)] : await roleOptions(), "", { "data-keep": "new-role" });
+  const python = select(await pythonOptions(), "", { "data-keep": "new-python", title: "Where this task's Python runs" });
+  const model = select(await modelOptions(), "", { "data-keep": "new-model", title: "Which model does it. Forge picks the best one for this kind of work unless you choose." });
+  const when = select(WHEN_OPTIONS, "", { "data-keep": "new-when", title: "When it starts. For a repeating task, use Schedules." });
+  const minds = h("input", { type: "checkbox", "data-keep": "new-minds" });
+  const docPacks = await readyDocs();
+  const docsPick = docPacks.length ? select([["", "Docs: as set up"], ...docPacks.map((p) => [p.slug, "Docs: + " + p.name])], "", { "data-keep": "new-docs", title: "Reference docs it can search, on top of the ones its project and role use (see Docs)" }) : null;
+  let tries = null;
+  try { tries = await api("GET", "/api/try"); } catch (e) { if (e instanceof NeedToken) throw e; }
+  keyed(prompt, "r");
+  return h("div", {},
     h("div", { class: "card" },
       askChips(prompt, role, python),
       prompt,
@@ -1031,37 +1332,32 @@ async function home() {
         }, (t) => t.away ? "Starts when you're away from the PC" : t.not_before ? "Starts " + localTime(t.not_before) : "Started") }, "Start"))),
     !currentProject && projectCards(projects),
     tries && tries.enabled && !currentProject && tryForge(tries.examples),
-    h("h2", {}, "Waiting for you", approvals.length + waiting.length ? h("span", { class: "h2-note" }, "answer here, or open the task") : ""),
-    approvals.length || waiting.length ? h("div", {},
-      approvals.map(approvalCard),
-      waiting.map((t) => homeWaiting(t, splitOpts))
-    ) : empty("Nothing needs you right now."),
-    s.noticed && s.noticed.count && !currentProject ? h("div", {},
-      h("h2", {}, "Forge noticed", h("span", { class: "h2-note" }, s.noticed.count > s.noticed.top.length ? h("a", { href: "#/noticed" }, "all " + s.noticed.count) : "nothing runs until you say so")),
-      s.noticed.top.map((f) => noticedCard(f, { compact: true }))) : "",
-    suggested.length ? h("div", {},
-      h("h2", {}, "Suggested by your tasks", h("span", { class: "h2-note" }, "follow-ups they noticed; nothing runs until you start it")),
-      suggestedCards(suggested)) : "",
-    h("h2", {}, "Running"),
-    running.length ? running.map((r) => h("div", { class: "card clickable", onclick: () => (location.hash = "#/tasks/" + r.task_id) },
-      h("div", { class: "row spread" }, h("h3", {}, !currentProject && tp[String(r.task_id)] && projectTag(tp[String(r.task_id)]), "#" + r.task_id + " " + r.title), h("span", { class: "muted small" }, r.model + " on " + r.backend + " · " + ago(r.started_at))),
-      r.step && !r.paused ? h("div", { class: "small" }, "Now: " + r.step + (r.steps ? " · step " + r.steps : "")) : null,
-      r.paused ? h("div", { class: "muted small" }, "Paused while Forge steps aside.") :
-      r.live ? h("pre", { class: "live" }, r.live) : h("div", { class: "muted small" }, "Starting..."),
-      contextGauge(r.context)))
-      : empty(queuedSummary(queuedHere, here)),
-    queuedHere.length ? h("div", {},
-      h("h2", {}, "Queued"),
-      queuedHere.slice(0, 20).map((t) => h("div", { class: "card clickable small row spread", onclick: () => (location.hash = "#/tasks/" + t.id) },
-        h("span", {}, !currentProject && projectTag(t.project), "#" + t.id + " " + t.title),
-        h("span", { class: "muted" }, t.bump ? "starts next" : t.why || waitingReason(t) || "waiting for room")))) : "",
     here && projectExtras(here),
     (s.missed_schedules || []).length ? h("div", {},
       h("h2", {}, "Caught up"),
       s.missed_schedules.map((m) => h("div", { class: "card small" },
-        `Schedule "${m.schedule}" missed ${m.missed} time(s) while the PC was off; ran once as task #${m.caught_up_as_task}.`))) : ""
-  );
+        `Schedule "${m.schedule}" missed ${m.missed} time(s) while the PC was off; ran once as task #${m.caught_up_as_task}.`))) : "");
 }
+
+// Inbox keys, unless you are typing somewhere.
+document.addEventListener("keydown", (e) => {
+  if (view.name !== "home" || e.ctrlKey || e.metaKey || e.altKey || document.getElementById("jump-box")) return;
+  const t = e.target;
+  if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
+  const k = e.key.toLowerCase();
+  const rows = [...document.querySelectorAll(".ib-new, .ib-row")];
+  const now = rows.findIndex((r) => r.classList.contains("on"));
+  if (k === "j" || k === "k") {
+    const next = rows[Math.max(0, Math.min(rows.length - 1, now + (k === "j" ? 1 : -1)))];
+    if (next) { e.preventDefault(); next.click(); next.scrollIntoView({ block: "nearest" }); }
+    return;
+  }
+  const target = document.querySelector(`#inbox-pane [data-key="${k}"]`) ||
+    (k === "r" ? document.querySelector("#inbox-pane textarea, #inbox-pane input[type=text]") : null);
+  if (!target) return;
+  e.preventDefault();
+  if (k === "r") target.focus(); else target.click();
+});
 
 // Chips above the ask box that start the ask for a tool, in plain words.
 const ASK_CHIPS = [
@@ -1181,48 +1477,115 @@ function schedRow(sc) {
     schedActions(sc));
 }
 
-function nextDayStrip(up) {
-  const from = new Date(up.from).getTime(), until = new Date(up.until).getTime();
-  const span = until - from;
-  const pos = (t) => Math.max(0, Math.min(100, ((new Date(t).getTime() - from) / span) * 100));
-  const shade = [];
-  if (up.quiet_hours) {
-    // Quiet hours as shaded bands over the next 24 hours.
-    const [a, b] = up.quiet_hours;
-    for (let d = -1; d <= 1; d++) {
-      const start = new Date(from); start.setHours(a, 0, 0, 0); start.setDate(start.getDate() + d);
-      const end = new Date(start); end.setHours(b, 0, 0, 0); if (b <= a) end.setDate(end.getDate() + 1);
-      const l = pos(start), r = pos(end);
-      if (r > l) shade.push(h("div", { class: "strip-quiet", style: `left:${l}%;width:${r - l}%` }));
+// The day on one picture: a lane for each place work runs, plus you. The
+// last 12 hours show each run as a bar; the next 12 show what schedules
+// will start, with quiet hours shaded and a line at now. Under it, what
+// the runs cost hour by hour.
+let dayObserver = null;
+function dayTimeline(day, up) {
+  const from = new Date(day.from).getTime(), until = new Date(day.until).getTime(), now = new Date(day.now).getTime();
+  const cur = day.currency || status.currency || "";
+  const mine = (p) => !p || inProject(p);
+  const laneNames = day.lanes.map((l) => l.name);
+  const runs = day.runs.filter((r) => mine(r.project));
+  for (const r of runs) if (r.backend && !laneNames.includes(r.backend)) laneNames.push(r.backend);
+  if (runs.some((r) => !r.backend)) laneNames.push("Elsewhere");
+  const coming = up.items.filter((it) => new Date(it.at).getTime() <= until);
+  const tp = status.task_projects || {};
+  const approvals = (status.pending_approvals || []).filter((a) => inProject(tp[String(a.task_id)]));
+  const asking = new Set(approvals.map((a) => a.task_id));
+  const yours = [
+    ...approvals.map((a) => ({ at: a.created_at, label: "#" + a.task_id + " wants your OK", key: "a:" + a.id })),
+    ...(status.waiting || []).filter((t) => inProject(t.project) && !asking.has(t.id)).map((t) => ({ at: t.updated_at, label: "#" + t.id + " " + t.title, key: "w:" + t.id })),
+  ];
+  const lanes = [["Scheduled", "plan"], ...laneNames.map((n) => [n, "place"]), ["You", "you"]];
+  const box = h("div", { class: "day-fig", role: "img", "aria-label": runs.length + " runs in the last 12 hours, " + coming.length + " starts in the next 12, " + yours.length + " waiting on you" });
+  const draw = () => {
+    const W = Math.max(box.clientWidth, 480), L = 96, R = 14, T = 26, LH = 42, H = T + lanes.length * LH + 6;
+    const x = (t) => L + ((t - from) / (until - from)) * (W - L - R);
+    const kids = [];
+    // Quiet hours, shaded.
+    if (up.quiet_hours) {
+      const [a, b] = up.quiet_hours;
+      for (let d = -1; d <= 1; d++) {
+        const s0 = new Date(from); s0.setHours(a, 0, 0, 0); s0.setDate(s0.getDate() + d);
+        const e0 = new Date(s0); e0.setHours(b, 0, 0, 0); if (b <= a) e0.setDate(e0.getDate() + 1);
+        const l = Math.max(x(s0.getTime()), L), r = Math.min(x(e0.getTime()), W - R);
+        if (r > l) kids.push(svgEl("rect", { x: l, y: T - 6, width: r - l, height: H - T + 6, class: "d-quiet" }, svgEl("title", {}, "Quiet hours: nothing new starts")));
+      }
     }
-  }
-  const ticks = [];
-  for (let i = 0; i <= 6; i++) {
-    const t = new Date(from + (span * i) / 6);
-    ticks.push(h("span", { style: `left:${(i / 6) * 100}%` + (i === 0 ? ";transform:none" : i === 6 ? ";transform:translateX(-100%)" : "") }, t.toTimeString().slice(0, 5)));
-  }
-  // Up to three rows so labels don't sit on each other.
-  const rows = [-100, -100, -100];
-  const marks = up.items.slice(0, 40).map((it) => {
-    const left = pos(it.at);
-    // Near the right edge the label ends at its time instead of starting there.
-    const width = Math.min(30, 2 + (it.title.length + 7) * 0.55);
-    const flip = left > 70;
-    const start = flip ? left - width : left;
-    let row = rows.findIndex((end) => start > end + 1);
-    if (row < 0) row = rows.indexOf(Math.min(...rows));
-    rows[row] = flip ? left : left + width;
-    const cls = it.skipped ? "none" : it.quiet ? "warn" : it.kind === "watch" ? "info" : it.kind === "later" ? "none" : "ok";
-    return h("a", { class: "strip-mark row-" + row + (flip ? " flip" : ""), style: `left:${left}%`, href: it.name ? "#/schedules/" + encodeURIComponent(it.name) : "#/tasks/" + it.task,
-      title: it.at_local + " · " + it.title + (it.quiet ? " (in quiet hours: it waits until they end)" : "") + (it.skipped ? " (skipped)" : "") },
-      h("span", { class: "dot " + cls }), h("span", {}, it.at_local.slice(-5) + " " + it.title));
-  });
-  return h("div", { class: "card sched-strip" },
-    h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "Next 24 hours"),
-      h("span", { class: "small muted" }, up.quiet_hours ? "Shaded: quiet hours, nothing new starts" : "No quiet hours set")),
-    h("div", { class: "strip" }, shade, h("div", { class: "strip-now" }), marks),
-    h("div", { class: "strip-ticks" }, ticks),
-    up.items.length ? null : h("div", { class: "small muted" }, "Nothing is due in the next 24 hours."));
+    // Hour lines and times.
+    const first = new Date(from); first.setMinutes(0, 0, 0); first.setHours(first.getHours() + 1);
+    for (let t = first.getTime(); t < until; t += 3600000) {
+      const d = new Date(t);
+      if (d.getHours() % 3) continue;
+      kids.push(svgEl("line", { x1: x(t), x2: x(t), y1: T - 6, y2: H, class: "d-grid" }),
+        svgEl("text", { x: x(t), y: T - 12, class: "d-tick", "text-anchor": "middle" }, d.getHours() === 0 ? "midnight" : d.getHours() === 12 ? "noon" : d.toTimeString().slice(0, 5)));
+    }
+    lanes.forEach(([name, kind], i) => {
+      const y = T + i * LH;
+      if (i) kids.push(svgEl("line", { x1: 0, x2: W - R, y1: y, y2: y, class: "d-lane" }));
+      kids.push(svgEl("text", { x: 0, y: y + LH / 2 + 4, class: "d-name" + (kind === "you" ? " you" : "") }, name.length > 13 ? name.slice(0, 12) + "…" : name));
+    });
+    const bar = (lane, t0, t1, cls, label, tip, href, onclick) => {
+      const y = T + lane * LH + 19, x0 = Math.max(L, x(t0)), w = Math.max(4, Math.min(W - R, x(t1)) - x0);
+      const g = svgEl("g", { class: "d-item" + (href || onclick ? " go" : ""), tabindex: href || onclick ? "0" : null, role: href || onclick ? "link" : null },
+        svgEl("title", {}, tip), svgEl("rect", { x: x0, y, width: w, height: 16, rx: 4, class: cls }));
+      if (label) g.append(svgEl("text", { x: x0, y: y - 4, class: "d-label" }, label));
+      const go = onclick || (() => (location.hash = href));
+      if (href || onclick) { g.addEventListener("click", go); g.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); }); }
+      kids.push(g);
+    };
+    // Labels only where they fit; every bar keeps its tooltip.
+    const lastEnd = {};
+    const fits = (lane, x0, text) => { const end = x0 + text.length * 6.2; if (x0 < (lastEnd[lane] || 0) + 6) return false; lastEnd[lane] = end; return true; };
+    for (const r of runs.sort((a, b) => a.started_at.localeCompare(b.started_at))) {
+      const lane = 1 + laneNames.indexOf(r.backend || "Elsewhere");
+      const t0 = new Date(r.started_at).getTime(), t1 = r.finished_at ? new Date(r.finished_at).getTime() : now;
+      const live = !r.finished_at;
+      const text = "#" + r.task_id + " " + r.title;
+      const label = fits(lane, Math.max(L, x(t0)), text.slice(0, 28)) ? text.slice(0, 28) : "";
+      bar(lane, t0, t1, live ? "d-run live" : r.status === "failed" ? "d-run failed" : "d-run",
+        label, text + " · " + r.model + " · " + localTime(r.started_at) + (r.finished_at ? "–" + localTime(r.finished_at) : ", still running") + (r.cost !== null && r.cost !== undefined ? " · " + money(r.cost, cur) : ""),
+        "#/tasks/" + r.task_id);
+    }
+    for (const it of coming) {
+      const t0 = new Date(it.at).getTime();
+      const label = fits(0, x(t0), it.title.slice(0, 24)) ? it.title.slice(0, 24) : "";
+      bar(0, t0, t0 + (it.minutes || 10) * 60000, "d-plan" + (it.skipped ? " skipped" : ""), label,
+        it.at_local + " · " + it.title + (it.quiet ? " (in quiet hours: waits until they end)" : "") + (it.skipped ? " (skipped)" : ""),
+        it.name ? "#/schedules/" + encodeURIComponent(it.name) : "#/tasks/" + it.task);
+    }
+    const youY = T + (lanes.length - 1) * LH + LH / 2 + 2;
+    for (const w of yours) {
+      const t = Math.max(from, new Date(w.at).getTime());
+      const g = svgEl("g", { class: "d-item go", tabindex: "0", role: "link" }, svgEl("title", {}, w.label + " · open it in the Inbox"),
+        svgEl("circle", { cx: x(t), cy: youY, r: 8, class: "d-you" }), svgEl("circle", { cx: x(t), cy: youY, r: 3, class: "d-you-dot" }));
+      const go = () => { inboxSel = w.key; location.hash = "#/"; };
+      g.addEventListener("click", go); g.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+      kids.push(g);
+    }
+    if (yours.length) kids.push(svgEl("text", { x: x(now) + 8, y: youY + 4, class: "d-label strong" }, yours.length + " waiting on you"));
+    kids.push(svgEl("line", { x1: x(now), x2: x(now), y1: T - 8, y2: H, class: "d-now" }), svgEl("text", { x: x(now) + 4, y: T - 12, class: "d-now-t" }, "now"));
+    box.replaceChildren(svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}` }, kids));
+  };
+  if (dayObserver) dayObserver.disconnect();
+  dayObserver = new ResizeObserver(() => draw());
+  dayObserver.observe(box);
+  const peak = Math.max(...day.hours, 0);
+  const costRow = h("div", { class: "day-cost" },
+    h("div", { class: "day-cost-name" }, h("b", {}, "Cost"), h("span", { class: "muted small" }, day.total ? money(day.total, cur) : "nothing recorded")),
+    h("div", { class: "day-cost-bars" }, day.hours.map((v, i) => {
+      const at = new Date(from + i * 3600000);
+      return h("div", { class: "day-cost-col", title: at.toTimeString().slice(0, 5) + ": " + money(v, cur) },
+        h("div", { style: "height:" + (peak ? Math.max(v ? 4 : 0, (100 * v) / peak) : 0) + "%" }));
+    }), h("div", { class: "day-cost-later muted small" }, "next 12 hours")));
+  return h("div", { class: "card day" },
+    h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "Last 12 hours and the next 12"),
+      h("span", { class: "small muted row", style: "gap:10px" }, h("span", {}, h("i", { class: "d-key run" }), " ran"), h("span", {}, h("i", { class: "d-key live" }), " running"),
+        h("span", {}, h("i", { class: "d-key plan" }), " will start"), up.quiet_hours ? h("span", {}, h("i", { class: "d-key quiet" }), " quiet hours") : "")),
+    box, costRow,
+    !runs.length && !coming.length ? h("div", { class: "small muted" }, "Nothing ran in the last 12 hours and nothing is due in the next 12.") : null);
 }
 
 function weekView(up) {
@@ -1349,8 +1712,9 @@ function newScheduleForm() {
 
 async function schedules(arg) {
   if (arg) return scheduleDetail(arg);
-  const view = readStore("forge-sched-view") || "list";
-  const [all, up] = await Promise.all([api("GET", "/api/schedules"), api("GET", "/api/schedules/upcoming?days=" + (view === "week" ? 7 : 1))]);
+  const view = readStore("forge-sched-view") === "week" ? "week" : "day";
+  const [all, up, day] = await Promise.all([api("GET", "/api/schedules"), api("GET", "/api/schedules/upcoming?days=" + (view === "week" ? 7 : 1)),
+    view === "day" ? api("GET", "/api/schedules/day") : null]);
   const list = all.filter((sc) => inProject(sc.template.project));
   up.items = up.items.filter((it) => inProject(it.project));
   const filt = SCHED_FILTERS.find((f) => f[0] === schedFilter) || SCHED_FILTERS[0];
@@ -1365,11 +1729,11 @@ async function schedules(arg) {
         h("p", { class: "muted small", style: "margin:0" }, "Work Forge starts by itself: once, on a timetable, retrying until it works, checking until something is true, or in rounds until it's good enough. Times are this PC's local time.")),
       h("div", { class: "row" },
         h("span", { class: "seg", role: "group", "aria-label": "View" },
-          h("button", { class: "small" + (view === "list" ? " on" : ""), onclick: setView("list") }, "List"),
+          h("button", { class: "small" + (view === "day" ? " on" : ""), onclick: setView("day") }, "Day"),
           h("button", { class: "small" + (view === "week" ? " on" : ""), onclick: setView("week") }, "Week")),
         h("button", { class: "primary", onclick: () => { schedForm = !schedForm; render(); } }, schedForm ? "Close" : "New schedule"))),
     schedForm && newScheduleForm(),
-    view === "week" ? weekView(up) : nextDayStrip(up),
+    view === "week" ? weekView(up) : dayTimeline(day, up),
     h("div", { class: "row", style: "margin:12px 0 8px" },
       SCHED_FILTERS.map(([key, label, test]) => {
         const n = list.filter(test).length;

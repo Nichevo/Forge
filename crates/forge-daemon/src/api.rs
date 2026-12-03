@@ -53,6 +53,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks", get(list_tasks).post(add_task))
         .route("/api/tasks/:id", get(get_task))
         .route("/api/tasks/:id/model", post(set_task_model))
+        .route("/api/tasks/:id/place", post(set_task_place))
         .route("/api/tasks/:id/minds", post(set_task_minds))
         .route("/api/minds", get(minds_settings).post(save_minds_settings))
         .route("/api/tasks/:id/queue", post(queue_task))
@@ -72,6 +73,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
             "/api/schedules/upcoming",
             get(crate::schedule_api::upcoming),
         )
+        .route("/api/schedules/day", get(crate::schedule_api::day))
         .route(
             "/api/schedule-tools",
             get(crate::schedule_tools_api::summary),
@@ -158,6 +160,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/bump", post(crate::projects_api::bump))
         .route("/api/resources", get(gui_api::resources))
         .route("/api/activity", get(gui_api::activity))
+        .route("/api/inbox/read", post(gui_api::inbox_read))
         .route("/api/sessions", get(gui_api::sessions))
         .route(
             "/api/epics",
@@ -497,8 +500,11 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
                 .map(|a| a.task_id),
         )
         .collect::<Vec<i64>>();
+    // And each one's title, for the Inbox list.
+    let mut task_titles = serde_json::Map::new();
     for id in ids {
         if let Some(t) = store.get_task(id)? {
+            task_titles.insert(id.to_string(), json!(t.title));
             task_projects.insert(id.to_string(), json!(t.project));
             if let Some(e) = t.epic_id {
                 task_epics.insert(id.to_string(), json!(e));
@@ -509,11 +515,12 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
     let mut queued_list = store.tasks_with_status(TaskStatus::Queued)?;
     queued_list.extend(store.tasks_with_status(TaskStatus::HandedBack)?);
     queued_list.sort_by_key(|t| t.id);
+    let all = store.list_tasks(None)?;
     let queue_why = {
         let reasons = shared.waiting_reasons.lock().unwrap().clone();
-        let all = store.list_tasks(None)?;
         crate::gui_api::queue_reasons(&all, &reasons)
     };
+    let to_read = crate::gui_api::to_read(&store, &all)?;
     let queued_tasks: Vec<Value> = queued_list
         .iter()
         .map(|t| {
@@ -552,6 +559,8 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         // Which project each running task and each approval belongs to,
         // so the window can show one project at a time.
         "task_projects": task_projects,
+        "task_titles": task_titles,
+        "to_read": to_read,
         "task_epics": task_epics,
         "backends": shared.env.config.backends.iter().map(|b| json!({"name": b.name, "cloud": b.cloud})).collect::<Vec<_>>(),
         "quiet_hours": match store.get_setting("quiet_hours")? {
@@ -566,7 +575,7 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "cloud_ready": shared.env.config.cloud.backend.is_some(),
         "stepping_aside": *shared.stepping_aside.lock().unwrap(),
         "problems_unseen": store.unseen_problems()?,
-        "noticed": crate::noticed_api::showing(&store, 2),
+        "noticed": crate::noticed_api::showing(&store, 5),
         "currency": forge_core::costs::effective(&store, &shared.env.config.costs)?.currency,
         "cloud_backend": shared.env.config.cloud.backend,
         "cloud_backends": shared
@@ -1099,6 +1108,69 @@ async fn set_task_model(
     let model = b.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
     store.set_task_model(id, model)?;
     Ok(Json(json!({"task": id, "model": model})))
+}
+
+#[derive(Deserialize)]
+struct SetPlace {
+    /// A place from forge.toml; none lets Forge pick when there is room.
+    backend: Option<String>,
+}
+
+/// Move a task that has not started to another place to run: another PC,
+/// the cloud, or wherever has room. Used by the Board. Its model is left
+/// for Forge to pick there, since the one it had may not be on that PC.
+async fn set_task_place(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<SetPlace>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    if matches!(task.status, TaskStatus::Running | TaskStatus::Checking) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "the task is running; move it once it stops".into(),
+        ));
+    }
+    let backend = b
+        .backend
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty());
+    if let Some(name) = backend {
+        let known = shared.env.config.find(name).ok_or_else(|| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "there is no place called '{name}'; the places are: {}",
+                    shared
+                        .env
+                        .config
+                        .backends
+                        .iter()
+                        .map(|b| b.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )
+        })?;
+        if known.kind == forge_core::backend::BackendKind::Human {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "a model can't hand a task to you this way; answer or reply to it instead".into(),
+            ));
+        }
+    }
+    if task.backend.as_deref() != backend {
+        store.set_task_backend(id, backend)?;
+        if task.model.is_some() {
+            store.set_task_model(id, None)?;
+        }
+        shared.wake.notify_one();
+    }
+    Ok(Json(json!({"task": id, "backend": backend})))
 }
 
 async fn queue_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {

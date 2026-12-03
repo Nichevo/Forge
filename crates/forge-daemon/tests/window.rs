@@ -1047,3 +1047,162 @@ async fn demo_code_view_for_screenshots() {
         .unwrap_or(5);
     tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
 }
+
+#[tokio::test]
+async fn finished_tasks_wait_in_the_inbox_until_read() {
+    use forge_core::store::{NewTask, TaskStatus};
+    let paths = temp_paths("inbox");
+    let (base, shared) = start(paths.clone()).await;
+    let c = local_client(base, &paths).await;
+    let store = shared.store().unwrap();
+    let t = store
+        .add_task(&NewTask {
+            project: "inbox".into(),
+            title: "Find which schedule writes the backup".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let in_inbox = |s: &Value| {
+        s["to_read"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == t.id)
+    };
+    let (_, s) = c.get("/api/status").await;
+    assert!(!in_inbox(&s), "not finished yet: {s}");
+
+    store.set_task_status(t.id, TaskStatus::Done).unwrap();
+    let (_, s) = c.get("/api/status").await;
+    assert!(in_inbox(&s), "a finished task waits to be read");
+
+    let (code, r) = c.post("/api/inbox/read", json!({"ids": [t.id]})).await;
+    assert_eq!(code, 200, "{r}");
+    let (_, s) = c.get("/api/status").await;
+    assert!(!in_inbox(&s), "read results leave the inbox");
+
+    // Run again and finished again: it is back.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    store.set_task_status(t.id, TaskStatus::Running).unwrap();
+    store.set_task_status(t.id, TaskStatus::Done).unwrap();
+    let (_, s) = c.get("/api/status").await;
+    assert!(in_inbox(&s), "a result that finishes again shows again");
+}
+
+#[tokio::test]
+async fn the_board_moves_waiting_work_to_another_place() {
+    use forge_core::store::{NewTask, TaskStatus};
+    let paths = temp_paths("board");
+    let (base, shared) = start_with(
+        paths.clone(),
+        r#"
+[[backends]]
+name = "main-pc"
+kind = "ollama"
+url = "http://127.0.0.1:9"
+
+[[backends]]
+name = "office-pc"
+kind = "ollama"
+url = "http://127.0.0.1:9"
+"#,
+    )
+    .await;
+    let c = local_client(base, &paths).await;
+    let store = shared.store().unwrap();
+    let t = store
+        .add_task(&NewTask {
+            project: "inbox".into(),
+            title: "Compare two databases".into(),
+            model: Some("qwen3:32b".into()),
+            backend: Some("main-pc".into()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let (code, r) = c
+        .post(
+            &format!("/api/tasks/{}/place", t.id),
+            json!({"backend": "office-pc"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let moved = store.get_task(t.id).unwrap().unwrap();
+    assert_eq!(moved.backend.as_deref(), Some("office-pc"));
+    assert_eq!(moved.model, None, "Forge picks a model on the new place");
+
+    let (code, _) = c
+        .post(
+            &format!("/api/tasks/{}/place", t.id),
+            json!({"backend": null}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    assert_eq!(store.get_task(t.id).unwrap().unwrap().backend, None);
+
+    let (code, r) = c
+        .post(
+            &format!("/api/tasks/{}/place", t.id),
+            json!({"backend": "garage-pc"}),
+        )
+        .await;
+    assert_eq!(code, 400);
+    assert!(
+        r["error"].as_str().unwrap().contains("main-pc, office-pc"),
+        "{r}"
+    );
+
+    store.set_task_status(t.id, TaskStatus::Running).unwrap();
+    let (code, _) = c
+        .post(
+            &format!("/api/tasks/{}/place", t.id),
+            json!({"backend": "office-pc"}),
+        )
+        .await;
+    assert_eq!(code, 409, "a running task stays where it is");
+}
+
+#[tokio::test]
+async fn the_day_timeline_shows_runs_by_place() {
+    use forge_core::store::{NewTask, RunStatus};
+    let paths = temp_paths("day");
+    let (base, shared) = start_with(
+        paths.clone(),
+        r#"
+[[backends]]
+name = "main-pc"
+kind = "ollama"
+url = "http://127.0.0.1:9"
+"#,
+    )
+    .await;
+    let c = local_client(base, &paths).await;
+    let store = shared.store().unwrap();
+    let t = store
+        .add_task(&NewTask {
+            project: "inbox".into(),
+            title: "Summarise the release notes".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let run = store.start_run(t.id, "main-pc", "qwen3:32b", None).unwrap();
+    store
+        .finish_run(run, RunStatus::Succeeded, "Done.", None, None)
+        .unwrap();
+
+    let (code, d) = c.get("/api/schedules/day").await;
+    assert_eq!(code, 200, "{d}");
+    let names: Vec<&str> = d["lanes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["main-pc"], "people are not a lane here: {d}");
+    let runs = d["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{d}");
+    assert_eq!(runs[0]["task_id"], t.id);
+    assert_eq!(runs[0]["backend"], "main-pc");
+    assert_eq!(runs[0]["title"], "Summarise the release notes");
+    assert_eq!(d["hours"].as_array().unwrap().len(), 12);
+}
