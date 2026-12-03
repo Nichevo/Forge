@@ -12,7 +12,7 @@ use crate::monitor::Sample;
 use crate::ollama::ChatStats;
 
 /// Bump when adding a migration below.
-const SCHEMA_VERSION: i64 = 24;
+const SCHEMA_VERSION: i64 = 25;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE projects (
@@ -353,6 +353,22 @@ ALTER TABLE epics ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
 /// (`plan`) and where it is up to (`state`), both JSON (see
 /// `schedule_plan.rs`); every run is kept with its outcome; and how well
 /// models use the schedule tools is scored over time.
+/// Schema 25: what each connection was read for, by whom (see
+/// `connections.rs`).
+const MIGRATION_25: &str = r#"
+CREATE TABLE connection_reads (
+    id          INTEGER PRIMARY KEY,
+    connection  TEXT NOT NULL,
+    who         TEXT NOT NULL,
+    what        TEXT NOT NULL DEFAULT '',
+    ok          INTEGER NOT NULL,
+    chars       INTEGER NOT NULL DEFAULT 0,
+    note        TEXT,
+    at          TEXT NOT NULL
+);
+CREATE INDEX idx_connection_reads ON connection_reads(connection, at);
+"#;
+
 const MIGRATION_24: &str = r#"
 ALTER TABLE schedules ADD COLUMN plan TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE schedules ADD COLUMN state TEXT NOT NULL DEFAULT '{}';
@@ -777,6 +793,19 @@ pub struct Store {
     conn: Connection,
 }
 
+/// One read of a connection, for its log.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ConnectionRead {
+    pub connection: String,
+    /// `task #12`, `noticed` or `test`.
+    pub who: String,
+    pub what: String,
+    pub ok: bool,
+    pub chars: usize,
+    pub note: Option<String>,
+    pub at: DateTime<Utc>,
+}
+
 const FINDING_COLS: &str = "id, key, source, kind, title, detail, fix, project, link, estimate, score, status, found_at, until, task_id, evidence, outcome, updated_at, looks, was";
 
 fn finding_row(r: &rusqlite::Row) -> rusqlite::Result<crate::noticed::Finding> {
@@ -932,6 +961,9 @@ impl Store {
         }
         if version < 24 {
             self.conn.execute_batch(MIGRATION_24)?;
+        }
+        if version < 25 {
+            self.conn.execute_batch(MIGRATION_25)?;
         }
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -2041,6 +2073,54 @@ impl Store {
             params![id, now()],
         )?;
         Ok(())
+    }
+
+    /// Log one read of (or change through) a connection.
+    pub fn add_connection_read(
+        &self,
+        connection: &str,
+        who: &str,
+        what: &str,
+        ok: bool,
+        chars: usize,
+        note: Option<&str>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO connection_reads (connection, who, what, ok, chars, note, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![connection, who, what, ok, chars as i64, note, now()],
+        )?;
+        // Keep the log to the last 2000 reads.
+        self.conn.execute(
+            "DELETE FROM connection_reads WHERE id <= (SELECT MAX(id) FROM connection_reads) - 2000",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// The latest reads of one connection (or all), newest first.
+    pub fn connection_reads(
+        &self,
+        connection: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<ConnectionRead>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT connection, who, what, ok, chars, note, at FROM connection_reads
+             WHERE ?1 IS NULL OR connection = ?1 ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![connection, limit as i64], |r| {
+            let at: String = r.get(6)?;
+            Ok(ConnectionRead {
+                connection: r.get(0)?,
+                who: r.get(1)?,
+                what: r.get(2)?,
+                ok: r.get(3)?,
+                chars: r.get::<_, i64>(4)? as usize,
+                note: r.get(5)?,
+                at: parse_time(&at).map_err(to_sql_err)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// What you did with a finding: `new`, `later` (with when it comes
