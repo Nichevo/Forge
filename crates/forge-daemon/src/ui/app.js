@@ -2233,6 +2233,9 @@ function taskCard(t) {
 // A task as a chat: your asks and messages on the right, Forge's answers,
 // questions and errors on the left, run stats behind "Details", and a
 // reply box at the end that carries the same task on.
+// Answers you opened with "Show full answer", by task and message, so the
+// redraw every few seconds does not fold them away again.
+const shownInFull = new Set();
 function chatView(t, conv, clamp) {
   const cur = status.currency || "";
   // The question the task waits on: the last one, with no reply after it.
@@ -2245,13 +2248,19 @@ function chatView(t, conv, clamp) {
     if (m.who === "forge") return h("div", { class: "msg-note muted small" }, m.body);
     if (m.who === "working") return h("div", { class: "msg model working" }, h("div", { class: "who" }, "Working" + (m.run ? " · " + m.run.model : "")), h("div", { class: "bubble muted" }, "On it…"));
     const who = { you: "You", model: "Forge", ask: "Forge asks you", error: "What went wrong" }[m.who] || m.author || "Forge";
+    const fullKey = t.id + ":" + i;
     const long = clamp && m.who === "model" && m.body.length > 420;
+    const folded = long && !shownInFull.has(fullKey);
     const bubble = h("div", { class: "bubble" }, m.who === "model" ? markdown(m.body) : m.body);
-    const el = h("div", { class: "event msg " + m.who + (long ? " clamp" : "") },
+    const el = h("div", { class: "event msg " + m.who + (folded ? " clamp" : "") },
       h("div", { class: "who" }, who + (m.at ? " · " + ago(m.at) : "")),
       m.run && m.run.read && m.run.read.length ? readStep(m.run.read) : null, bubble);
     const links = h("div", { class: "msg-links" });
-    if (long) links.append(h("button", { class: "link", onclick: (e) => { const on = el.classList.toggle("clamp"); e.currentTarget.textContent = on ? "Show full answer" : "Show less"; } }, "Show full answer"));
+    if (long) links.append(h("button", { class: "link", onclick: (e) => {
+      const on = el.classList.toggle("clamp");
+      if (on) shownInFull.delete(fullKey); else shownInFull.add(fullKey);
+      e.currentTarget.textContent = on ? "Show full answer" : "Show less";
+    } }, folded ? "Show full answer" : "Show less"));
     if (m.run) {
       const r = m.run;
       const stats = h("div", { class: "msg-stats", hidden: true },
