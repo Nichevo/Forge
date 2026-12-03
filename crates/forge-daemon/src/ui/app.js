@@ -207,7 +207,7 @@ function drawProjectSwitch() {
   });
   el.replaceChildren(
     h("label", { for: "project-select" }, "Project"),
-    h("div", { class: "pswitch", style: "--pc:" + (currentProject ? projectColor(currentProject) : "#e9e2da") }, sel));
+    h("div", { class: "pswitch", style: "--pc:" + (currentProject ? projectColor(currentProject) : "#9aa1ad") }, sel));
 }
 
 async function refreshStatus() {
