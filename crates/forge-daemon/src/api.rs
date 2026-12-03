@@ -323,6 +323,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/scout/now", post(crate::scout_api::look_now))
         .route("/api/scout/decide", post(crate::scout_api::decide))
+        .route("/api/scout/try", post(crate::scout_api::try_now))
+        .route("/api/scout/skip", post(crate::scout_api::skip))
         .route("/api/variety/twins", get(crate::variety_api::twins))
         .route(
             "/api/reading",

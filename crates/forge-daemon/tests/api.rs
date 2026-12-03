@@ -3757,16 +3757,30 @@ async fn the_model_scout_keeps_only_what_you_say() {
         let store = shared.store().unwrap();
         forge_core::scout::start_look(
             &store,
-            vec![forge_core::scout::Trial {
-                model: "newmodel:8b".into(),
-                gb: Some(5.0),
-                why: "test".into(),
-                state: "on the bench".into(),
-                batch: None,
-                passed: None,
-                judged: None,
-                note: String::new(),
-            }],
+            vec![
+                forge_core::scout::Trial {
+                    model: "newmodel:8b".into(),
+                    gb: Some(5.0),
+                    why: "test".into(),
+                    state: "on the bench".into(),
+                    batch: None,
+                    passed: None,
+                    judged: None,
+                    note: String::new(),
+                    progress: None,
+                },
+                forge_core::scout::Trial {
+                    model: "later:7b".into(),
+                    gb: Some(4.0),
+                    why: "test".into(),
+                    state: "waiting".into(),
+                    batch: None,
+                    passed: None,
+                    judged: None,
+                    note: String::new(),
+                    progress: None,
+                },
+            ],
             "Trying newmodel:8b",
         )
         .unwrap();
@@ -3778,6 +3792,25 @@ async fn the_model_scout_keeps_only_what_you_say() {
         )
         .await;
     assert_eq!(code, 400, "still on the bench: {e}");
+
+    // The page says what a waiting model waits for, and how much it downloads.
+    let (_, p) = c.get("/api/scout").await;
+    assert!(
+        p["waiting_for"].as_str().unwrap().contains("trial hours"),
+        "{p}"
+    );
+    assert_eq!(p["download_gb"], 4.0, "{p}");
+    // Skip only works on a waiting model.
+    let (code, _) = c
+        .post("/api/scout/skip", json!({"model": "newmodel:8b"}))
+        .await;
+    assert_eq!(code, 400);
+    let (code, t) = c
+        .post("/api/scout/skip", json!({"model": "later:7b"}))
+        .await;
+    assert_eq!(code, 200, "{t}");
+    assert_eq!(t["trial"]["state"], "skipped");
+
     forge_core::scout::update(&shared.store().unwrap(), "newmodel:8b", |t| {
         t.state = "tried".into();
         t.passed = Some(10);

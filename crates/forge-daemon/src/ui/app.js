@@ -3497,6 +3497,7 @@ async function benchSection() {
 // Once a month: new models from Ollama's library that fill the gaps, tried
 // on the bench overnight, kept only if you say so (see scout.rs).
 
+const SCOUT_STATE = { waiting: "waiting for tonight", downloading: "downloading", "on the bench": "on the bench", tried: "tried", failed: "failed", kept: "kept", removed: "removed", skipped: "skipped" };
 async function scoutSection() {
   const r = await api("GET", "/api/scout");
   const s = r.scout;
@@ -3512,14 +3513,21 @@ async function scoutSection() {
     h("div", { class: "muted small" },
       s.last_look ? "Last look " + when(s.last_look) + (r.next_look ? " · next " + when(r.next_look) : "") : "No look yet: the first one runs tonight while you are away."),
     s.last_note && h("p", { class: "small" }, s.last_note),
+    r.waiting_for && h("div", { class: "banner", style: "margin:8px 0" }, r.waiting_for,
+      r.download_gb > 0 && h("div", { class: "small" + (r.free_gb !== null && r.free_gb !== undefined && r.free_gb < r.download_gb + 10 ? " warn-text" : " muted"), style: "margin-top:4px" },
+        "Download " + r.download_gb.toFixed(1) + " GB in all" + (r.free_gb !== null && r.free_gb !== undefined ? " · " + r.free_gb.toFixed(0) + " GB free where Ollama keeps models" + (r.free_gb < r.download_gb + 10 ? ": that is tight, Skip one or free some space" : "") : "") + ".")),
     s.trials.length ? h("div", { class: "table-wrap" }, h("table", { class: "small" },
       h("tr", {}, h("th", {}, "Model"), h("th", {}, "Why"), h("th", {}, "State"), h("th", {}, "Result"), h("th", {}, "")),
       s.trials.map((t, i) => h("tr", {},
         h("td", {}, h("b", {}, t.model), t.gb ? h("div", { class: "muted" }, t.gb + " GB") : ""),
         h("td", { class: "muted" }, t.why),
-        h("td", {}, t.state),
+        h("td", {}, SCOUT_STATE[t.state] || t.state, t.state === "downloading" && t.progress !== undefined && t.progress !== null
+          ? h("div", { class: "bar light", style: "margin-top:4px;min-width:80px" }, h("div", { style: "width:" + t.progress + "%" })) : ""),
         h("td", {}, r.verdicts[i] || ""),
-        h("td", {}, (t.state === "tried" || t.state === "failed") && h("span", { class: "row", style: "gap:6px" },
+        h("td", {}, t.state === "waiting" && h("span", { class: "row", style: "gap:6px" },
+          h("button", { class: "small primary", onclick: act(() => api("POST", "/api/scout/try", { model: t.model }), "Downloading " + t.model + " now; the bench runs when it is in") }, "Try now"),
+          h("button", { class: "small", onclick: act(() => api("POST", "/api/scout/skip", { model: t.model }), t.model + " skipped") }, "Skip")),
+          (t.state === "tried" || t.state === "failed") && h("span", { class: "row", style: "gap:6px" },
           h("button", { class: "small primary", onclick: act(() => api("POST", "/api/scout/decide", { model: t.model, keep: true }), t.model + " kept") }, "Keep"),
           h("button", { class: "small danger", onclick: act(() => api("POST", "/api/scout/decide", { model: t.model, keep: false }), t.model + " removed from the PC") }, "Remove"))))))) : "",
     h("div", { class: "row", style: "margin-top:10px" },

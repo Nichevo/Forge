@@ -31,9 +31,133 @@ pub async fn page(State(shared): State<Arc<Shared>>) -> ApiResult {
     let next = s
         .last_look
         .map(|t| t + chrono::Duration::days(s.every_days.max(1)));
-    Ok(Json(
-        json!({"scout": s, "verdicts": verdicts, "next_look": next}),
-    ))
+    let waiting: Vec<&Trial> = s.trials.iter().filter(|t| t.state == "waiting").collect();
+    let download_gb: f64 = waiting.iter().filter_map(|t| t.gb).sum();
+    let free_gb = forge_core::resources::disk_free_mb(&ollama_models_dir())
+        .map(|mb| (mb as f64 / 1024.0 * 10.0).round() / 10.0);
+    let waiting_for = if waiting.is_empty() {
+        None
+    } else {
+        Some(waiting_for(&shared)?)
+    };
+    Ok(Json(json!({
+        "scout": s,
+        "verdicts": verdicts,
+        "next_look": next,
+        "waiting_for": waiting_for,
+        "download_gb": download_gb,
+        "free_gb": free_gb,
+    })))
+}
+
+/// Where Ollama keeps its models on this PC: OLLAMA_MODELS, or the
+/// .ollama folder in your home folder.
+fn ollama_models_dir() -> std::path::PathBuf {
+    std::env::var_os("OLLAMA_MODELS")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                .map(|h| std::path::PathBuf::from(h).join(".ollama"))
+        })
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
+/// In plain words, what the waiting trials wait for before Forge downloads
+/// them on its own.
+fn waiting_for(shared: &Shared) -> anyhow::Result<String> {
+    let models = &shared.env.config.models;
+    let (a, b) = models.hours();
+    let hour = |h: u32| match h {
+        0 => "midnight".to_string(),
+        12 => "noon".to_string(),
+        h if h < 12 => format!("{h} AM"),
+        h => format!("{} PM", h - 12),
+    };
+    let mut why = Vec::new();
+    if !models.in_trial_hours(chrono::Local::now().hour()) {
+        why.push(format!("the trial hours ({} to {})", hour(a), hour(b)));
+    }
+    if forge_core::resources::idle_seconds().is_some_and(|s| s < IDLE_FOR) {
+        why.push(format!(
+            "the PC to be left alone for {} minutes",
+            IDLE_FOR / 60
+        ));
+    }
+    if busy(shared) {
+        why.push("other work to finish".into());
+    }
+    if forge_core::bench::rounds(&shared.store()?)?
+        .iter()
+        .any(|r| !r.done())
+    {
+        why.push("the bench round now running".into());
+    }
+    Ok(if why.is_empty() {
+        "Forge downloads the next one within a few minutes.".into()
+    } else {
+        format!(
+            "Forge downloads these itself, one at a time, then runs the bench on each. It waits for {}. You don't need to do anything, or press Try now.",
+            why.join(" and ")
+        )
+    })
+}
+
+#[derive(Deserialize)]
+pub struct ModelBody {
+    pub model: String,
+}
+
+/// Download and bench one waiting model now, without waiting for the night.
+pub async fn try_now(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Json(b): Json<ModelBody>,
+) -> ApiResult {
+    require_local(&device)?;
+    let s = scout::load(&shared.store()?)?;
+    let t = s
+        .trials
+        .iter()
+        .find(|t| t.model == b.model)
+        .cloned()
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                format!("the scout is not trying {}", b.model),
+            )
+        })?;
+    if t.state != "waiting" {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!("{} is {} already", t.model, t.state),
+        ));
+    }
+    if let Some(other) = s
+        .trials
+        .iter()
+        .find(|t| matches!(t.state.as_str(), "downloading" | "on the bench"))
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!("{} is being tried now; one at a time", other.model),
+        ));
+    }
+    scout_backend(&shared).map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    let sh = shared.clone();
+    tokio::spawn(async move {
+        if let Err(e) = try_one(&sh, t).await {
+            eprintln!("model scout: {e:#}");
+        }
+    });
+    Ok(Json(json!({"started": b.model})))
+}
+
+/// Skip a waiting model: it is not downloaded.
+pub async fn skip(State(shared): State<Arc<Shared>>, Json(b): Json<ModelBody>) -> ApiResult {
+    let t = scout::skip(&shared.store()?, &b.model)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    report_if_done(&shared).await.ok();
+    Ok(Json(json!({"trial": t})))
 }
 
 #[derive(Deserialize)]
@@ -217,6 +341,7 @@ async fn look(shared: &Arc<Shared>) -> anyhow::Result<scout::State> {
             passed: None,
             judged: None,
             note: String::new(),
+            progress: None,
         });
     }
     let gap_words = if gaps.is_empty() {
@@ -309,8 +434,30 @@ async fn tick(shared: &Arc<Shared>) -> anyhow::Result<()> {
 async fn try_one(shared: &Arc<Shared>, t: Trial) -> anyhow::Result<()> {
     let store = shared.store()?;
     let be = scout_backend(shared)?;
-    scout::update(&store, &t.model, |t| t.state = "downloading".into())?;
-    let pulled = be.pull_model(&t.model, |_, _, _| {}).await;
+    scout::update(&store, &t.model, |t| {
+        t.state = "downloading".into();
+        t.progress = Some(0.0);
+    })?;
+    // Note how far it has got every few percent, for the card.
+    let mut shown = 0.0;
+    let db = shared.paths.db.clone();
+    let model = t.model.clone();
+    drop(store);
+    let pulled = be
+        .pull_model(&t.model, move |_, done, total| {
+            if let (Some(d), Some(n)) = (done, total) {
+                let pct = (d as f64 * 100.0 / n.max(1) as f64).min(100.0);
+                if pct - shown >= 2.0 {
+                    shown = pct;
+                    if let Ok(st) = forge_core::store::Store::open(&db) {
+                        let _ = scout::update(&st, &model, |t| t.progress = Some(pct.round()));
+                    }
+                }
+            }
+        })
+        .await;
+    let store = shared.store()?;
+    let _ = scout::update(&store, &t.model, |t| t.progress = None);
     if let Err(e) = pulled {
         scout::update(&store, &t.model, |t| {
             t.state = "failed".into();
