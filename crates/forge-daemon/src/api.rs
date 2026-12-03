@@ -73,6 +73,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
             "/api/schedules/upcoming",
             get(crate::schedule_api::upcoming),
         )
+        .route("/api/schedules/day", get(crate::schedule_api::day))
         .route(
             "/api/schedule-tools",
             get(crate::schedule_tools_api::summary),

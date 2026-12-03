@@ -468,6 +468,63 @@ pub async fn upcoming(State(shared): State<Arc<Shared>>, Query(q): Query<Upcomin
     })))
 }
 
+/// Hours the day timeline shows on each side of now.
+const DAY_HOURS: i64 = 12;
+
+/// The day timeline on Schedules: every run in the last 12 hours with the
+/// place it ran, what it cost, and the cost hour by hour. What comes next
+/// is in `upcoming`.
+pub async fn day(State(shared): State<Arc<Shared>>) -> ApiResult {
+    let store = shared.store()?;
+    let now = chrono::Utc::now();
+    let from = now - chrono::Duration::hours(DAY_HOURS);
+    let cfg = &shared.env.config;
+    let costs: std::collections::HashMap<i64, f64> =
+        forge_core::costs::runs(&store, cfg, from, None)?
+            .into_iter()
+            .filter_map(|c| c.cost.map(|v| (c.run_id, v)))
+            .collect();
+    let tasks: std::collections::HashMap<i64, forge_core::store::Task> = store
+        .list_tasks(None)?
+        .into_iter()
+        .map(|t| (t.id, t))
+        .collect();
+    let mut hours = vec![0.0_f64; DAY_HOURS as usize];
+    let mut runs = Vec::new();
+    for r in store.list_runs(None)? {
+        if r.finished_at.is_some_and(|f| f < from) || r.started_at > now {
+            continue;
+        }
+        let cost = costs.get(&r.id).copied();
+        if let (Some(c), Some(f)) = (cost, r.finished_at) {
+            let slot = (f - from).num_minutes() / 60;
+            if let Some(h) = hours.get_mut(slot.clamp(0, DAY_HOURS - 1) as usize) {
+                *h += c;
+            }
+        }
+        let task = tasks.get(&r.task_id);
+        runs.push(json!({
+            "run_id": r.id, "task_id": r.task_id,
+            "title": task.map(|t| t.title.as_str()).unwrap_or(""),
+            "project": task.map(|t| t.project.as_str()),
+            "backend": r.backend, "model": r.model, "status": r.status,
+            "started_at": r.started_at, "finished_at": r.finished_at, "cost": cost,
+        }));
+    }
+    let lanes: Vec<Value> = cfg
+        .backends
+        .iter()
+        .filter(|b| b.kind != forge_core::backend::BackendKind::Human)
+        .map(|b| json!({"name": b.name, "cloud": b.cloud, "local": b.is_local()}))
+        .collect();
+    Ok(Json(json!({
+        "from": from, "now": now, "until": now + chrono::Duration::hours(DAY_HOURS),
+        "lanes": lanes, "runs": runs,
+        "hours": hours, "total": hours.iter().sum::<f64>(),
+        "currency": forge_core::costs::effective(&store, &cfg.costs)?.currency,
+    })))
+}
+
 pub async fn delete(
     State(shared): State<Arc<Shared>>,
     Extension(device): Extension<Device>,

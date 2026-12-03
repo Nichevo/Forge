@@ -1161,3 +1161,48 @@ url = "http://127.0.0.1:9"
         .await;
     assert_eq!(code, 409, "a running task stays where it is");
 }
+
+#[tokio::test]
+async fn the_day_timeline_shows_runs_by_place() {
+    use forge_core::store::{NewTask, RunStatus};
+    let paths = temp_paths("day");
+    let (base, shared) = start_with(
+        paths.clone(),
+        r#"
+[[backends]]
+name = "main-pc"
+kind = "ollama"
+url = "http://127.0.0.1:9"
+"#,
+    )
+    .await;
+    let c = local_client(base, &paths).await;
+    let store = shared.store().unwrap();
+    let t = store
+        .add_task(&NewTask {
+            project: "inbox".into(),
+            title: "Summarise the release notes".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let run = store.start_run(t.id, "main-pc", "qwen3:32b", None).unwrap();
+    store
+        .finish_run(run, RunStatus::Succeeded, "Done.", None, None)
+        .unwrap();
+
+    let (code, d) = c.get("/api/schedules/day").await;
+    assert_eq!(code, 200, "{d}");
+    let names: Vec<&str> = d["lanes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["main-pc"], "people are not a lane here: {d}");
+    let runs = d["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{d}");
+    assert_eq!(runs[0]["task_id"], t.id);
+    assert_eq!(runs[0]["backend"], "main-pc");
+    assert_eq!(runs[0]["title"], "Summarise the release notes");
+    assert_eq!(d["hours"].as_array().unwrap().len(), 12);
+}

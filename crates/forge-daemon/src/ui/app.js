@@ -1477,48 +1477,115 @@ function schedRow(sc) {
     schedActions(sc));
 }
 
-function nextDayStrip(up) {
-  const from = new Date(up.from).getTime(), until = new Date(up.until).getTime();
-  const span = until - from;
-  const pos = (t) => Math.max(0, Math.min(100, ((new Date(t).getTime() - from) / span) * 100));
-  const shade = [];
-  if (up.quiet_hours) {
-    // Quiet hours as shaded bands over the next 24 hours.
-    const [a, b] = up.quiet_hours;
-    for (let d = -1; d <= 1; d++) {
-      const start = new Date(from); start.setHours(a, 0, 0, 0); start.setDate(start.getDate() + d);
-      const end = new Date(start); end.setHours(b, 0, 0, 0); if (b <= a) end.setDate(end.getDate() + 1);
-      const l = pos(start), r = pos(end);
-      if (r > l) shade.push(h("div", { class: "strip-quiet", style: `left:${l}%;width:${r - l}%` }));
+// The day on one picture: a lane for each place work runs, plus you. The
+// last 12 hours show each run as a bar; the next 12 show what schedules
+// will start, with quiet hours shaded and a line at now. Under it, what
+// the runs cost hour by hour.
+let dayObserver = null;
+function dayTimeline(day, up) {
+  const from = new Date(day.from).getTime(), until = new Date(day.until).getTime(), now = new Date(day.now).getTime();
+  const cur = day.currency || status.currency || "";
+  const mine = (p) => !p || inProject(p);
+  const laneNames = day.lanes.map((l) => l.name);
+  const runs = day.runs.filter((r) => mine(r.project));
+  for (const r of runs) if (r.backend && !laneNames.includes(r.backend)) laneNames.push(r.backend);
+  if (runs.some((r) => !r.backend)) laneNames.push("Elsewhere");
+  const coming = up.items.filter((it) => new Date(it.at).getTime() <= until);
+  const tp = status.task_projects || {};
+  const approvals = (status.pending_approvals || []).filter((a) => inProject(tp[String(a.task_id)]));
+  const asking = new Set(approvals.map((a) => a.task_id));
+  const yours = [
+    ...approvals.map((a) => ({ at: a.created_at, label: "#" + a.task_id + " wants your OK", key: "a:" + a.id })),
+    ...(status.waiting || []).filter((t) => inProject(t.project) && !asking.has(t.id)).map((t) => ({ at: t.updated_at, label: "#" + t.id + " " + t.title, key: "w:" + t.id })),
+  ];
+  const lanes = [["Scheduled", "plan"], ...laneNames.map((n) => [n, "place"]), ["You", "you"]];
+  const box = h("div", { class: "day-fig", role: "img", "aria-label": runs.length + " runs in the last 12 hours, " + coming.length + " starts in the next 12, " + yours.length + " waiting on you" });
+  const draw = () => {
+    const W = Math.max(box.clientWidth, 480), L = 96, R = 14, T = 26, LH = 42, H = T + lanes.length * LH + 6;
+    const x = (t) => L + ((t - from) / (until - from)) * (W - L - R);
+    const kids = [];
+    // Quiet hours, shaded.
+    if (up.quiet_hours) {
+      const [a, b] = up.quiet_hours;
+      for (let d = -1; d <= 1; d++) {
+        const s0 = new Date(from); s0.setHours(a, 0, 0, 0); s0.setDate(s0.getDate() + d);
+        const e0 = new Date(s0); e0.setHours(b, 0, 0, 0); if (b <= a) e0.setDate(e0.getDate() + 1);
+        const l = Math.max(x(s0.getTime()), L), r = Math.min(x(e0.getTime()), W - R);
+        if (r > l) kids.push(svgEl("rect", { x: l, y: T - 6, width: r - l, height: H - T + 6, class: "d-quiet" }, svgEl("title", {}, "Quiet hours: nothing new starts")));
+      }
     }
-  }
-  const ticks = [];
-  for (let i = 0; i <= 6; i++) {
-    const t = new Date(from + (span * i) / 6);
-    ticks.push(h("span", { style: `left:${(i / 6) * 100}%` + (i === 0 ? ";transform:none" : i === 6 ? ";transform:translateX(-100%)" : "") }, t.toTimeString().slice(0, 5)));
-  }
-  // Up to three rows so labels don't sit on each other.
-  const rows = [-100, -100, -100];
-  const marks = up.items.slice(0, 40).map((it) => {
-    const left = pos(it.at);
-    // Near the right edge the label ends at its time instead of starting there.
-    const width = Math.min(30, 2 + (it.title.length + 7) * 0.55);
-    const flip = left > 70;
-    const start = flip ? left - width : left;
-    let row = rows.findIndex((end) => start > end + 1);
-    if (row < 0) row = rows.indexOf(Math.min(...rows));
-    rows[row] = flip ? left : left + width;
-    const cls = it.skipped ? "none" : it.quiet ? "warn" : it.kind === "watch" ? "info" : it.kind === "later" ? "none" : "ok";
-    return h("a", { class: "strip-mark row-" + row + (flip ? " flip" : ""), style: `left:${left}%`, href: it.name ? "#/schedules/" + encodeURIComponent(it.name) : "#/tasks/" + it.task,
-      title: it.at_local + " · " + it.title + (it.quiet ? " (in quiet hours: it waits until they end)" : "") + (it.skipped ? " (skipped)" : "") },
-      h("span", { class: "dot " + cls }), h("span", {}, it.at_local.slice(-5) + " " + it.title));
-  });
-  return h("div", { class: "card sched-strip" },
-    h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "Next 24 hours"),
-      h("span", { class: "small muted" }, up.quiet_hours ? "Shaded: quiet hours, nothing new starts" : "No quiet hours set")),
-    h("div", { class: "strip" }, shade, h("div", { class: "strip-now" }), marks),
-    h("div", { class: "strip-ticks" }, ticks),
-    up.items.length ? null : h("div", { class: "small muted" }, "Nothing is due in the next 24 hours."));
+    // Hour lines and times.
+    const first = new Date(from); first.setMinutes(0, 0, 0); first.setHours(first.getHours() + 1);
+    for (let t = first.getTime(); t < until; t += 3600000) {
+      const d = new Date(t);
+      if (d.getHours() % 3) continue;
+      kids.push(svgEl("line", { x1: x(t), x2: x(t), y1: T - 6, y2: H, class: "d-grid" }),
+        svgEl("text", { x: x(t), y: T - 12, class: "d-tick", "text-anchor": "middle" }, d.getHours() === 0 ? "midnight" : d.getHours() === 12 ? "noon" : d.toTimeString().slice(0, 5)));
+    }
+    lanes.forEach(([name, kind], i) => {
+      const y = T + i * LH;
+      if (i) kids.push(svgEl("line", { x1: 0, x2: W - R, y1: y, y2: y, class: "d-lane" }));
+      kids.push(svgEl("text", { x: 0, y: y + LH / 2 + 4, class: "d-name" + (kind === "you" ? " you" : "") }, name.length > 13 ? name.slice(0, 12) + "…" : name));
+    });
+    const bar = (lane, t0, t1, cls, label, tip, href, onclick) => {
+      const y = T + lane * LH + 19, x0 = Math.max(L, x(t0)), w = Math.max(4, Math.min(W - R, x(t1)) - x0);
+      const g = svgEl("g", { class: "d-item" + (href || onclick ? " go" : ""), tabindex: href || onclick ? "0" : null, role: href || onclick ? "link" : null },
+        svgEl("title", {}, tip), svgEl("rect", { x: x0, y, width: w, height: 16, rx: 4, class: cls }));
+      if (label) g.append(svgEl("text", { x: x0, y: y - 4, class: "d-label" }, label));
+      const go = onclick || (() => (location.hash = href));
+      if (href || onclick) { g.addEventListener("click", go); g.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); }); }
+      kids.push(g);
+    };
+    // Labels only where they fit; every bar keeps its tooltip.
+    const lastEnd = {};
+    const fits = (lane, x0, text) => { const end = x0 + text.length * 6.2; if (x0 < (lastEnd[lane] || 0) + 6) return false; lastEnd[lane] = end; return true; };
+    for (const r of runs.sort((a, b) => a.started_at.localeCompare(b.started_at))) {
+      const lane = 1 + laneNames.indexOf(r.backend || "Elsewhere");
+      const t0 = new Date(r.started_at).getTime(), t1 = r.finished_at ? new Date(r.finished_at).getTime() : now;
+      const live = !r.finished_at;
+      const text = "#" + r.task_id + " " + r.title;
+      const label = fits(lane, Math.max(L, x(t0)), text.slice(0, 28)) ? text.slice(0, 28) : "";
+      bar(lane, t0, t1, live ? "d-run live" : r.status === "failed" ? "d-run failed" : "d-run",
+        label, text + " · " + r.model + " · " + localTime(r.started_at) + (r.finished_at ? "–" + localTime(r.finished_at) : ", still running") + (r.cost !== null && r.cost !== undefined ? " · " + money(r.cost, cur) : ""),
+        "#/tasks/" + r.task_id);
+    }
+    for (const it of coming) {
+      const t0 = new Date(it.at).getTime();
+      const label = fits(0, x(t0), it.title.slice(0, 24)) ? it.title.slice(0, 24) : "";
+      bar(0, t0, t0 + (it.minutes || 10) * 60000, "d-plan" + (it.skipped ? " skipped" : ""), label,
+        it.at_local + " · " + it.title + (it.quiet ? " (in quiet hours: waits until they end)" : "") + (it.skipped ? " (skipped)" : ""),
+        it.name ? "#/schedules/" + encodeURIComponent(it.name) : "#/tasks/" + it.task);
+    }
+    const youY = T + (lanes.length - 1) * LH + LH / 2 + 2;
+    for (const w of yours) {
+      const t = Math.max(from, new Date(w.at).getTime());
+      const g = svgEl("g", { class: "d-item go", tabindex: "0", role: "link" }, svgEl("title", {}, w.label + " · open it in the Inbox"),
+        svgEl("circle", { cx: x(t), cy: youY, r: 8, class: "d-you" }), svgEl("circle", { cx: x(t), cy: youY, r: 3, class: "d-you-dot" }));
+      const go = () => { inboxSel = w.key; location.hash = "#/"; };
+      g.addEventListener("click", go); g.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+      kids.push(g);
+    }
+    if (yours.length) kids.push(svgEl("text", { x: x(now) + 8, y: youY + 4, class: "d-label strong" }, yours.length + " waiting on you"));
+    kids.push(svgEl("line", { x1: x(now), x2: x(now), y1: T - 8, y2: H, class: "d-now" }), svgEl("text", { x: x(now) + 4, y: T - 12, class: "d-now-t" }, "now"));
+    box.replaceChildren(svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}` }, kids));
+  };
+  if (dayObserver) dayObserver.disconnect();
+  dayObserver = new ResizeObserver(() => draw());
+  dayObserver.observe(box);
+  const peak = Math.max(...day.hours, 0);
+  const costRow = h("div", { class: "day-cost" },
+    h("div", { class: "day-cost-name" }, h("b", {}, "Cost"), h("span", { class: "muted small" }, day.total ? money(day.total, cur) : "nothing recorded")),
+    h("div", { class: "day-cost-bars" }, day.hours.map((v, i) => {
+      const at = new Date(from + i * 3600000);
+      return h("div", { class: "day-cost-col", title: at.toTimeString().slice(0, 5) + ": " + money(v, cur) },
+        h("div", { style: "height:" + (peak ? Math.max(v ? 4 : 0, (100 * v) / peak) : 0) + "%" }));
+    }), h("div", { class: "day-cost-later muted small" }, "next 12 hours")));
+  return h("div", { class: "card day" },
+    h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "Last 12 hours and the next 12"),
+      h("span", { class: "small muted row", style: "gap:10px" }, h("span", {}, h("i", { class: "d-key run" }), " ran"), h("span", {}, h("i", { class: "d-key live" }), " running"),
+        h("span", {}, h("i", { class: "d-key plan" }), " will start"), up.quiet_hours ? h("span", {}, h("i", { class: "d-key quiet" }), " quiet hours") : "")),
+    box, costRow,
+    !runs.length && !coming.length ? h("div", { class: "small muted" }, "Nothing ran in the last 12 hours and nothing is due in the next 12.") : null);
 }
 
 function weekView(up) {
@@ -1645,8 +1712,9 @@ function newScheduleForm() {
 
 async function schedules(arg) {
   if (arg) return scheduleDetail(arg);
-  const view = readStore("forge-sched-view") || "list";
-  const [all, up] = await Promise.all([api("GET", "/api/schedules"), api("GET", "/api/schedules/upcoming?days=" + (view === "week" ? 7 : 1))]);
+  const view = readStore("forge-sched-view") === "week" ? "week" : "day";
+  const [all, up, day] = await Promise.all([api("GET", "/api/schedules"), api("GET", "/api/schedules/upcoming?days=" + (view === "week" ? 7 : 1)),
+    view === "day" ? api("GET", "/api/schedules/day") : null]);
   const list = all.filter((sc) => inProject(sc.template.project));
   up.items = up.items.filter((it) => inProject(it.project));
   const filt = SCHED_FILTERS.find((f) => f[0] === schedFilter) || SCHED_FILTERS[0];
@@ -1661,11 +1729,11 @@ async function schedules(arg) {
         h("p", { class: "muted small", style: "margin:0" }, "Work Forge starts by itself: once, on a timetable, retrying until it works, checking until something is true, or in rounds until it's good enough. Times are this PC's local time.")),
       h("div", { class: "row" },
         h("span", { class: "seg", role: "group", "aria-label": "View" },
-          h("button", { class: "small" + (view === "list" ? " on" : ""), onclick: setView("list") }, "List"),
+          h("button", { class: "small" + (view === "day" ? " on" : ""), onclick: setView("day") }, "Day"),
           h("button", { class: "small" + (view === "week" ? " on" : ""), onclick: setView("week") }, "Week")),
         h("button", { class: "primary", onclick: () => { schedForm = !schedForm; render(); } }, schedForm ? "Close" : "New schedule"))),
     schedForm && newScheduleForm(),
-    view === "week" ? weekView(up) : nextDayStrip(up),
+    view === "week" ? weekView(up) : dayTimeline(day, up),
     h("div", { class: "row", style: "margin:12px 0 8px" },
       SCHED_FILTERS.map(([key, label, test]) => {
         const n = list.filter(test).length;
