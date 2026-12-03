@@ -1,0 +1,315 @@
+//! Commands and programs: running them, keys passed in by name, and undo.
+
+use super::*;
+
+pub(super) fn command_secret_pattern() -> Regex {
+    Regex::new(r"\{\{\s*secret:([A-Za-z0-9_.\-]{1,64})\s*\}\}").expect("valid pattern")
+}
+
+/// The secrets a command names as `{{secret:NAME}}`.
+pub fn command_secret_refs(command: &str) -> Vec<String> {
+    let mut out: Vec<String> = command_secret_pattern()
+        .captures_iter(command)
+        .map(|c| c[1].to_string())
+        .collect();
+    out.dedup();
+    out
+}
+
+/// Swap each `{{secret:NAME}}` for an environment variable holding its
+/// value (`%FORGE_KEY_NAME%` in cmd.exe, `${FORGE_KEY_NAME}` in sh), so the
+/// value is in neither the command line nor the log.
+pub(super) fn place_secrets(
+    command: &str,
+    secrets: &Secrets,
+    windows: bool,
+) -> Result<(String, Vec<(String, String)>)> {
+    let mut env: Vec<(String, String)> = Vec::new();
+    let mut err = None;
+    let out = command_secret_pattern().replace_all(command, |c: &regex::Captures| {
+        let name = &c[1];
+        let var = format!(
+            "FORGE_KEY_{}",
+            name.chars()
+                .map(|ch| if ch.is_ascii_alphanumeric() {
+                    ch.to_ascii_uppercase()
+                } else {
+                    '_'
+                })
+                .collect::<String>()
+        );
+        if !env.iter().any(|(k, _)| k == &var) {
+            match secrets.get(name) {
+                Ok((v, _)) => env.push((var.clone(), v)),
+                Err(e) => err = Some(e),
+            }
+        }
+        if windows {
+            format!("%{var}%")
+        } else {
+            format!("${{{var}}}")
+        }
+    });
+    if let Some(e) = err {
+        return Err(e);
+    }
+    Ok((out.into_owned(), env))
+}
+
+pub(super) fn secret_refs_in(headers: &Value) -> Vec<String> {
+    let re = Regex::new(r"secret:([A-Za-z0-9_.\-]{1,64})").expect("valid pattern");
+    let mut out = Vec::new();
+    if let Some(obj) = headers.as_object() {
+        for v in obj.values() {
+            for c in re.captures_iter(v.as_str().unwrap_or("")) {
+                out.push(c[1].to_string());
+            }
+        }
+    }
+    out
+}
+
+pub(super) fn expand_secret_refs(value: &str, secrets: &Secrets) -> Result<String> {
+    let re = Regex::new(r"secret:([A-Za-z0-9_.\-]{1,64})").expect("valid pattern");
+    let mut out = String::new();
+    let mut last = 0;
+    for c in re.captures_iter(value) {
+        let m = c.get(0).expect("whole match");
+        out.push_str(&value[last..m.start()]);
+        out.push_str(&secrets.get(&c[1])?.0);
+        last = m.end();
+    }
+    out.push_str(&value[last..]);
+    Ok(out)
+}
+
+/// Run git in `dir` with the given arguments.
+pub async fn run_git(dir: &Path, args: &[String], timeout: Duration) -> Result<String> {
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.no_window()
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(timeout, cmd.output())
+        .await
+        .map_err(|_| anyhow!("git took too long"))?
+        .context("running git; is it installed?")?;
+    Ok(format_process_output(&out))
+}
+
+/// The most of a command's output Forge keeps, per stream.
+pub(super) const MAX_COMMAND_OUTPUT: usize = 2_000_000;
+
+/// Read a stream to the end, keeping only the first `MAX_COMMAND_OUTPUT`
+/// bytes; the rest is read and dropped so the command does not stall.
+pub(crate) async fn read_capped<R: tokio::io::AsyncRead + Unpin>(stream: Option<R>) -> Vec<u8> {
+    use tokio::io::AsyncReadExt;
+    let Some(mut r) = stream else {
+        return Vec::new();
+    };
+    let mut kept = Vec::new();
+    let mut buf = [0u8; 16 * 1024];
+    let mut dropped = 0usize;
+    while let Ok(n) = r.read(&mut buf).await {
+        if n == 0 {
+            break;
+        }
+        let room = MAX_COMMAND_OUTPUT.saturating_sub(kept.len());
+        kept.extend_from_slice(&buf[..n.min(room)]);
+        dropped += n.saturating_sub(room);
+    }
+    if dropped > 0 {
+        kept.extend_from_slice(format!("\n[{dropped} more bytes not kept]").as_bytes());
+    }
+    kept
+}
+
+pub(super) fn format_process_output(out: &std::process::Output) -> String {
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let err = String::from_utf8_lossy(&out.stderr);
+    if !err.trim().is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&err);
+    }
+    let code = out
+        .status
+        .code()
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "none".into());
+    format!(
+        "exit code {code}\n{}",
+        if text.trim().is_empty() {
+            "(no output)"
+        } else {
+            text.trim_end()
+        }
+    )
+}
+
+/// Keep the start and end of long text, which is where errors usually are.
+pub fn truncate_middle(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max {
+        return text.to_string();
+    }
+    let keep = max / 2;
+    let head: String = text.chars().take(keep).collect();
+    let tail: String = text.chars().skip(count - keep).collect();
+    format!(
+        "{head}\n\n[... {} characters cut ...]\n\n{tail}",
+        count - 2 * keep
+    )
+}
+
+impl Toolbox {
+    /// In a folder without git, keep the file as it was so it can be undone.
+    pub(super) fn keep_copy(&self, path: &Path) -> Result<()> {
+        match &self.snapshot {
+            Some(s) => s.before_write(path),
+            None => Ok(()),
+        }
+    }
+
+    /// Before a command or Python changes a folder without git: copy it.
+    /// How this task's changes to its folder can be undone, for the
+    /// approval card.
+    pub fn undo(&self) -> crate::explain::Undo {
+        if self.snapshot.is_some() {
+            crate::explain::Undo::Snapshot
+        } else if self.guard.workspace().join(".git").exists() {
+            crate::explain::Undo::Branch
+        } else {
+            crate::explain::Undo::None
+        }
+    }
+
+    pub(super) fn keep_folder(&self) -> Result<()> {
+        match &self.snapshot {
+            Some(s) => s.before_command(),
+            None => Ok(()),
+        }
+    }
+
+    /// Refuse to write or send text holding a key, so a model cannot leak one.
+    pub(super) fn check_no_secret(&self, text: &str) -> Result<()> {
+        if let Some(name) = self.secrets.contains_secret(text) {
+            bail!("refused: the content contains the value of secret '{name}'");
+        }
+        if has_key_shape(text) {
+            bail!("refused: the content looks like it contains an API key or private key");
+        }
+        Ok(())
+    }
+
+    pub(super) async fn run_command(&self, command: &str) -> Result<String> {
+        // A key typed out in full is refused; {{secret:NAME}} is the way.
+        self.check_no_secret(command)?;
+        let (command, env) = place_secrets(command, &self.secrets, cfg!(windows))?;
+        self.keep_folder()?;
+        let command = command.as_str();
+        let cmd = if cfg!(windows) {
+            let mut c = tokio::process::Command::new("cmd");
+            c.no_window().arg("/C").arg(command);
+            c
+        } else {
+            let mut c = tokio::process::Command::new("sh");
+            c.no_window().arg("-c").arg(command);
+            c
+        };
+        self.run_process(cmd, &env, self.command_timeout).await
+    }
+
+    /// Hand a job to a coding agent. The instructions are one argument,
+    /// never passed through a shell.
+    pub(super) async fn delegate(&self, agent: &str, instructions: &str) -> Result<String> {
+        let d = self
+            .delegates
+            .iter()
+            .find(|d| d.name == agent)
+            .ok_or_else(|| anyhow!("there is no coding agent called '{agent}'"))?;
+        if instructions.trim().is_empty() {
+            bail!("say what {agent} should do");
+        }
+        self.check_no_secret(instructions)?;
+        self.keep_folder()?;
+        let mut cmd = tokio::process::Command::new(&d.command);
+        cmd.no_window();
+        let mut placed = false;
+        for a in &d.args {
+            if a.contains("{instructions}") {
+                cmd.arg(a.replace("{instructions}", instructions));
+                placed = true;
+            } else {
+                cmd.arg(a);
+            }
+        }
+        if !placed {
+            cmd.arg(instructions);
+        }
+        let minutes = d.timeout_minutes.unwrap_or(30).clamp(1, 240);
+        let out = self
+            .run_process(cmd, &[], Duration::from_secs(minutes * 60))
+            .await?;
+        Ok(format!(
+            "{agent} finished. What it printed:\n{out}\n\nCheck its changes before you rely on them."
+        ))
+    }
+
+    /// Run a program in the workspace at low priority, with Forge's own
+    /// secrets removed, and return what it printed.
+    pub(super) async fn run_process(
+        &self,
+        mut cmd: tokio::process::Command,
+        env: &[(String, String)],
+        timeout: Duration,
+    ) -> Result<String> {
+        cmd.current_dir(self.guard.workspace()).kill_on_drop(true);
+        // Below-normal priority and no window, so your PC stays responsive.
+        #[cfg(windows)]
+        {
+            const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW);
+        }
+        // Commands do not inherit Forge's secret variables.
+        for (k, _) in std::env::vars() {
+            if k.starts_with("FORGE_SECRET_") || k == "BW_SESSION" || k == "BWS_ACCESS_TOKEN" {
+                cmd.env_remove(k);
+            }
+        }
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().context("starting the command")?;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        // Keep at most MAX_COMMAND_OUTPUT of what the command prints, so a
+        // command that prints without end cannot fill Forge's memory.
+        let work = async {
+            let (o, e, status) =
+                tokio::join!(read_capped(stdout), read_capped(stderr), child.wait());
+            Ok::<_, std::io::Error>(std::process::Output {
+                status: status?,
+                stdout: o,
+                stderr: e,
+            })
+        };
+        let out = tokio::time::timeout(timeout, work)
+            .await
+            .map_err(|_| {
+                anyhow!(
+                    "the command took longer than {}s and was stopped",
+                    timeout.as_secs()
+                )
+            })?
+            .context("running the command")?;
+        // A command may print the key it was given; it never reaches the model.
+        Ok(self.secrets.redact(&format_process_output(&out)))
+    }
+}

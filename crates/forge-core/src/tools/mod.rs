@@ -1,0 +1,370 @@
+//! The tools a model can call, and how each one runs.
+//!
+//! The model sees only the tools its task's profile allows. Every call is
+//! turned into an [`Action`] and checked by the [`Guard`] before anything
+//! happens; see `runner.rs` for the loop that asks for approval when needed.
+
+use crate::quiet::NoWindow;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{anyhow, bail, Context, Result};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::backend::SearchConfig;
+use crate::chat::{ToolCall, ToolSpec};
+use crate::permissions::{Action, Decision, Guard, Mode};
+use crate::secrets::{has_key_shape, reference_name, Secrets};
+
+mod specs;
+pub use specs::*;
+mod execute;
+mod plan;
+mod scripts;
+pub use scripts::*;
+mod process;
+pub use process::*;
+mod web;
+pub use web::*;
+mod files;
+use files::*;
+#[cfg(test)]
+mod tests;
+
+/// Longest tool output passed back to the model, in characters.
+pub const MAX_OUTPUT_CHARS: usize = 24_000;
+
+/// Where a use_browser call goes.
+enum BrowseTarget {
+    File(PathBuf),
+    Web(String),
+}
+
+/// What a tool call means for the run.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Plan {
+    /// An action to check against the profile, then run.
+    Act(Vec<Action>),
+    /// The model needs an answer from you before it can go on.
+    AskHuman(crate::question::Asked),
+    /// The model cannot do the task as asked and hands it back: why, and
+    /// what kind of reason (`too_hard`, `needs_you` or `not_possible`).
+    HandBack(String, String),
+    /// The step is too big for one go: split it into these parts, for this
+    /// reason.
+    Split(Vec<crate::steps::Part>, String),
+    /// The task is really a project: hand it to the planner as an epic with
+    /// this goal, for this reason.
+    MakeEpic(String, String),
+}
+
+/// A tool's result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolOutput {
+    pub text: String,
+    /// True if the text came from the web and must be treated as untrusted.
+    pub from_web: bool,
+    /// Pictures the tool made, for a vision model to look at.
+    pub images: Vec<String>,
+}
+
+/// A coding agent a task may hand work to (`[[delegates]]`). When none
+/// are set, aider and opencode are offered if they are installed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DelegateConfig {
+    /// What the model calls it, e.g. "aider".
+    pub name: String,
+    /// The program.
+    pub command: String,
+    /// Its arguments; `{instructions}` is replaced by what the task asks
+    /// for, as one argument (never through a shell).
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Longest it may run, in minutes (30 if unset).
+    #[serde(default)]
+    pub timeout_minutes: Option<u64>,
+}
+
+impl DelegateConfig {
+    /// The ones to offer: those configured, else aider and opencode when
+    /// they are on the PATH.
+    pub fn available(configured: &[DelegateConfig]) -> Vec<DelegateConfig> {
+        if !configured.is_empty() {
+            return configured.to_vec();
+        }
+        let mut out = Vec::new();
+        if let Some(p) = on_path("aider") {
+            out.push(DelegateConfig {
+                name: "aider".into(),
+                command: p.to_string_lossy().into_owned(),
+                args: [
+                    "--yes-always",
+                    "--no-auto-commits",
+                    "--no-check-update",
+                    "--no-show-model-warnings",
+                    "--no-pretty",
+                    "--message",
+                    "{instructions}",
+                ]
+                .map(String::from)
+                .to_vec(),
+                timeout_minutes: None,
+            });
+        }
+        if let Some(p) = on_path("opencode") {
+            out.push(DelegateConfig {
+                name: "opencode".into(),
+                command: p.to_string_lossy().into_owned(),
+                args: vec!["run".into(), "{instructions}".into()],
+                timeout_minutes: None,
+            });
+        }
+        out
+    }
+}
+
+/// Where a program is on the PATH, if it is.
+pub fn on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let exts: Vec<String> = if cfg!(windows) {
+        std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".EXE;.CMD;.BAT".into())
+            .split(';')
+            .map(|e| e.to_string())
+            .collect()
+    } else {
+        vec![String::new()]
+    };
+    for dir in std::env::split_paths(&path) {
+        for ext in &exts {
+            let p = dir.join(format!("{name}{ext}"));
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// Everything tools need to run for one task.
+pub struct Toolbox {
+    pub guard: Guard,
+    secrets: Arc<Secrets>,
+    search: SearchConfig,
+    /// Base URL of the Brave API; changed only in tests.
+    pub brave_url: String,
+    /// Base URL of the keyless search used when there is no Brave key;
+    /// changed only in tests.
+    pub keyless_url: String,
+    pub(crate) browser: Option<PathBuf>,
+    browser_profile: PathBuf,
+    http: reqwest::Client,
+    pub command_timeout: Duration,
+    /// Forge's memory, if this task may use it.
+    pub memory: Option<crate::memory::Memory>,
+    /// The task, for the source of facts it adds.
+    pub task_id: Option<i64>,
+    /// The task's epic, if it is a step of one.
+    pub epic_id: Option<i64>,
+    /// It works in a scratch folder and may ask for a real one.
+    pub may_ask_space: bool,
+    /// The model can look at images (screenshots are shown to it).
+    pub vision: bool,
+    /// The task may be split into child steps (see `steps::model_may_split`).
+    pub can_split: bool,
+    /// The task may turn itself into an epic (see `steps::model_may_make_epic`).
+    pub can_make_epic: bool,
+    /// The task may suggest follow-up tasks (`queue_task`).
+    pub can_queue: bool,
+    /// Offer request_tool, so a model can say which tool it lacked.
+    pub can_request_tool: bool,
+    /// The task is a run of a schedule: offer report_outcome.
+    pub schedule_run: bool,
+    /// Offer check_back_later (not for planning).
+    pub can_check_back: bool,
+    /// The cloud model ask_stronger_model asks, when it is offered.
+    pub stronger_model: Option<String>,
+    /// Roles a part of a split may be given.
+    pub roles: Vec<String>,
+    /// The image backend, if this task may make pictures.
+    pub images: Option<crate::images::Comfy>,
+    /// Model backends to unload before an image job, to free VRAM.
+    pub free_before_image: Vec<crate::backend::Backend>,
+    /// Pictures from a cloud model when ComfyUI can't be reached, if you
+    /// turned that on and this task may use cloud models.
+    pub image_cloud: Option<crate::images::CloudImages>,
+    /// Most this task may spend on cloud pictures, in US dollars.
+    pub image_budget_usd: f64,
+    /// What cloud pictures cost so far, `(backend, model, usd)`, for the
+    /// runner to record.
+    pub spent: Arc<std::sync::Mutex<Vec<(String, String, f64)>>>,
+    /// Bytes this task has downloaded with its web tools, shown live.
+    pub net_bytes: Arc<std::sync::atomic::AtomicU64>,
+    /// Most this task may download in all ([limits] max_web_mb_per_task).
+    pub max_download_bytes: u64,
+    /// The person's time zone, for the everyday tools.
+    pub timezone: chrono_tz::Tz,
+    /// Where this task's Python runs, if it may.
+    pub sandbox: Option<crate::sandbox::Plan>,
+    /// Copies of what the task changes, in a folder without git.
+    pub snapshot: Option<Arc<crate::snapshot::Snapshot>>,
+    /// Reference docs this task can search (see `docs.rs`).
+    pub docs: Option<crate::docs::Attached>,
+    /// Your MCP servers' tools, if this task may use them.
+    pub mcp: Option<Arc<crate::mcp_client::McpSet>>,
+    /// Coding agents this task may hand work to.
+    pub delegates: Vec<DelegateConfig>,
+    /// Reads Word, Excel, PDFs, scans, pictures and recordings.
+    pub reader: Option<crate::reading::Reader>,
+    /// How each file was read, for the runner to record.
+    pub readings: Arc<std::sync::Mutex<Vec<Value>>>,
+    /// Connections this task may use, and how (see `connections.rs`).
+    pub connections: Vec<(crate::connections::Connection, crate::connections::Level)>,
+    /// Each connection read or change, `(name, what, result)`, for the
+    /// runner to log.
+    pub connection_log: Arc<std::sync::Mutex<Vec<ConnectionUse>>>,
+}
+
+/// One connection read or change: its name, what was asked, and the text
+/// or the error.
+pub type ConnectionUse = (String, String, Result<String, String>);
+
+impl Toolbox {
+    pub fn new(
+        guard: Guard,
+        secrets: Arc<Secrets>,
+        search: SearchConfig,
+        browser: Option<PathBuf>,
+        browser_profile: PathBuf,
+    ) -> Result<Self> {
+        let http = reqwest::Client::builder()
+            .user_agent(concat!("Forge/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::limited(5))
+            .build()?;
+        Ok(Self {
+            guard,
+            secrets,
+            search,
+            brave_url: "https://api.search.brave.com".into(),
+            keyless_url: "https://html.duckduckgo.com".into(),
+            browser,
+            browser_profile,
+            http,
+            command_timeout: Duration::from_secs(300),
+            memory: None,
+            task_id: None,
+            epic_id: None,
+            may_ask_space: false,
+            vision: false,
+            can_split: false,
+            can_make_epic: false,
+            can_queue: false,
+            can_request_tool: false,
+            schedule_run: false,
+            can_check_back: false,
+            stronger_model: None,
+            roles: Vec::new(),
+            images: None,
+            free_before_image: Vec::new(),
+            image_cloud: None,
+            image_budget_usd: 0.0,
+            spent: Arc::default(),
+            net_bytes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            max_download_bytes: 200 * 1024 * 1024,
+            timezone: crate::everyday::local_zone(None),
+            snapshot: None,
+            sandbox: None,
+            docs: None,
+            mcp: None,
+            delegates: Vec::new(),
+            reader: None,
+            readings: Arc::default(),
+            connections: Vec::new(),
+            connection_log: Arc::default(),
+        })
+    }
+
+    /// Read a response body, counting it against this task's download
+    /// allowance and stopping at `MAX_RESPONSE_BYTES`.
+    async fn read_body(&self, mut resp: reqwest::Response, url: &str) -> Result<Vec<u8>> {
+        use std::sync::atomic::Ordering;
+        let mut out = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            let total = self
+                .net_bytes
+                .fetch_add(chunk.len() as u64, Ordering::Relaxed)
+                + chunk.len() as u64;
+            if total > self.max_download_bytes {
+                bail!(
+                    "this task has downloaded its limit of {} MB ([limits] max_web_mb_per_task)",
+                    self.max_download_bytes / 1024 / 1024
+                );
+            }
+            out.extend_from_slice(&chunk);
+            if out.len() as u64 > MAX_RESPONSE_BYTES {
+                bail!("{url} is larger than 5 MB");
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn secrets(&self) -> &Secrets {
+        &self.secrets
+    }
+
+    /// Where made images go: `images/` inside the first folder the profile
+    /// may write to, or in the workspace.
+    fn image_dir(&self) -> PathBuf {
+        let base = self
+            .guard
+            .profile()
+            .write_only
+            .first()
+            .map(|d| self.guard.path(d))
+            .unwrap_or_else(|| self.guard.workspace().to_path_buf());
+        base.join("images")
+    }
+
+    /// The strictest decision across a plan's actions.
+    pub fn decide(&self, actions: &[Action]) -> Decision {
+        let mut ask: Vec<String> = Vec::new();
+        for a in actions {
+            match self.guard.check(a) {
+                Decision::Deny(why) => return Decision::Deny(why),
+                Decision::Ask(why) => ask.push(why),
+                Decision::Allow => {}
+            }
+        }
+        if ask.is_empty() {
+            Decision::Allow
+        } else {
+            Decision::Ask(ask.join("; "))
+        }
+    }
+
+    /// Run a call that has been allowed. Errors become text for the model.
+    pub async fn execute(&mut self, call: &ToolCall) -> ToolOutput {
+        let result = self.execute_inner(call).await;
+        let mut out = match result {
+            Ok(o) => o,
+            Err(e) => ToolOutput {
+                text: format!("Error: {e:#}"),
+                from_web: false,
+                images: Vec::new(),
+            },
+        };
+        if out.from_web {
+            self.guard.taint();
+        }
+        out.text = self
+            .secrets
+            .redact(&truncate_middle(&out.text, MAX_OUTPUT_CHARS));
+        out
+    }
+}

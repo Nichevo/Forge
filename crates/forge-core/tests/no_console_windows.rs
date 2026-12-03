@@ -29,7 +29,7 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 fn every_command_the_service_runs_has_no_window() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut files = Vec::new();
-    for c in ["forge-core/src", "forge-daemon/src"] {
+    for c in ["forge-core/src", "forge-files/src", "forge-daemon/src"] {
         rust_files(&crates.join(c), &mut files);
     }
     let mut missing = Vec::new();
@@ -41,7 +41,10 @@ fn every_command_the_service_runs_has_no_window() {
             .replace('\\', "/");
         // Windows checkouts have CRLF line ends.
         let text = std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n");
-        // Tests run in a console; leave them out.
+        // Tests run in a console; leave them out, inline or in tests.rs.
+        if rel.ends_with("/tests.rs") {
+            continue;
+        }
         let text = text.split("#[cfg(test)]\nmod tests").next().unwrap();
         let lines: Vec<&str> = text.lines().collect();
         for (i, line) in lines.iter().enumerate() {
