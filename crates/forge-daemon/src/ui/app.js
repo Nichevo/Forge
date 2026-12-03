@@ -316,16 +316,100 @@ function drawSidebar() {
   v.replaceChildren("Forge " + status.version,
     status.update_available && !updateWatch ? h("div", {}, h("a", { href: "#/settings" }, "Update to " + status.update_available.version)) : "");
   const waiting = (status.pending_approvals || []).length + (status.waiting || []).length;
-  const home = document.querySelector('#nav a[data-view="home"]');
-  home.replaceChildren("Home", waiting ? h("span", { class: "count" }, waiting) : "");
+  const badge = (sel, label, n, title) => {
+    const a = document.querySelector(sel);
+    if (a) a.replaceChildren(label, n ? h("span", { class: "count", title }, n) : "");
+  };
+  badge('#nav a[data-view="home"]', "Inbox", waiting, "Waiting for you");
+  badge('#nav a[data-view="settings"]', "Settings", status.problems_unseen || 0, "New problems: Settings › Problems");
+  const working = (status.running || []).length;
+  const tasksLink = document.querySelector('#nav a[data-view="tasks"]');
+  if (tasksLink) tasksLink.replaceChildren("Tasks", working ? h("span", { class: "count quiet", title: working + " running" }, working + " running") : "");
   document.title = waiting ? `(${waiting}) Forge` : "Forge";
-  const problems = document.querySelector('#nav a[data-view="problems"]');
-  const unseen = status.problems_unseen || 0;
-  problems.replaceChildren("Problems", unseen ? h("span", { class: "count" }, unseen) : "");
-  const noticedLink = document.querySelector('#nav a[data-view="noticed"]');
-  const found = (status.noticed && status.noticed.count) || 0;
-  if (noticedLink) noticedLink.replaceChildren("Noticed", found ? h("span", { class: "count" }, found) : "");
 }
+
+// ---------- pages and their tabs ----------
+
+// The sidebar has five places plus Settings. Pages that used to have their
+// own sidebar link are tabs inside one of them; their old links still work.
+const PAGE_GROUPS = [
+  { nav: "home", tabs: [["home", "#/", "Inbox"], ["noticed", "#/noticed", "Noticed"]] },
+  { nav: "tasks", tabs: [["tasks", "#/tasks", "List"], ["epics", "#/epics", "Epics"], ["activity", "#/activity", "Activity"]] },
+  { nav: "schedules", tabs: [] },
+  { nav: "library", tabs: [["memory", "#/memory", "Memory"], ["docs", "#/docs", "Docs"], ["mockups", "#/mockups", "Mockups"], ["playbooks", "#/playbooks", "Playbooks"]] },
+  { nav: "system", tabs: [["system", "#/system", "Live use"], ["models", "#/models", "Models"], ["containers", "#/containers", "Containers"]] },
+  { nav: "settings", tabs: [["settings", "#/settings", "General"], ["connections", "#/connections", "Connections"], ["lookback", "#/lookback", "Look back"], ["problems", "#/problems", "Problems"]] },
+];
+// Detail pages and the tab they belong under.
+const PAGE_OF = { task: "tasks", codeView: "tasks", compareView: "tasks", codeLog: "epics", epic: "epics", report: "home", projectSettings: "home", studio: "mockups", capture: "home" };
+function pageGroup(name) {
+  const page = PAGE_OF[name] || name;
+  return PAGE_GROUPS.find((g) => g.nav === page || g.tabs.some((t) => t[0] === page)) || PAGE_GROUPS[0];
+}
+function pageTabs(name) {
+  const g = pageGroup(name);
+  if (!g.tabs.some((t) => t[0] === name)) return null;
+  const counts = { noticed: (status.noticed && status.noticed.count) || 0, problems: status.problems_unseen || 0 };
+  return h("nav", { class: "page-tabs", "aria-label": "Pages" }, g.tabs.map(([key, href, label]) =>
+    h("a", { href, class: key === name ? "on" : null, "aria-current": key === name ? "page" : null }, label,
+      counts[key] ? h("span", { class: "count" }, counts[key]) : "")));
+}
+
+// ---------- jump anywhere (Ctrl+K) ----------
+
+const JUMP_PAGES = [
+  ["Inbox", "#/", "What needs you, results to read, what's running"], ["Noticed", "#/noticed", "Inbox"],
+  ["Tasks", "#/tasks", "Tasks"], ["Epics", "#/epics", "Tasks"], ["Activity", "#/activity", "Tasks"],
+  ["Schedules", "#/schedules", "Day, week and list"], ["Quiet hours", "#/schedules", "Schedules"],
+  ["Memory", "#/memory", "Library"], ["Docs", "#/docs", "Library"], ["Mockups", "#/mockups", "Library"], ["Playbooks", "#/playbooks", "Library"],
+  ["This PC", "#/system", "Live use"], ["Models", "#/models", "This PC"], ["Containers", "#/containers", "This PC"],
+  ["Settings", "#/settings", "General"], ["Connections", "#/connections", "Settings"], ["Look back", "#/lookback", "Settings"], ["Problems", "#/problems", "Settings"],
+  ["Morning report", "#/report", "Inbox"], ["New project", "#/projects/new", "Projects"], ["Quick capture", "#/capture", "Press N"],
+];
+let jumpTasks = null;
+function openJump() {
+  if (!token || document.getElementById("jump-box")) return;
+  const input = h("input", { type: "text", placeholder: "Go to a page or task…", "aria-label": "Search pages and tasks", autocomplete: "off" });
+  const list = h("div", { class: "jump-list", role: "listbox" });
+  let rows = [], sel = 0;
+  const close = () => { box.remove(); };
+  const go = (href) => { close(); if (location.hash === href) render(true); else location.hash = href; };
+  const draw = () => {
+    const q = input.value.trim().toLowerCase();
+    const pages = JUMP_PAGES.filter(([n, , w]) => !q || n.toLowerCase().includes(q) || w.toLowerCase().includes(q)).map(([n, href, w]) => [n, href, w]);
+    const tasks = (jumpTasks || []).filter((t) => q && (String(t.id) === q.replace("#", "") || t.title.toLowerCase().includes(q))).slice(0, 8)
+      .map((t) => ["#" + t.id + " " + t.title, "#/tasks/" + t.id, t.status]);
+    rows = pages.concat(tasks).slice(0, 14);
+    sel = Math.min(sel, Math.max(0, rows.length - 1));
+    list.replaceChildren(...(rows.length ? rows.map(([n, href, w], i) => h("button", { type: "button", class: "jump-row" + (i === sel ? " on" : ""), role: "option", "aria-selected": i === sel ? "true" : "false",
+      onclick: () => go(href) }, h("span", {}, n), h("span", { class: "muted small" }, w)))
+      : [h("div", { class: "muted small", style: "padding:10px 14px" }, "Nothing matches.")]));
+  };
+  input.addEventListener("input", () => { sel = 0; draw(); });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { sel = Math.min(rows.length - 1, sel + 1); draw(); e.preventDefault(); }
+    else if (e.key === "ArrowUp") { sel = Math.max(0, sel - 1); draw(); e.preventDefault(); }
+    else if (e.key === "Enter" && rows[sel]) { go(rows[sel][1]); e.preventDefault(); }
+    else if (e.key === "Escape") { close(); e.preventDefault(); }
+  });
+  const box = h("div", { id: "jump-box", onclick: (e) => { if (e.target === box) close(); } },
+    h("div", { class: "jump-panel", role: "dialog", "aria-label": "Jump to" }, input, list,
+      h("div", { class: "jump-foot muted small" }, "↑ ↓ to pick · Enter to open · Esc to close")));
+  document.body.append(box);
+  draw();
+  input.focus();
+  if (!jumpTasks) api("GET", "/api/tasks").then((l) => { jumpTasks = l.sort((a, b) => b.id - a.id); draw(); }).catch(() => {});
+}
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "k" || e.key === "K")) {
+    e.preventDefault();
+    const open = document.getElementById("jump-box");
+    if (open) open.remove(); else { jumpTasks = null; openJump(); }
+  }
+});
+document.addEventListener("click", (e) => {
+  if (e.target.closest && e.target.closest("#jump")) { jumpTasks = null; openJump(); }
+});
 
 // ---------- routing ----------
 
@@ -335,8 +419,8 @@ function route() {
   const detail = { tasks: "task", epics: "epic", projects: "projectSettings", mockups: "studio", code: "codeView", compare: "compareView", codelog: "codeLog" };
   view = { name: parts[1] && detail[name] ? detail[name] : name, arg: parts[1] || null };
   if (view.arg) view.arg = decodeURIComponent(view.arg);
-  const section = { task: "tasks", codeView: "tasks", compareView: "tasks", codeLog: "epics", epic: "epics", report: "home", projectSettings: "home", studio: "mockups", capture: "home" }[view.name] || view.name;
-  for (const a of document.querySelectorAll("#nav a")) {
+  const section = pageGroup(view.name).nav;
+  for (const a of document.querySelectorAll("#nav a[data-view]")) {
     a.classList.toggle("active", a.dataset.view === section);
   }
   render(true);
@@ -349,8 +433,10 @@ async function render(fresh) {
   const views = { home, activity, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, system, problems, settings, schedules, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
   const fn = views[view.name] || home;
   try {
-    const node = await fn(view.arg, fresh);
+    let node = await fn(view.arg, fresh);
     if (seq !== renderSeq || !node) return;
+    const tabs = pageTabs(view.name);
+    if (tabs) node = h("div", {}, tabs, node);
     const main = document.getElementById("main");
     // Keep what the person is typing when the page refreshes itself.
     const keep = [...main.querySelectorAll("[data-keep]")].map((el) => [el.dataset.keep, el.type === "checkbox" ? el.checked : el.value]);
