@@ -40,6 +40,10 @@ mod finish;
 pub use finish::*;
 mod window;
 pub use window::*;
+mod done;
+mod setup;
+use done::{alignment_review, commit_work, final_check};
+use setup::{set_up_tools, Setup};
 #[cfg(test)]
 mod tests;
 
@@ -395,237 +399,27 @@ pub async fn run_task<H: RunHooks>(
         }
     }
 
-    let mut guard = Guard::new(profile.clone(), &ws_path);
-    guard.set_rules(crate::allow::CommandRules::load(store));
-    // A .forgeignore in your copy of the project counts even before it is
-    // committed (the task works in a fresh copy of the branch).
-    if let Some(repo) = ws.as_ref().and_then(|w| w.repo.as_deref()) {
-        guard.also_ignore(repo);
-    }
-    let browser = crate::browser::find_browser(env.config.browser.path.as_deref());
-    let mut toolbox = Toolbox::new(
-        guard,
-        env.secrets.clone(),
-        env.config.search.clone(),
-        browser,
-        env.data_dir.join("browser-profile"),
-    )?;
-    if let Ok(url) = std::env::var("FORGE_BRAVE_URL") {
-        toolbox.brave_url = url;
-    }
-    toolbox.task_id = Some(task.id);
-    toolbox.epic_id = task.epic_id;
-    // What kind of folder it is in, and whether it may ask for a real one.
-    let space_kind = ws
-        .as_ref()
-        .map(|w| crate::space::kind_of(&env.data_dir, &task, &w.path, w.branch.as_deref()));
-    toolbox.may_ask_space = space_kind == Some(crate::space::Kind::Scratch)
-        && profile.write_files != crate::permissions::Mode::Off
-        && !PLANNING_KINDS.contains(&task.kind.as_str());
-    toolbox.timezone = crate::everyday::local_zone(env.config.timezone.as_deref());
-    toolbox.can_split = crate::steps::model_may_split(store, &task);
-    toolbox.can_make_epic = crate::steps::model_may_make_epic(store, &task);
-    toolbox.can_queue = !matches!(task.kind.as_str(), "plan" | "replan" | "verify");
-    // A bench task measures the local models as they are: it runs while
-    // you are away, so it never splits, files follow-ups or asks for a folder.
-    let bench = crate::bench::is_bench(&task);
-    if bench {
-        toolbox.may_ask_space = false;
-        toolbox.can_split = false;
-        toolbox.can_make_epic = false;
-        toolbox.can_queue = false;
-    }
-    toolbox.roles = crate::roles::all_roles(&env.config.roles)
-        .into_iter()
-        .map(|r| r.name)
-        .collect();
-    // A folder without git is changed in place: keep copies to undo with.
-    if let Some(w) = ws
-        .as_ref()
-        .filter(|w| w.repo.is_none() && !w.path.starts_with(&env.data_dir))
-    {
-        crate::snapshot::prune(&env.data_dir, 30);
-        match crate::snapshot::Snapshot::open(&env.data_dir, task.id, &w.path) {
-            Ok(s) => toolbox.snapshot = Some(Arc::new(s)),
-            Err(e) => eprintln!("could not keep a snapshot for task {}: {e:#}", task.id),
-        }
-    }
-    // Python in a container, where the profile allows it and Docker is here.
-    if profile.python != crate::permissions::Mode::Off {
-        let (sb, extra) = crate::sandbox::effective(store, &env.config.sandbox)?;
-        if sb.enabled && crate::sandbox::status(&sb.docker).await.installed {
-            // An epic's steps use the container profile set for the epic,
-            // unless the step was given its own.
-            let epic_python = task
-                .epic_id
-                .and_then(|e| store.get_epic(e).ok().flatten())
-                .map(|e| e.python.trim().to_string())
-                .filter(|p| !p.is_empty())
-                .map(|p| if p == "off" { p } else { format!("epic:{p}") });
-            let choice = task
-                .sandbox
-                .clone()
-                .filter(|c| !c.trim().is_empty())
-                .or(epic_python);
-            let in_epic = task.epic_id.map(|id| crate::sandbox::InEpic {
-                id,
-                shared_folder: space_kind == Some(crate::space::Kind::Epic),
-            });
-            match crate::sandbox::plan(
-                &sb,
-                &extra,
-                &env.data_dir,
-                task.id,
-                choice.as_deref(),
-                in_epic,
-                ws.as_ref().map(|w| w.path.as_path()),
-                profile.write_files != crate::permissions::Mode::Off,
-            ) {
-                Ok(plan) => toolbox.sandbox = plan,
-                Err(e) => {
-                    store.add_event(run_id, "note", &json!({"python": format!("{e:#}")}))?;
-                }
-            }
-        }
-    }
-    toolbox.max_download_bytes = env.config.limits.max_web_mb_per_task.max(1) * 1024 * 1024;
-    if let Some(n) = &opts.net_bytes {
-        toolbox.net_bytes = n.clone();
-    }
-    if profile.image != crate::permissions::Mode::Off {
-        toolbox.images = Some(crate::images::Comfy::new(
-            &env.config.images,
-            &env.data_dir,
-        )?);
-        toolbox.free_before_image = env
-            .config
-            .backends
-            .iter()
-            .filter(|b| b.kind == crate::backend::BackendKind::Ollama && b.is_local())
-            .filter_map(|b| Backend::connect(b).ok())
-            .collect();
-    }
-    // Pictures from the cloud when ComfyUI isn't running: only when you
-    // turned it on, the task may use cloud models, and within the caps.
-    let ic = &env.config.images;
-    if profile.image != crate::permissions::Mode::Off
-        && profile.cloud != crate::permissions::Mode::Off
-        && ic.cloud_fallback
-    {
-        let picked = ic
-            .cloud_backend
-            .as_deref()
-            .and_then(|n| env.config.backends.iter().find(|b| b.name == n));
-        match picked {
-            Some(bc) if bc.kind == crate::backend::BackendKind::OpenAi => {
-                let key = bc
-                    .api_key_env
-                    .as_deref()
-                    .and_then(|v| std::env::var(v).ok())
-                    .or_else(|| {
-                        bc.api_key
-                            .as_deref()
-                            .and_then(|r| env.secrets.resolve_reference(r).ok())
-                    });
-                let month = store.spend_since(crate::cloud::month_start(chrono::Utc::now()))?;
-                let this_task = store.spend_for_task(task.id)?;
-                toolbox.image_budget_usd = (env.config.cloud.monthly_usd - month)
-                    .min(env.config.cloud.task_usd - this_task)
-                    .max(0.0);
-                toolbox.image_cloud =
-                    Some(crate::images::CloudImages::new(ic, &bc.name, &bc.url, key)?);
-            }
-            _ => {
-                store.add_event(
-                    run_id,
-                    "note",
-                    &json!({"images": "cloud_fallback is on, but [images] cloud_backend does not name an openai-kind backend"}),
-                )?;
-            }
-        }
-    }
-    toolbox.vision = store
-        .list_models(Some(backend.name()))?
-        .iter()
-        .any(|m| m.name == opts.model && m.has_vision());
-    // Reading Word, Excel, PDFs, scans, pictures and recordings.
-    if profile.read_files != crate::permissions::Mode::Off {
-        match crate::reading::Reader::for_task(
-            store,
-            &env.config,
-            &env.secrets,
-            &env.data_dir,
-            Some((backend, opts.model.as_str(), toolbox.vision)),
-        ) {
-            Ok(r) => toolbox.reader = Some(r),
-            Err(e) => {
-                store.add_event(run_id, "note", &json!({"reading": format!("{e:#}")}))?;
-            }
-        }
-    }
-    // Memory is private: it never goes to a cloud model.
-    let cloud = backend.config().cloud;
-    if profile.memory != crate::permissions::Mode::Off && !cloud {
-        match env.memory(store) {
-            // A model on your second PC never sees facts kept to this one.
-            Ok(m) if backend.config().is_local() => toolbox.memory = Some(m),
-            Ok(m) => toolbox.memory = Some(m.reached_by(crate::memory::Reach::OwnPcs)),
-            Err(e) => {
-                store.add_event(run_id, "note", &json!({"memory": format!("{e:#}")}))?;
-            }
-        }
-    }
-    // Reference docs linked to this task, its role, its project or all work.
-    // Your own files are not searched by cloud models.
-    match crate::docs::Links::load(store) {
-        Ok(links) => {
-            let slugs = links.for_task(task.id, &task.project, task.role.as_deref());
-            toolbox.docs = crate::docs::Attached::for_task(&env.data_dir, &slugs, cloud);
-        }
-        Err(e) => {
-            store.add_event(run_id, "note", &json!({"docs": format!("{e:#}")}))?;
-        }
-    }
-    // Coding agents to hand work to, for tasks that may run commands.
-    if profile.shell != crate::permissions::Mode::Off {
-        toolbox.delegates = crate::tools::DelegateConfig::available(&env.config.delegates);
-    }
-    // Connections you linked and gave this task's project (Connections
-    // page). Cloud models see only the ones you allowed them.
-    let connections = crate::connections::load(store).unwrap_or_default();
-    toolbox.connections = crate::connections::for_task(&connections, &task.project, cloud);
-    // Your MCP servers, started for this run when its profile allows them,
-    // and when a connection for the server gives it to this project.
-    let servers: Vec<_> = env
-        .config
-        .mcp_servers
-        .iter()
-        .filter(|m| crate::connections::mcp_allowed(&connections, &m.name, &task.project, cloud))
-        .cloned()
-        .collect();
-    if profile.mcp != crate::permissions::Mode::Off && !servers.is_empty() {
-        let set = crate::mcp_client::McpSet::start(&servers, &env.secrets).await;
-        if !set.failed.is_empty() {
-            store.add_event(run_id, "note", &json!({"mcp": set.failed}))?;
-        }
-        toolbox.mcp = Some(std::sync::Arc::new(set));
-    }
-    // The feedback loop: what "done" means, tools it lacked, and one
-    // question to a stronger model when it is stuck.
-    let fb = crate::feedback::load(store)?;
-    let planning = PLANNING_KINDS.contains(&task.kind.as_str());
-    toolbox.can_request_tool = fb.tool_gaps && !planning;
-    // A run of a schedule says how it went; any task may ask to be picked
-    // up again later instead of waiting.
-    let schedule_kind = store
-        .schedule_run_for_task(task.id)?
-        .map(|(s, _)| s.plan.kind);
-    toolbox.schedule_run = schedule_kind.is_some() && !planning;
-    toolbox.can_check_back = !planning;
-    let stronger: Option<(String, String)> = (fb.ask_claude && !cloud && !planning && !bench)
-        .then(|| crate::cloud::escalation(&env.config, store, &task).ok())
-        .flatten();
-    toolbox.stronger_model = stronger.as_ref().map(|(_, m)| m.clone());
+    let Setup {
+        mut toolbox,
+        space_kind,
+        bench,
+        fb,
+        planning,
+        schedule_kind,
+        stronger,
+        cloud,
+    } = set_up_tools(
+        store,
+        env,
+        backend,
+        &task,
+        opts,
+        &profile,
+        ws.as_ref(),
+        &ws_path,
+        run_id,
+    )
+    .await?;
     // Every task gets the everyday tools (date and time, calculator, …),
     // unless the model is known not to take tools at all.
     let model_takes_tools = store
@@ -1976,154 +1770,45 @@ pub async fn run_task<H: RunHooks>(
                 store.add_event(run_id, "proof", &serde_json::to_value(&p)?)?;
                 hooks.event("proof", &json!({"summary": p.summary()}));
             }
-            // 1. The project's own check command, run by Forge, or, when it
-            // has none, the usual one for its folder where the task may run it.
-            // (Skipped when the answer is already handed back.)
-            let set_cmd = if outcome == Outcome::Done
-                && !matches!(task.kind.as_str(), "plan" | "replan" | "verify")
-            {
-                store.get_project(&task.project)?.and_then(|p| p.check_cmd)
-            } else {
-                None
-            };
-            let guessed = match (&set_cmd, ws.as_ref()) {
-                (None, Some(w))
-                    if outcome == Outcome::Done
-                        && fb.guess_check
-                        && !planning
-                        && w.repo.is_some() =>
-                {
-                    crate::feedback::guess_check(&w.path).filter(|c| {
-                        toolbox
-                            .guard
-                            .check(&crate::permissions::Action::Run(c.clone()))
-                            == Decision::Allow
-                    })
-                }
-                _ => None,
-            };
-            let is_guess = set_cmd.is_none() && guessed.is_some();
-            let check_cmd = set_cmd.or(guessed);
-            if let (Some(w), Some(cmd)) = (ws.as_ref(), check_cmd) {
-                hooks.event("check", &json!({"command": cmd, "guessed": is_guess}));
-                // It passed just now, as the model finished: no need to run
-                // it twice.
-                let c = match checked_in_run.take().filter(|c| c.command == cmd) {
-                    Some(c) => c,
-                    None => workspace::run_check(&w.path, &cmd)
-                        .await
-                        .unwrap_or_else(|e| CheckResult {
-                            command: cmd.clone(),
-                            passed: false,
-                            output: format!("{e:#}"),
-                        }),
-                };
-                let mut data = serde_json::to_value(&c)?;
-                data["guessed"] = json!(is_guess);
-                store.add_event(run_id, "check", &data)?;
-                // A guessed check may have failed before the task began:
-                // it hands back once, then only says so.
-                let handed_before = is_guess
-                    && store
-                        .list_notes(task.id)?
-                        .iter()
-                        .any(|n| n.kind == "hand-back" && n.body.contains(GUESSED_CHECK));
-                if !c.passed && !handed_before {
-                    outcome = Outcome::HandedBack(format!(
-                        "the check `{}`{} failed:\n{}",
-                        c.command,
-                        if is_guess { GUESSED_CHECK } else { "" },
-                        c.output
-                    ));
-                } else if !c.passed {
-                    store.add_note(
-                        task.id,
-                        "forge",
-                        "message",
-                        &format!("`{}` still fails. It may have failed before this task began, so the task is not handed back again; look at the failures before relying on it.", c.command),
-                    )?;
-                }
-                if is_guess {
-                    // A guessed check does not count against the model.
-                    check = None;
-                } else {
-                    check = Some(c);
-                }
-            }
-            // 2. The alignment review, by a different model.
-            if outcome == Outcome::Done {
-                if let Some(reviewer) = task.reviewer.as_deref() {
-                    let changes = match ws.as_ref() {
-                        Some(w) if w.branch.is_some() => crate::tools::run_git(
-                            &w.path,
-                            &[
-                                "diff".into(),
-                                "HEAD".into(),
-                                "--stat".into(),
-                                "--patch".into(),
-                            ],
-                            Duration::from_secs(60),
-                        )
-                        .await
-                        .ok(),
-                        _ => None,
-                    };
-                    hooks.event("review", &json!({"reviewer": reviewer}));
-                    match review::review(
-                        backend,
-                        reviewer,
-                        &opts.model,
-                        &task,
-                        &notes,
-                        &content,
-                        changes.as_deref(),
-                        &prompts.review.text,
-                    )
-                    .await
-                    {
-                        Ok(v) => {
-                            store.add_event(run_id, "review", &serde_json::to_value(&v)?)?;
-                            if !v.accept {
-                                let mut why = v.reasons.join("; ");
-                                if !v.unmet.is_empty() {
-                                    why.push_str(&format!(" Not met: {}", v.unmet.join("; ")));
-                                }
-                                outcome = Outcome::HandedBack(format!(
-                                    "the reviewer ({reviewer}) handed it back: {why}"
-                                ));
-                            }
-                            verdict = Some(v);
-                        }
-                        Err(e) => {
-                            store.add_event(
-                                run_id,
-                                "review",
-                                &json!({"error": format!("{e:#}")}),
-                            )?;
-                            outcome = Outcome::Waiting(format!("the review could not run: {e:#}"));
-                        }
-                    }
-                }
-            }
-            // 3. Commit, merge and push as far as the git freedom allows.
-            if let Some(w) = ws.as_ref() {
-                let message = format!("Forge task {}: {}", task.id, task.title.trim());
-                let green = outcome == Outcome::Done;
-                match workspace::finish(
-                    w,
-                    profile.git_freedom,
-                    &message,
-                    green && check.as_ref().map(|c| c.passed).unwrap_or(true),
-                )
-                .await
-                {
-                    Ok(o) => {
-                        store.add_event(run_id, "git", &serde_json::to_value(&o)?)?;
-                        git_summary = Some(o.summary);
-                    }
-                    Err(e) => git_summary = Some(format!("git step failed: {e:#}")),
-                }
-            }
+            // 1. The project's own check, 2. the alignment review by a
+            // different model, 3. commit, merge and push as far as allowed.
+            check = final_check(
+                store,
+                &task,
+                ws.as_ref(),
+                &fb,
+                planning,
+                &toolbox,
+                hooks,
+                run_id,
+                checked_in_run.take(),
+                &mut outcome,
+            )
+            .await?;
+            verdict = alignment_review(
+                store,
+                backend,
+                &task,
+                &opts.model,
+                ws.as_ref(),
+                &notes,
+                &content,
+                &prompts.review.text,
+                hooks,
+                run_id,
+                &mut outcome,
+            )
+            .await?;
+            git_summary = commit_work(
+                store,
+                &task,
+                ws.as_ref(),
+                &profile,
+                check.as_ref(),
+                &outcome,
+                run_id,
+            )
+            .await?;
             (RunStatus::Succeeded, content, None, outcome)
         }
     };
