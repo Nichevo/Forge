@@ -810,3 +810,240 @@ async fn always_allow_remembers_the_kind_and_lets_others_like_it_go() {
     assert_eq!(r["in_folder"], true);
     assert_eq!(r["always"], json!([]));
 }
+
+/// Two attempts at a CSV export in folders without git, each with a few
+/// recorded steps, for the code view.
+async fn code_view_tasks(shared: &Shared) -> (i64, i64) {
+    use forge_core::history::{after_run, before_run, Meta};
+    let data = shared.paths.data_dir.clone();
+    let mut ids = Vec::new();
+    for (n, model) in [("a", "qwen3-coder:30b"), ("b", "devstral:24b")] {
+        let folder = data.join(format!("shop-{n}"));
+        std::fs::create_dir_all(folder.join("src/api")).unwrap();
+        std::fs::write(
+            folder.join("src/api/reports.py"),
+            "from flask import Blueprint, jsonify\nfrom .db import fetch_orders\n\nbp = Blueprint(\"reports\", __name__)\n\n@bp.get(\"/reports/sales\")\ndef sales_summary():\n    rows = fetch_orders()\n    return jsonify(rows)\n",
+        )
+        .unwrap();
+        let (id, parent) = {
+            let store = shared.store().unwrap();
+            let t = store
+                .add_task(&forge_core::store::NewTask {
+                    project: "shop-site".into(),
+                    title: "Add CSV export to the reports page".into(),
+                    model: Some(model.into()),
+                    ..Default::default()
+                })
+                .unwrap();
+            store
+                .set_task_workspace(t.id, &folder.to_string_lossy(), None)
+                .unwrap();
+            store
+                .set_task_status(t.id, forge_core::store::TaskStatus::Done)
+                .unwrap();
+            (t.id, t.id)
+        };
+        let meta = |title: &str, model: &str, role: &str| Meta {
+            task_id: Some(parent),
+            run_id: None,
+            title: title.into(),
+            model: Some(model.into()),
+            backend: Some("local".into()),
+            role: Some(role.into()),
+            outcome: Some("done".into()),
+        };
+        assert!(before_run(&data, &folder, &meta("Plan", model, "planner"))
+            .await
+            .is_none());
+        std::fs::write(
+            folder.join("src/api/reports.py"),
+            "from flask import Blueprint, Response, jsonify\nfrom .db import fetch_orders\nfrom .csv_util import to_csv\n\nbp = Blueprint(\"reports\", __name__)\n\n@bp.get(\"/reports/sales\")\ndef sales_summary():\n    rows = fetch_orders()\n    return jsonify(rows)\n\n@bp.get(\"/reports/sales.csv\")\ndef sales_csv():\n    rows = fetch_orders()\n    return Response(to_csv(rows), mimetype=\"text/csv\")\n",
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("src/api/csv_util.py"),
+            "import csv, io\n\ndef to_csv(rows):\n    out = io.StringIO()\n    w = csv.writer(out)\n    for r in rows:\n        w.writerow(r)\n    return out.getvalue()\n",
+        )
+        .unwrap();
+        assert!(
+            after_run(&data, &folder, &meta("Export endpoint", model, "coder"))
+                .await
+                .is_none()
+        );
+        if n == "a" {
+            std::fs::write(
+                folder.join("src/api/reports.py"),
+                "from flask import Blueprint, Response, jsonify, request\nfrom .db import fetch_orders\nfrom .csv_util import to_csv\n\nbp = Blueprint(\"reports\", __name__)\n\n@bp.get(\"/reports/sales\")\ndef sales_summary():\n    rows = fetch_orders()\n    return jsonify([r._asdict() for r in rows])\n\n@bp.get(\"/reports/sales.csv\")\ndef sales_csv():\n    start = request.args.get(\"from\")\n    if not start:\n        return jsonify(error=\"from is required\"), 400\n    rows = fetch_orders()\n    return Response(to_csv(rows), mimetype=\"text/csv\")\n",
+            )
+            .unwrap();
+            assert!(after_run(
+                &data,
+                &folder,
+                &meta("Check failed, retry", "devstral:24b", "coder")
+            )
+            .await
+            .is_none());
+        }
+        ids.push(id);
+    }
+    (ids[0], ids[1])
+}
+
+#[tokio::test]
+async fn the_code_view_shows_steps_who_wrote_each_line_and_undoes_them() {
+    let paths = temp_paths("codeview");
+    let (base, shared) = start(paths.clone()).await;
+    let c = Client {
+        base,
+        token: read_local_token(&paths.data_dir).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (a, b) = code_view_tasks(&shared).await;
+
+    let (code, d) = c.get(&format!("/api/tasks/{a}/code")).await;
+    assert_eq!(code, 200, "{d}");
+    assert_eq!(d["available"], true, "{d}");
+    let steps = d["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 3, "{d}");
+    assert_eq!(steps[0]["step"]["kind"], "start");
+    assert_eq!(steps[1]["step"]["model"], "qwen3-coder:30b");
+    assert_eq!(steps[2]["step"]["title"], "Check failed, retry");
+    assert_eq!(steps[2]["mine"], true);
+    assert_eq!(d["pending"], false);
+
+    // All changes: two files.
+    let (_, f) = c.get(&format!("/api/tasks/{a}/code/files")).await;
+    let names: Vec<_> = f["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["src/api/csv_util.py", "src/api/reports.py"],
+        "{f}"
+    );
+    // One step: only its file.
+    let retry = steps[2]["step"]["sha"].as_str().unwrap().to_string();
+    let parent = steps[2]["step"]["parent"].as_str().unwrap().to_string();
+    let (_, f) = c
+        .get(&format!(
+            "/api/tasks/{a}/code/files?from={parent}&to={retry}"
+        ))
+        .await;
+    assert_eq!(f["files"].as_array().unwrap().len(), 1, "{f}");
+
+    // The diff, with who wrote each line.
+    let (_, df) = c
+        .get(&format!("/api/tasks/{a}/code/diff?file=src/api/reports.py"))
+        .await;
+    assert!(
+        df["diff"].as_str().unwrap().contains("+def sales_csv():"),
+        "{df}"
+    );
+    let blame = df["blame"].as_array().unwrap();
+    let line = |n: u64| blame.iter().find(|b| b["line"] == n).unwrap()["sha"].clone();
+    assert_eq!(line(12), json!(steps[1]["step"]["sha"]), "{df}");
+    assert_eq!(line(14), json!(retry));
+    // Paths outside the folder are refused.
+    let (code, _) = c
+        .get(&format!("/api/tasks/{a}/code/diff?file=../forge.db"))
+        .await;
+    assert_eq!(code, 400);
+
+    // A patch to copy.
+    let (_, p) = c.get(&format!("/api/tasks/{a}/code/patch")).await;
+    assert!(p["patch"]
+        .as_str()
+        .unwrap()
+        .contains("diff --git a/src/api/csv_util.py"));
+
+    // Compare with the other attempt, then take its reports.py.
+    let (_, cmp) = c.get(&format!("/api/tasks/{a}/code/compare/{b}")).await;
+    let rows = cmp["files"].as_array().unwrap();
+    let csv = rows
+        .iter()
+        .find(|r| r["path"] == "src/api/csv_util.py")
+        .unwrap();
+    assert_eq!(csv["same"], true, "{cmp}");
+    let rep = rows
+        .iter()
+        .find(|r| r["path"] == "src/api/reports.py")
+        .unwrap();
+    assert_eq!(rep["same"], false);
+    let (_, cd) = c
+        .get(&format!(
+            "/api/tasks/{a}/code/compare/{b}/diff?file=src/api/reports.py"
+        ))
+        .await;
+    assert!(
+        cd["diff"]
+            .as_str()
+            .unwrap()
+            .contains("-    start = request.args.get(\"from\")"),
+        "{cd}"
+    );
+
+    // Undo the retry step: the folder goes back, and the undo is a step.
+    let (code, r) = c
+        .post(
+            &format!("/api/tasks/{a}/code/revert"),
+            json!({"from": parent, "to": retry, "label": "the retry"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let folder = paths.data_dir.join("shop-a");
+    let text = std::fs::read_to_string(folder.join("src/api/reports.py")).unwrap();
+    assert!(!text.contains("request.args"), "{text}");
+    let (_, d) = c.get(&format!("/api/tasks/{a}/code")).await;
+    assert_eq!(
+        d["steps"].as_array().unwrap().last().unwrap()["step"]["kind"],
+        "revert"
+    );
+
+    // Now A matches B: take B's copy changes nothing, but takes still work.
+    let (code, t) = c
+        .post(
+            &format!("/api/tasks/{a}/code/take"),
+            json!({"other": b, "file": "src/api/reports.py"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{t}");
+    let (code, _) = c
+        .post(
+            &format!("/api/tasks/{a}/code/take"),
+            json!({"other": b, "file": "../../etc/passwd"}),
+        )
+        .await;
+    assert_eq!(code, 400);
+
+    // A task without a folder says so.
+    let plain = shared
+        .store()
+        .unwrap()
+        .add_task(&forge_core::store::NewTask {
+            project: "inbox".into(),
+            title: "Just a question".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let (_, none) = c.get(&format!("/api/tasks/{}/code", plain.id)).await;
+    assert_eq!(none["available"], false);
+    assert!(none["why"].as_str().unwrap().contains("folder"), "{none}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn demo_code_view_for_screenshots() {
+    let paths = temp_paths("codedemo");
+    let (base, shared) = start(paths.clone()).await;
+    let (a, b) = code_view_tasks(&shared).await;
+    let token = read_local_token(&paths.data_dir).unwrap();
+    println!("DEMO {base}/#token={token} task {a} other {b}");
+    let secs: u64 = std::env::var("FORGE_DEMO_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
+    tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+}
