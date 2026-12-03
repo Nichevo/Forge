@@ -993,7 +993,7 @@ pub(crate) fn queue_reasons(
             .wait_for
             .iter()
             .chain(t.after_task.iter())
-            .filter(|id| open(id) && find(**id).map_or(true, |c| c.parent_id != Some(t.id)))
+            .filter(|id| open(id) && find(**id).is_none_or(|c| c.parent_id != Some(t.id)))
             .map(|id| describe(*id))
             .collect();
         let why = if parts > 0 {
@@ -1097,7 +1097,7 @@ pub async fn activity(State(shared): State<Arc<Shared>>) -> ApiResult {
         .filter(|t| {
             t.backend
                 .as_deref()
-                .map_or(true, |b| !named.contains(b) || b == "you")
+                .is_none_or(|b| !named.contains(b) || b == "you")
         })
         .map(|t| queued_json(t))
         .collect();

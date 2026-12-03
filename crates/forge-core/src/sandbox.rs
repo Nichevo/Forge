@@ -935,7 +935,7 @@ pub async fn tidy(
                 done.push(format!("removed {} (its epic is over)", c.name));
             }
             ("shared" | "epic", _)
-                if c.running && c.idle_minutes.map_or(true, |m| m >= cfg.idle_minutes) =>
+                if c.running && c.idle_minutes.is_none_or(|m| m >= cfg.idle_minutes) =>
             {
                 stop(&cfg.docker, &c.name).await?;
                 done.push(format!("stopped {} (idle)", c.name));

@@ -714,7 +714,7 @@ pub fn advance(
             }
             Kind::Rounds => {
                 match score {
-                    Some(s) if state.best_score.map_or(true, |b| s > b + 0.05) => {
+                    Some(s) if state.best_score.is_none_or(|b| s > b + 0.05) => {
                         state.best_score = Some(s);
                         state.no_gain = 0;
                     }
@@ -766,7 +766,7 @@ pub fn due_now(plan: &Plan, state: &State, cron_due: bool, now: DateTime<Utc>) -
     match plan.kind {
         Kind::Timetable | Kind::Watch => cron_due,
         Kind::Once | Kind::Retry | Kind::Rounds => {
-            state.runs == 0 && plan.start_at.map_or(true, |t| now >= t)
+            state.runs == 0 && plan.start_at.is_none_or(|t| now >= t)
         }
     }
 }
@@ -789,7 +789,7 @@ pub fn next_run(
         _ if state.runs == 0 => Some(plan.start_at.unwrap_or(now).max(now)),
         _ => None,
     };
-    next.filter(|n| plan.ends.map_or(true, |e| *n < e))
+    next.filter(|n| plan.ends.is_none_or(|e| *n < e))
 }
 
 /// Upcoming runs up to `until`, for the next-24-hours strip and the week

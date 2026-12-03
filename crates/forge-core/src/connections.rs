@@ -730,7 +730,7 @@ pub fn calendar_events(ics: &str, now: DateTime<Utc>, zone: Tz) -> Vec<Event> {
                     Some("WEEKLY") => Some(Duration::weeks(1)),
                     _ => None,
                 };
-                let (Some(step), true) = (step, part("BYDAY").map_or(true, |d| !d.contains(',')))
+                let (Some(step), true) = (step, part("BYDAY").is_none_or(|d| !d.contains(',')))
                 else {
                     if base.start >= from && base.start <= to {
                         out.push(base);

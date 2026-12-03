@@ -180,7 +180,7 @@ async fn wait_until_stopped(cfg: &ForgeConfig) {
         if !answering
             && data
                 .as_deref()
-                .map_or(true, forge_core::problems::service_stopped)
+                .is_none_or(forge_core::problems::service_stopped)
         {
             // Give the process a moment to exit and let go of its files.
             tokio::time::sleep(Duration::from_secs(1)).await;

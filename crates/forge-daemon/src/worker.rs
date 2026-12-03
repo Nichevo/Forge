@@ -130,7 +130,7 @@ async fn check_room(shared: &Shared, backend: &Backend, model: &str) -> Result<(
         } else if backend.config().is_local() {
             running
                 .values()
-                .filter(|(t, _)| config.find(&t.backend).map_or(true, |b| b.is_local()))
+                .filter(|(t, _)| config.find(&t.backend).is_none_or(|b| b.is_local()))
                 .count()
         } else {
             0
@@ -1041,13 +1041,13 @@ pub(crate) async fn run_schedules(shared: Arc<Shared>) {
         if let Err(e) = backup_if_due(&shared, started) {
             shared.error("backup", &e);
         }
-        if worktrees_tidied.map_or(true, |t| t.elapsed() > Duration::from_secs(3600)) {
+        if worktrees_tidied.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
             worktrees_tidied = Some(std::time::Instant::now());
             if let Err(e) = tidy_worktrees(&shared).await {
                 shared.error("worktree tidy", &e);
             }
         }
-        if trials_checked.map_or(true, |t| t.elapsed() > Duration::from_secs(15 * 60)) {
+        if trials_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(15 * 60)) {
             trials_checked = Some(std::time::Instant::now());
             if let Err(e) = trials_if_due(&shared).await {
                 shared.error("model trials", &e);

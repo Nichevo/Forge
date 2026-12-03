@@ -845,7 +845,7 @@ async fn list_tasks(State(shared): State<Arc<Shared>>, Query(q): Query<TaskQuery
         Some(s) => store
             .tasks_with_status(s.parse()?)?
             .into_iter()
-            .filter(|t| q.project.as_deref().map_or(true, |p| t.project == p))
+            .filter(|t| q.project.as_deref().is_none_or(|p| t.project == p))
             .collect(),
         None => store.list_tasks(q.project.as_deref())?,
     };
@@ -945,7 +945,7 @@ async fn add_task(State(shared): State<Arc<Shared>>, Json(mut b): Json<AddTask>)
         && shared.env.config.default_profile.is_none()
         && b.kind
             .as_deref()
-            .map_or(true, |k| k == "task" || k.is_empty())
+            .is_none_or(|k| k == "task" || k.is_empty())
     {
         if let Some(why) = forge_core::permissions::web_reason(&format!("{}\n{}", b.title, b.spec))
         {

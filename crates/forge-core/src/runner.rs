@@ -957,7 +957,7 @@ pub async fn run_task<H: RunHooks>(
         .list_models(Some(backend.name()))?
         .iter()
         .find(|m| m.name == opts.model)
-        .map_or(true, |m| m.can_use_tools());
+        .is_none_or(|m| m.can_use_tools());
     let mut specs = if model_takes_tools {
         toolbox.specs()
     } else {
@@ -1516,7 +1516,7 @@ pub async fn run_task<H: RunHooks>(
                 // the model has the work in mind. A model that answers
                 // straight after without trying is not asked again.
                 if let (Some(cmd), Some(w)) = (loop_check.as_ref(), ws.as_ref()) {
-                    let tried = fix_asked_at.map_or(true, |a| steps > a + 1);
+                    let tried = fix_asked_at.is_none_or(|a| steps > a + 1);
                     if fix_rounds < MAX_FIX_ROUNDS && tried {
                         hooks.event("check", &json!({"command": cmd, "in_run": true}));
                         let c = workspace::run_check(&w.path, cmd)

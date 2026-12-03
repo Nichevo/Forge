@@ -425,7 +425,7 @@ pub async fn project_branches(store: &Store, name: &str, clean: bool, all: bool)
     }
     let finished = |id: Option<i64>| {
         id.and_then(|id| store.get_task(id).ok().flatten())
-            .map_or(true, |t| {
+            .is_none_or(|t| {
                 matches!(
                     t.status,
                     TaskStatus::Done

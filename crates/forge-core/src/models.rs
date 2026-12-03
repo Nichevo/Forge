@@ -354,7 +354,7 @@ pub fn usage(store: &Store) -> Result<HashMap<(String, String), Usage>> {
             .entry((r.backend.clone().unwrap_or_default(), r.model.clone()))
             .or_default();
         u.runs += 1;
-        if u.last.map_or(true, |l| r.started_at > l) {
+        if u.last.is_none_or(|l| r.started_at > l) {
             u.last = Some(r.started_at);
         }
     }

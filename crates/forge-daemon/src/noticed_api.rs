@@ -152,7 +152,7 @@ async fn look_inner(shared: &Arc<Shared>, by_hand: bool) -> Result<noticed::Last
             let stale = settings
                 .news
                 .memory_topics_at
-                .map_or(true, |t| Utc::now() - t > chrono::Duration::days(7));
+                .is_none_or(|t| Utc::now() - t > chrono::Duration::days(7));
             if let (true, Some((backend, name))) = (stale, &model) {
                 let facts: Vec<String> = {
                     let store = shared.store()?;

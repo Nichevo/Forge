@@ -158,7 +158,7 @@ async fn tick_inner(shared: &Arc<Shared>) -> anyhow::Result<()> {
     if busy(shared) {
         return Ok(());
     }
-    let idle = forge_core::resources::idle_seconds().map_or(true, |s| s >= IDLE_FOR);
+    let idle = forge_core::resources::idle_seconds().is_none_or(|s| s >= IDLE_FOR);
     if !idle && !forced {
         return Ok(());
     }
@@ -175,7 +175,7 @@ async fn tick_inner(shared: &Arc<Shared>) -> anyhow::Result<()> {
         .filter(|m| {
             p.last
                 .get(m)
-                .map_or(true, |t| now - *t >= chrono::Duration::days(EVERY_DAYS))
+                .is_none_or(|t| now - *t >= chrono::Duration::days(EVERY_DAYS))
         })
         .collect();
     let Some(model) = due.first().cloned() else {

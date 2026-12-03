@@ -340,7 +340,7 @@ trait BeforeSince {
 
 impl BeforeSince for Option<DateTime<Utc>> {
     fn is_none_or_before(&self, since: DateTime<Utc>) -> bool {
-        self.map_or(true, |t| t < since)
+        self.is_none_or(|t| t < since)
     }
 }
 

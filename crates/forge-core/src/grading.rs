@@ -840,7 +840,7 @@ pub fn quality(
         }
         if let Some(e) = &g.error {
             failed += 1;
-            if last_error.as_ref().map_or(true, |(id, _)| g.id > *id) {
+            if last_error.as_ref().is_none_or(|(id, _)| g.id > *id) {
                 last_error = Some((g.id, e.clone()));
             }
             continue;
@@ -1018,7 +1018,7 @@ fn tests(
             if !q.judges.contains(&g.judge) {
                 q.judges.push(g.judge.clone());
             }
-            if q.weakest.as_ref().map_or(true, |w| score < w.score) {
+            if q.weakest.as_ref().is_none_or(|w| score < w.score) {
                 q.weakest = Some(Weakest {
                     task_id: t.id,
                     title: strip_test_prefix(&t.title).to_string(),
@@ -1096,7 +1096,7 @@ pub fn same_task(store: &Store, task_id: i64) -> Result<Vec<Sibling>> {
     let scored = scored_runs(&runs, &grades);
     let mut last_run: HashMap<i64, &Run> = HashMap::new();
     for r in &runs {
-        if last_run.get(&r.task_id).map_or(true, |o| r.id > o.id) {
+        if last_run.get(&r.task_id).is_none_or(|o| r.id > o.id) {
             last_run.insert(r.task_id, r);
         }
     }
@@ -1193,7 +1193,7 @@ trait BeforeOr {
 
 impl BeforeOr for Option<DateTime<Utc>> {
     fn is_none_or_before(&self, t: DateTime<Utc>) -> bool {
-        self.map_or(true, |f| f < t)
+        self.is_none_or(|f| f < t)
     }
 }
 

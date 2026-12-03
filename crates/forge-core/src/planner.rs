@@ -563,7 +563,7 @@ pub fn accept(
                     .requirements
                     .iter()
                     .find(|o| o.id == r.id)
-                    .map_or(true, |o| o.text.trim() != r.text.trim());
+                    .is_none_or(|o| o.text.trim() != r.text.trim());
                 let by_kept = kept.iter().any(|t| t.covers.iter().any(|x| x == &r.id));
                 let by_done = steps(&c.tasks)
                     .any(|t| t.status == TaskStatus::Done && t.covers.iter().any(|x| x == &r.id));

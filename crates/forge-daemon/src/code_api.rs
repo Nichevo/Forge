@@ -540,7 +540,7 @@ pub async fn epic_log(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
                 continue;
             }
             // Only this epic's steps, plus starts and your own changes.
-            let ours = s.meta.task_id.map_or(true, |t| names.contains_key(&t));
+            let ours = s.meta.task_id.is_none_or(|t| names.contains_key(&t));
             if !ours {
                 continue;
             }

@@ -206,7 +206,7 @@ async fn tick_inner(shared: &Arc<Shared>) -> anyhow::Result<()> {
     if busy(shared) {
         return Ok(());
     }
-    let idle = forge_core::resources::idle_seconds().map_or(true, |s| s >= IDLE_FOR);
+    let idle = forge_core::resources::idle_seconds().is_none_or(|s| s >= IDLE_FOR);
     if !idle && !forced {
         return Ok(());
     }
