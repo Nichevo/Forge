@@ -1,0 +1,293 @@
+//! How a run ends: settling the task, failures, unanswered questions and nudges.
+
+use super::*;
+
+/// Set the task's status from the outcome, counting hand-backs.
+pub(super) fn settle_task(
+    store: &Store,
+    env: &Env,
+    task: &Task,
+    outcome: Outcome,
+) -> Result<Outcome> {
+    Ok(match outcome {
+        Outcome::Done => {
+            store.set_task_status(task.id, TaskStatus::Done)?;
+            Outcome::Done
+        }
+        Outcome::Failed(e) => {
+            store.set_task_status(task.id, TaskStatus::Failed)?;
+            Outcome::Failed(e)
+        }
+        // Queued again: it starts once its child steps are done.
+        Outcome::Split(why) => {
+            store.set_task_status(task.id, TaskStatus::Queued)?;
+            Outcome::Split(why)
+        }
+        Outcome::Waiting(why) => {
+            store.set_task_status(task.id, TaskStatus::Waiting)?;
+            if !why.starts_with("asked:") && !why.starts_with("wants to ") {
+                store.add_note(task.id, "forge", "hand-back", &why)?;
+            }
+            Outcome::Waiting(why)
+        }
+        Outcome::HandedBack(why) => {
+            store.add_note(task.id, "forge", "hand-back", &why)?;
+            let n = store.add_handback(task.id)?;
+            let cloud_cfg = &env.config.cloud;
+            let escalate = (cloud_cfg.escalate_after_handbacks > 0
+                && n >= cloud_cfg.escalate_after_handbacks
+                && !crate::bench::is_bench(task))
+            .then(|| crate::cloud::escalation(&env.config, store, task).ok())
+            .flatten();
+            if let Some((to, model)) = escalate {
+                store.route_task(task.id, &to, &model)?;
+                store.add_note(
+                    task.id,
+                    "forge",
+                    "message",
+                    &format!(
+                        "Handed back {n} times on this PC, so it goes to {model} on {to}, within the cloud spend caps."
+                    ),
+                )?;
+                store.set_task_status(task.id, TaskStatus::HandedBack)?;
+                Outcome::HandedBack(why)
+            } else {
+                // Stuck on this PC and not sent to the cloud on its own:
+                // suggest asking Claude.
+                if n >= 2 && !backend_is_cloud(env, task) && !crate::bench::is_bench(task) {
+                    let first = why.lines().next().unwrap_or("");
+                    let _ = crate::feedback::offer(
+                        store,
+                        &env.config,
+                        task,
+                        "stuck",
+                        &format!(
+                            "Handed back {n} times on this PC. Last reason: {}",
+                            crate::tools::truncate_middle(first, 200)
+                        ),
+                    );
+                }
+                if n >= MAX_HANDBACKS {
+                    store.set_task_status(task.id, TaskStatus::Waiting)?;
+                    Outcome::Waiting(format!(
+                        "handed back {n} times; it needs you. Last reason: {why}"
+                    ))
+                } else {
+                    store.set_task_status(task.id, TaskStatus::HandedBack)?;
+                    Outcome::HandedBack(why)
+                }
+            }
+        }
+    })
+}
+
+pub(super) async fn finish_failed(
+    store: &mut Store,
+    task: &Task,
+    backend: &Backend,
+    run_id: i64,
+    msg: &str,
+    steps: usize,
+) -> Result<RunReport> {
+    store.add_event(run_id, "error", &json!({"error": msg}))?;
+    store.finish_run(run_id, RunStatus::Failed, "", Some(msg), None)?;
+    store.set_run_result(
+        run_id,
+        &RunResult {
+            outcome: "failed".into(),
+            kind: task.kind.clone(),
+            role: task.role.clone(),
+            skill: Some(skill_of(task)),
+            ..Default::default()
+        },
+    )?;
+    store.set_task_status(task.id, TaskStatus::Failed)?;
+    Ok(RunReport {
+        run_id,
+        backend: backend.name().to_string(),
+        task_id: task.id,
+        status: RunStatus::Failed,
+        outcome: Outcome::Failed(msg.to_string()),
+        output: String::new(),
+        error: Some(msg.to_string()),
+        stats: None,
+        resources: store.resource_summary(run_id)?,
+        steps,
+        workspace: None,
+        check: None,
+        review: None,
+        git: None,
+        walkthrough: None,
+    })
+}
+
+/// Tool calls in the last assistant message that have no result yet.
+pub(super) fn unanswered_calls(messages: &[ChatMessage]) -> Vec<ToolCall> {
+    let Some(pos) = messages.iter().rposition(|m| m.role == "assistant") else {
+        return Vec::new();
+    };
+    let answered: Vec<&str> = messages[pos + 1..]
+        .iter()
+        .filter_map(|m| m.tool_call_id.as_deref())
+        .collect();
+    messages[pos]
+        .tool_calls
+        .iter()
+        .filter(|c| !answered.contains(&c.id.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// What the model is told when you run a task again without answering
+/// its question.
+pub(super) const NO_ANSWER: &str = "The person chose to carry on without answering. Make sensible assumptions, \
+list them at the start of your answer under \"Assumptions:\" (one per line starting with \"- \") so they can \
+correct them, and carry on. Do not ask again.";
+
+/// Carrying on without an answer when the question had recommended answers.
+pub(super) const NO_ANSWER_RECOMMENDED: &str = "The person chose to carry on without answering, so go with the answers \
+you recommended (and where you recommended none, make a sensible assumption), list them at the start of your answer under \"Assumptions:\" (one per line starting with \"- \") \
+so they can correct them, and carry on. Do not ask again. Your recommended answers:";
+
+/// True if the model asked this question on an earlier run.
+pub(super) fn already_asked(notes: &[Note], question: &str) -> bool {
+    notes
+        .iter()
+        .any(|n| n.kind == "question" && n.body.trim() == question.trim())
+}
+
+/// Your answer to a question the model asked, if you have given one.
+pub(super) fn answer_after_question(notes: &[Note], question: &str) -> Option<String> {
+    let q = notes
+        .iter()
+        .rposition(|n| n.kind == "question" && n.body.trim() == question.trim())?;
+    let answers: Vec<&str> = notes[q + 1..]
+        .iter()
+        .filter(|n| {
+            n.author == "you" && matches!(n.kind.as_str(), "answer" | "message" | "correction")
+        })
+        .map(|n| n.body.trim())
+        .collect();
+    (!answers.is_empty()).then(|| format!("The person answered: {}", answers.join("\n")))
+}
+
+/// Record a task done by you (a task on the `human` backend).
+pub fn complete_by_human(
+    store: &mut Store,
+    task_id: i64,
+    backend: &str,
+    result: &str,
+) -> Result<i64> {
+    let task = store
+        .get_task(task_id)?
+        .ok_or_else(|| anyhow!("no task with id {task_id}"))?;
+    let run_id = store.start_run(task.id, backend, "you", None)?;
+    store
+        .finish_run(run_id, RunStatus::Succeeded, result, None, None)
+        .context("recording your result")?;
+    if !result.trim().is_empty() {
+        store.add_note(task.id, "you", "result", result)?;
+    }
+    store.set_task_status(task.id, TaskStatus::Done)?;
+    Ok(run_id)
+}
+
+/// The skill a task needs, as its runs are scored.
+pub(super) fn skill_of(task: &Task) -> String {
+    crate::reputation::skill_for(task.role.as_deref(), &task.kind, &task.title, &task.spec).into()
+}
+
+/// A reply's text without any `<think>…</think>` part.
+pub fn visible(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    loop {
+        match rest.find("<think>") {
+            Some(i) => {
+                out.push_str(&rest[..i]);
+                match rest[i..].find("</think>") {
+                    Some(j) => rest = &rest[i + j + "</think>".len()..],
+                    // Thinking that never closed: nothing after it was said.
+                    None => break,
+                }
+            }
+            None => {
+                out.push_str(rest);
+                break;
+            }
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Why a reply with no tool calls is not a real answer, if it is not:
+/// empty, only thinking, or announcing a step it then did not take.
+pub fn unfinished(text: &str, has_tools: bool) -> Option<&'static str> {
+    let v = visible(text);
+    if v.is_empty() {
+        return Some(if text.contains("<think>") {
+            "only thought, and gave no answer"
+        } else {
+            "gave no answer"
+        });
+    }
+    if !has_tools || v.len() > 600 {
+        return None;
+    }
+    let last = v
+        .rsplit(['\n', '.', '!', '?'])
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let announces = [
+        "let me ", "i'll ", "i will ", "now i ", "next, i ", "next i ", "i am going to ",
+        "i'm going to ", "first, i ", "first i ",
+    ]
+    .iter()
+    .any(|p| last.starts_with(p))
+        // "I'll be brief: the answer is 42" goes on to answer.
+        && !last.contains(':');
+    (v.trim_end().ends_with(':') || announces)
+        .then_some("said what it would do next, but did not do it")
+}
+
+pub(super) fn nudge_text(why: &str, has_tools: bool) -> String {
+    if has_tools {
+        format!(
+            "You stopped there: you {why}. Carry on. Call the tool you need now, or give your final answer. If you cannot do the task, call hand_back and say why."
+        )
+    } else {
+        format!("You stopped there: you {why}. Carry on and give your final answer now.")
+    }
+}
+
+/// A line for a step that needed no permission, for the walkthrough.
+pub(super) fn quiet_step(tool: &str, args: &serde_json::Value) -> String {
+    let arg = |k: &str| {
+        args.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    match tool {
+        "search_docs" => format!("search the docs for \"{}\"", arg("query")),
+        "read_doc" => format!("read {} in the docs", arg("ref")),
+        "calculate" => format!("work out {}", arg("expression")),
+        "current_time" => "check the date and time".into(),
+        // What it says it is doing now, from its checklist.
+        "update_checklist" => args
+            .get("items")
+            .and_then(|v| v.as_array())
+            .and_then(|items| {
+                items
+                    .iter()
+                    .find(|i| i.get("state").and_then(|s| s.as_str()) == Some("doing"))
+            })
+            .and_then(|i| i.get("text").and_then(|t| t.as_str()))
+            .map(|t| t.trim().to_string())
+            .unwrap_or_else(|| "update its checklist".into()),
+        "queue_task" => format!("suggest a follow-up task: {}", arg("title")),
+        other => format!("use {}", other.replace('_', " ")),
+    }
+}
