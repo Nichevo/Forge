@@ -13,6 +13,7 @@
 mod agent;
 mod api;
 mod auth;
+mod code_api;
 pub mod desktop;
 pub(crate) mod docs_api;
 mod feedback_api;
