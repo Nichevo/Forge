@@ -1103,7 +1103,13 @@ pub fn same_task(store: &Store, task_id: i64) -> Result<Vec<Sibling>> {
     let mut out: Vec<Sibling> = store
         .list_tasks(None)?
         .into_iter()
-        .filter(|t| same_task_key(t) == key)
+        // Re-runs only: a trial, bake-off or replay of it, or the task one
+        // of those re-ran. Two ordinary tasks that happen to share a title
+        // and ask (a schedule's daily run, a question asked twice) are not
+        // the same task done by other models.
+        .filter(|t| {
+            same_task_key(t) == key && (t.id == me.id || is_test_batch(t) || is_test_batch(&me))
+        })
         .map(|t| {
             let (run, score) = match scored.get(&t.id) {
                 Some((r, g)) => (Some(*r), g.score),
@@ -1395,6 +1401,13 @@ mod tests {
         assert_eq!(q.models.len(), 2);
         let sib = same_task(&store, ta).unwrap();
         assert_eq!(sib.len(), 2);
+        // The same ask run again by itself, not as a trial, is not a sibling.
+        let again = add("Sum A", "old", None, 7.0);
+        assert!(
+            same_task(&store, again).unwrap().len() == 2,
+            "only the trial, and itself"
+        );
+        assert!(same_task(&store, ta).unwrap().len() == 3);
         assert_eq!(sib[0].note, "this one");
         assert_eq!(sib[1].note, "first run");
         assert!(test_summary(&store, &cfg, "trial-x-new")
