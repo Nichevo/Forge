@@ -39,7 +39,8 @@ fn every_command_the_service_runs_has_no_window() {
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
-        let text = std::fs::read_to_string(&f).unwrap();
+        // Windows checkouts have CRLF line ends.
+        let text = std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n");
         // Tests run in a console; leave them out.
         let text = text.split("#[cfg(test)]\nmod tests").next().unwrap();
         let lines: Vec<&str> = text.lines().collect();
