@@ -7,7 +7,7 @@ use anyhow::{anyhow, Result};
 use chrono::Utc;
 use forge_core::backend::{Backend, BackendConfig, BackendKind};
 use forge_core::runner::{run_task, Answer, Outcome, RunHooks, RunOptions};
-use forge_core::store::{NewTask, RunStatus, Task, TaskStatus};
+use forge_core::store::{RunStatus, Task, TaskStatus};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
@@ -727,6 +727,38 @@ async fn run_job(
         }
     };
     let title = &task.title;
+    // check_back_later: back in the queue for the time the task asked.
+    if report.outcome == Outcome::Done {
+        let asked = store
+            .list_events(report.run_id)?
+            .into_iter()
+            .rev()
+            .find(|e| e.kind == "check-back");
+        if let Some(e) = asked {
+            let at = e
+                .data
+                .get("at")
+                .and_then(Value::as_str)
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                .map(|t| t.with_timezone(&Utc));
+            if let Some(at) = at {
+                let note = e.data.get("note").and_then(Value::as_str).unwrap_or("");
+                store.set_not_before(task.id, Some(at))?;
+                store.set_task_status(task.id, TaskStatus::Queued)?;
+                store.add_note(
+                    task.id,
+                    "forge",
+                    "message",
+                    &format!(
+                        "Picked up again at {}, as this task asked: {note}",
+                        at.with_timezone(&chrono::Local).format("%H:%M")
+                    ),
+                )?;
+                shared.wake.notify_one();
+                return Ok(());
+            }
+        }
+    }
     // A new model's overnight trial: one notice when the whole trial ends,
     // not one per task.
     let trial = task
@@ -1240,77 +1272,55 @@ async fn tidy_memory_if_due(shared: &Arc<Shared>, started: chrono::DateTime<Utc>
 }
 
 pub(crate) async fn fire_due(shared: &Arc<Shared>) -> Result<Vec<i64>> {
-    let store = shared.store()?;
-    let now = Utc::now();
+    let mut notices = Vec::new();
     let mut created = Vec::new();
-    for s in store.list_schedules()? {
-        if !s.enabled {
-            continue;
-        }
-        let cron = forge_core::schedule::parse_cron(&s.cron)?;
-        let since = s.last_fired_at.unwrap_or(s.created_at);
-        // Never more often than [limits] min_schedule_minutes, and not while
-        // the task from its last firing is still queued or running.
+    {
+        let store = shared.store()?;
+        let now = Utc::now();
         let min_gap =
             chrono::Duration::minutes(shared.env.config.limits.min_schedule_minutes as i64);
-        if s.last_fired_at.is_some_and(|l| now - l < min_gap) {
-            continue;
+        for mut s in store.list_schedules()? {
+            // A run that ended: judge it and move the schedule on.
+            match forge_core::schedule_plan::settle(&store, &mut s, now) {
+                Ok(Some(n)) => notices.push(n),
+                Ok(None) => {}
+                Err(e) => shared.error(&format!("settling schedule '{}'", s.name), &e),
+            }
+            let fired = match forge_core::schedule_plan::fire(&store, &mut s, now, min_gap) {
+                Ok(f) => f,
+                Err(e) => {
+                    shared.error(&format!("starting schedule '{}'", s.name), &e);
+                    continue;
+                }
+            };
+            let Some(f) = fired else { continue };
+            if let Some(due) = f.missed {
+                let msg = format!(
+                    "Caught up: schedule '{}' missed {} run(s) between {} and {} (the PC was off or asleep). One task covers them.",
+                    s.name,
+                    due.missed(),
+                    due.first.with_timezone(&chrono::Local).format("%a %d %b %H:%M"),
+                    due.last.with_timezone(&chrono::Local).format("%a %d %b %H:%M"),
+                );
+                store.add_note(f.task.id, "forge", "message", &msg)?;
+                shared.missed.lock().unwrap().push(Missed {
+                    schedule: s.name.clone(),
+                    missed: due.missed(),
+                    first: due.first,
+                    last: due.last,
+                    caught_up_as_task: f.task.id,
+                });
+            }
+            created.push(f.task.id);
         }
-        let batch = format!("schedule:{}", s.name);
-        let unfinished = store.tasks_in_batch(&batch)?.into_iter().any(|t| {
-            matches!(
-                t.status,
-                TaskStatus::Queued
-                    | TaskStatus::Running
-                    | TaskStatus::Checking
-                    | TaskStatus::HandedBack
-            )
-        });
-        if unfinished {
-            continue;
-        }
-        let Some(due) = forge_core::schedule::due_between(&cron, since, now) else {
-            continue;
+    }
+    for n in notices {
+        let tag = if n.needs_you {
+            "warning"
+        } else {
+            "white_check_mark"
         };
-        let t = &s.template;
-        let task = store.add_task(&NewTask {
-            project: t.project.clone(),
-            title: t.title.clone(),
-            spec: t.spec.clone(),
-            kind: t.kind.clone(),
-            model: t.model.clone(),
-            backend: t.backend.clone(),
-            profile: t.profile.clone(),
-            reviewer: None,
-            queued: true,
-            batch: Some(batch),
-            ..Default::default()
-        })?;
-        store.add_note(
-            task.id,
-            "forge",
-            "message",
-            &format!("Created by schedule '{}' ({}).", s.name, s.cron),
-        )?;
-        if due.missed() > 0 {
-            let msg = format!(
-                "Caught up: schedule '{}' missed {} run(s) between {} and {} (the PC was off or asleep). One task covers them.",
-                s.name,
-                due.missed(),
-                due.first.with_timezone(&chrono::Local).format("%a %d %b %H:%M"),
-                due.last.with_timezone(&chrono::Local).format("%a %d %b %H:%M"),
-            );
-            store.add_note(task.id, "forge", "message", &msg)?;
-            shared.missed.lock().unwrap().push(Missed {
-                schedule: s.name.clone(),
-                missed: due.missed(),
-                first: due.first,
-                last: due.last,
-                caught_up_as_task: task.id,
-            });
-        }
-        store.set_schedule_fired(s.id, now)?;
-        created.push(task.id);
+        shared.notify(&n.title, &n.body, tag).await;
     }
     if !created.is_empty() {
         shared.wake.notify_one();

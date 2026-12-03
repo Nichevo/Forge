@@ -164,6 +164,10 @@ pub struct Toolbox {
     pub can_queue: bool,
     /// Offer request_tool, so a model can say which tool it lacked.
     pub can_request_tool: bool,
+    /// The task is a run of a schedule: offer report_outcome.
+    pub schedule_run: bool,
+    /// Offer check_back_later (not for planning).
+    pub can_check_back: bool,
     /// The cloud model ask_stronger_model asks, when it is offered.
     pub stronger_model: Option<String>,
     /// Roles a part of a split may be given.
@@ -280,19 +284,65 @@ tools = _Tools()
 /// Most one web response may be.
 const MAX_RESPONSE_BYTES: u64 = 5_000_000;
 
-/// The tool that sets up a repeating task. It always asks the person first.
+/// The tool that sets up a schedule. It always asks the person first.
 pub fn schedule_spec() -> ToolSpec {
     spec(
         "create_schedule",
-        "Set up a task that Forge runs again and again on a timetable, when the person or this task \
-         asks for something regular (\"every weekday at 7am …\", \"each Monday …\"). Forge keeps its \
-         schedules itself: they are not files. The person confirms it before it is added. Call \
-         list_schedules first so you do not add one that already exists; change an existing one \
-         with update_schedule instead.",
+        "Set up work Forge starts by itself. Pick the kind that fits: once (later, one time), timetable \
+         (again and again at set times), retry (keep trying until it works, waiting longer each time), \
+         watch (a cheap check on a timer until something is true, then the real work once) or rounds \
+         (work, check, improve, repeat until good enough). Every repeating kind needs a way to stop; \
+         Forge adds one if you give none. Forge keeps its schedules itself: they are not files. The \
+         person confirms it before it is added. Call list_schedules first so you do not add one that \
+         already exists; change an existing one with update_schedule instead.",
         json!({"type":"object","properties":{
-            "when":{"type":"string","description":"When, in plain words: \"every weekday at 7am\", \"daily at 18:30\", \"every monday and thursday at 9am\", \"every 30 minutes\", \"on the 1st of every month at 9am\"."},
-            "ask":{"type":"string","description":"What Forge should do each time, written as a full request that makes sense on its own."}},
-            "required":["when","ask"]}),
+            "kind":{"type":"string","enum":["once","timetable","retry","watch","rounds"],"description":"How it runs. Default timetable."},
+            "when":{"type":"string","description":"For timetable and watch, how often: \"every weekday at 7am\", \"daily at 18:30\", \"every 6 hours\", \"every 30 minutes\". For once, retry and rounds, when to start: \"tonight at 23:30\", \"in 2 hours\", or \"now\"."},
+            "ask":{"type":"string","description":"What Forge should do each time, written as a full request that makes sense on its own."},
+            "done_when":{"type":"string","description":"For retry, watch and rounds: what counts as finished, e.g. \"cargo test passes\" or \"a release newer than 0.6.4 is listed\". Required for watch."},
+            "then":{"type":"string","description":"For watch: the full request to run once done_when is true."},
+            "check":{"type":"string","description":"Optional: a command each run uses to check its work, e.g. \"cargo test\"."},
+            "min_score":{"type":"number","description":"For rounds: the review score (0-10) that counts as good enough."},
+            "if_fails":{"type":"string","description":"For once and timetable: \"retry 2 times\" or \"skip\"."},
+            "stop":{"type":"object","description":"Optional limits.","properties":{
+                "max_runs":{"type":"integer","description":"Most tries, checks or rounds."},
+                "ends":{"type":"string","description":"An end date, e.g. \"31 Dec\" or \"in 30 days\"."},
+                "max_hours":{"type":"integer","description":"For retry: give up after this many hours."},
+                "no_gain":{"type":"integer","description":"For rounds: stop after this many rounds in a row with no gain."}}},
+            "why":{"type":"string","description":"One line on why, shown on the person's card."}},
+            "required":["ask"]}),
+    )
+}
+
+/// The tool a run of a schedule uses to say how it went, so a schedule
+/// that loops knows whether to run again.
+pub fn report_outcome_spec() -> ToolSpec {
+    spec(
+        "report_outcome",
+        "You were started by a schedule. Before you finish, say how it went: done (finished; give evidence), \
+         not_yet (what is left and what to try next) or stuck (why, and what you need; the person is told). \
+         Forge decides from this, with any check command and review score, whether to run again.",
+        json!({"type":"object","properties":{
+            "outcome":{"type":"string","enum":["done","not_yet","stuck"]},
+            "evidence":{"type":"string","description":"For done: what shows it, such as the command you ran and what it printed, or the link."},
+            "left":{"type":"string","description":"For not_yet or stuck: what is still left, or why you are stuck."},
+            "next_try":{"type":"string","description":"For not_yet: what the next run should try."}},
+            "required":["outcome"]}),
+    )
+}
+
+/// The tool a task uses to be picked up again later instead of waiting.
+pub fn check_back_spec() -> ToolSpec {
+    spec(
+        "check_back_later",
+        "When you are waiting on something outside Forge (a download, a build, CI, a reply, a site update), \
+         don't wait, sleep or poll in a command. Ask Forge to pick this same task up again later, with a note \
+         to yourself; the task pauses and frees the GPU. Then end your turn with a short note of where you are. \
+         At most 24 hours ahead and 3 times per task.",
+        json!({"type":"object","properties":{
+            "in":{"type":"string","description":"When, e.g. \"in 20 minutes\", \"in 2 hours\", \"tonight\"."},
+            "note":{"type":"string","description":"What to do when you are picked up again, e.g. \"read CI run 4411's result\"."}},
+            "required":["in","note"]}),
     )
 }
 
@@ -316,8 +366,8 @@ pub fn checklist_spec() -> ToolSpec {
 pub fn list_schedules_spec() -> ToolSpec {
     spec(
         "list_schedules",
-        "List the schedules Forge already has: each one's name, when it runs, whether it is paused, \
-         and what it asks. Forge keeps schedules itself, not in files, so use this (never a file search \
+        "List the schedules Forge already has: each one's name, kind, when it runs, its status, its next \
+         run, its last outcomes, and what it asks. Forge keeps schedules itself, not in files, so use this (never a file search \
          or a shell command) to find one.",
         json!({"type":"object","properties":{}}),
     )
@@ -328,12 +378,14 @@ pub fn update_schedule_spec() -> ToolSpec {
     spec(
         "update_schedule",
         "Change a schedule Forge already has, found with list_schedules: when it runs, what it asks, \
-         or pause and resume it. Give only what changes. The person confirms the change first.",
+         pause and resume it, or skip its next run. Give only what changes. The person confirms the change \
+         first. It cannot raise a schedule's limits.",
         json!({"type":"object","properties":{
             "name":{"type":"string","description":"The schedule's name, exactly as list_schedules shows it."},
             "when":{"type":"string","description":"Optional: the new time in plain words, e.g. \"every day at 8am\"."},
             "ask":{"type":"string","description":"Optional: what Forge should do each time, written as a full request that makes sense on its own."},
-            "paused":{"type":"boolean","description":"Optional: true to pause it, false to resume it."}},
+            "paused":{"type":"boolean","description":"Optional: true to pause it, false to resume it."},
+            "skip_next":{"type":"boolean","description":"Optional: true to skip its next timetable run."}},
             "required":["name"]}),
     )
 }
@@ -446,6 +498,8 @@ impl Toolbox {
             can_make_epic: false,
             can_queue: false,
             can_request_tool: false,
+            schedule_run: false,
+            can_check_back: false,
             stronger_model: None,
             roles: Vec::new(),
             images: None,
@@ -735,6 +789,12 @@ impl Toolbox {
         out.push(list_schedules_spec());
         out.push(schedule_spec());
         out.push(update_schedule_spec());
+        if self.schedule_run {
+            out.push(report_outcome_spec());
+        }
+        if self.can_check_back {
+            out.push(check_back_spec());
+        }
         out.push(ask_human_spec());
         if self.may_ask_space {
             out.push(spec(
@@ -1033,11 +1093,21 @@ impl Toolbox {
             "recall" => Plan::Act(vec![Action::Recall(s("query")?)]),
             "remember" => Plan::Act(vec![Action::Remember(s("fact")?)]),
             "create_schedule" => {
-                let cron = crate::schedule::from_words(&s("when")?)?;
+                let (plan, cron) = crate::schedule_plan::plan_from_args(a, chrono::Utc::now())?;
+                let when = cron.as_deref().map(crate::schedule::describe);
                 Plan::Act(vec![Action::Schedule {
-                    when: crate::schedule::describe(&cron),
+                    when: plan.short(when.as_deref()),
                     ask: s("ask")?,
                 }])
+            }
+            "report_outcome" if self.schedule_run => {
+                crate::schedule_plan::Report::from_args(a)?;
+                Plan::Act(Vec::new())
+            }
+            "check_back_later" if self.can_check_back => {
+                crate::schedule::start_time(&s("in")?, chrono::Local::now())?;
+                s("note")?;
+                Plan::Act(Vec::new())
             }
             "list_schedules" => Plan::Act(vec![Action::ListSchedules]),
             "update_schedule" => {

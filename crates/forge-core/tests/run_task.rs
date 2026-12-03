@@ -584,7 +584,8 @@ async fn a_task_finds_and_changes_a_schedule_with_forges_tools() {
         "the empty folder is named"
     );
     assert!(requests[0].contains("Forge's own things are not files"));
-    assert!(requests[1].contains("placeholder-0800: every day at 08:00"));
+    assert!(requests[1].contains("placeholder-0800 [timetable]"));
+    assert!(requests[1].contains("every day at 08:00"));
     let s = &store.list_schedules().unwrap()[0];
     assert_eq!(s.template.spec, "Ask one new would-you-rather question");
     assert_eq!(s.cron, "0 8 * * *");

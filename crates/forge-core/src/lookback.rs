@@ -349,7 +349,112 @@ pub fn find_patterns(store: &Store, cfg: &ForgeConfig) -> Result<(Vec<NewFinding
         });
     }
 
+    // 7. Models that use the schedule tools badly: the wrong kind of
+    // schedule, no report_outcome, or sleeping where check_back_later fits.
+    out.extend(schedule_tool_findings(store, since)?);
+
     Ok((out, read.len()))
+}
+
+/// Look back findings from how models used the schedule tools.
+fn schedule_tool_findings(store: &Store, since: chrono::DateTime<Utc>) -> Result<Vec<NewFinding>> {
+    let scores = store.tool_scores_since(since)?;
+    let mut models: Vec<String> = scores
+        .iter()
+        .map(|s| s.model.clone())
+        .filter(|m| !m.is_empty())
+        .collect();
+    models.sort();
+    models.dedup();
+    let mut out = Vec::new();
+    for model in models {
+        let mine: Vec<_> = scores.iter().filter(|s| s.model == model).collect();
+        let tally = |metric: &str| {
+            let m: Vec<_> = mine
+                .iter()
+                .filter(|s| s.metric == metric && s.source == "task")
+                .collect();
+            (
+                m.iter().filter(|s| s.ok).count(),
+                m.len(),
+                m.iter().filter_map(|s| s.task_id).collect::<Vec<_>>(),
+            )
+        };
+        // The newest answer to each practice question.
+        let mut practice: BTreeMap<&str, bool> = BTreeMap::new();
+        for p in mine.iter().filter(|s| s.metric == "practice") {
+            practice.insert(p.detail.as_str(), p.ok);
+        }
+        let missed: Vec<&str> = practice
+            .iter()
+            .filter(|(_, ok)| !**ok)
+            .map(|(k, _)| *k)
+            .collect();
+        let (k_ok, k_n, k_tasks) = tally("kind");
+        let kind_bad = k_n >= 3 && (k_ok as f64) < 0.6 * k_n as f64;
+        if kind_bad || missed.len() >= 2 {
+            let rule = missed
+                .iter()
+                .map(|id| crate::schedule_plan::drill_rule(id))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let rule = if rule.is_empty() {
+                crate::schedule_plan::drill_rule("when-released").to_string()
+            } else {
+                rule
+            };
+            out.push(NewFinding {
+                key: format!("schedule-kind:{model}"),
+                kind: "tool-use".into(),
+                title: format!("{model} often picks the wrong kind of schedule"),
+                detail: format!(
+                    "{}{}",
+                    if k_n > 0 { format!("You added {k_ok} of the {k_n} schedules it suggested. ") } else { String::new() },
+                    if practice.is_empty() {
+                        String::new()
+                    } else {
+                        format!("Practice: {} of {} right{}.", practice.len() - missed.len(), practice.len(),
+                            if missed.is_empty() { String::new() } else { format!("; missed {}", missed.join(", ")) })
+                    }
+                ),
+                share: (k_n > 0).then(|| 1.0 - pct(k_ok, k_n)),
+                tasks: k_tasks,
+                fix: fix(vec![
+                    json!({"kind": "rule", "project": null, "text": rule, "label": "Add worked examples as a rule"}),
+                    json!({"kind": "replay", "label": "Test on the replay set"}),
+                ]),
+            });
+        }
+        let (o_ok, o_n, o_tasks) = tally("outcome");
+        if o_n >= 3 && (o_ok as f64) < 0.7 * o_n as f64 {
+            out.push(NewFinding {
+                key: format!("schedule-outcome:{model}"),
+                kind: "tool-use".into(),
+                title: format!("{model} forgets to say how a scheduled run went"),
+                detail: format!("{} of {o_n} runs of looping schedules ended without report_outcome, so Forge had to guess.", o_n - o_ok),
+                share: Some(1.0 - pct(o_ok, o_n)),
+                tasks: o_tasks,
+                fix: fix(vec![json!({"kind": "rule", "project": null, "text": crate::schedule_plan::drill_rule("round-done"), "label": "Add the rule"})]),
+            });
+        }
+        let waited: Vec<i64> = mine
+            .iter()
+            .filter(|s| s.metric == "wait" && !s.ok && s.source == "task")
+            .filter_map(|s| s.task_id)
+            .collect();
+        if waited.len() >= 2 {
+            out.push(NewFinding {
+                key: format!("schedule-wait:{model}"),
+                kind: "tool-use".into(),
+                title: format!("{model} sleeps in commands to wait"),
+                detail: format!("{} times it waited with sleep or polling, where check_back_later frees the GPU.", waited.len()),
+                share: None,
+                tasks: waited,
+                fix: fix(vec![json!({"kind": "rule", "project": null, "text": crate::schedule_plan::drill_rule("ci-wait"), "label": "Add the rule"})]),
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// Tool wishes you said no to.
