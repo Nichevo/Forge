@@ -338,7 +338,12 @@ const PLANNING_KINDS: &[&str] = &["plan", "replan", "verify"];
 
 /// Tools that change things outside the task's folder. Planning never gets
 /// them: a plan that wants a schedule says so in a step.
-const ACTING_TOOLS: &[&str] = &["create_schedule", "update_schedule", "remember"];
+const ACTING_TOOLS: &[&str] = &[
+    "create_schedule",
+    "update_schedule",
+    "remember",
+    "change_connection",
+];
 
 /// The first word on your dangerous list that any command uses.
 fn dangerous_word(
@@ -872,9 +877,21 @@ pub async fn run_task<H: RunHooks>(
     if profile.shell != crate::permissions::Mode::Off {
         toolbox.delegates = crate::tools::DelegateConfig::available(&env.config.delegates);
     }
-    // Your MCP servers, started for this run when its profile allows them.
-    if profile.mcp != crate::permissions::Mode::Off && !env.config.mcp_servers.is_empty() {
-        let set = crate::mcp_client::McpSet::start(&env.config.mcp_servers, &env.secrets).await;
+    // Connections you linked and gave this task's project (Connections
+    // page). Cloud models see only the ones you allowed them.
+    let connections = crate::connections::load(store).unwrap_or_default();
+    toolbox.connections = crate::connections::for_task(&connections, &task.project, cloud);
+    // Your MCP servers, started for this run when its profile allows them,
+    // and when a connection for the server gives it to this project.
+    let servers: Vec<_> = env
+        .config
+        .mcp_servers
+        .iter()
+        .filter(|m| crate::connections::mcp_allowed(&connections, &m.name, &task.project, cloud))
+        .cloned()
+        .collect();
+    if profile.mcp != crate::permissions::Mode::Off && !servers.is_empty() {
+        let set = crate::mcp_client::McpSet::start(&servers, &env.secrets).await;
         if !set.failed.is_empty() {
             store.add_event(run_id, "note", &json!({"mcp": set.failed}))?;
         }
@@ -942,7 +959,11 @@ pub async fn run_task<H: RunHooks>(
                 &prompts,
             );
             let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
-            if let Some(brief) = environment(&names) {
+            let conn_brief = names
+                .contains(&"read_connection")
+                .then(|| crate::connections::brief(&toolbox.connections))
+                .flatten();
+            for brief in [environment(&names), conn_brief].into_iter().flatten() {
                 if let Some(sys) = m.iter_mut().find(|x| x.role == "system") {
                     sys.content.push_str("\n\n");
                     sys.content.push_str(&brief);
@@ -1743,6 +1764,18 @@ pub async fn run_task<H: RunHooks>(
                             let read: Vec<_> = toolbox.readings.lock().unwrap().drain(..).collect();
                             for r in &read {
                                 store.add_event(run_id, "read", r)?;
+                            }
+                            let used: Vec<_> =
+                                toolbox.connection_log.lock().unwrap().drain(..).collect();
+                            for (name, what, r) in used {
+                                let r = r.map_err(|e| anyhow::anyhow!(e));
+                                crate::connections::record(
+                                    store,
+                                    &name,
+                                    &format!("task #{}", task.id),
+                                    &what,
+                                    &r,
+                                )?;
                             }
                             out.text
                         }

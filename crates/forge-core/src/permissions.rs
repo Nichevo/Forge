@@ -355,6 +355,13 @@ pub enum Action {
         name: String,
         change: String,
     },
+    /// Read a connection, or (with `change`) change something through it.
+    Connection {
+        name: String,
+        title: String,
+        /// What it changes, in plain words; `None` for a read.
+        change: Option<String>,
+    },
     /// Call a tool on one of your MCP servers.
     Mcp {
         server: String,
@@ -415,6 +422,16 @@ impl Action {
             Self::ChangeSchedule { name, change } => {
                 format!("change schedule '{name}': {change}")
             }
+            Self::Connection {
+                title,
+                change: None,
+                ..
+            } => format!("read {title}"),
+            Self::Connection {
+                title,
+                change: Some(what),
+                ..
+            } => format!("change {title}: {what}"),
             Self::Mcp {
                 server, tool, args, ..
             } => format!(
@@ -676,6 +693,14 @@ impl Guard {
                 Mode::Off => Decision::Deny("memory is off for this task".into()),
                 _ => Decision::Allow,
             },
+            // Who may read a connection is set on the Connections page; a
+            // change through one always asks.
+            Action::Connection { change: None, .. } => Decision::Allow,
+            Action::Connection {
+                title,
+                change: Some(what),
+                ..
+            } => Decision::Ask(format!("change something in {title}: {what}")),
             Action::Mcp {
                 server,
                 tool,

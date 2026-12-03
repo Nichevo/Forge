@@ -204,7 +204,16 @@ pub struct Toolbox {
     pub reader: Option<crate::reading::Reader>,
     /// How each file was read, for the runner to record.
     pub readings: Arc<std::sync::Mutex<Vec<Value>>>,
+    /// Connections this task may use, and how (see `connections.rs`).
+    pub connections: Vec<(crate::connections::Connection, crate::connections::Level)>,
+    /// Each connection read or change, `(name, what, result)`, for the
+    /// runner to log.
+    pub connection_log: Arc<std::sync::Mutex<Vec<ConnectionUse>>>,
 }
+
+/// One connection read or change: its name, what was asked, and the text
+/// or the error.
+pub type ConnectionUse = (String, String, Result<String, String>);
 
 /// Tools a code-mode script may call: they read, and send nothing out
 /// beyond what the task may already fetch.
@@ -517,6 +526,8 @@ impl Toolbox {
             delegates: Vec::new(),
             reader: None,
             readings: Arc::default(),
+            connections: Vec::new(),
+            connection_log: Arc::default(),
         })
     }
 
@@ -714,6 +725,38 @@ impl Toolbox {
                     "type":{"type":"string","enum":["user","preference","project","reference","fact"]},
                     "confidence":{"type":"string","enum":["high","medium","low"]}},"required":["fact"]}),
             ));
+        }
+        if !self.connections.is_empty() {
+            let names: Vec<String> = self
+                .connections
+                .iter()
+                .map(|(c, _)| c.name.clone())
+                .collect();
+            out.push(spec(
+                "read_connection",
+                "Read one of the connections the person linked (listed in your instructions under Connections you can use):                  their calendar, the weather, a news feed, or a web API such as their task manager. For a web API give the                  path to read (e.g. /tasks?filter=today); for the others, optional words to look for.",
+                json!({"type":"object","properties":{
+                    "name":{"type":"string","enum":names},
+                    "query":{"type":"string","description":"Web API: the path. Calendar or feed: words to look for. Leave out for everything."}},"required":["name"]}),
+            ));
+            let can_change: Vec<String> = self
+                .connections
+                .iter()
+                .filter(|(_, l)| *l == crate::connections::Level::Change)
+                .map(|(c, _)| c.name.clone())
+                .collect();
+            if !can_change.is_empty() {
+                out.push(spec(
+                    "change_connection",
+                    "Change something through a connected web API (add a to-do, tick one off). The person is asked                      before it is sent. Say exactly what will change.",
+                    json!({"type":"object","properties":{
+                        "name":{"type":"string","enum":can_change},
+                        "method":{"type":"string","enum":["POST","PUT","PATCH","DELETE"]},
+                        "path":{"type":"string","description":"e.g. /tasks"},
+                        "body":{"type":"string","description":"JSON to send, if any."},
+                        "why":{"type":"string","description":"What this changes, in plain words, for the person."}},"required":["name","method","path","why"]}),
+                ));
+            }
         }
         if let Some(d) = &self.docs {
             let packs: Vec<String> = d
@@ -1204,6 +1247,39 @@ impl Toolbox {
             name if crate::everyday::NAMES.contains(&name) => Plan::Act(Vec::new()),
             // Docs the person attached, read from Forge's own index.
             "search_docs" | "read_doc" => Plan::Act(Vec::new()),
+            "read_connection" | "change_connection" => {
+                let name = s("name")?;
+                let (c, level) = self
+                    .connections
+                    .iter()
+                    .find(|(c, _)| c.name == name)
+                    .ok_or_else(|| {
+                        anyhow!("there is no connection called '{name}' for this task")
+                    })?;
+                if call.name == "read_connection" {
+                    // The person chose who may read it on the Connections page.
+                    Plan::Act(vec![Action::Connection {
+                        name: c.name.clone(),
+                        title: c.title().to_string(),
+                        change: None,
+                    }])
+                } else {
+                    if *level != crate::connections::Level::Change {
+                        bail!("{} may only be read by this task", c.title());
+                    }
+                    let what = format!(
+                        "{} {}: {}",
+                        s("method")?.to_uppercase(),
+                        s("path")?,
+                        a.get("why").and_then(Value::as_str).unwrap_or("")
+                    );
+                    Plan::Act(vec![Action::Connection {
+                        name: c.name.clone(),
+                        title: c.title().to_string(),
+                        change: Some(truncate_middle(&what, 300)),
+                    }])
+                }
+            }
             "delegate" => {
                 let agent = s("agent")?;
                 let d = self
@@ -1289,6 +1365,40 @@ impl Toolbox {
                     tokio::task::spawn_blocking(move || crate::everyday::run(&name, &args, zone))
                         .await??;
                 Ok(local(text))
+            }
+            "read_connection" | "change_connection" => {
+                let name = s("name");
+                let (c, _) = self
+                    .connections
+                    .iter()
+                    .find(|(c, _)| c.name == name)
+                    .ok_or_else(|| anyhow!("there is no connection called '{name}' for this task"))?
+                    .clone();
+                let ctx = crate::connections::Ctx::new(&self.http, &self.secrets, self.timezone);
+                let (what, r) = if call.name == "read_connection" {
+                    let q = s("query");
+                    (q.clone(), crate::connections::read(&c, &q, &ctx).await)
+                } else {
+                    let what = format!("{} {}", s("method").to_uppercase(), s("path"));
+                    (
+                        what,
+                        crate::connections::change(&c, &s("method"), &s("path"), &s("body"), &ctx)
+                            .await,
+                    )
+                };
+                self.connection_log.lock().unwrap().push((
+                    name,
+                    what,
+                    r.as_ref().map(|t| t.clone()).map_err(|e| format!("{e:#}")),
+                ));
+                let text = r?;
+                Ok(ToolOutput {
+                    text,
+                    // From outside Forge: an MCP server you marked trusted is
+                    // the only outside source that is not tainting.
+                    from_web: c.kind.leaves_pc(),
+                    images: Vec::new(),
+                })
             }
             "search_docs" | "read_doc" => {
                 let d = self
@@ -2410,6 +2520,105 @@ mod tests {
             name: name.into(),
             arguments: args,
         }
+    }
+
+    #[tokio::test]
+    async fn connections_are_read_and_changes_ask() {
+        use crate::connections::{Access, Connection, Kind, Level};
+        // A tiny web API that answers every request with the line it got.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first = req.lines().next().unwrap_or_default().to_string();
+                let auth = req
+                    .lines()
+                    .find(|l| l.to_lowercase().starts_with("authorization:"))
+                    .unwrap_or_default()
+                    .to_string();
+                let body = serde_json::json!({"got": first, "auth": auth}).to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+        let (mut tb, _dir) = toolbox("chat");
+        tb.secrets = Arc::new(Secrets::fixed(&[("todo", "TODOKEY98765")]));
+        let c = Connection {
+            name: "todo".into(),
+            title: "To-dos".into(),
+            about: String::new(),
+            kind: Kind::WebApi {
+                base_url: format!("http://127.0.0.1:{port}/api"),
+                auth_header: "Authorization".into(),
+                auth_prefix: "Bearer ".into(),
+                secret: "secret:todo".into(),
+                read_paths: vec!["/tasks".into()],
+                guide: String::new(),
+            },
+            access: Access::default(),
+            disabled: false,
+            last_read: None,
+            last_error: None,
+        };
+        assert!(!tb.specs().iter().any(|s| s.name == "read_connection"));
+        tb.connections = vec![(c.clone(), Level::Read)];
+        let names: Vec<String> = tb.specs().into_iter().map(|s| s.name).collect();
+        assert!(names.contains(&"read_connection".to_string()));
+        assert!(!names.contains(&"change_connection".to_string()));
+        // Reading is allowed: the person gave this project the connection.
+        let read = call(
+            "read_connection",
+            json!({"name": "todo", "query": "/tasks?filter=today"}),
+        );
+        let Plan::Act(actions) = tb.plan(&read).unwrap() else {
+            panic!()
+        };
+        assert_eq!(tb.decide(&actions), Decision::Allow);
+        let out = tb.execute(&read).await;
+        assert!(
+            out.text.contains("GET /api/tasks?filter=today"),
+            "{}",
+            out.text
+        );
+        // The key is sent but never shown to the model.
+        assert!(!out.text.contains("TODOKEY98765"), "{}", out.text);
+        assert!(out.from_web);
+        assert_eq!(tb.connection_log.lock().unwrap().len(), 1);
+        // A path outside the allowed ones is refused.
+        let out = tb
+            .execute(&call(
+                "read_connection",
+                json!({"name": "todo", "query": "/user"}),
+            ))
+            .await;
+        assert!(out.text.contains("may read only /tasks"), "{}", out.text);
+        // A read-only connection cannot change things.
+        let change = call(
+            "change_connection",
+            json!({"name": "todo", "method": "POST", "path": "/tasks", "body": "{}", "why": "add milk"}),
+        );
+        assert!(tb.plan(&change).is_err());
+        // With changes allowed, a change always asks.
+        tb.connections = vec![(c, Level::Change)];
+        let Plan::Act(actions) = tb.plan(&change).unwrap() else {
+            panic!()
+        };
+        match tb.decide(&actions) {
+            Decision::Ask(why) => {
+                assert!(why.contains("To-dos") && why.contains("add milk"), "{why}")
+            }
+            d => panic!("{d:?}"),
+        }
+        let out = tb.execute(&change).await;
+        assert!(out.text.contains("POST /api/tasks"), "{}", out.text);
     }
 
     #[test]
