@@ -13,6 +13,7 @@ pub mod clarify;
 pub mod cloud;
 pub mod config;
 pub mod connections;
+pub mod containment;
 pub mod costs;
 pub mod docs;
 pub mod epics;

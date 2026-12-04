@@ -206,6 +206,50 @@ function describeSandbox(choice, inEpic) {
   return ({ own: "own container", epic: "the epic's container", shared: "shared container" }[m] || m + " container") + (profile ? " (" + profile + ")" : "");
 }
 
+// Where a task's commands run, as Forge decides it (not the model): an
+// epic's step or a task given a container runs every command there; other
+// tasks send only python, pip and uv there; without Python, the PC.
+function runsIn(choice, inEpic) {
+  if (choice === "off") return { where: "pc", text: "Runs on this PC", tip: "No container: commands run on this PC, in the task's folder, with your approvals." };
+  const mode = (choice || "").split(":")[0] || (inEpic ? "epic" : "shared");
+  if (mode === "shared") return { where: "mixed", text: "Python in container", tip: "python, pip and uv commands run in the shared container (Linux, no internet, only the task's folder). Other commands run on this PC in the task's folder, with your approvals." };
+  return { where: "container", text: "Runs in container", tip: "Every command runs in " + describeSandbox(choice, inEpic) + ": Linux, no internet, only the task's folder and any folders the epic may read. Nothing runs on this PC. If Docker isn't running, commands fail rather than run on the PC." };
+}
+// With what the server worked out (`c`), the badge says what will really
+// happen, e.g. on this PC because Python is off in its freedom.
+function runsInBadge(choice, inEpic, c) {
+  const r = runsIn(choice, inEpic);
+  if (c) {
+    const where = { container: "container", python: "mixed", pc: "pc" }[c.commands] || r.where;
+    const text = { container: "Runs in container", mixed: "Python in container", pc: "Runs on this PC" }[where];
+    return h("span", { class: "pill runs-" + where, title: c.summary }, text);
+  }
+  return h("span", { class: "pill runs-" + r.where, title: r.tip }, r.text);
+}
+
+// "Where it runs": commands, the folder it may change, what else it may
+// read, the internet, and what happens if Docker is off. One line each.
+function whereItRuns(c, who) {
+  if (!c) return null;
+  const line = (label, ...value) => h("div", { class: "where-row" }, h("span", { class: "muted" }, label), h("span", {}, ...value));
+  const commands = c.commands === "container"
+    ? ["In the container ", h("code", {}, c.container), ". Nothing runs on this PC."]
+    : c.commands === "python"
+      ? ["Python in ", h("code", {}, c.container), c.shell ? "; other commands on this PC, asking you first where its freedom says." : ". Its freedom gives it no other commands."]
+      : c.shell ? ["On this PC" + (c.why_pc ? ", because " + c.why_pc : "") + ", asking you first where its freedom says."]
+        : ["None: its freedom gives it no commands" + (c.why_pc ? ", and " + c.why_pc : "") + "."];
+  return h("div", { class: "card where-runs", style: "margin-top:14px" },
+    h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "Where " + (who || "it") + " runs"), runsInBadge(null, false, c)),
+    line("Commands", ...commands),
+    line("Files it can change", c.folder ? h("code", {}, c.folder) : "a folder of its own, made when it starts"),
+    c.commands !== "pc" && line("Can also read", c.reads.length ? c.reads.map((r, i) => [i ? ", " : "", h("code", {}, r)]) : "nothing else (an epic can add folders or drives in its Setup)"),
+    line("Internet", (c.web_tools ? "its web tools can search and open pages" : "no web tools") + "; " +
+      (c.commands === "container" ? "commands have no internet" : c.commands === "python" ? (c.shell ? "Python has no internet, other commands do" : "Python has no internet") : c.shell ? "commands can reach the internet" : "no commands")),
+    line("If Docker is off", c.commands === "container" ? "commands stop with an error. They never fall back to this PC."
+      : c.commands === "python" ? "Python commands stop with an error; the rest still run on this PC."
+        : "not needed"));
+}
+
 async function containers() {
   const r = await api("GET", "/api/sandbox");
   sandboxCache = r;

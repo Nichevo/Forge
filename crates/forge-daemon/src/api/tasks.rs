@@ -473,6 +473,8 @@ pub(super) async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i
         // What it is doing now, for the Working now panel.
         "now": now,
         "waiting": forge_core::waiting::for_task(&store, &task)?,
+        // Where it runs: container or this PC, its folder, what it may read.
+        "containment": forge_core::containment::for_task(&store, &shared.env, &task)?,
         // Steps split from this one, and the step this one was split from.
         "children": store
             .children_of(id)?

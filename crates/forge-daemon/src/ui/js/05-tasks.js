@@ -406,12 +406,13 @@ async function task(id, fresh) {
   return h("div", {},
     h("div", { class: "row spread" },
       h("h1", {}, "#" + t.id + " " + t.title),
-      pill(t.status, d.closed)),
+      h("span", { class: "row", style: "gap:6px" }, runsInBadge(t.sandbox, !!t.epic_id, d.containment), pill(t.status, d.closed))),
     statusLine(t, d, running),
     h("div", { class: "muted small", style: "margin:-8px 0 14px" },
       [t.project, d.skill && d.skill !== "general" && d.skill + " work", t.role && "role " + t.role, d.docs && d.docs.packs && d.docs.packs.length && "docs: " + d.docs.packs.map((p) => p.slug).join(", "), t.model && "model " + t.model, t.backend && "on " + t.backend, t.batch && "playbook " + t.batch, "Python: " + describeSandbox(t.sandbox, !!t.epic_id)]
         .filter(Boolean).join(" · ")),
     actions,
+    whereItRuns(d.containment, "this task"),
     // Where it works, its Python and its model, as small chips that open a
     // list; changes apply from its next run.
     !running && h("div", { class: "chip-row", role: "group", "aria-label": "Task settings" },
@@ -480,7 +481,9 @@ async function snapshotSection(t, running) {
   return h("div", {}, h("h2", {}, "Changes in your folder"),
     h("div", { class: "card" },
       h("p", { class: "muted small", style: "margin-top:0" }, "This folder has no git, so the task changed it in place. Forge kept a copy of each file first. ",
-        h("code", {}, r.folder)),
+        h("code", {}, r.folder),
+        t.epic_id && !running && [" ", h("button", { class: "small", title: "Runs git init in the epic's folder and commits it as it is now. Steps that start after that each work on their own branch.",
+          onclick: act(() => api("POST", "/api/epics/" + t.epic_id + "/git", {}), (x) => "Made it a git repo (first commit " + x.commit + ")") }, "Make this folder a git repo")]),
       h("div", { class: "table-wrap" }, h("table", { class: "small" },
         r.changes.slice(0, 200).map((c) => h("tr", {}, h("td", {}, h("span", { class: "pill " + (c.kind === "removed" ? "failed" : c.kind === "added" ? "done" : "") }, label[c.kind] || c.kind)), h("td", {}, h("code", {}, c.path)))))),
       r.changes.length > 200 && h("p", { class: "muted small" }, "…and " + (r.changes.length - 200) + " more."),

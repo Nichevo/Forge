@@ -489,7 +489,12 @@ pub async fn run_task<H: RunHooks>(
                 .then(|| crate::connections::brief(&toolbox.connections))
                 .flatten();
             for brief in [
-                environment(&names, no_sandbox.as_deref(), toolbox.contain_all),
+                environment(
+                    &names,
+                    no_sandbox.as_deref(),
+                    toolbox.contain_all,
+                    toolbox.sandbox.as_ref().map_or(&[][..], |p| &p.reads[..]),
+                ),
                 conn_brief,
             ]
             .into_iter()

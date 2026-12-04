@@ -131,7 +131,17 @@ pub(super) async fn set_up_tools(
                 ws.map(|w| w.path.as_path()),
                 profile.write_files != crate::permissions::Mode::Off,
             ) {
-                Ok(plan) => {
+                Ok(mut plan) => {
+                    // Folders the epic may read, mounted read-only.
+                    if let (Some(p), Some(e)) = (plan.as_mut(), task.epic_id) {
+                        p.reads = crate::epics::read_paths(store, e)?
+                            .into_iter()
+                            .map(|h| {
+                                let t = crate::sandbox::read_target(&h);
+                                (std::path::PathBuf::from(h), t)
+                            })
+                            .collect();
+                    }
                     if plan.is_none() {
                         no_sandbox = Some("Python is turned off for this task".into());
                     }
