@@ -440,7 +440,9 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
                     {
                         Ok(Some(c)) => c,
                         Ok(None) => {
-                            why_not.push(format!("{}: no model to use", cfg.name));
+                            why_not.push(match no_model_why(&backend, cfg).await {
+                                NoModel::Retry(why) | NoModel::AskYou(why) => why,
+                            });
                             continue;
                         }
                         Err(e) => {
@@ -506,26 +508,32 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
                 continue;
             }
         };
-        let choice = match forge_core::router::pick_model(&mut store, &shared.env, &backend, &task)
-            .await
-        {
-            Ok(Some(c)) => c,
-            Ok(None) => {
-                store.add_note(task.id, "forge", "message", &format!("No model could be chosen: {} lists no models and none is set. Set one with `forge task add --model`, or default_model in forge.toml.", cfg.name))?;
-                store.set_task_status(task.id, TaskStatus::Waiting)?;
-                continue;
-            }
-            Err(e) => {
-                store.add_note(
-                    task.id,
-                    "forge",
-                    "message",
-                    &format!("choosing a model: {e:#}"),
-                )?;
-                store.set_task_status(task.id, TaskStatus::Waiting)?;
-                continue;
-            }
-        };
+        let choice =
+            match forge_core::router::pick_model(&mut store, &shared.env, &backend, &task).await {
+                Ok(Some(c)) => c,
+                Ok(None) => {
+                    match no_model_why(&backend, &cfg).await {
+                        // Ollama is starting, busy or off: stay queued and try
+                        // again on the next pass instead of stopping for you.
+                        NoModel::Retry(why) => shared.set_waiting_reason(task.id, Some(why)),
+                        NoModel::AskYou(why) => {
+                            store.add_note(task.id, "forge", "message", &why)?;
+                            store.set_task_status(task.id, TaskStatus::Waiting)?;
+                        }
+                    }
+                    continue;
+                }
+                Err(e) => {
+                    store.add_note(
+                        task.id,
+                        "forge",
+                        "message",
+                        &format!("choosing a model: {e:#}"),
+                    )?;
+                    store.set_task_status(task.id, TaskStatus::Waiting)?;
+                    continue;
+                }
+            };
         if *shared.on_hold.locked() {
             shared.set_waiting_reason(
                 task.id,
@@ -1449,5 +1457,38 @@ mod tests {
         assert!(!fits(Some(10_000), Some(11_000)));
         assert!(!fits(None, Some(30_000)));
         assert!(!fits(Some(1_000), None));
+    }
+}
+
+/// Why no model could be picked, in plain words, and whether waiting will fix it.
+enum NoModel {
+    /// The model list could not be read: try again on the next pass.
+    Retry(String),
+    /// Nothing to pick from: only you can fix it.
+    AskYou(String),
+}
+
+fn where_ollama(cfg: &BackendConfig) -> String {
+    if cfg.is_local() {
+        "this PC".to_string()
+    } else {
+        cfg.name.clone()
+    }
+}
+
+async fn no_model_why(backend: &Backend, cfg: &BackendConfig) -> NoModel {
+    match backend.list_models().await {
+        Err(_) => NoModel::Retry(format!(
+            "Ollama on {} isn't answering (it may be starting or busy); trying again shortly",
+            where_ollama(cfg)
+        )),
+        Ok(list) if list.is_empty() => NoModel::AskYou(format!(
+            "Ollama on {} has no models yet. Download one in Models, then press Run.",
+            where_ollama(cfg)
+        )),
+        Ok(_) => NoModel::AskYou(
+            "Forge couldn't pick a model for this task. Choose one in the Model menu above, then press Run."
+                .to_string(),
+        ),
     }
 }
