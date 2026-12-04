@@ -549,11 +549,24 @@ async function epicSetup(c, byId, picks) {
       runsInBadge(s.python === "off" ? "off" : "", true, s.containment),
       h("span", {}, s.python === "off" ? "every step's commands run on this PC, in its folder, with your approvals" : python + ". Every command of every step runs there, not on this PC.")),
     s.containment && whereItRuns(s.containment, "its steps"),
+    s.python !== "off" && epicCommandsSwitch(id, s),
     s.python !== "off" && epicReads(id, s.reads || []),
     change,
     await epicModels(c),
     h("p", { class: "muted small" }, "Freedom is what a step may do: its permission profile, from its role unless you pick another. It can be changed until the step starts."),
     table ? h("div", { class: "table-wrap" }, table) : h("p", { class: "muted small" }, "Steps appear here once the plan is written."));
+}
+
+// Whether the commands its steps run in its container go ahead without
+// asking. On to begin with: the container has no internet and sees only
+// the epic's folder, and your check model still looks at each one.
+function epicCommandsSwitch(id, s) {
+  const box = h("input", { type: "checkbox", checked: s.commands_free || null });
+  box.onchange = act(() => api("POST", "/api/epics/" + id + "/commands", { ask: !box.checked }),
+    box.checked ? "Its container commands go ahead without asking" : "Its commands ask first again");
+  return h("label", { class: "row small", style: "gap:6px;margin:6px 0 0", title: "Deletes Forge recognises and words on your dangerous list still ask. Every command that goes ahead is logged under Settings › Commands that don't ask." },
+    box, h("span", {}, "Commands in its container go ahead without asking",
+      h("span", { class: "muted" }, s.commands_free ? " (your check model still looks at each one; deletes still ask)" : s.commands_free_all ? " (off for this epic: each one asks)" : " (off for every epic in Settings; ticking turns it on for this one)")));
 }
 
 // The models an epic may use: any, or only the ones you tick, a model per

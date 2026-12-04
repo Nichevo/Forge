@@ -205,6 +205,11 @@ details > summary { cursor: pointer; }
 /* Approval cards: the command, why, what it does, then. */
 .explain pre.cmd { font-family: var(--mono); font-size: 13px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; margin: 8px 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .banner .explain pre.cmd { background: var(--panel); }
+.explain .advice { margin: 8px 0; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); border-left: 4px solid var(--warn); background: var(--panel-2); }
+.explain .advice.ok { border-left-color: var(--ok); }
+.explain .advice.careful { border-left-color: var(--bad); }
+.explain .cmd-fold summary { cursor: pointer; margin: 8px 0; color: var(--muted); }
+.explain .cmd-fold summary code { font-family: var(--mono); color: var(--text); }
 .explain dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; margin: 0; }
 .explain dt { color: var(--muted); }
 .explain dd { margin: 0; min-width: 0; }
@@ -762,6 +767,8 @@ table.dt.split td.c { overflow: hidden; text-overflow: ellipsis; }
 .ib-new.on { border-color: var(--accent); color: var(--text); }
 .ib-group { padding-top: 6px; }
 .ib-head { display: flex; justify-content: space-between; padding: 8px 16px 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.ib-fold { width: 100%; background: none; border: 0; border-radius: 0; cursor: pointer; text-align: left; font: inherit; font-size: 12px; font-weight: 600; color: var(--muted); }
+.ib-fold:hover { color: var(--text); background: none; }
 .ib-none { padding: 4px 16px 8px; font-size: 13px; color: var(--muted); }
 .ib-row { display: flex; flex-direction: column; gap: 3px; width: 100%; text-align: left; border: 0; border-left: 3px solid transparent; border-radius: 0; background: none; padding: 8px 16px 8px 13px; }
 .ib-row:hover { background: var(--panel-2); }

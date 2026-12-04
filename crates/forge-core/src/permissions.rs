@@ -468,6 +468,8 @@ pub struct Guard {
     /// Your rules for commands that go ahead without asking (see
     /// `allow.rs`). None: every "ask first" asks.
     rules: Option<crate::allow::CommandRules>,
+    /// The epic whose container this task's commands run in, if any.
+    epic: Option<i64>,
 }
 
 impl Guard {
@@ -486,6 +488,22 @@ impl Guard {
             tainted: false,
             ignore,
             rules: None,
+            epic: None,
+        }
+    }
+
+    /// The task is an epic's step and every command runs in the epic's
+    /// container.
+    pub fn set_epic(&mut self, epic: Option<i64>) {
+        self.epic = epic;
+    }
+
+    /// Your rules let this command through in the epic's container: on for
+    /// the epic, and no word on your dangerous list.
+    fn epic_free(&self, command: &str) -> bool {
+        match (self.epic, self.rules.as_ref()) {
+            (Some(e), Some(r)) => r.epic_free(e) && r.dangerous(command).is_none(),
+            _ => false,
         }
     }
 
@@ -505,7 +523,10 @@ impl Guard {
             if matches!(base.check(a), Decision::Ask(_)) && self.check(a) == Decision::Allow {
                 found = Some(match a {
                     Action::Run(c) => rules.command_in(c, &self.workspace)?,
-                    Action::Python(_) | Action::Contained(_) => crate::allow::Rule::InContainer,
+                    Action::Contained(_) if rules.in_container => crate::allow::Rule::InContainer,
+                    Action::Contained(c) if self.epic_free(c) => crate::allow::Rule::EpicContainer,
+                    Action::Contained(c) => rules.command_in(c, &self.workspace)?,
+                    Action::Python(_) => crate::allow::Rule::InContainer,
                     _ => crate::allow::Rule::InFolder,
                 });
             }
@@ -615,7 +636,7 @@ impl Guard {
                 if p.shell == Mode::Off {
                     return Decision::Deny("running commands is off for this task".into());
                 }
-                if let Some(why) = destructive_reason(command) {
+                if let Some(why) = destructive_reason(&crate::explain::shell_text(command)) {
                     return Decision::Ask(format!("destructive command: {why}"));
                 }
                 if let Some(path) = self.ignore.named_in(command) {
@@ -648,12 +669,13 @@ impl Guard {
                 if p.shell == Mode::Off {
                     return Decision::Deny("running commands is off for this task".into());
                 }
-                if let Some(why) = destructive_reason(command) {
+                if let Some(why) = destructive_reason(&crate::explain::shell_text(command)) {
                     return Decision::Ask(format!("destructive command: {why}"));
                 }
                 if p.shell == Mode::Allow
                     || prefix_allowed(&p.commands, command)
                     || self.rules.as_ref().is_some_and(|r| r.in_container)
+                    || self.epic_free(command)
                     || self
                         .rules
                         .as_ref()
@@ -1393,6 +1415,47 @@ mod tests {
             g.check(&Action::Run("python script.py".into())),
             Decision::Ask(_)
         ));
+    }
+
+    #[test]
+    fn epic_container_commands_go_ahead_by_your_rules() {
+        let test =
+            Action::Contained("cd /work && python tests/test_tool.py 2>&1 | tail -25".into());
+        let mut g = Guard::new(profile("coder"), &ws());
+        g.set_rules(crate::allow::CommandRules::default());
+        // Not an epic's step: asks, as before.
+        assert!(matches!(g.check(&test), Decision::Ask(_)));
+        g.set_epic(Some(7));
+        assert_eq!(g.check(&test), Decision::Allow);
+        assert_eq!(
+            g.allowed_by_rule(std::slice::from_ref(&test)),
+            Some(crate::allow::Rule::EpicContainer)
+        );
+        // Python in the command that uses `del` is fine…
+        assert_eq!(
+            g.check(&Action::Contained(
+                "python - <<'EOF'\nd = {1: 2}\ndel d[1]\nEOF".into()
+            )),
+            Decision::Allow
+        );
+        // …but deleting files and your dangerous words still ask.
+        assert!(matches!(
+            g.check(&Action::Contained("rm -rf build".into())),
+            Decision::Ask(_)
+        ));
+        assert!(matches!(
+            g.check(&Action::Contained("rm notes.txt".into())),
+            Decision::Ask(_)
+        ));
+        // Turned off for this epic, or for all epics.
+        let mut r = crate::allow::CommandRules::default();
+        r.set_epic_asks(7, true);
+        g.set_rules(r.clone());
+        assert!(matches!(g.check(&test), Decision::Ask(_)));
+        r.set_epic_asks(7, false);
+        r.epic_container = false;
+        g.set_rules(r);
+        assert!(matches!(g.check(&test), Decision::Ask(_)));
     }
 
     #[test]

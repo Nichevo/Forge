@@ -315,8 +315,13 @@ function tryForge(examples) {
 function approvalExplained(d, reason) {
   if (!d) return reason ? h("div", { class: "muted" }, reason) : "";
   const row = (label, ...body) => [h("dt", {}, label), h("dd", {}, ...body)];
+  const lines = d.command ? d.command.split("\n") : [];
+  const advice = d.advice && d.advice.text;
   return h("div", { class: "explain" },
-    d.command && h("pre", { class: "cmd" }, d.command),
+    advice && h("div", { class: "advice " + (d.advice.level || "look") }, h("b", {}, "Forge's view: "), d.advice.text),
+    d.command && (lines.length > 12
+      ? h("details", { class: "cmd-fold" }, h("summary", { class: "small" }, h("code", {}, lines[0].slice(0, 120)), " … the whole command, " + lines.length + " lines"), h("pre", { class: "cmd" }, d.command))
+      : h("pre", { class: "cmd" }, d.command)),
     h("dl", {},
       row("Why", d.why
         ? [d.why, d.why_by && h("span", { class: "muted small" }, " said " + d.why_by)]
@@ -325,6 +330,7 @@ function approvalExplained(d, reason) {
         h("div", { class: "tags" },
           (d.tags || []).map((t) => h("span", { class: "tag fx-" + t.kind }, t.label)),
           d.folder && h("span", { class: "tag" }, "In " + d.folder))),
+      d.script && row("The code", d.script),
       d.then && row("Then", d.then)),
     d.opinion && h("div", { class: "opinion small" }, d.opinion),
     reason && h("div", { class: "muted small", style: "margin-top:6px" }, "Asking because " + reason + "."));

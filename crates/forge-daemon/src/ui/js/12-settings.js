@@ -352,6 +352,7 @@ async function commandRulesCard() {
     toggle("read_only", "Read-only commands inside the task folder", "Listing, reading and searching files, such as dir, type, findstr or git status. On to begin with."),
     toggle("in_folder", "Commands that only change files in the task folder", "Copying, moving, making folders, writing output to a file, git commits on the task's branch. Nothing deleted, run, installed or sent. Undo and the task's branch can put things back."),
     toggle("in_container", "Python in the task's container", "The container has no internet and sees only the task's folder."),
+    toggle("epic_container", "Commands in an epic's own container", "An epic's steps run every command in its container, which has no internet and sees only the epic's folder, so testing its own code doesn't ask each time. Deletes and your harmful words still ask. Each epic can turn it off on its page. On to begin with."),
     h("h3", {}, "Always allowed"),
     r.always.length
       ? h("div", { class: "table-wrap" }, h("table", {},

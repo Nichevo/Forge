@@ -1271,11 +1271,18 @@ pub async fn run_task<H: RunHooks>(
                             if let Some(rule) = toolbox.guard.allowed_by_rule(&actions) {
                                 let model_why =
                                     crate::explain::reason(&call.arguments, &said_before);
+                                // What Forge read in the code it runs, so the
+                                // check model judges the script, not just its name.
+                                let read = crate::explain::details(
+                                    &actions,
+                                    toolbox.guard.workspace(),
+                                    toolbox.undo(),
+                                );
                                 match crate::screen::opinion(
                                     &env.config,
                                     &env.secrets,
                                     &format!("{}\n{}", task.title, task.spec),
-                                    &desc,
+                                    &with_code_note(&desc, &read.script),
                                     &format!(
                                         "your rules would let it run without asking ({})",
                                         rule.label()
@@ -1395,7 +1402,7 @@ pub async fn run_task<H: RunHooks>(
                                     &env.config,
                                     &env.secrets,
                                     &format!("{}\n{}", task.title, task.spec),
-                                    &desc,
+                                    &with_code_note(&desc, &details.script),
                                     &why,
                                     &details.why,
                                 )
@@ -1989,3 +1996,12 @@ pub const KEEP_LOADED: &str = "30m";
 /// Times a run hands a failing check back to the model to fix, before the
 /// task is handed back.
 pub const MAX_FIX_ROUNDS: usize = 3;
+
+/// The action for the check model, with what Forge read in its code.
+fn with_code_note(desc: &str, script: &str) -> String {
+    if script.is_empty() {
+        desc.to_string()
+    } else {
+        format!("{desc}\nWhat Forge read in the code it runs: {script}")
+    }
+}

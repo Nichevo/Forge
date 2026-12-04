@@ -17,6 +17,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::permissions::Action;
 
+mod heredoc;
+mod scripts;
+pub use heredoc::Doc;
+pub use scripts::Advice;
+
+/// The command with text fed to programs (`python - <<EOF … EOF`) taken
+/// out, so only the shell's own words are left to check.
+pub fn shell_text(cmd: &str) -> String {
+    split_quoted_python(&heredoc::split_off(cmd).0)
+}
+
 /// What a tag says about an action. The order is how bad it is: the card
 /// is coloured by the worst one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -90,6 +101,11 @@ pub struct Details {
     pub always: Vec<String>,
     /// Why "Always allow" isn't offered, when it isn't.
     pub always_why_not: String,
+    /// What Forge read in the Python it runs: the script, its tests, the
+    /// task's own modules it uses, and any risky lines.
+    pub script: String,
+    /// Forge's recommendation, from all of the above.
+    pub advice: Advice,
 }
 
 impl Details {
@@ -140,8 +156,21 @@ pub fn details(actions: &[Action], workspace: &Path, undo: Undo) -> Details {
     let mut whats: Vec<String> = Vec::new();
     let mut effects: Vec<Effect> = Vec::new();
     let mut runs = false;
+    let mut scans: Vec<crate::pyscan::Scan> = Vec::new();
+    let mut contained = false;
     for a in actions {
-        let (headline, what, fx) = action(a, workspace);
+        let (headline, what, mut fx) = action(a, workspace);
+        if let Action::Run(c) | Action::Contained(c) = a {
+            let inside = matches!(a, Action::Contained(_));
+            contained |= inside;
+            if let Some((said, scan)) = scripts::read(c, workspace, inside) {
+                if !said.is_empty() {
+                    d.script = said;
+                }
+                fx.extend(scan.effects());
+                scans.push(scan);
+            }
+        }
         if d.headline.is_empty() {
             d.headline = headline;
         }
@@ -185,6 +214,16 @@ pub fn details(actions: &[Action], workspace: &Path, undo: Undo) -> Details {
         .collect();
     d.what = whats.join(" ");
     d.then = then(&effects, undo, runs);
+    let mut all = crate::pyscan::Scan::default();
+    for s in &scans {
+        all.findings.extend(s.findings.iter().cloned());
+    }
+    d.advice = scripts::advise(
+        &effects,
+        (!scans.is_empty()).then_some(&all),
+        contained,
+        runs,
+    );
     d
 }
 
@@ -241,11 +280,23 @@ fn action(a: &Action, workspace: &Path) -> (String, String, Vec<Effect>) {
     };
     match a {
         Action::Run(c) => {
-            let (what, fx) = command(c);
+            let (what, fx) = command_at(
+                c,
+                Some(Place {
+                    workspace,
+                    contained: false,
+                }),
+            );
             ("run a command".into(), what, fx)
         }
         Action::Contained(c) => {
-            let (what, fx) = command(c);
+            let (what, fx) = command_at(
+                c,
+                Some(Place {
+                    workspace,
+                    contained: true,
+                }),
+            );
             (
                 "run a command in its container".into(),
                 format!(
@@ -395,8 +446,38 @@ fn action(a: &Action, workspace: &Path) -> (String, String, Vec<Effect>) {
 
 /// Explain a shell command: what each part does, and its effects.
 pub fn command(cmd: &str) -> (String, Vec<Effect>) {
+    command_at(cmd, None)
+}
+
+/// Where a command runs, for reading the Python it is given: the task's
+/// folder, and whether it runs in the task's container.
+#[derive(Debug, Clone, Copy)]
+pub struct Place<'a> {
+    pub workspace: &'a Path,
+    pub contained: bool,
+}
+
+/// Python given inside the command: `python - <<EOF … EOF` or
+/// `python -c "…"`.
+/// `piece` is the part of the command as written, before its words were
+/// joined back up, so the code keeps its own quotes.
+fn inline_python(words: &[String], piece: &str, doc: Option<&Doc>) -> Option<String> {
+    if !matches!(name_of(&words[0]).as_str(), "python" | "python3" | "py") {
+        return None;
+    }
+    if let Some(d) = doc {
+        return Some(d.body.clone());
+    }
+    let raw = self::words(piece);
+    let i = raw.iter().position(|w| w == "-c")?;
+    raw.get(i + 1).cloned()
+}
+
+/// As `command`, reading the Python the command is given as Python.
+pub fn command_at(cmd: &str, place: Option<Place>) -> (String, Vec<Effect>) {
     let mut parts: Vec<String> = Vec::new();
     let mut fx: Vec<Effect> = Vec::new();
+    let (_, docs) = heredoc::split_off(cmd);
     if has_substitution(cmd) {
         return (
             "Runs a command that builds part of itself from another command, so Forge can't tell what runs."
@@ -409,12 +490,45 @@ pub fn command(cmd: &str) -> (String, Vec<Effect>) {
         return ("Runs an empty command.".into(), vec![Effect::Unknown]);
     }
     for (i, (piece, piped)) in pieces.iter().enumerate() {
+        let doc = heredoc::doc_of(piece).and_then(|n| docs.get(n));
         let (body, out_file) = redirect(piece);
         let words = words(&body);
         if words.is_empty() {
             continue;
         }
-        let (mut what, mut e) = program(&words);
+        let (mut what, mut e) = if let Some(code) = inline_python(&words, piece, doc) {
+            let lines = code.lines().filter(|l| !l.trim().is_empty()).count();
+            let (ws, contained) =
+                place.map_or((Path::new(""), false), |p| (p.workspace, p.contained));
+            let scan = crate::pyscan::scan_code(&code, ws, contained);
+            (
+                format!(
+                    "Runs a Python script written into the command ({lines} line{}). {}",
+                    if lines == 1 { "" } else { "s" },
+                    scan.inline()
+                ),
+                scan.effects(),
+            )
+        } else {
+            let (w, mut e) = program(&words);
+            match doc {
+                Some(d) => {
+                    let n = d.body.lines().count();
+                    if !d.quoted && has_substitution(&d.body) {
+                        e.push(Effect::Unknown);
+                    }
+                    (
+                        format!(
+                            "{}, fed {n} line{} of text written into the command",
+                            w.trim_end_matches('.'),
+                            if n == 1 { "" } else { "s" }
+                        ),
+                        e,
+                    )
+                }
+                None => (w, e),
+            }
+        };
         if *piped && i > 0 {
             what = format!("passes the output to {}", short(&words[0], 40));
         }
@@ -462,6 +576,7 @@ fn lower_first(s: &str) -> String {
 /// Split on `&&`, `||`, `;`, `&` and `|`, outside quotes. Each piece says
 /// whether it is fed by a pipe.
 fn split(cmd: &str) -> Vec<(String, bool)> {
+    let cmd = &heredoc::split_off(cmd).0;
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quote: Option<char> = None;
@@ -525,6 +640,8 @@ fn redirect(piece: &str) -> (String, Option<String>) {
                 i += 1;
             }
             // 2> file is errors only; still a file written.
+        } else if w.starts_with("<<#") {
+            // Text written into the command (see `heredoc`).
         } else if w == "<" {
             i += 1;
         } else {
@@ -1294,7 +1411,35 @@ pub fn git(args: &[String]) -> (String, Vec<Effect>) {
 
 /// `$(…)`, backticks and `<(…)` run another command to build this one.
 fn has_substitution(cmd: &str) -> bool {
-    cmd.contains("$(") || cmd.contains('`') || cmd.contains("<(") || cmd.contains(">(")
+    let (shell, docs) = heredoc::split_off(cmd);
+    let subs =
+        |t: &str| t.contains("$(") || t.contains('`') || t.contains("<(") || t.contains(">(");
+    // Python given in `python -c "…"` is Python, not shell.
+    let shell_only: String = split_quoted_python(&shell);
+    subs(&shell_only)
+        || docs
+            .iter()
+            .any(|d| !d.quoted && (d.body.contains("$(") || d.body.contains('`')))
+}
+
+/// The shell text with the code of `python -c '…'` blanked, when it is in
+/// single quotes (the shell leaves those as they are).
+fn split_quoted_python(shell: &str) -> String {
+    let Some(at) = shell.find("-c '") else {
+        return shell.to_string();
+    };
+    let before = &shell[..at];
+    let prog = before.rsplit(['&', '|', ';']).next().unwrap_or(before);
+    if !prog.trim_start().to_ascii_lowercase().starts_with("python")
+        && !prog.trim_start().starts_with("py ")
+    {
+        return shell.to_string();
+    }
+    let rest = &shell[at + 4..];
+    match rest.find('\'') {
+        Some(end) => format!("{before}-c ''{}", split_quoted_python(&rest[end + 1..])),
+        None => shell.to_string(),
+    }
 }
 
 /// Could this argument point outside the task's folder? Strict: anything
@@ -1520,7 +1665,8 @@ pub fn python_only(cmd: &str) -> bool {
 /// word matches a program or argument (`del`, `reg`, `-EncodedCommand`);
 /// an entry with a space or `|` matches anywhere in the command (`| iex`).
 pub fn danger_word(cmd: &str, danger: &[String]) -> Option<String> {
-    let low = cmd.to_ascii_lowercase();
+    // Python given in the command is Python: `del x[0]` is not a delete.
+    let low = shell_text(cmd).to_ascii_lowercase();
     let tokens: Vec<String> = split(&low)
         .iter()
         .flat_map(|(p, _)| words(p))
@@ -1629,6 +1775,34 @@ mod tests {
             &PathBuf::from("/work/reports"),
             Undo::Snapshot,
         )
+    }
+
+    #[test]
+    fn python_written_into_the_command_is_read_as_python() {
+        let cmd = "cd /work && python - <<'EOF'\nimport sys\nsys.path.insert(0, 'tests')\nimport json\nprev = {'drives': {'G:': 1}}\ndel prev['drives']['G:']\ntry:\n    print(prev)\nexcept Exception as e:\n    print(repr(e))\nEOF";
+        let d = details(
+            &[Action::Contained(cmd.into())],
+            &PathBuf::from("/nowhere-forge-test"),
+            Undo::Snapshot,
+        );
+        assert!(!d.what.contains("does not know"), "{}", d.what);
+        assert!(
+            d.what.contains("Python script written into the command"),
+            "{}",
+            d.what
+        );
+        assert!(!kinds(&d).contains(&Effect::Deletes), "{:?}", d.tags);
+        assert!(!kinds(&d).contains(&Effect::Unknown), "{:?}", d.tags);
+        assert_eq!(d.advice.level, "ok", "{:?}", d.advice);
+        // `del` in Python is not the del command on your dangerous list.
+        assert_eq!(danger_word(cmd, &["del".to_string()]), None);
+        assert_eq!(
+            danger_word("del notes.txt", &["del".to_string()]),
+            Some("del".into())
+        );
+        // A deleting script in the command still says so.
+        let (what, fx) = command("python -c \"import shutil; shutil.rmtree('out')\"");
+        assert!(fx.contains(&Effect::Deletes), "{what}");
     }
 
     fn kinds(d: &Details) -> Vec<Effect> {
