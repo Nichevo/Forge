@@ -151,7 +151,7 @@ async function memory() {
       h("p", { class: "muted small" }, `Facts not confirmed in ${d.stale_days} days, or that name a file, folder or model that is gone. Nothing is archived unless you say so.`),
       d.stale.map(staleCard)) : "",
     d.suggested_rules.length ? h("div", {}, h("h2", {}, "Suggested rules"),
-      h("p", { class: "muted small" }, "You made much the same correction on more than one task. As a rule, every task is told it from the start."),
+      h("p", { class: "muted small" }, "You made much the same correction, or review comment on a diff, on more than one task. As a rule, every task is told it from the start."),
       d.suggested_rules.map(ruleSuggestionCard)) : "",
     h("h2", {}, memoryQuery ? "Found" : "Remembered"),
     active.length ? active.map(factCard) : empty(memoryQuery ? "Nothing matches." : "Nothing yet."),

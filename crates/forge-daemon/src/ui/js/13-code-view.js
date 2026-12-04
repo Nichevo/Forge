@@ -245,7 +245,8 @@ function huntPanel(id, hunt, files, title) {
     hunt.findings.map((f) => h("div", { class: "hunt-item" }, where(f), bugNote(f))),
     hunt.findings.length > 0 && h("div", { class: "row", style: "margin-top:8px" },
       h("button", { class: "small primary", title: "Send these to the task as a correction, and run it again", onclick: act(async () => {
-        const body = "A bug hunt over your changes found these; check each one and fix the real ones:\n" +
+        const body = "A bug hunt over your changes found these; check each one and fix the real ones:\n" + // rules::BUGHUNT_LEAD
+
           hunt.findings.map((f) => `- ${f.file}${f.line ? ":" + f.line : ""} (${f.severity}): ${f.what}${f.why ? " " + f.why : ""}${f.fix ? " Fix: " + f.fix : ""}`).join("\n");
         const r = await api("POST", `/api/tasks/${id}/notes`, { kind: "correction", body });
         if (!r.requeued) await api("POST", `/api/tasks/${id}/queue`, {});

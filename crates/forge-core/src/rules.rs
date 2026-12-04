@@ -191,6 +191,32 @@ fn alike(a: &std::collections::BTreeSet<String>, b: &std::collections::BTreeSet<
     shared / (a.len().min(b.len()) as f64)
 }
 
+/// How comments on a task's diff start when they are sent back together.
+pub const COMMENTS_LEAD: &str = "Comments on your changes; fix each one:";
+/// How bug hunt findings start when sent back. They are a model's words.
+pub const BUGHUNT_LEAD: &str = "A bug hunt over your changes found these";
+
+/// What a correction says, as one or more pieces: comments on a diff are
+/// each their own ("- src/a.py, line 4 (`x = 1`): use a constant" gives
+/// "use a constant"); bug hunt findings are not yours, so none.
+fn pieces(body: &str) -> Vec<String> {
+    let b = body.trim_start();
+    if b.starts_with(BUGHUNT_LEAD) {
+        return Vec::new();
+    }
+    if b.starts_with(COMMENTS_LEAD) {
+        return b
+            .lines()
+            .skip(1)
+            .filter_map(|l| l.trim().strip_prefix("- "))
+            .filter_map(|l| l.split_once("): ").map(|(_, said)| tidy(said)))
+            .filter(|said| !said.is_empty())
+            .map(|said| said.chars().take(MAX_CHARS).collect())
+            .collect();
+    }
+    vec![wording(body)]
+}
+
 /// The first line of a correction, without the "assumption is wrong" lead-in.
 fn wording(body: &str) -> String {
     let first = body.lines().next().unwrap_or("").trim();
@@ -214,12 +240,17 @@ pub fn suggestions(store: &Store) -> Result<Vec<Suggestion>> {
         .get_setting(DISMISSED)?
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
-    let notes: Vec<crate::store::Note> = store
+    // Each comment on a diff counts as a correction of its own.
+    let notes: Vec<(i64, String)> = store
         .notes_of_kind("correction", 400)?
         .into_iter()
         .filter(|n| n.author == "you")
+        .flat_map(|n| {
+            let id = n.task_id;
+            pieces(&n.body).into_iter().map(move |p| (id, p))
+        })
         .collect();
-    let words: Vec<_> = notes.iter().map(|n| key_words(&wording(&n.body))).collect();
+    let words: Vec<_> = notes.iter().map(|(_, p)| key_words(p)).collect();
     let mut used = vec![false; notes.len()];
     let mut out = Vec::new();
     for i in 0..notes.len() {
@@ -229,7 +260,7 @@ pub fn suggestions(store: &Store) -> Result<Vec<Suggestion>> {
         let group: Vec<usize> = (i..notes.len())
             .filter(|&j| !used[j] && alike(&words[i], &words[j]) >= 0.6)
             .collect();
-        let mut tasks: Vec<i64> = group.iter().map(|&j| notes[j].task_id).collect();
+        let mut tasks: Vec<i64> = group.iter().map(|&j| notes[j].0).collect();
         tasks.dedup();
         let mut distinct = tasks.clone();
         distinct.sort_unstable();
@@ -240,7 +271,7 @@ pub fn suggestions(store: &Store) -> Result<Vec<Suggestion>> {
         for &j in &group {
             used[j] = true;
         }
-        let text = wording(&notes[i].body);
+        let text = notes[i].1.clone();
         if existing.iter().any(|r| alike(r, &words[i]) >= 0.6)
             || dismissed.iter().any(|d| d.eq_ignore_ascii_case(&text))
         {
@@ -258,7 +289,7 @@ pub fn suggestions(store: &Store) -> Result<Vec<Suggestion>> {
             text,
             project,
             tasks: distinct.into_iter().rev().collect(),
-            said: group.iter().map(|&j| wording(&notes[j].body)).collect(),
+            said: group.iter().map(|&j| notes[j].1.clone()).collect(),
         });
     }
     Ok(out)
@@ -361,5 +392,50 @@ mod tests {
         Rules::default().save(&store).unwrap();
         dismiss_suggestion(&store, "prices should show in NZD").unwrap();
         assert!(suggestions(&store).unwrap().is_empty());
+    }
+
+    #[test]
+    fn each_comment_on_a_diff_counts_on_its_own() {
+        let store = Store::open_in_memory().unwrap();
+        let t = |title: &str| {
+            store
+                .add_task(&crate::store::NewTask {
+                    project: "shop".into(),
+                    title: title.into(),
+                    ..Default::default()
+                })
+                .unwrap()
+                .id
+        };
+        let (a, b) = (t("a"), t("b"));
+        store
+            .add_note(
+                a,
+                "you",
+                "correction",
+                &format!("{COMMENTS_LEAD}\n- src/a.py, line 4 (`x = 100`): use a named constant for limits\n- src/a.py, line 9 (`print(x)`): log it instead"),
+            )
+            .unwrap();
+        store
+            .add_note(
+                b,
+                "you",
+                "correction",
+                &format!("{COMMENTS_LEAD}\n- src/b.py, line 2 (`max = 5`): use a named constant for these limits"),
+            )
+            .unwrap();
+        // Bug hunt findings sent back are a model's words, not yours.
+        store
+            .add_note(
+                b,
+                "you",
+                "correction",
+                &format!("{BUGHUNT_LEAD}; check each one:\n- src/b.py:3 (low): log it instead"),
+            )
+            .unwrap();
+        let s = suggestions(&store).unwrap();
+        assert_eq!(s.len(), 1, "{s:?}");
+        assert_eq!(s[0].text, "use a named constant for these limits");
+        assert_eq!(s[0].said.len(), 2);
     }
 }
