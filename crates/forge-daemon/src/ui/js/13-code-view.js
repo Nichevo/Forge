@@ -37,7 +37,10 @@ async function codeView(id) {
   if (fresh) Object.assign(codeState, { task: id, sel: codeState.pick || "all", file: codeState.pickFile || null, line: codeState.pickLine || null, onlyMine: false });
   if (fresh && codeState.line) codeState.scrollOnce = true;
   codeState.pick = null; codeState.pickFile = null; codeState.pickLine = null;
-  const d = await api("GET", `/api/tasks/${id}/code`);
+  const [d, huntReply] = await Promise.all([api("GET", `/api/tasks/${id}/code`), api("GET", `/api/tasks/${id}/bughunt`)]);
+  // The bug hunt, loaded first so its findings show on their lines.
+  const hunt = huntReply.hunt;
+  codeState.hunt = hunt && hunt.state === "done" ? hunt : null;
   // Back after a review: start with what changed since.
   if (fresh && codeState.sel === "all" && !codeState.file && d.reviewed && d.reviewed.files) codeState.sel = "review";
   const back = h("a", { href: "#/tasks/" + id }, "‹ Back to the task");
@@ -151,9 +154,7 @@ async function codeView(id) {
         Object.values(who).includes(null) && h("span", {}, h("i", { class: "pending" }), "not recorded yet")));
   }
 
-  // The bug hunt: its findings above the files, and on their lines.
-  const hunt = (await api("GET", `/api/tasks/${id}/bughunt`)).hunt;
-  codeState.hunt = hunt && hunt.state === "done" ? hunt : null;
+  // The bug hunt: its findings above the files.
   if (hunt && hunt.state === "running" && !codeState.huntPoll) {
     codeState.huntPoll = setTimeout(() => { codeState.huntPoll = null; if (view.name === "codeView" && String(view.arg) === String(id)) render(); }, 5000);
   }
@@ -197,11 +198,41 @@ async function codeView(id) {
       compare,
       h("button", { class: "small", onclick: () => render() }, "Refresh")),
     huntPanel(id, hunt, fl.files, d.task.title),
+    d.steps.some((s) => s.step.kind === "step" && s.step.model) && survivalCard(`/api/tasks/${id}/code/survival`),
     missing && h("div", { class: "banner row spread", style: "margin-top:10px" },
       h("span", {}, h("code", {}, missing.file + (missing.line ? ":" + missing.line : "")), " was not changed in " + r.label + "."),
       d.folder_exists && h("button", { class: "small", onclick: act(() => api("POST", `/api/tasks/${id}/code/open`, { file: missing.file, line: missing.line || 1 }), "Opened in VS Code") }, "Open it in VS Code")),
     h("div", { id: "comment-bar-" + id }),
     h("div", { class: "card cview" }, rail, tree, pane));
+}
+
+// ---------- Whose code survived ----------
+
+// Per model: the lines its steps wrote (light) and how many are still
+// there now (solid), after later steps and your own edits.
+function survivalBars(d, note) {
+  const rows = (d && d.models) || [];
+  if (!rows.length) return null;
+  const top = Math.max(...rows.map((r) => r.written));
+  return h("div", { class: "survival" },
+    rows.map((r) => h("div", { class: "surv-row", title: r.steps + " step" + (r.steps === 1 ? "" : "s") + " by " + r.model },
+      h("span", { class: "mono small surv-name" }, r.model),
+      h("span", { class: "surv-bar" }, h("i", { style: "width:" + (100 * r.written / top).toFixed(1) + "%" }), h("b", { style: "width:" + (100 * r.kept / top).toFixed(1) + "%" })),
+      h("span", { class: "small" }, h("strong", {}, r.share + "%"), " of " + r.written.toLocaleString() + " lines"))),
+    h("div", { class: "muted small" }, "Bar length is lines written; the solid part is what is still there.", note ? " " + note : ""));
+}
+function survivalCard(url, title) {
+  const box = h("details", { class: "card", style: "margin-top:10px" },
+    h("summary", {}, h("strong", {}, title || "Whose code is still here"), h("span", { class: "muted small" }, " · per model, the lines it wrote and how many survive")));
+  box.addEventListener("toggle", () => {
+    if (!box.open || box.dataset.loaded) return;
+    box.dataset.loaded = "1";
+    const wait = h("div", { class: "muted small" }, "Counting…");
+    box.append(wait);
+    api("GET", url).then((d) => wait.replaceWith(survivalBars(d, "Lines a model wrote that a later step or you changed again no longer count as its own.") || empty("No model has written lines here yet.")))
+      .catch((e) => wait.replaceWith(h("div", { class: "bad small" }, e.message)));
+  });
+  return box;
 }
 
 // ---------- Bug hunt ----------
@@ -420,6 +451,7 @@ async function codeLog(id) {
     h("a", { href: "#/epics/" + id }, "‹ Back to the epic"),
     h("h1", {}, "Commit log"),
     h("p", { class: "muted small" }, "Every step the epic's tasks took, newest first" + (d.folders > 1 ? `, across ${d.folders} folders` : "") + ". Click one to see its changes."),
-    h("div", { class: "row", style: "margin-bottom:10px" }, pickModel),
+    survivalCard(`/api/epics/${id}/code/survival`, "Whose code survived in this epic"),
+    h("div", { class: "row", style: "margin:10px 0" }, pickModel),
     d.steps.length ? h("div", { class: "card" }, list) : empty("No steps recorded yet. Steps are recorded from Forge 0.42 on."));
 }

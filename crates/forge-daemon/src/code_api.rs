@@ -795,3 +795,96 @@ pub async fn start_bughunt(State(shared): State<Arc<Shared>>, Path(id): Path<i64
     });
     Ok(Json(json!({"hunt": running})))
 }
+
+/// Lines each model wrote in a folder's steps, and how many of them are
+/// still there now (by which step last changed each line).
+#[derive(Default)]
+struct Kept {
+    written: u64,
+    kept: u64,
+    steps: u64,
+}
+
+async fn survival_in(
+    h: &History,
+    only: Option<&BTreeSet<i64>>,
+    out: &mut BTreeMap<String, Kept>,
+) -> Result<(), ApiError> {
+    let steps = h.steps().await?;
+    let mut model_of: BTreeMap<String, String> = BTreeMap::new();
+    for s in &steps {
+        if s.kind != Kind::Step
+            || only.is_some_and(|o| !s.meta.task_id.is_some_and(|t| o.contains(&t)))
+        {
+            continue;
+        }
+        let Some(model) = s.meta.model.clone().filter(|m| !m.is_empty()) else {
+            continue;
+        };
+        let k = out.entry(model.clone()).or_default();
+        k.written += s.added;
+        k.steps += 1;
+        model_of.insert(s.sha.clone(), model);
+    }
+    if model_of.is_empty() {
+        return Ok(());
+    }
+    let (Some(start), Ok(now)) = (h.start().await, h.now().await) else {
+        return Ok(());
+    };
+    // Files that still exist and were changed: only they can hold lines a
+    // step wrote. A very big folder is capped.
+    let files = h.files(&start, &now).await.unwrap_or_default();
+    for f in files.iter().filter(|f| f.status != "removed").take(400) {
+        for b in h.blame(&f.path).await.unwrap_or_default() {
+            if let Some(m) = b.sha.as_ref().and_then(|s| model_of.get(s)) {
+                out.entry(m.clone()).or_default().kept += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn survival_json(out: BTreeMap<String, Kept>) -> serde_json::Value {
+    let mut rows: Vec<_> = out
+        .into_iter()
+        .filter(|(_, k)| k.written > 0)
+        .map(|(model, k)| {
+            // A step's later edits to its own lines count once, so kept
+            // can pass written; it never shows over 100%.
+            let kept = k.kept.min(k.written);
+            json!({"model": model, "written": k.written, "kept": kept, "steps": k.steps,
+                   "share": (kept as f64 / k.written as f64 * 100.0).round()})
+        })
+        .collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(r["written"].as_u64().unwrap_or(0)));
+    json!({"models": rows})
+}
+
+/// Whose code survived in this task's folder: per model, the lines its
+/// steps wrote and how many are still there.
+pub async fn survival(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let task = task_of(&shared, id)?;
+    let h = history_of(&shared, &task)?;
+    let mut out = BTreeMap::new();
+    survival_in(&h, None, &mut out).await?;
+    Ok(Json(survival_json(out)))
+}
+
+/// The same across every folder an epic's steps worked in, counting only
+/// the epic's own steps.
+pub async fn epic_survival(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let tasks = shared.store()?.tasks_for_epic(id)?;
+    let ids: BTreeSet<i64> = tasks.iter().map(|t| t.id).collect();
+    let folders: BTreeSet<String> = tasks
+        .iter()
+        .filter_map(|t| t.workspace.clone().filter(|w| !w.is_empty()))
+        .collect();
+    let mut out = BTreeMap::new();
+    for folder in folders {
+        if let Some(h) = History::open(&shared.paths.data_dir, std::path::Path::new(&folder)) {
+            survival_in(&h, Some(&ids), &mut out).await?;
+        }
+    }
+    Ok(Json(survival_json(out)))
+}
