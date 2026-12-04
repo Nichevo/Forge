@@ -314,7 +314,7 @@ function avoidCard(r) {
         }, (r) => "Forge won't pick " + r.model) }, "Avoid"))));
 }
 
-const FIT_TEXT = { fits: "fits", tight: "just fits", spills: "too big", unknown: "size unknown" };
+const FIT_TEXT = { fits: "fits", tight: "just fits", spills: "uses RAM too", "too-big": "too big", unknown: "size unknown" };
 // How full a running task's context window is. Forge folds older steps into
 // a summary at three quarters, so the bar warns a little before that.
 function contextGauge(ctx) {
@@ -330,7 +330,8 @@ function contextGauge(ctx) {
 const FIT_TIP = {
   fits: "Fits in this GPU's memory with room to work.",
   tight: "Fits, just: long prompts may push part of it into RAM, which is slower.",
-  spills: "Bigger than this GPU: part of it runs from RAM, which is much slower.",
+  spills: "Bigger than this GPU, but the GPU and RAM together hold it: part runs from RAM, so it is slower. A mixture-of-experts model (like 35b-a3b) only uses a few billion parameters per word, so it slows down much less.",
+  "too-big": "More than this GPU and RAM together: it can't run on this PC.",
   unknown: "Forge does not know this GPU's size or the model's.",
 };
 
@@ -378,7 +379,8 @@ function backendModels(b, pulls) {
           m.remove && h("div", { class: "small warn-text" }, "Could remove: " + m.remove)),
         h("td", { class: "num" }, m.size_mb ? gb(m.size_mb) + " GB" : "–"),
         h("td", {}, h("span", { class: "pill fit-" + m.fit, title: FIT_TIP[m.fit] }, FIT_TEXT[m.fit]),
-          m.needs_mb && h("div", { class: "muted small", title: "The model plus room for the context window set in [models] context." }, "needs " + gb(m.needs_mb) + " GB")),
+          m.needs_mb && h("div", { class: "muted small", title: "The model plus room for the context window Forge gives it on this PC." }, "needs " + gb(m.needs_mb) + " GB at " + compact(m.fit_ctx) + " context"),
+          m.fit === "spills" && m.moe && h("div", { class: "small ok-text" }, "MoE: runs well from RAM")),
         h("td", { class: "num" }, m.runs, h("div", { class: "muted small" }, m.last_used ? ago(m.last_used) : "never")),
         h("td", { class: "small" }, m.leads.join(", ") || h("span", { class: "muted" }, "–")),
         h("td", { class: "num" }, m.tokens_per_second ? m.tokens_per_second.toFixed(1) : "–"),

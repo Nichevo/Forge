@@ -58,6 +58,7 @@ fn backend(url: &str) -> Backend {
         api_key: None,
         max_parallel: None,
         vram_gb: Some(32.0),
+        ram_gb: None,
         cloud: false,
         note: None,
         agent_url: None,

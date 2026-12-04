@@ -48,7 +48,7 @@ async fn models_are_listed_downloaded_tried_and_removed() {
     let paths = temp_paths("models");
     let data = paths.data_dir.clone();
     let config = format!(
-        "default_model='small:7b'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\nvram_gb=32\n[models]\ntrials=false\n[limits]\nmin_free_disk_mb=0\n"
+        "default_model='small:7b'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\nvram_gb=32\nram_gb=64\n[models]\ntrials=false\n[limits]\nmin_free_disk_mb=0\n"
     );
     let (base, shared) = start(paths, &config).await;
     let c = Client {

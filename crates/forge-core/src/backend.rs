@@ -68,6 +68,10 @@ pub struct BackendConfig {
     /// GPU memory on that machine, used later to decide what fits where.
     #[serde(default)]
     pub vram_gb: Option<f32>,
+    /// RAM on that machine, for whether a model too big for the GPU can
+    /// still run partly from RAM. Forge reads it itself for this PC.
+    #[serde(default)]
+    pub ram_gb: Option<f32>,
     /// True for paid or remote services. The router will only send work
     /// here when a task allows cloud escalation.
     #[serde(default)]
@@ -304,6 +308,7 @@ impl ForgeConfig {
                 api_key: None,
                 max_parallel: None,
                 vram_gb: None,
+                ram_gb: None,
                 cloud: false,
                 note: Some("Ollama on this PC".into()),
                 agent_url: None,
@@ -322,6 +327,7 @@ impl ForgeConfig {
                 api_key: None,
                 max_parallel: None,
                 vram_gb: None,
+                ram_gb: None,
                 cloud: false,
                 note: Some("Tasks for you to do or decide".into()),
                 agent_url: None,

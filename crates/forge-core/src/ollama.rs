@@ -97,26 +97,68 @@ pub struct ModelFacts {
     pub kv_bytes_per_token: Option<u64>,
 }
 
+/// Layers that use sliding-window attention keep only the last few
+/// thousand tokens whatever the context, so they don't grow with it.
+/// When a model says it has a window but not which layers use it, this
+/// is the share of layers that see the whole context (Gemma: 1 in 6).
+const GLOBAL_LAYERS_GUESS: u64 = 6;
+
 /// KV cache bytes per token of context, from Ollama's `model_info`:
-/// layers × KV heads × (key + value width) × 2 bytes.
+/// for each layer that sees the whole context, KV heads × (key + value
+/// width) × 2 bytes. Sliding-window layers are left out: their cache stops
+/// at the window, so a long context doesn't make it bigger.
 pub fn kv_bytes_per_token(info: &serde_json::Value) -> Option<u64> {
     let info = info.as_object()?;
-    let get = |suffix: &str| -> Option<u64> {
+    let find = |suffix: &str| {
         info.iter()
             .find(|(k, _)| k.ends_with(suffix))
-            .and_then(|(_, v)| {
-                v.as_u64()
-                    // Some models give a value per layer: take the largest.
-                    .or_else(|| v.as_array()?.iter().filter_map(|x| x.as_u64()).max())
-            })
+            .map(|(_, v)| v)
+    };
+    let get = |suffix: &str| -> Option<u64> {
+        find(suffix).and_then(|v| {
+            v.as_u64()
+                // Some models give a value per layer: take the largest.
+                .or_else(|| v.as_array()?.iter().filter_map(|x| x.as_u64()).max())
+        })
     };
     let layers = get(".block_count")?;
     let heads = get(".attention.head_count")?;
-    let kv_heads = get(".attention.head_count_kv").unwrap_or(heads).max(1);
     let width = get(".embedding_length")?;
     let key = get(".attention.key_length").unwrap_or(width / heads.max(1));
     let value = get(".attention.value_length").unwrap_or(key);
-    Some(layers * kv_heads * (key + value) * 2)
+    // KV heads, layer by layer when the model lists them.
+    let per_layer: Vec<u64> = match find(".attention.head_count_kv") {
+        Some(serde_json::Value::Array(a)) => {
+            a.iter().map(|x| x.as_u64().unwrap_or(heads)).collect()
+        }
+        Some(v) => vec![v.as_u64().unwrap_or(heads); layers as usize],
+        None => vec![heads; layers as usize],
+    };
+    // Which layers see the whole context.
+    let windowed = get(".attention.sliding_window").is_some_and(|w| w > 0);
+    let global: Vec<bool> = match find(".attention.sliding_window_pattern") {
+        // true marks a sliding-window layer.
+        Some(serde_json::Value::Array(a)) => {
+            a.iter().map(|x| !x.as_bool().unwrap_or(false)).collect()
+        }
+        Some(v) if v.as_u64().is_some_and(|n| n > 1) => {
+            let n = v.as_u64().unwrap_or(1) as usize;
+            (0..per_layer.len())
+                .map(|i| (i + 1).is_multiple_of(n))
+                .collect()
+        }
+        _ if windowed => (0..per_layer.len())
+            .map(|i| (i as u64 + 1).is_multiple_of(GLOBAL_LAYERS_GUESS))
+            .collect(),
+        _ => vec![true; per_layer.len()],
+    };
+    let kv_heads: u64 = per_layer
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| global.get(*i).copied().unwrap_or(true))
+        .map(|(_, h)| (*h).max(1))
+        .sum();
+    Some(kv_heads.max(1) * (key + value) * 2)
 }
 
 impl ModelFacts {

@@ -70,7 +70,8 @@ pub async fn run(cfg: &ForgeConfig, wanted: Option<&str>, cmd: ModelsCmd) -> Res
                     let fit = match m.fit {
                         Fit::Fits => "fits",
                         Fit::Tight => "tight",
-                        Fit::Spills => "spills",
+                        Fit::Spills => "uses RAM",
+                        Fit::TooBig => "too big",
                         Fit::Unknown => "?",
                     };
                     let note = m
