@@ -205,6 +205,11 @@ details > summary { cursor: pointer; }
 /* Approval cards: the command, why, what it does, then. */
 .explain pre.cmd { font-family: var(--mono); font-size: 13px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; margin: 8px 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .banner .explain pre.cmd { background: var(--panel); }
+.explain .advice { margin: 8px 0; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); border-left: 4px solid var(--warn); background: var(--panel-2); }
+.explain .advice.ok { border-left-color: var(--ok); }
+.explain .advice.careful { border-left-color: var(--bad); }
+.explain .cmd-fold summary { cursor: pointer; margin: 8px 0; color: var(--muted); }
+.explain .cmd-fold summary code { font-family: var(--mono); color: var(--text); }
 .explain dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; margin: 0; }
 .explain dt { color: var(--muted); }
 .explain dd { margin: 0; min-width: 0; }

@@ -615,7 +615,7 @@ impl Guard {
                 if p.shell == Mode::Off {
                     return Decision::Deny("running commands is off for this task".into());
                 }
-                if let Some(why) = destructive_reason(command) {
+                if let Some(why) = destructive_reason(&crate::explain::shell_text(command)) {
                     return Decision::Ask(format!("destructive command: {why}"));
                 }
                 if let Some(path) = self.ignore.named_in(command) {
@@ -648,7 +648,7 @@ impl Guard {
                 if p.shell == Mode::Off {
                     return Decision::Deny("running commands is off for this task".into());
                 }
-                if let Some(why) = destructive_reason(command) {
+                if let Some(why) = destructive_reason(&crate::explain::shell_text(command)) {
                     return Decision::Ask(format!("destructive command: {why}"));
                 }
                 if p.shell == Mode::Allow
