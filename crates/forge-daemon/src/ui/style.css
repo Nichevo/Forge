@@ -72,7 +72,8 @@ a { color: var(--accent); }
 #jump { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 0 0 10px; padding: 7px 10px; font-size: 13px; color: var(--nav-muted); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; text-align: left; }
 #jump:hover { border-color: var(--accent); }
 kbd { font: 600 11px var(--mono); border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; opacity: .75; white-space: nowrap; }
-.page-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin: -8px 0 18px; flex-wrap: wrap; }
+/* Stays at the top while the page scrolls, so the tabs are always in reach. */
+.page-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin: -24px -28px 18px; padding: 16px 28px 0; flex-wrap: wrap; position: sticky; top: 0; z-index: 30; background: var(--bg); }
 .page-tabs a { padding: 8px 12px; color: var(--muted); text-decoration: none; border-bottom: 2px solid transparent; margin-bottom: -1px; font-weight: 500; display: flex; gap: 6px; align-items: center; }
 .page-tabs a:hover { color: var(--text); }
 .page-tabs a.on { color: var(--text); border-bottom-color: var(--accent); }
@@ -228,6 +229,7 @@ td.warn { color: var(--warn); font-weight: 600; }
   #jump { margin: 0; }
   #nav a.nav-settings { margin-top: 0; }
   main { padding: 16px; }
+  .page-tabs { margin: -16px -16px 14px; padding: 8px 16px 0; }
 }
 
 .pill.error { background: #c0392b22; color: var(--bad); }
@@ -273,6 +275,9 @@ pre.diff .hunk { color: var(--info); background: #2f6fb014; }
 .pill.fit-fits { background: #2f8a4c22; color: var(--ok); }
 .pill.fit-tight { background: #b7791f22; color: var(--warn); }
 .pill.fit-spills { background: #b7791f22; color: var(--warn); }
+.pill.runs-container { background: #2e7d3222; color: var(--ok); }
+.pill.runs-mixed { background: #b7791f22; color: var(--warn); }
+.pill.runs-pc { background: #c0392b22; color: var(--bad); }
 .pill.fit-too-big { background: #c0392b22; color: var(--bad); }
 tr.suggest td { background: #b7791f0d; }
 .warn-text { color: var(--warn); }
@@ -741,6 +746,7 @@ table.dt.split td.c { overflow: hidden; text-overflow: ellipsis; }
 /* Inbox: the list of what needs you, and the reading pane */
 .inbox { display: grid; grid-template-columns: minmax(250px, 340px) minmax(0, 1fr); border: 1px solid var(--line); border-radius: 12px; background: var(--panel); min-height: 62vh; }
 .ib-list { border-right: 1px solid var(--line); max-height: calc(100vh - 150px); overflow-y: auto; padding-bottom: 10px; position: sticky; top: 0; }
+.page-tabs + * .ib-list { top: 56px; }
 .ib-new { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: calc(100% - 24px); margin: 12px; padding: 9px 12px; text-align: left; color: var(--muted); }
 .ib-new.on { border-color: var(--accent); color: var(--text); }
 .ib-group { padding-top: 6px; }
@@ -872,3 +878,8 @@ tr.clickable { cursor: pointer; }
 .plan-view ol, .plan-view ul { margin: 4px 0; padding-left: 20px; }
 .plan-qs > li { margin-bottom: 8px; }
 .plan-json { white-space: pre-wrap; max-height: 360px; overflow: auto; }
+
+/* Where it runs: one label and value per line. */
+.where-runs .where-row { display: grid; grid-template-columns: 140px 1fr; gap: 8px; font-size: 13px; padding: 4px 0; border-top: 1px solid var(--line); }
+.where-runs .where-row:first-of-type { border-top: 0; }
+@media (max-width: 600px) { .where-runs .where-row { grid-template-columns: 1fr; gap: 2px; } }
