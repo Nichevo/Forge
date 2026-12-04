@@ -29,6 +29,7 @@ async fn main() {
     }
 }
 
+#[allow(clippy::too_many_lines)] // the match over every command
 async fn real_main() -> Result<()> {
     let cli = Cli::parse();
     let cfg = ForgeConfig::load(&config::config_path()?)?;

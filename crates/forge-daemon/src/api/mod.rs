@@ -59,6 +59,7 @@ pub(crate) fn conflict(msg: &str) -> ApiError {
     ApiError(StatusCode::CONFLICT, msg.into())
 }
 
+#[allow(clippy::too_many_lines)] // the table of routes
 pub fn router(shared: Arc<Shared>) -> Router {
     let api = Router::new()
         .route("/api/status", get(status))

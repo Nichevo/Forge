@@ -197,6 +197,7 @@ pub(super) fn path_param(desc: &str) -> Value {
 
 impl Toolbox {
     /// The tools this task's profile allows, as offered to the model.
+    #[allow(clippy::too_many_lines)] // a table of tool descriptions
     pub fn specs(&self) -> Vec<ToolSpec> {
         let p = self.guard.profile();
         let mut out = Vec::new();

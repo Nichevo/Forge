@@ -35,3 +35,6 @@ ratatui = "0.29"
 winresource = { version = "0.1", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 keyring = { version = "3", features = ["windows-native"] }
+
+[workspace.lints.clippy]
+too_many_lines = "warn"

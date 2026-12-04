@@ -279,6 +279,7 @@ enum LoopEnd {
 /// Model and tool errors are recorded on the run and returned in the
 /// report rather than as `Err`; `Err` means Forge itself could not proceed
 /// (for example, the database failed).
+#[allow(clippy::too_many_lines)] // the task run loop; split it when it next changes
 pub async fn run_task<H: RunHooks>(
     store: &mut Store,
     env: &Env,

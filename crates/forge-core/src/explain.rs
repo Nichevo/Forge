@@ -599,6 +599,7 @@ fn or_here(xs: &[&str], here: &str) -> String {
 const PROBES: &[&str] = &["--version", "-version", "--help", "/?", "version"];
 
 /// One program and its arguments.
+#[allow(clippy::too_many_lines)] // a table of known programs
 fn program(words: &[String]) -> (String, Vec<Effect>) {
     use Effect::*;
     let raw = &words[0];

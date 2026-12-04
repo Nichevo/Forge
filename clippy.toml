@@ -1,0 +1,4 @@
+# A function longer than this is hard to read and review: split it.
+# Long dispatch tables (the API routes, tool specs, command explanations,
+# the CLI's command match and the task run loop) say why they are allowed.
+too-many-lines-threshold = 300
