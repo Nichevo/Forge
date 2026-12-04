@@ -206,6 +206,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/epics/:id/replan", post(plan_api::replan_epic))
         .route("/api/epics/:id/stop", post(plan_api::stop_epic))
         .route("/api/epics/:id/pause", post(plan_api::pause_epic))
+        .route("/api/epics/:id/commands", post(plan_api::set_epic_commands))
         .route("/api/epics/:id/resume", post(plan_api::resume_epic))
         .route("/api/epics/:id/back", post(plan_api::back_epic))
         .route("/api/epics/:id/goal", post(plan_api::change_goal))

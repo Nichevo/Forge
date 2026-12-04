@@ -11,6 +11,11 @@
 //!   branch count too.
 //! - **Python in the task's container** (off unless you turn it on): the
 //!   container has no network and sees only the task's folder.
+//! - **Commands in an epic's own container** (on unless you turn it off,
+//!   for all epics or one): an epic's steps run every command in its
+//!   container, which has no internet and sees only the epic's folder, so
+//!   testing its own code doesn't ask each time. Deletes Forge recognises
+//!   and your dangerous words still ask.
 //! - **Kinds you said to always allow** from an approval card
 //!   ("Always allow `pytest`").
 //! - **Your harmless words**: a program Forge doesn't know goes ahead when
@@ -54,6 +59,11 @@ pub struct CommandRules {
     pub in_folder: bool,
     /// Python in the task's own container goes ahead.
     pub in_container: bool,
+    /// Commands an epic's step runs in the epic's container go ahead.
+    pub epic_container: bool,
+    /// Epics whose container commands still ask (you turned it off for
+    /// them on the epic's page).
+    pub epic_asks: Vec<i64>,
     /// Kinds of command you said to always allow.
     pub always: Vec<Always>,
     /// Words that mark a command harmless: `--version`, `list`, `where`.
@@ -143,6 +153,8 @@ impl Default for CommandRules {
             read_only: true,
             in_folder: false,
             in_container: false,
+            epic_container: true,
+            epic_asks: Vec::new(),
             always: Vec::new(),
             safe_words: SAFE_WORDS.iter().map(|w| w.to_string()).collect(),
             danger_words: DANGER_WORDS.iter().map(|w| w.to_string()).collect(),
@@ -170,6 +182,7 @@ pub enum Rule {
     ReadOnly,
     InFolder,
     InContainer,
+    EpicContainer,
     Always,
     SafeWords,
     Checked,
@@ -181,6 +194,7 @@ impl Rule {
             Self::ReadOnly => "read-only, inside the task folder",
             Self::InFolder => "only changes files in the task folder",
             Self::InContainer => "Python in the task's container",
+            Self::EpicContainer => "in the epic's container: no internet, only its folder",
             Self::Always => "a kind you always allow",
             Self::SafeWords => "only asks for things on your harmless list",
             Self::Checked => "the check model said it fits the task",
@@ -242,6 +256,19 @@ impl CommandRules {
             && self.dangerous(cmd).is_none()
             && crate::explain::grey(cmd)
             && !written_here(cmd, workspace)
+    }
+
+    /// Commands in this epic's container go ahead without asking.
+    pub fn epic_free(&self, epic: i64) -> bool {
+        self.epic_container && !self.epic_asks.contains(&epic)
+    }
+
+    /// Turn asking on or off for one epic's container commands.
+    pub fn set_epic_asks(&mut self, epic: i64, asks: bool) {
+        self.epic_asks.retain(|e| *e != epic);
+        if asks {
+            self.epic_asks.push(epic);
+        }
     }
 
     /// The word on your dangerous list this command uses.

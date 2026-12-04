@@ -260,6 +260,7 @@ pub async fn get_epic(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
         None => None,
     };
     let diff = forge_core::epics::diff(&store, id)?;
+    let rules = forge_core::allow::CommandRules::load(&store);
     drop(store);
     let mut out = json!(coverage);
     out["log"] = json!(log);
@@ -279,6 +280,10 @@ pub async fn get_epic(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
         "container": container,
         "reads": forge_core::epics::read_paths(&shared.store()?, id)?,
         "containment": containment,
+        // Whether its container commands go ahead without asking, for
+        // this epic and for all of them (Settings).
+        "commands_free": rules.epic_free(id),
+        "commands_free_all": rules.epic_container,
         "profiles": profiles,
         "tasks": setup,
         "planned": planned,
@@ -1307,6 +1312,39 @@ pub async fn pause_epic(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) 
         }
     }
     Ok(Json(json!({"epic": id, "paused_running": paused})))
+}
+
+#[derive(Deserialize)]
+pub struct EpicCommands {
+    /// Commands in this epic's container ask first again.
+    ask: bool,
+}
+
+/// Turn asking on or off for the commands an epic's steps run in its
+/// container. Counts from the next command.
+pub async fn set_epic_commands(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<EpicCommands>,
+) -> ApiResult {
+    let store = shared.store()?;
+    if store.get_epic(id)?.is_none() {
+        return Err(ApiError(StatusCode::NOT_FOUND, format!("no epic {id}")));
+    }
+    let mut r = forge_core::allow::CommandRules::load(&store);
+    if !b.ask && !r.epic_container {
+        // Off for every epic: turning one on turns the rule back on, with
+        // the others still asking as they did.
+        r.epic_container = true;
+        for e in store.list_epics()? {
+            if e.id != id && !r.epic_asks.contains(&e.id) {
+                r.epic_asks.push(e.id);
+            }
+        }
+    }
+    r.set_epic_asks(id, b.ask);
+    r.save(&store)?;
+    Ok(Json(json!({"epic": id, "commands_free": r.epic_free(id)})))
 }
 
 /// Carry a paused epic on.

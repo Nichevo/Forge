@@ -153,6 +153,11 @@ pub(super) async fn set_up_tools(
                                 .sandbox
                                 .as_deref()
                                 .is_some_and(|c| !c.trim().is_empty() && !c.starts_with("shared")));
+                    // An epic's commands in its container go ahead by
+                    // your rules (Settings, or the epic's own switch).
+                    if toolbox.contain_all {
+                        toolbox.guard.set_epic(task.epic_id);
+                    }
                     toolbox.sandbox = plan;
                 }
                 Err(e) => {

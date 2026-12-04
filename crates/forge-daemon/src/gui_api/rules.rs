@@ -48,6 +48,7 @@ pub struct RuleSwitches {
     read_only: Option<bool>,
     in_folder: Option<bool>,
     in_container: Option<bool>,
+    epic_container: Option<bool>,
     ask_model: Option<bool>,
     safe_words: Option<Vec<String>>,
     danger_words: Option<Vec<String>>,
@@ -70,6 +71,9 @@ pub async fn set_command_rules(
     }
     if let Some(v) = b.in_container {
         r.in_container = v;
+    }
+    if let Some(v) = b.epic_container {
+        r.epic_container = v;
     }
     if let Some(v) = b.ask_model {
         r.ask_model = v;
