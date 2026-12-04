@@ -388,7 +388,11 @@ async fn the_model_scout_keeps_only_what_you_say() {
     // Trial hours that are never now, so the page always has them to wait
     // for, whatever time of day the test runs.
     let h = chrono::Timelike::hour(&chrono::Local::now());
-    let config = format!("[models]\ntrial_hours = \"{}-{}\"\n", (h + 2) % 24, (h + 3) % 24);
+    let config = format!(
+        "[models]\ntrial_hours = \"{}-{}\"\n",
+        (h + 2) % 24,
+        (h + 3) % 24
+    );
     let (base, shared) = start(paths, &config).await;
     let c = Client {
         base,
