@@ -4,6 +4,12 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.48.0
+
+- **Each task starts with a brief.** Before the first step, Forge gives the model a short numbered brief: the memory facts that match the task, up to three finished tasks in the same project with what they found, matching pages from the attached docs, and the last few commits that touched files the task names. The model is asked to cite them as [1], [2], to say so when sources disagree, and then to trust the code and the newest source. A fact that clashes with another one is marked **Careful**. Past tasks stay on this PC: they are not sent to a cloud model. Turn it off, or change how many of each it takes, under `[brief]` in the config.
+- **Folded steps can be brought back word for word.** When a long task folds its older steps into a summary, the full text is now kept and indexed. The model gets a `recall_steps` tool to look them up, and when it starts working on something a folded step covered (the same file names, numbers or names), Forge puts that step back in by itself, at most twice a step.
+- **See what the model saw.** Under each answer, one line says how much of the task the model actually read (for example **Read 3.1k of 41k tokens**, with a bar when steps were folded), how many folded steps were pulled back, and how many sources were in the brief and looked at along the way. A chip for each source follows (memory, past task, docs, git, file, web page, earlier step), with the brief's numbers, so [2] in the answer matches [2] in the chips. Past tasks and web pages open when clicked.
+
 ## 0.47.1
 
 - **See where every task and epic runs.** Each task page, and each epic's Setup, has a **Runs in** badge (green: in a container, amber: only Python in a container, red: on this PC) and a **Where it runs** box: where commands run, the folder it can change, what else it can read, whether it reaches the internet, and what happens if Docker is off (commands stop; they never fall back to the PC). It says why when work runs on the PC, for example Python is off in its freedom.

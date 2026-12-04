@@ -86,11 +86,28 @@ pub(crate) fn conversation(
             .filter(|e| e.kind == "read")
             .map(|e| &e.data)
             .collect();
+        // What the model was given and read (brief, files, pages), and how
+        // much of the task it saw on its last turn.
+        let sources: Vec<Value> = events
+            .iter()
+            .filter(|e| e.kind == "source")
+            .map(|e| {
+                let mut s = e.data["source"].clone();
+                s["from"] = e.data["from"].clone();
+                s
+            })
+            .collect();
+        let seen = events
+            .iter()
+            .rev()
+            .find(|e| e.kind == "seen")
+            .map(|e| e.data.clone());
         let stats = json!({
             "run_id": r.id, "model": r.model, "backend": r.backend, "outcome": r.outcome,
             "total_ms": r.total_ms, "prompt_tokens": r.prompt_tokens,
             "completion_tokens": r.completion_tokens, "tokens_per_second": r.tokens_per_second,
             "cost": costs.iter().find(|c| c.run_id == r.id), "why": why, "read": read,
+            "sources": sources, "seen": seen,
         });
         let Some(at) = r.finished_at else {
             out.push((

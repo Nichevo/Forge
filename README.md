@@ -492,6 +492,18 @@ forge memory clashes                 # facts that disagree; `forge memory settle
 
 Tasks are given the facts that match them, and can save new ones. Facts from models, web pages or other tools wait for your approval. Once a week a local model tidies the memory: it writes a summary, flags facts that look out of date and proposes merges, which also wait for you. It also tidies after 50 new facts (`tidy_after_new` under `[memory]`, 0 turns it off). Run it any time with `forge memory tidy`.
 
+**The brief a task starts with.** Before its first step, a task gets a short numbered brief: the memory facts that match it, up to three finished tasks in the same project and what they found, matching sections from its docs packs, and the last commits that touched files it names. The model cites them as [1], [2] and is told to say so when they disagree, then to go with the code and the newest source. Past tasks are only given to local models. Under each answer, a line says how much of the task the model read, which sources were in the brief and which it looked at along the way. Change it with:
+
+```toml
+[brief]
+on = true
+past_tasks = 3
+docs = 3
+git_files = 3
+```
+
+When a long task folds its older steps into a summary, their full text is kept: the model can look them up with `recall_steps`, and Forge brings a folded step back by itself when the work turns to it again.
+
 **Keeping memory right.** The Memory page puts what needs a look at the top:
 
 - **These facts disagree.** The tidy lists facts that can't both be true with a short question, such as "Which PC runs builds?". **This one is right** archives the others; **Both are right** keeps them. A clash you settled is not asked again.

@@ -143,7 +143,8 @@ function chatView(t, conv, clamp, live) {
     const bubble = h("div", { class: "bubble" }, asPlan ? planView(asPlan, t.epic_id) : m.who === "model" ? markdown(m.body) : m.body);
     const el = h("div", { class: "event msg " + m.who + (folded ? " clamp" : "") },
       h("div", { class: "who" }, who + (m.at ? " · " + ago(m.at) : "")),
-      m.run && m.run.read && m.run.read.length ? readStep(m.run.read) : null, bubble);
+      m.run && m.run.read && m.run.read.length ? readStep(m.run.read) : null, bubble,
+      m.who === "model" && m.run ? seenLine(m.run) : null);
     const links = h("div", { class: "msg-links" });
     if (long) links.append(h("button", { class: "link", onclick: (e) => {
       const on = el.classList.toggle("clamp");
@@ -255,6 +256,41 @@ const READ_BY = { direct: "Read directly", ocr: "OCR", "ocr+vision": "OCR, check
 
 // How the files in a run were read: kind, method, and how sure OCR was, so
 // you know which numbers to check against the original.
+// What the model saw for an answer: how much of the task it read on its
+// last turn, earlier steps brought back, and the sources it was given or
+// used. Labels come from models and files, so they are only ever text.
+const SOURCE_KIND = { memory: "Memory", task: "Past task", docs: "Docs", git: "Git", file: "File", web: "Web", search: "Search", step: "Earlier step", connection: "Connection", tool: "Tool" };
+function seenLine(r) {
+  const s = r.seen, src = r.sources || [];
+  if (!s && !src.length) return null;
+  const brief = src.filter((x) => x.from === "brief"), used = src.filter((x) => x.from !== "brief");
+  const bits = [];
+  if (s && s.total) {
+    const pct = Math.max(1, Math.min(100, Math.round((100 * (s.read || 0)) / s.total)));
+    bits.push(h("span", {}, "Read ", h("b", {}, compact(s.read || 0)), " of " + compact(s.total) + " tokens"));
+    if (s.folded) bits.push(h("span", { class: "seen-meter", title: pct + "% of the task was in view on its last turn" }, h("i", { style: "width:" + pct + "%" })));
+  }
+  if (s && s.recalled) bits.push(h("span", {}, "Pulled back " + s.recalled + (s.recalled === 1 ? " earlier step" : " earlier steps")));
+  if (brief.length) bits.push(h("span", {}, "Brief: " + brief.length + (brief.length === 1 ? " source" : " sources")));
+  if (used.length) bits.push(h("span", {}, "Looked at " + used.length + " more"));
+  const chip = (x) => {
+    const kind = SOURCE_KIND[x.kind] || x.kind;
+    const tip = [x.date, x.detail, x.flag && "Careful: " + x.flag].filter(Boolean).join("\n");
+    const safe = typeof x.link === "string" && (x.link.startsWith("#/") || x.link.startsWith("https://") || x.link.startsWith("http://"));
+    const body = [x.n ? h("span", { class: "muted" }, "[" + x.n + "] ") : null, h("b", {}, kind), " " + (x.label || "")];
+    return safe ? h("a", { class: "source-chip" + (x.flag ? " flagged" : ""), href: x.link, title: tip || null }, body)
+      : h("span", { class: "source-chip" + (x.flag ? " flagged" : ""), title: tip || null }, body);
+  };
+  const all = brief.concat(used);
+  const first = all.slice(0, 8).map(chip);
+  const rest = all.slice(8).map(chip);
+  const more = rest.length ? h("button", { class: "link small", onclick: (e) => { rest.forEach((c) => { c.hidden = false; }); e.currentTarget.remove(); } }, "+" + rest.length + " more") : null;
+  rest.forEach((c) => { c.hidden = true; });
+  return h("div", { class: "seen" },
+    bits.length ? h("div", { class: "seen-line muted small" }, bits) : null,
+    all.length ? h("div", { class: "source-chips" }, first, rest, more) : null);
+}
+
 function readStep(read) {
   const total = read.reduce((s, r) => s + (r.seconds || 0), 0);
   const unsure = read.filter((r) => (r.sure != null && r.sure < 0.8) || (r.problems || []).length).length;
