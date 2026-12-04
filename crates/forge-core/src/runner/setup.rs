@@ -135,6 +135,14 @@ pub(super) async fn set_up_tools(
                     if plan.is_none() {
                         no_sandbox = Some("Python is turned off for this task".into());
                     }
+                    // An epic's steps, and a task you gave a container
+                    // yourself, run every command there.
+                    toolbox.contain_all = plan.is_some()
+                        && (task.epic_id.is_some()
+                            || task
+                                .sandbox
+                                .as_deref()
+                                .is_some_and(|c| !c.trim().is_empty() && !c.starts_with("shared")));
                     toolbox.sandbox = plan;
                 }
                 Err(e) => {

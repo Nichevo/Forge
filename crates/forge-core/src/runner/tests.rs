@@ -2,8 +2,8 @@ use super::*;
 
 #[test]
 fn tasks_are_told_where_they_are_working() {
-    assert_eq!(environment(&["read_file"], None), None);
-    let with_python = environment(&["run_command", "run_python"], None).unwrap();
+    assert_eq!(environment(&["read_file"], None, false), None);
+    let with_python = environment(&["run_command", "run_python"], None, true).unwrap();
     assert!(
         with_python.contains("sees only this task's"),
         "{with_python}"
@@ -14,11 +14,19 @@ fn tasks_are_told_where_they_are_working() {
         "{with_python}"
     );
     assert!(with_python.contains("use run_python"), "{with_python}");
+    assert!(
+        with_python.contains("inside this task's container"),
+        "every command runs in the container: {with_python}"
+    );
+    assert!(!with_python.contains("cmd.exe"), "{with_python}");
     assert!(with_python.contains("Do not look for Python on the PC"));
     assert!(with_python.contains("never by their full path"));
-    let no_python = environment(&["run_command"], None).unwrap();
+    let shared = environment(&["run_command", "run_python"], None, false).unwrap();
+    assert!(!shared.contains("inside this task's container"), "{shared}");
+    assert!(shared.contains("never on the PC"), "{shared}");
+    let no_python = environment(&["run_command"], None, false).unwrap();
     assert!(no_python.contains("call it as python"), "{no_python}");
-    let no_docker = environment(&["run_command"], Some("Docker is not running")).unwrap();
+    let no_docker = environment(&["run_command"], Some("Docker is not running"), false).unwrap();
     assert!(
         no_docker.contains("no Python container for this task (Docker is not running)"),
         "{no_docker}"

@@ -204,9 +204,45 @@ impl Toolbox {
         Ok(())
     }
 
+    /// Whether a command runs in the task's container rather than on the
+    /// PC: every command of an epic step or of a task you gave a container,
+    /// and Python commands (python, pip, uv) of any task with one.
+    pub(super) fn contained(&self, command: &str) -> bool {
+        self.sandbox.is_some() && (self.contain_all || crate::explain::python_only(command))
+    }
+
     pub(super) async fn run_command(&self, command: &str) -> Result<String> {
         // A key typed out in full is refused; {{secret:NAME}} is the way.
         self.check_no_secret(command)?;
+        // A task with a container runs every command inside it, whatever
+        // the model asked for: no network, only the task's folder.
+        if let Some(plan) = self.sandbox.as_ref().filter(|_| self.contained(command)) {
+            let (command, env) = place_secrets(command, &self.secrets, false)?;
+            self.keep_folder()?;
+            let r = crate::sandbox::run_shell(plan, &command, &env, self.command_timeout).await?;
+            let mut text = match (r.timed_out, r.exit_code) {
+                (true, _) => format!(
+                    "Stopped after {} seconds.\n",
+                    self.command_timeout.as_secs()
+                ),
+                (_, Some(0)) => String::new(),
+                (_, Some(127)) => {
+                    "Exit code 127: not found in the task's container (Linux, no internet). \
+                     Programs on the PC can't be used from here, and nothing can be installed.\n"
+                        .into()
+                }
+                (_, Some(c)) => format!("Exit code {c}.\n"),
+                (_, None) => "The command ended without an exit code.\n".into(),
+            };
+            text.push_str(&r.stdout);
+            if !r.stderr.trim().is_empty() {
+                text.push_str(&format!("\n[stderr]\n{}", r.stderr));
+            }
+            if text.trim().is_empty() {
+                text = "(no output)".into();
+            }
+            return Ok(self.secrets.redact(&text));
+        }
         let (command, env) = place_secrets(command, &self.secrets, cfg!(windows))?;
         self.keep_folder()?;
         let command = command.as_str();
