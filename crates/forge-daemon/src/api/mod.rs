@@ -201,6 +201,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/epics/:id/space", post(plan_api::set_epic_space))
         .route("/api/epics/:id/models", post(plan_api::set_epic_models))
         .route("/api/epics/:id/open", post(plan_api::open_epic_folder))
+        .route("/api/epics/:id/git", post(plan_api::make_epic_repo))
         .route("/api/tasks/:id/profile", post(plan_api::set_task_profile))
         .route("/api/epics/:id/replan", post(plan_api::replan_epic))
         .route("/api/epics/:id/stop", post(plan_api::stop_epic))

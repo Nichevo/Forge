@@ -61,6 +61,33 @@ pub async fn is_git_repo(dir: &Path) -> bool {
     git(dir, &["rev-parse", "--show-toplevel"]).await.is_ok()
 }
 
+/// Make `dir` a git repository holding what is in it now, so each task
+/// works on a branch of its own. Leaves out what `.gitignore` already does
+/// and refuses a folder that is a repository already. Returns the first
+/// commit's short id.
+pub async fn make_repo(dir: &Path) -> Result<String> {
+    if !dir.is_dir() {
+        bail!("{} is not a folder", dir.display());
+    }
+    if is_git_repo(dir).await {
+        bail!("{} is a git repository already", dir.display());
+    }
+    git(dir, &["init", "-b", "main"]).await?;
+    git(dir, &["add", "-A"]).await?;
+    git(
+        dir,
+        &[
+            "commit",
+            "--allow-empty",
+            "-q",
+            "-m",
+            "The folder as it was before Forge",
+        ],
+    )
+    .await?;
+    git(dir, &["rev-parse", "--short", "HEAD"]).await
+}
+
 fn safe_name(s: &str) -> String {
     s.chars()
         .map(|c| {
@@ -847,6 +874,21 @@ mod tests {
         git(&dir, &["add", "-A"]).await.unwrap();
         git(&dir, &["commit", "-q", "-m", "start"]).await.unwrap();
         dir
+    }
+
+    #[tokio::test]
+    async fn a_plain_folder_can_become_a_repo_once() {
+        let dir = std::env::temp_dir().join(format!("forge-ws-make-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes.txt"), "kept\n").unwrap();
+        let id = make_repo(&dir).await.unwrap();
+        assert!(!id.is_empty());
+        assert!(is_git_repo(&dir).await);
+        let files = git(&dir, &["ls-files"]).await.unwrap();
+        assert_eq!(files, "notes.txt", "what was there is in the first commit");
+        assert!(make_repo(&dir).await.is_err(), "not twice");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
