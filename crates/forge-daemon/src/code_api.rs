@@ -730,3 +730,68 @@ pub(crate) async fn put_back_before(
     .await?;
     Ok(Some(title))
 }
+
+/// The task's bug hunt so far, if any.
+pub async fn bughunt(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    task_of(&shared, id)?;
+    let store = shared.store()?;
+    Ok(Json(json!({"hunt": forge_core::bughunt::load(&store, id)})))
+}
+
+/// Start a bug hunt over everything the task changed: the review model
+/// (never the one that wrote it) reads the diff looking only for bugs.
+pub async fn start_bughunt(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let task = task_of(&shared, id)?;
+    let h = history_of(&shared, &task)?;
+    let (judge, existing) = {
+        let store = shared.store()?;
+        let author = store
+            .list_runs(Some(id))?
+            .last()
+            .map(|r| r.model.clone())
+            .unwrap_or_default();
+        let settings = forge_core::grading::load(&store)?;
+        let judge =
+            forge_core::grading::pick_judge(&shared.env.config, &settings, &store, &author, None)
+                .map_err(|why| bad(format!("No model to hunt with: {why}")))?;
+        (judge, forge_core::bughunt::load(&store, id))
+    };
+    if existing.is_some_and(|e| e.state == "running") {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "a bug hunt is already running for this task".into(),
+        ));
+    }
+    let start = point(&h, "start").await?;
+    let now = h.now().await?;
+    let diff = h.diff(&start, &now, None, false).await?;
+    let running = forge_core::bughunt::Hunt {
+        state: "running".into(),
+        at: Some(chrono::Utc::now()),
+        model: Some(judge.model.clone()),
+        backend: Some(judge.backend.clone()),
+        ..Default::default()
+    };
+    forge_core::bughunt::save(&shared.store()?, id, &running)?;
+    let sh = shared.clone();
+    tokio::spawn(async move {
+        let done = forge_core::bughunt::hunt(
+            &sh.paths.db,
+            &sh.env.config,
+            &sh.env.secrets,
+            &judge,
+            &task,
+            &diff,
+        )
+        .await;
+        match sh.store() {
+            Ok(store) => {
+                if let Err(e) = forge_core::bughunt::save(&store, id, &done) {
+                    sh.error("bug hunt", &e);
+                }
+            }
+            Err(e) => sh.error("bug hunt", &e),
+        }
+    });
+    Ok(Json(json!({"hunt": running})))
+}

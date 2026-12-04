@@ -151,6 +151,13 @@ async function codeView(id) {
         Object.values(who).includes(null) && h("span", {}, h("i", { class: "pending" }), "not recorded yet")));
   }
 
+  // The bug hunt: its findings above the files, and on their lines.
+  const hunt = (await api("GET", `/api/tasks/${id}/bughunt`)).hunt;
+  codeState.hunt = hunt && hunt.state === "done" ? hunt : null;
+  if (hunt && hunt.state === "running" && !codeState.huntPoll) {
+    codeState.huntPoll = setTimeout(() => { codeState.huntPoll = null; if (view.name === "codeView" && String(view.arg) === String(id)) render(); }, 5000);
+  }
+
   // Compare with another attempt: same title (trials, bake-offs, re-runs).
   const compare = h("select", { class: "small", onchange: (e) => { if (e.target.value) location.hash = "#/compare/" + id + "-" + e.target.value; } },
     h("option", { value: "" }, "Compare with…"));
@@ -183,15 +190,67 @@ async function codeView(id) {
       h("span", { class: "grow" }),
       h("button", { class: "small primary", title: "Next time, start from what changed after now. Clears the Viewed ticks.",
         onclick: act(() => api("POST", `/api/tasks/${id}/code/reviewed`, { on: true }), "Marked reviewed: next time you see only what changed after now") }, rv ? "Mark reviewed again" : "Mark reviewed"),
+      h("button", { class: "small", title: "A second model reads all the changes looking only for bugs", disabled: !!(hunt && hunt.state === "running"),
+        onclick: act(() => api("POST", `/api/tasks/${id}/bughunt`, {}), (x) => "Hunting for bugs with " + x.hunt.model) }, hunt && hunt.state !== "running" ? "Hunt again" : "Hunt for bugs"),
       h("button", { class: "small", onclick: () => copyPatch(id, r) }, "Copy patch"),
       d.folder_exists && h("button", { class: "small", onclick: act(() => api("POST", `/api/tasks/${id}/code/open`, {}), "Opened in VS Code") }, "Open in VS Code"),
       compare,
       h("button", { class: "small", onclick: () => render() }, "Refresh")),
+    huntPanel(id, hunt, fl.files, d.task.title),
     missing && h("div", { class: "banner row spread", style: "margin-top:10px" },
       h("span", {}, h("code", {}, missing.file + (missing.line ? ":" + missing.line : "")), " was not changed in " + r.label + "."),
       d.folder_exists && h("button", { class: "small", onclick: act(() => api("POST", `/api/tasks/${id}/code/open`, { file: missing.file, line: missing.line || 1 }), "Opened in VS Code") }, "Open it in VS Code")),
     h("div", { id: "comment-bar-" + id }),
     h("div", { class: "card cview" }, rail, tree, pane));
+}
+
+// ---------- Bug hunt ----------
+
+// Findings for a file's line, from the last bug hunt.
+function huntPath(hunt, file) {
+  return (f) => f.file === file || file.endsWith("/" + f.file) || f.file.endsWith("/" + file);
+}
+function bugsAt(file, line) {
+  const hunt = codeState.hunt;
+  if (!hunt || !file) return [];
+  return hunt.findings.filter((f) => f.line === line && huntPath(hunt, file)(f));
+}
+function bugNote(b) {
+  return h("div", { class: "bug-note bug-" + b.severity },
+    h("span", { class: "pill bug-pill" }, b.severity), " ", h("strong", {}, b.what),
+    b.why && h("div", { class: "small" }, b.why),
+    b.fix && h("div", { class: "small muted" }, "Fix: " + b.fix));
+}
+
+function huntPanel(id, hunt, files, title) {
+  if (!hunt) return null;
+  if (hunt.state === "running") return h("div", { class: "banner", style: "margin-top:10px" },
+    "Hunting for bugs with " + hunt.model + " (started " + ago(hunt.at) + "). The findings show here and on their lines.");
+  if (hunt.state === "failed") return h("div", { class: "banner bad", style: "margin-top:10px" }, "The bug hunt with " + hunt.model + " did not finish: " + hunt.error);
+  const where = (f) => {
+    const hit = files.find((x) => huntPath(hunt, x.path)(f));
+    return h("a", { href: "#/code/" + id, class: "mono", onclick: (e) => {
+      e.preventDefault();
+      if (hit) { codeState.sel = "all"; codeState.file = hit.path; codeState.line = f.line || null; codeState.scrollOnce = true; render(); }
+      else toast(f.file + " is not among the changed files");
+    } }, f.file + (f.line ? ":" + f.line : ""));
+  };
+  const count = (sev) => hunt.findings.filter((f) => f.severity === sev).length;
+  return h("details", { class: "card hunt", open: hunt.findings.length > 0, style: "margin-top:10px" },
+    h("summary", {}, h("strong", {}, hunt.findings.length ? "Bug hunt: " + hunt.findings.length + " to look at" : "Bug hunt: nothing found"),
+      h("span", { class: "muted small" }, " · " + hunt.model + " · " + ago(hunt.at) + (hunt.usd ? " · $" + hunt.usd.toFixed(3) : "") +
+        (hunt.findings.length ? " · " + ["high", "medium", "low"].map((s) => count(s) + " " + s).join(", ") : ""))),
+    hunt.summary && h("p", { class: "small" }, hunt.summary),
+    hunt.cut && h("div", { class: "muted small" }, "The changes were long, so the model read the start and the end."),
+    hunt.findings.map((f) => h("div", { class: "hunt-item" }, where(f), bugNote(f))),
+    hunt.findings.length > 0 && h("div", { class: "row", style: "margin-top:8px" },
+      h("button", { class: "small primary", title: "Send these to the task as a correction, and run it again", onclick: act(async () => {
+        const body = "A bug hunt over your changes found these; check each one and fix the real ones:\n" +
+          hunt.findings.map((f) => `- ${f.file}${f.line ? ":" + f.line : ""} (${f.severity}): ${f.what}${f.why ? " " + f.why : ""}${f.fix ? " Fix: " + f.fix : ""}`).join("\n");
+        const r = await api("POST", `/api/tasks/${id}/notes`, { kind: "correction", body });
+        if (!r.requeued) await api("POST", `/api/tasks/${id}/queue`, {});
+      }, "Sent; the task works on the findings") }, "Ask the task to fix these"),
+      h("span", { class: "muted small" }, "Findings can be wrong: each one says why, so you can check it.")));
 }
 
 async function copyPatch(id, r, file) {
@@ -234,6 +293,10 @@ function inlineDiffTable(lines, who, byS, colour, undoHunk, taskId, file) {
       h("td", { class: "c" }, lineText(l, words[k], true)));
     row.addEventListener("click", () => lineCommentRow(row, taskId, file, where, l));
     rows.push(row);
+    for (const b of kind === "del" ? [] : bugsAt(file, newN)) {
+      row.classList.add("bug-" + b.severity);
+      rows.push(h("tr", { class: "bug-row" }, h("td", { colspan: 4 }, bugNote(b))));
+    }
     for (const c of (lineComments[taskId] || []).filter((c) => c.file === file && c.where === where)) rows.push(h("tr", {}, h("td", { colspan: 4 }, commentNote(taskId, c))));
   }
   return h("table", { class: "dt" }, rows);

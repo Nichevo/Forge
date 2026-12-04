@@ -250,6 +250,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/code/files", get(code_api::files))
         .route("/api/tasks/:id/code/reviewed", post(code_api::reviewed))
         .route("/api/tasks/:id/code/viewed", post(code_api::viewed))
+        .route(
+            "/api/tasks/:id/bughunt",
+            get(code_api::bughunt).post(code_api::start_bughunt),
+        )
         .route("/api/tasks/:id/code/diff", get(code_api::diff))
         .route("/api/tasks/:id/code/patch", get(code_api::patch))
         .route("/api/tasks/:id/code/revert", post(code_api::revert))

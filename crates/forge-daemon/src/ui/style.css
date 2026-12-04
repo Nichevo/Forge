@@ -926,3 +926,14 @@ tr.clickable { cursor: pointer; }
 /* file:line in an answer, and the line it opens in the code view. */
 a.file-line { text-decoration: underline dotted; }
 .dt tr.target td.c { box-shadow: inset 3px 0 0 var(--accent); background: rgba(43, 89, 255, 0.10); }
+
+/* Bug hunt findings, in their panel and on their lines. */
+.hunt summary { cursor: pointer; }
+.hunt-item { border-top: 1px solid var(--line); padding: 8px 0; }
+.hunt-item > a { font-size: 13px; }
+.bug-note { padding: 6px 10px; border-left: 3px solid var(--warn); background: rgba(183, 121, 31, 0.08); font-family: inherit; white-space: normal; }
+.bug-note.bug-high { border-left-color: var(--bad); background: rgba(192, 57, 43, 0.08); }
+.bug-note.bug-low { border-left-color: var(--muted); background: transparent; }
+.bug-pill { text-transform: uppercase; font-size: 11px; }
+.dt tr.bug-high td.c, .dt tr.bug-medium td.c { box-shadow: inset 3px 0 0 var(--bad); }
+.dt tr.bug-row td { padding: 0; }
