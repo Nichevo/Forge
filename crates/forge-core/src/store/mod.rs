@@ -44,6 +44,17 @@ pub struct Store {
     pub(crate) conn: Connection,
 }
 
+/// True if SQLite said the database was busy or locked by another connection.
+fn is_busy(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        matches!(
+            c.downcast_ref::<rusqlite::Error>()
+                .and_then(|e| e.sqlite_error_code()),
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        )
+    })
+}
+
 fn now() -> String {
     Utc::now().to_rfc3339()
 }
@@ -64,9 +75,21 @@ impl Store {
             std::fs::create_dir_all(dir)
                 .with_context(|| format!("creating data folder {}", dir.display()))?;
         }
-        let conn = Connection::open(path)
-            .with_context(|| format!("opening database {}", path.display()))?;
-        Self::init(conn)
+        // A brand-new database being set up by another connection (turning
+        // on WAL, or migrating) can answer "busy" without waiting, so try
+        // again for a few seconds before giving up.
+        let mut tries = 0;
+        loop {
+            let conn = Connection::open(path)
+                .with_context(|| format!("opening database {}", path.display()))?;
+            match Self::init(conn) {
+                Err(e) if is_busy(&e) && tries < 50 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                other => return other,
+            }
+        }
     }
 
     pub fn open_in_memory() -> Result<Self> {
