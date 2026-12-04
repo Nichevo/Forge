@@ -594,3 +594,57 @@ async fn a_task_uses_an_mcp_server_and_risky_tools_get_a_second_opinion() {
         .await;
     assert!(events.to_string().contains("echo: hello"), "{events}");
 }
+
+#[tokio::test]
+async fn a_task_waiting_for_an_approval_lets_the_next_one_run() {
+    let ollama = fake_ollama(vec![
+        call_tool(
+            "run_command",
+            json!({"command": "echo first && mkdir made"}),
+        ),
+        say("Second done"),
+        say("First done"),
+    ])
+    .await;
+    let paths = temp_paths("approve-waits");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (_, first) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Run something", "profile": "coder"}),
+        )
+        .await;
+    let mut pending = Value::Null;
+    for _ in 0..100 {
+        let (_, a) = c.get("/api/approvals?status=pending").await;
+        if a.as_array().is_some_and(|v| !v.is_empty()) {
+            pending = a[0].clone();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(pending.is_object(), "the first task asks");
+    // max_running is 1, but the waiting task has given up its place.
+    let (_, second) = c
+        .post("/api/tasks", json!({"project": "q", "title": "Say hello"}))
+        .await;
+    let t = wait_for_status(&c, second["id"].as_i64().unwrap(), "done").await;
+    assert_eq!(t["runs"][0]["output"], "Second done");
+    let (code, _) = c
+        .post(
+            &format!("/api/approvals/{}", pending["id"]),
+            json!({"allow": true}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    let t = wait_for_status(&c, first["id"].as_i64().unwrap(), "done").await;
+    assert_eq!(t["runs"][0]["output"], "First done");
+}

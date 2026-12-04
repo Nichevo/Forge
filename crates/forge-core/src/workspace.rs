@@ -627,6 +627,11 @@ pub struct TaskBranch {
     pub worktree: Option<String>,
 }
 
+/// The branch a repository's own copy is on.
+pub async fn current_branch(repo: &Path) -> Result<String> {
+    git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).await
+}
+
 /// Forge's task branches (`forge/task-<id>`) in a repository.
 pub async fn task_branches(repo: &Path) -> Result<Vec<TaskBranch>> {
     let refs = git(

@@ -136,8 +136,10 @@ pub async fn overview(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
             json!({"step": s, "mine": own, "task_title": task_title})
         })
         .collect();
+    let reviewed = review_state(&shared, &h, id).await?;
     Ok(Json(json!({
         "available": true,
+        "reviewed": reviewed,
         "task": {"id": task.id, "title": task.title, "project": task.project, "branch": task.branch, "epic_id": task.epic_id},
         "folder": h.folder(),
         "folder_exists": h.folder_exists(),
@@ -177,7 +179,138 @@ pub async fn files(
     let from = point(&h, &r.from).await?;
     let to = point(&h, to_or_now(&r)).await?;
     let files = h.files(&from, &to).await?;
+    // Viewed ticks hold while the file is as it was when ticked.
+    let marks = load_marks(&shared, id)?;
+    let mut changed_since: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for sha in marks.viewed.values().collect::<BTreeSet<_>>() {
+        let since = h.files(sha, &to).await.unwrap_or_default();
+        changed_since.insert(sha.clone(), since.into_iter().map(|f| f.path).collect());
+    }
+    let files: Vec<_> = files
+        .into_iter()
+        .map(|f| {
+            let viewed = marks
+                .viewed
+                .get(&f.path)
+                .is_some_and(|sha| changed_since.get(sha).is_some_and(|c| !c.contains(&f.path)));
+            let mut v = json!(f);
+            v["viewed"] = json!(viewed);
+            v
+        })
+        .collect();
     Ok(Json(json!({"files": files})))
+}
+
+/// Your review of a task's folder: the folder as it was when you marked it
+/// reviewed, and the files you ticked as viewed (each with the folder as
+/// it was then). Kept in the settings as `reviewed:<task>`.
+#[derive(Debug, Default, serde::Serialize, Deserialize)]
+struct Marks {
+    #[serde(default)]
+    sha: Option<String>,
+    #[serde(default)]
+    at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default)]
+    viewed: BTreeMap<String, String>,
+}
+
+fn marks_key(id: i64) -> String {
+    format!("reviewed:{id}")
+}
+
+fn load_marks(shared: &Shared, id: i64) -> Result<Marks, ApiError> {
+    Ok(shared
+        .store()?
+        .get_setting(&marks_key(id))?
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default())
+}
+
+fn save_marks(shared: &Shared, id: i64, m: &Marks) -> Result<(), ApiError> {
+    shared.store()?.set_setting(&marks_key(id), &json!(m))?;
+    Ok(())
+}
+
+/// When you last marked the task reviewed, and what changed since.
+async fn review_state(
+    shared: &Shared,
+    h: &History,
+    id: i64,
+) -> Result<serde_json::Value, ApiError> {
+    let m = load_marks(shared, id)?;
+    let Some(sha) = m.sha else {
+        return Ok(serde_json::Value::Null);
+    };
+    let now = h.now().await?;
+    // The folder's history may have lost that point (cleaned up long after).
+    let Ok(files) = h.files(&sha, &now).await else {
+        return Ok(serde_json::Value::Null);
+    };
+    let added: u64 = files.iter().map(|f| f.added).sum();
+    let removed: u64 = files.iter().map(|f| f.removed).sum();
+    Ok(json!({"sha": sha, "at": m.at, "files": files.len(), "added": added, "removed": removed}))
+}
+
+#[derive(Deserialize)]
+pub struct Reviewed {
+    /// false takes the mark away.
+    #[serde(default = "yes")]
+    on: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Mark the task's folder reviewed as it is now: later, "Since your last
+/// review" shows only what changed after this. Clears the Viewed ticks.
+pub async fn reviewed(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<Reviewed>,
+) -> ApiResult {
+    let task = task_of(&shared, id)?;
+    let h = history_of(&shared, &task)?;
+    let m = if b.on {
+        Marks {
+            sha: Some(h.now().await?),
+            at: Some(chrono::Utc::now()),
+            viewed: BTreeMap::new(),
+        }
+    } else {
+        Marks::default()
+    };
+    save_marks(&shared, id, &m)?;
+    Ok(Json(
+        json!({"reviewed": review_state(&shared, &h, id).await?}),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct Viewed {
+    file: String,
+    #[serde(default = "yes")]
+    on: bool,
+}
+
+/// Tick (or untick) a file as viewed. The tick goes away by itself when
+/// the file changes again.
+pub async fn viewed(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<Viewed>,
+) -> ApiResult {
+    let task = task_of(&shared, id)?;
+    let h = history_of(&shared, &task)?;
+    history::safe_rel(&b.file).map_err(|e| bad(format!("{e:#}")))?;
+    let mut m = load_marks(&shared, id)?;
+    if b.on {
+        m.viewed.insert(b.file.clone(), h.now().await?);
+    } else {
+        m.viewed.remove(&b.file);
+    }
+    save_marks(&shared, id, &m)?;
+    Ok(Json(json!({"file": b.file, "viewed": b.on})))
 }
 
 /// One file's diff between two points, and which step last changed each
@@ -596,4 +729,162 @@ pub(crate) async fn put_back_before(
     )
     .await?;
     Ok(Some(title))
+}
+
+/// The task's bug hunt so far, if any.
+pub async fn bughunt(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    task_of(&shared, id)?;
+    let store = shared.store()?;
+    Ok(Json(json!({"hunt": forge_core::bughunt::load(&store, id)})))
+}
+
+/// Start a bug hunt over everything the task changed: the review model
+/// (never the one that wrote it) reads the diff looking only for bugs.
+pub async fn start_bughunt(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let task = task_of(&shared, id)?;
+    let h = history_of(&shared, &task)?;
+    let (judge, existing) = {
+        let store = shared.store()?;
+        let author = store
+            .list_runs(Some(id))?
+            .last()
+            .map(|r| r.model.clone())
+            .unwrap_or_default();
+        let settings = forge_core::grading::load(&store)?;
+        let judge =
+            forge_core::grading::pick_judge(&shared.env.config, &settings, &store, &author, None)
+                .map_err(|why| bad(format!("No model to hunt with: {why}")))?;
+        (judge, forge_core::bughunt::load(&store, id))
+    };
+    if existing.is_some_and(|e| e.state == "running") {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "a bug hunt is already running for this task".into(),
+        ));
+    }
+    let start = point(&h, "start").await?;
+    let now = h.now().await?;
+    let diff = h.diff(&start, &now, None, false).await?;
+    let running = forge_core::bughunt::Hunt {
+        state: "running".into(),
+        at: Some(chrono::Utc::now()),
+        model: Some(judge.model.clone()),
+        backend: Some(judge.backend.clone()),
+        ..Default::default()
+    };
+    forge_core::bughunt::save(&shared.store()?, id, &running)?;
+    let sh = shared.clone();
+    tokio::spawn(async move {
+        let done = forge_core::bughunt::hunt(
+            &sh.paths.db,
+            &sh.env.config,
+            &sh.env.secrets,
+            &judge,
+            &task,
+            &diff,
+        )
+        .await;
+        match sh.store() {
+            Ok(store) => {
+                if let Err(e) = forge_core::bughunt::save(&store, id, &done) {
+                    sh.error("bug hunt", &e);
+                }
+            }
+            Err(e) => sh.error("bug hunt", &e),
+        }
+    });
+    Ok(Json(json!({"hunt": running})))
+}
+
+/// Lines each model wrote in a folder's steps, and how many of them are
+/// still there now (by which step last changed each line).
+#[derive(Default)]
+struct Kept {
+    written: u64,
+    kept: u64,
+    steps: u64,
+}
+
+async fn survival_in(
+    h: &History,
+    only: Option<&BTreeSet<i64>>,
+    out: &mut BTreeMap<String, Kept>,
+) -> Result<(), ApiError> {
+    let steps = h.steps().await?;
+    let mut model_of: BTreeMap<String, String> = BTreeMap::new();
+    for s in &steps {
+        if s.kind != Kind::Step
+            || only.is_some_and(|o| !s.meta.task_id.is_some_and(|t| o.contains(&t)))
+        {
+            continue;
+        }
+        let Some(model) = s.meta.model.clone().filter(|m| !m.is_empty()) else {
+            continue;
+        };
+        let k = out.entry(model.clone()).or_default();
+        k.written += s.added;
+        k.steps += 1;
+        model_of.insert(s.sha.clone(), model);
+    }
+    if model_of.is_empty() {
+        return Ok(());
+    }
+    let (Some(start), Ok(now)) = (h.start().await, h.now().await) else {
+        return Ok(());
+    };
+    // Files that still exist and were changed: only they can hold lines a
+    // step wrote. A very big folder is capped.
+    let files = h.files(&start, &now).await.unwrap_or_default();
+    for f in files.iter().filter(|f| f.status != "removed").take(400) {
+        for b in h.blame(&f.path).await.unwrap_or_default() {
+            if let Some(m) = b.sha.as_ref().and_then(|s| model_of.get(s)) {
+                out.entry(m.clone()).or_default().kept += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn survival_json(out: BTreeMap<String, Kept>) -> serde_json::Value {
+    let mut rows: Vec<_> = out
+        .into_iter()
+        .filter(|(_, k)| k.written > 0)
+        .map(|(model, k)| {
+            // A step's later edits to its own lines count once, so kept
+            // can pass written; it never shows over 100%.
+            let kept = k.kept.min(k.written);
+            json!({"model": model, "written": k.written, "kept": kept, "steps": k.steps,
+                   "share": (kept as f64 / k.written as f64 * 100.0).round()})
+        })
+        .collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(r["written"].as_u64().unwrap_or(0)));
+    json!({"models": rows})
+}
+
+/// Whose code survived in this task's folder: per model, the lines its
+/// steps wrote and how many are still there.
+pub async fn survival(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let task = task_of(&shared, id)?;
+    let h = history_of(&shared, &task)?;
+    let mut out = BTreeMap::new();
+    survival_in(&h, None, &mut out).await?;
+    Ok(Json(survival_json(out)))
+}
+
+/// The same across every folder an epic's steps worked in, counting only
+/// the epic's own steps.
+pub async fn epic_survival(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let tasks = shared.store()?.tasks_for_epic(id)?;
+    let ids: BTreeSet<i64> = tasks.iter().map(|t| t.id).collect();
+    let folders: BTreeSet<String> = tasks
+        .iter()
+        .filter_map(|t| t.workspace.clone().filter(|w| !w.is_empty()))
+        .collect();
+    let mut out = BTreeMap::new();
+    for folder in folders {
+        if let Some(h) = History::open(&shared.paths.data_dir, std::path::Path::new(&folder)) {
+            survival_in(&h, Some(&ids), &mut out).await?;
+        }
+    }
+    Ok(Json(survival_json(out)))
 }

@@ -17,6 +17,11 @@ export default [
     },
   },
   {
+    // The diagram frame's own script, beside the vendored Mermaid.
+    files: ["build/diagram.js"],
+    languageOptions: { ecmaVersion: 2023, sourceType: "script", globals: { ...globals.browser } },
+  },
+  {
     files: ["*.mjs", "test/**/*.mjs"],
     languageOptions: { globals: { ...globals.node } },
   },

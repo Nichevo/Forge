@@ -3,11 +3,13 @@
 pub mod agent;
 pub mod allow;
 pub mod anthropic;
+pub mod aside;
 pub mod backend;
 pub mod backup;
 pub mod bench;
 pub mod brief;
 pub mod browser;
+pub mod bughunt;
 pub mod chat;
 pub mod clarify;
 pub mod cloud;

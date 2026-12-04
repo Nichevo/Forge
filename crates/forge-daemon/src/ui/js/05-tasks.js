@@ -140,7 +140,7 @@ function chatView(t, conv, clamp, live) {
     const long = clamp && m.who === "model" && m.body.length > 420;
     const folded = long && !shownInFull.has(fullKey);
     const asPlan = m.who === "model" && ["plan", "replan"].includes(t.kind) ? planFromText(m.body) : null;
-    const bubble = h("div", { class: "bubble" }, asPlan ? planView(asPlan, t.epic_id) : m.who === "model" ? markdown(m.body) : m.body);
+    const bubble = h("div", { class: "bubble" }, asPlan ? planView(asPlan, t.epic_id) : m.who === "model" ? markdown(m.body, null, t.workspace ? t.id : null) : m.body);
     const el = h("div", { class: "event msg " + m.who + (folded ? " clamp" : "") },
       h("div", { class: "who" }, who + (m.at ? " · " + ago(m.at) : "")),
       m.run && m.run.read && m.run.read.length ? readStep(m.run.read) : null, bubble,
@@ -457,6 +457,7 @@ async function task(id, fresh) {
       // box of its own; the page follows it as it grows.
       const main = h("div", { class: "task-main" },
         h("h2", {}, "Conversation"),
+        workTrail(taskTrail(t, d.conversation || [], runs)),
         h("div", { class: "card chat-card" }, chatView(t, d.conversation || [], false, d.live === null ? undefined : d.live)));
       return panel ? h("div", { class: "task-grid" }, main, h("div", { class: "task-side" }, panel)) : main;
     })(),
@@ -796,4 +797,25 @@ function runCard(r, isLatest, cost, why) {
     body);
   if (open) loadWalkthrough(r, body);
   return card;
+}
+
+// The task's trail: your ask, each run with its model and how it ended,
+// and your replies between them. Shown once there are two runs or more.
+function taskTrail(t, conv, runs) {
+  const replies = conv.filter((m) => m.who === "model" && m.run);
+  if (replies.length < 2) return null;
+  const nodes = [{ label: "Your ask", sub: "“" + shortText(t.title, 40) + "”", kind: "ask" }];
+  let n = 0;
+  for (const m of conv) {
+    if (m.who === "model" && m.run) {
+      n += 1;
+      const r = (runs || []).find((x) => x.id === m.run.run_id) || {};
+      const end = r.status && r.status !== "succeeded" ? r.status : r.outcome || "";
+      nodes.push({ label: "Run " + n, sub: shortText(m.run.model || "", 22) + (end ? " · " + end.replace("-", " ") : ""),
+        kind: end === "done" ? "ok" : ["failed", "handed-back"].includes(end) ? "bad" : "", tip: m.run.model || null });
+    } else if (m.who === "you" && n > 0) {
+      nodes.push({ label: "You", sub: "“" + shortText(m.body, 30) + "”", kind: "ask" });
+    }
+  }
+  return nodes.slice(0, 14);
 }

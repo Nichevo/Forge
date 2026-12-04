@@ -75,3 +75,28 @@ pub(crate) async fn check_for_update(shared: &Shared) -> Result<forge_core::upda
     }
     Ok(found)
 }
+
+/// Tasks working now: running and not waiting for your answer.
+pub(crate) fn working(shared: &Shared) -> usize {
+    shared
+        .running
+        .locked()
+        .values()
+        .filter(|(t, _)| !t.waiting)
+        .count()
+}
+
+/// "Update when quiet": once no task is working, start the update. Tasks
+/// waiting for your answer are queued again and ask again afterwards.
+pub(crate) async fn update_when_quiet(shared: Arc<Shared>) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let asked = *shared.update_when_quiet.locked();
+        if asked.is_none() || working(&shared) > 0 {
+            continue;
+        }
+        if let Err(e) = crate::gui_api::spawn_update(&shared, true) {
+            shared.error("update", &anyhow!("{}", e.1));
+        }
+    }
+}

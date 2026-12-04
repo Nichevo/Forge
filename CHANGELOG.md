@@ -4,6 +4,23 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.49.0
+
+- **A task waiting for you no longer holds up the queue.** A task that stops to ask a question or for an approval gives up its place, so the next one starts; when you answer, it carries on as soon as a place is free (it says so while it waits). Its model's VRAM counts as free meanwhile. Before, one waiting task could hold every other task back.
+- **Background work goes last.** Bench rounds, model trials, replays, bake-offs and scout tests queue behind your own tasks (Do this next still puts one first).
+- **Updates wait for a quiet moment.** **Update when tasks finish** in Settings › Updates (and on the update banner) installs the new version once nothing is working, starting nothing new meanwhile; **Update now anyway** and **Cancel** stay on the banner. **Stop them and update now** is still there.
+- **See the time lost to stepping aside.** This PC shows how long Forge stood aside today and this week, why (full-screen programs, busy CPU or GPU, programs on your list), the programs behind it and how often work was waiting. **Never** next to a program tells Forge to stop giving way to it (`never_step_aside_for` under `[limits]`), and the Inbox says when Forge is stepping aside and since when.
+- **A quieter Problems page.** The same problem from the same place is counted once, however far apart it happens, and existing repeats are merged when Forge starts. A restart of the PC no longer leaves a "did not shut down cleanly" warning.
+- **Sharper diffs.** Inside a changed line, the words that changed are tinted, in the task's Changes and in the code view (inline and side by side).
+- **Review since last time.** The code view has **Since your last review**: only what changed after you pressed **Mark reviewed**, the default when there is something new. Tick a file as **Viewed** and it stays ticked until that file changes again.
+- **file:line links.** A path with a line number in an answer, such as `src/api/reports.py:15`, opens the code view at that line (or offers to open the file in VS Code when it is not in the task's changes).
+- **Bug hunt.** **Hunt for bugs** in the code view has the review model (never the one that wrote the code; a cloud one only within the spend cap) read the task's changes for bugs only. Each finding gives the file and line, how bad it is, why it goes wrong and a fix when it has one, and shows under its line in the diff. **Ask the task to fix these** sends them back to the task.
+- **Comments teach rules.** Each comment you send on a diff now counts on its own towards suggested rules in Library › Rules, so the same remark made on three tasks is offered as a rule.
+- **Diagrams.** A Mermaid diagram in an answer (a ```` ```mermaid ```` block) is drawn as a picture, with its source folded underneath. It is drawn in a locked-down frame on this PC; nothing is fetched from the internet.
+- **Whose code survived.** The code view and an epic's Commit log show, per model, the lines it wrote and how many are still there after later steps and your edits.
+- **Epic branch graph.** An epic page draws its steps as branches off the base, in the order they ran: merged ones join back, open ones are dashed, a red dot marks a run that failed or was handed back, and each branch opens its step.
+- **Work trail.** An epic, and a task with two or more runs, shows one line from your ask through the plan or each run (with its model and how it ended) to your follow-ups.
+
 ## 0.48.1
 
 - **Earlier work stays in the Inbox.** The Inbox has a folded **Done** group under Queued: work that ended in the last two weeks, newest first, including an epic's steps, which never showed in To read. Picking a project shows its last 40. Each row says when it ended and which epic it was a step of, and opens to the end of its conversation with **Open task** and **Open epic**. Click **Done** to open or fold it; it remembers.

@@ -196,6 +196,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/epics/import", post(plan_api::import_epic))
         .route("/api/epics/:id", get(plan_api::get_epic))
+        .route("/api/epics/:id/graph", get(plan_api::epic_graph))
         .route("/api/epics/:id/markdown", get(plan_api::epic_markdown))
         .route("/api/epics/:id/approve", post(plan_api::approve_epic))
         .route("/api/epics/:id/space", post(plan_api::set_epic_space))
@@ -226,6 +227,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
             "/api/step-aside",
             get(plan_api::step_aside).post(plan_api::set_step_aside),
         )
+        .route("/api/step-aside/never", post(plan_api::set_never_aside))
         .route("/api/report", get(plan_api::report))
         .route("/api/sandbox", get(sandbox_api::overview))
         .route("/api/sandbox/enabled", post(sandbox_api::set_enabled))
@@ -247,6 +249,12 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/changes", get(review_api::changes))
         .route("/api/tasks/:id/code", get(code_api::overview))
         .route("/api/tasks/:id/code/files", get(code_api::files))
+        .route("/api/tasks/:id/code/reviewed", post(code_api::reviewed))
+        .route("/api/tasks/:id/code/viewed", post(code_api::viewed))
+        .route(
+            "/api/tasks/:id/bughunt",
+            get(code_api::bughunt).post(code_api::start_bughunt),
+        )
         .route("/api/tasks/:id/code/diff", get(code_api::diff))
         .route("/api/tasks/:id/code/patch", get(code_api::patch))
         .route("/api/tasks/:id/code/revert", post(code_api::revert))
@@ -258,6 +266,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
             get(code_api::compare_diff),
         )
         .route("/api/epics/:id/code", get(code_api::epic_log))
+        .route("/api/tasks/:id/code/survival", get(code_api::survival))
+        .route("/api/epics/:id/code/survival", get(code_api::epic_survival))
         .route("/api/tasks/:id/changes/merge", post(review_api::accept))
         .route("/api/tasks/:id/changes/discard", post(review_api::discard))
         .route("/api/tasks/:id/snapshot", get(review_api::snapshot))

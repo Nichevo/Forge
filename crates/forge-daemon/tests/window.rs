@@ -810,13 +810,207 @@ async fn demo_window_for_screenshots() {
     }
     let id = task_that_read_files(&shared);
     let brief = task_with_a_brief(&shared);
+    let (code, epic) = demo_049(&shared).await;
     let token = read_local_token(&paths.data_dir).unwrap();
-    println!("DEMO {base}/#token={token} task {id} brief {brief}");
+    println!("DEMO {base}/#token={token} task {id} brief {brief} code {code} epic {epic}");
     let secs: u64 = std::env::var("FORGE_DEMO_SECS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(5);
     tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+}
+
+/// What 0.49 adds, for screenshots: a coded task with two runs, a review
+/// mark, a bug hunt and a diagram; an epic with steps; time stepped aside.
+async fn demo_049(shared: &Shared) -> (i64, i64) {
+    use forge_core::store::{NewTask, RunStatus, TaskStatus};
+    let (a, _) = code_view_tasks(shared).await;
+    let data = shared.paths.data_dir.clone();
+    let h = forge_core::history::History::open(&data, &data.join("shop-a")).unwrap();
+    let steps = h.steps().await.unwrap();
+    let store = shared.store().unwrap();
+    let r1 = store
+        .start_run(a, "main-pc", "qwen3-coder:30b", None)
+        .unwrap();
+    store
+        .finish_run(
+            r1,
+            RunStatus::Succeeded,
+            "Added `/reports/sales.csv` in src/api/reports.py:12 and a `to_csv` helper.",
+            None,
+            None,
+        )
+        .unwrap();
+    store
+        .add_note(
+            a,
+            "you",
+            "correction",
+            "It should need a from date, and say so when it is missing.",
+        )
+        .unwrap();
+    let r2 = store.start_run(a, "main-pc", "devstral:24b", None).unwrap();
+    store
+        .finish_run(
+            r2,
+            RunStatus::Succeeded,
+            "The CSV now needs `from` (src/api/reports.py:15) and answers 400 without it.\n\n```mermaid\nflowchart LR\n  A[GET /reports/sales.csv] --> B{from given?}\n  B -- no --> C[400 from is required]\n  B -- yes --> D[fetch_orders] --> E[to_csv] --> F[text/csv]\n```",
+            None,
+            None,
+        )
+        .unwrap();
+    store
+        .set_setting(
+            &format!("reviewed:{a}"),
+            &json!({"sha": steps[1].sha, "at": chrono::Utc::now() - chrono::Duration::hours(3), "viewed": {}}),
+        )
+        .unwrap();
+    store
+        .set_setting(
+            &forge_core::bughunt::key(a),
+            &json!({"state": "done", "at": chrono::Utc::now(), "model": "gemma3:27b", "backend": "local",
+                "summary": "The export works, but the date is never used and the CSV has no header row.",
+                "findings": [
+                  {"file": "src/api/reports.py", "line": 18, "severity": "high", "what": "The from date is checked but never used.",
+                   "why": "GET /reports/sales.csv?from=2026-11-01 still returns every order.", "fix": "Pass start to fetch_orders(since=start)."},
+                  {"file": "src/api/csv_util.py", "line": 6, "severity": "low", "what": "The CSV has no header row.",
+                   "why": "A spreadsheet opening it cannot tell the columns apart.", "fix": null}]}),
+        )
+        .unwrap();
+
+    let epic = store
+        .add_epic(
+            "shop-site",
+            "Let shop staff export any report as CSV",
+            "",
+            false,
+        )
+        .unwrap();
+    store.set_epic_stage(epic, "running").unwrap();
+    let mut prev = None;
+    for (title, status, model, fail) in [
+        (
+            "Add a to_csv helper",
+            TaskStatus::Done,
+            "qwen3-coder:30b",
+            false,
+        ),
+        ("Sales report CSV", TaskStatus::Done, "devstral:24b", true),
+        (
+            "Stock report CSV",
+            TaskStatus::Running,
+            "qwen3-coder:30b",
+            false,
+        ),
+        (
+            "Export button on every report",
+            TaskStatus::Queued,
+            "gemma3:27b",
+            false,
+        ),
+    ] {
+        let t = store
+            .add_task(&NewTask {
+                project: "shop-site".into(),
+                title: title.into(),
+                epic_id: Some(epic),
+                after_task: prev,
+                ..Default::default()
+            })
+            .unwrap();
+        if status != TaskStatus::Queued {
+            if fail {
+                let r = store
+                    .start_run(t.id, "main-pc", "gemma3:27b", None)
+                    .unwrap();
+                store
+                    .finish_run(r, RunStatus::Failed, "", Some("tests failed"), None)
+                    .unwrap();
+            }
+            let r = store.start_run(t.id, "main-pc", model, None).unwrap();
+            if status == TaskStatus::Done {
+                store
+                    .finish_run(r, RunStatus::Succeeded, "Done.", None, None)
+                    .unwrap();
+            }
+        }
+        store.set_task_status(t.id, status).unwrap();
+        prev = Some(t.id);
+    }
+    store
+        .add_epic_log(epic, "you", "Make the CSV dates day/month/year.")
+        .unwrap();
+
+    let now = chrono::Utc::now();
+    for (hours_ago, mins, why, program) in [
+        (
+            2,
+            47,
+            "a full-screen program is open (eldenring.exe)",
+            Some("eldenring.exe"),
+        ),
+        (5, 25, "Blender is using the GPU", Some("blender.exe")),
+        (30, 12, "the CPU is busy (84%)", None),
+    ] {
+        let from = now - chrono::Duration::hours(hours_ago);
+        forge_core::aside::keep(
+            &store,
+            forge_core::aside::Span {
+                from,
+                to: from + chrono::Duration::minutes(mins),
+                why: why.into(),
+                kind: forge_core::aside::kind_of(why).0.into(),
+                program: program.map(String::from),
+                work_waited: true,
+            },
+        )
+        .unwrap();
+    }
+    (a, epic)
+}
+
+#[tokio::test]
+async fn review_tools_show_survival_the_hunt_review_marks_and_the_graph() {
+    let paths = temp_paths("review049");
+    let (base, shared) = start(paths.clone()).await;
+    let c = Client {
+        base,
+        token: read_local_token(&paths.data_dir).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (a, epic) = demo_049(&shared).await;
+
+    // Whose code survived: qwen wrote 15 lines and lost one to the retry.
+    let (code, s) = c.get(&format!("/api/tasks/{a}/code/survival")).await;
+    assert_eq!(code, 200, "{s}");
+    let models = s["models"].as_array().unwrap();
+    assert_eq!(models[0]["model"], "qwen3-coder:30b", "{s}");
+    assert_eq!(models[0]["written"], 15, "{s}");
+    assert_eq!(models[0]["kept"], 14, "{s}");
+    assert_eq!(models[1]["share"], 100.0, "{s}");
+
+    // The kept bug hunt comes back as saved.
+    let (_, b) = c.get(&format!("/api/tasks/{a}/bughunt")).await;
+    assert_eq!(b["hunt"]["findings"][0]["line"], 18, "{b}");
+
+    // Since the last review: only the retry's file.
+    let (_, o) = c.get(&format!("/api/tasks/{a}/code")).await;
+    assert_eq!(o["reviewed"]["files"], 1, "{o}");
+    let (code, r) = c
+        .post(&format!("/api/tasks/{a}/code/reviewed"), json!({}))
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let (_, o) = c.get(&format!("/api/tasks/{a}/code")).await;
+    assert_eq!(o["reviewed"]["files"], 0, "{o}");
+
+    // The epic's graph: three steps started, the second with a failed run.
+    let (code, g) = c.get(&format!("/api/epics/{epic}/graph")).await;
+    assert_eq!(code, 200, "{g}");
+    let steps = g["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 4, "{g}");
+    assert_eq!(steps[1]["troubles"], 1, "{g}");
+    assert!(steps[3]["start"].is_null(), "{g}");
+    assert_eq!(g["git"], false);
 }
 
 #[tokio::test]

@@ -308,6 +308,7 @@ async function system() {
     h("p", { class: "muted small" }, aside.enabled
       ? "Forge steps aside, starting nothing new and pausing running tasks, while a full-screen game or app runs, while other programs keep the CPU or GPU busy, or while a program on your list is open."
       : "Stepping aside is turned off ([limits] step_aside = false)."),
+    asideTime(aside),
     stepAsideTable(aside),
     h("h2", {}, "Models loaded now"),
     d.loaded_models.length ? h("div", { class: "table-wrap" }, h("table", {},
@@ -342,6 +343,40 @@ async function system() {
         .map(([k, v]) => h("tr", {}, h("td", {}, k), h("td", { class: "num" }, v))))));
 }
 
+// "Forge waited 6 h today: the GPU busy 4 h, a full-screen app 2 h", with
+// the programs behind it and a way to stop stepping aside for one.
+function hoursMins(secs) {
+  const m = Math.round(secs / 60);
+  if (m < 60) return m + " min";
+  const hr = Math.floor(m / 60), rest = m % 60;
+  return hr + " h" + (rest ? " " + rest + " min" : "");
+}
+function asideTime(aside) {
+  const t = aside.time;
+  if (!t) return null;
+  const never = aside.never || [];
+  const saveNever = (next, msg) => act(() => api("POST", "/api/step-aside/never", { list: next }), msg);
+  const line = (label, s) => s.seconds < 60 ? h("div", { class: "muted small" }, label + ": Forge did not step aside.")
+    : h("div", { class: "aside-line" },
+      h("strong", {}, label + ": stepped aside " + hoursMins(s.seconds)),
+      s.work_seconds >= 60 ? h("span", { class: "warn-text" }, ", " + hoursMins(s.work_seconds) + " of it with work waiting") : h("span", { class: "muted" }, ", with no work waiting"),
+      h("div", { class: "aside-bar", title: "By reason" }, s.by_kind.map((k, i) => h("i", { class: "k" + (i % 5), style: "width:" + (100 * k.seconds / s.seconds).toFixed(1) + "%", title: k.label + ": " + hoursMins(k.seconds) }))),
+      h("div", { class: "muted small" }, s.by_kind.map((k, i) => h("span", { class: "aside-key" }, h("i", { class: "k" + (i % 5) }), k.label + " " + hoursMins(k.seconds)))));
+  const progs = t.week.programs.filter((p) => p.seconds >= 60);
+  return h("div", { class: "card" },
+    h("h3", { style: "margin-top:0" }, "Time spent stepping aside"),
+    line("Today", t.today), line("Last 7 days", t.week),
+    progs.length ? h("div", { class: "table-wrap", style: "margin-top:8px" }, h("table", { class: "small" },
+      h("tr", {}, h("th", {}, "Because of"), h("th", { class: "num" }, "Last 7 days"), h("th", { class: "num" }, "Work waited"), h("th", {})),
+      progs.map((p) => h("tr", {}, h("td", {}, p.name), h("td", { class: "num" }, hoursMins(p.seconds)), h("td", { class: "num" }, hoursMins(p.work_seconds)),
+        h("td", {}, never.some((n) => n.toLowerCase() === p.name.toLowerCase()) ? h("span", { class: "muted" }, "not any more")
+          : h("button", { class: "small", title: "Carry on working while " + p.name + " runs, even full screen", onclick: saveNever(never.concat([p.name]), "Forge no longer steps aside for " + p.name) }, "Don't step aside for this")))))) : null,
+    (never.length || (aside.never_from_config || []).length) ? h("div", { style: "margin-top:8px" },
+      h("span", { class: "muted small" }, "Never steps aside for: "),
+      (aside.never_from_config || []).map((n) => h("span", { class: "pill chip" }, n)),
+      never.map((n) => h("span", { class: "pill chip" }, n, " ", h("button", { class: "link", title: "Step aside for it again", onclick: saveNever(never.filter((x) => x !== n), "Forge steps aside for " + n + " again") }, "×")))) : null);
+}
+
 function stepAsideTable(aside) {
   const list = aside.list || [];
   const save = (next) => act(() => api("POST", "/api/step-aside", { list: next }), "Saved");
@@ -357,7 +392,8 @@ function stepAsideTable(aside) {
         h("td", {}, a.name, a.processes > 1 ? h("span", { class: "muted small" }, " ×" + a.processes) : ""),
         h("td", { class: "num" }, a.cpu_percent.toFixed(1) + "%"), h("td", { class: "num" }, mb(a.ram_mb)), h("td", { class: "num" }, mb(a.vram_mb)),
         h("td", {}, listed(a.name) ? h("span", { class: "pill active" }, "steps aside") :
-          h("button", { class: "small", onclick: save(list.concat([a.name])) }, "Always step aside"))))))
+          h("span", { class: "row" }, h("button", { class: "small", onclick: save(list.concat([a.name])) }, "Always step aside"),
+            h("button", { class: "small", title: "Carry on working while it runs, even full screen", onclick: act(() => api("POST", "/api/step-aside/never", { list: (aside.never || []).concat([a.name]) }), "Forge no longer steps aside for " + a.name) }, "Never")))))))
       : empty("No readings of other programs yet."),
     h("div", { class: "card" },
       h("h3", {}, "Always step aside for"),

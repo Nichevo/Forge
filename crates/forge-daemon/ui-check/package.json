@@ -4,7 +4,7 @@
   "description": "Lint and unit tests for the Forge window's script (src/ui/js). Not part of the build.",
   "type": "module",
   "scripts": {
-    "lint": "node bundle.mjs && eslint --max-warnings 0 build/app.js *.mjs test",
+    "lint": "node bundle.mjs && eslint --max-warnings 0 build/app.js build/diagram.js *.mjs test",
     "test": "node --test test/*.test.mjs"
   },
   "devDependencies": {

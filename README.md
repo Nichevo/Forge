@@ -327,6 +327,10 @@ The task page stays simple. **Open code view** under a task's conversation drill
 - **Copy patch** (all, a step or a file) for `git apply`, **Open in VS Code** (the folder, or a file at its first changed line), and comment on any line as on the task page.
 - **Compare with…** another attempt at the same work (a trial, a bake-off, a re-run): which files each changed, where they differ, a diff of the two copies, both side by side in VS Code, and **Take B's** to copy one file across as a step.
 - **Commit log** on an epic's setup lists every step of every task in the epic, newest first, filterable by model.
+- **Since your last review.** **Mark reviewed** remembers where you got to; next time the code view opens on only what changed since. Tick files as **Viewed**; a tick goes when the file changes again.
+- **Bug hunt.** **Hunt for bugs** has the review model (never the model that wrote the code) read the changes for bugs only. Findings show with their file, line, severity, why and a fix, and under their line in the diff; **Ask the task to fix these** sends them to the task.
+- **Whose code is still here:** per model, the lines it wrote and how many survive later steps and your edits. An epic's Commit log has the same for the whole epic, and the epic page draws its steps as a branch graph.
+- Changed words inside a changed line are tinted, and a `file:line` in an answer opens the code view at that line. Mermaid diagrams in answers are drawn as pictures, locally.
 
 It works the same for git projects, folders without git, epic folders and scratch folders. The history is a private git store per folder under `history/` in Forge's data folder: your repository, its branches and its history are never touched (squash merges stay clean), and folders without git never get a `.git`. `.gitignore`, `.forgeignore` and rebuilt folders such as `node_modules` are left out; a folder over 20,000 files or 300 MB after that is not recorded. Histories of folders that are gone are removed after 30 days. Tasks that ran before 0.42 have no history.
 
@@ -697,6 +701,10 @@ Forge also gives way to whatever you are doing. It starts nothing new, and pause
 - other programs use more than 60% of the CPU, hold more than 4 GB of VRAM, or keep the GPU over 50% busy while Forge is not using it
 
 Once every running task has paused, Forge unloads its models so their VRAM is yours, and it carries on about 30 seconds after the PC is free again. Paused time does not count towards a task's run time. Forge and the model server run at below-normal priority throughout. On a laptop running on battery, Forge also waits for mains power (`step_aside_on_battery = false` to turn that off). Set `step_aside = false` under `[limits]` to turn all of this off.
+
+This PC shows the time Forge stood aside today and this week, and why. Press **Never** next to a program (or list it under `never_step_aside_for`) and Forge stops giving way to it.
+
+A task waiting for your answer or approval does not hold its place in the queue: the next task starts, and the waiting one carries on when a place is free. Bench rounds, trials, replays and scout tests queue behind your own tasks. **Update when tasks finish** in Settings › Updates waits for a quiet moment to install.
 
 ### Epics: big goals in planned steps
 
