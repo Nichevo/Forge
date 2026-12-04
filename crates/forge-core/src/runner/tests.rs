@@ -2,13 +2,28 @@ use super::*;
 
 #[test]
 fn tasks_are_told_where_they_are_working() {
-    assert_eq!(environment(&["read_file"]), None);
-    let with_python = environment(&["run_command", "run_python"]).unwrap();
+    assert_eq!(environment(&["read_file"], None), None);
+    let with_python = environment(&["run_command", "run_python"], None).unwrap();
+    assert!(
+        with_python.contains("sees only this task's"),
+        "{with_python}"
+    );
+    assert!(with_python.contains("system_info"), "{with_python}");
+    assert!(
+        with_python.contains("Never install software"),
+        "{with_python}"
+    );
     assert!(with_python.contains("use run_python"), "{with_python}");
     assert!(with_python.contains("Do not look for Python on the PC"));
     assert!(with_python.contains("never by their full path"));
-    let no_python = environment(&["run_command"]).unwrap();
+    let no_python = environment(&["run_command"], None).unwrap();
     assert!(no_python.contains("call it as python"), "{no_python}");
+    let no_docker = environment(&["run_command"], Some("Docker is not running")).unwrap();
+    assert!(
+        no_docker.contains("no Python container for this task (Docker is not running)"),
+        "{no_docker}"
+    );
+    assert!(!no_docker.contains("call it as python"), "{no_docker}");
 }
 
 #[test]

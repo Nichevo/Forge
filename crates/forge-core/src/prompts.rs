@@ -57,7 +57,11 @@ put each decision in \"questions\" with a sensible default, and plan on it.\n\
 Planning does not do the work: do not create, change or save anything while planning. Forge itself can run \
 work on a timetable (schedules), remember facts and ask the person questions. When the goal needs one of these, \
 plan a task that uses Forge's own tools for it (list_schedules, create_schedule, update_schedule; remember; \
-ask_human) and say so in its spec; never plan to write a scheduler, look for schedule files or set up cron.\n\
+ask_human) and say so in its spec; never plan to write a scheduler, look for schedule files or set up cron. \
+Facts about this PC (drive space, memory, GPU, programs running) come from Forge's system_info tool. \
+Tasks run Python in a container that sees only the task's folder, not the rest of the PC. \
+Never plan to install software (Python, packages, tools) on the PC: plan on Forge's tools and the container instead, \
+or ask in \"questions\" if nothing else will do.\n\
 \n\
 Optional: tasks that do not depend on each other can run side by side; give such a task \"after\": the numbers (from 1) \
 of the earlier tasks it needs, or [] for none. Without \"after\" a task needs the one before it. For a big goal, group tasks \

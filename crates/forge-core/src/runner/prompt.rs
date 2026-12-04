@@ -116,7 +116,8 @@ pub(super) fn dangerous_word(
 
 /// What the task has to work with, said up front so a model doesn't go
 /// looking around the PC to find out (where Python is, which version).
-pub fn environment(tools: &[&str]) -> Option<String> {
+/// `no_sandbox` says why the task has no Python container, when it has none.
+pub fn environment(tools: &[&str], no_sandbox: Option<&str>) -> Option<String> {
     if !tools.contains(&"run_command") && !tools.contains(&"run_python") {
         return None;
     }
@@ -134,12 +135,22 @@ pub fn environment(tools: &[&str]) -> Option<String> {
     );
     if tools.contains(&"run_python") {
         s.push_str(
-            " For Python, use run_python: Python 3 in a sandbox with no internet, working in this task's folder. \
-             Do not look for Python on the PC or check its version.",
+            " For Python, use run_python: Python 3 in a container with no internet. It sees only this task's \
+             folder, not the rest of the PC. Do not look for Python on the PC or check its version.",
         );
+    } else if let Some(why) = no_sandbox {
+        s.push_str(&format!(
+            " There is no Python container for this task ({why}). Do not install Python or look for it on the \
+             PC: do the work with your other tools, or ask_human if it can't be done without Python."
+        ));
     } else if tools.contains(&"run_command") {
         s.push_str(" To run Python, call it as python; no need to check first that it is there or which version it is.");
     }
+    s.push_str(
+        " Facts about this PC (drive space, memory, GPU, what is running) come from system_info; \
+         work that repeats (every day, every week) is a Forge schedule. Never install software on the PC \
+         (winget, pip, installers) unless the task asks for it.",
+    );
     if tools.contains(&"run_command") {
         s.push_str(" Run programs by name (python, git, npm), never by their full path.");
     }

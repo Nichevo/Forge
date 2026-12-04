@@ -409,6 +409,7 @@ pub async fn run_task<H: RunHooks>(
         schedule_kind,
         stronger,
         cloud,
+        no_sandbox,
     } = set_up_tools(
         store,
         env,
@@ -486,7 +487,10 @@ pub async fn run_task<H: RunHooks>(
                 .contains(&"read_connection")
                 .then(|| crate::connections::brief(&toolbox.connections))
                 .flatten();
-            for brief in [environment(&names), conn_brief].into_iter().flatten() {
+            for brief in [environment(&names, no_sandbox.as_deref()), conn_brief]
+                .into_iter()
+                .flatten()
+            {
                 if let Some(sys) = m.iter_mut().find(|x| x.role == "system") {
                     sys.content.push_str("\n\n");
                     sys.content.push_str(&brief);

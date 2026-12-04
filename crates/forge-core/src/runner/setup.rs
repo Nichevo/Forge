@@ -19,6 +19,10 @@ pub(super) struct Setup {
     pub stronger: Option<(String, String)>,
     /// The model runs in the cloud.
     pub cloud: bool,
+    /// Why there is no Python container, when the profile allows Python
+    /// but none could be set up; the task is told, so it does not go
+    /// looking for Python on the PC.
+    pub no_sandbox: Option<String>,
 }
 
 /// Build the toolbox for one run of `task` from its permission profile.
@@ -87,9 +91,19 @@ pub(super) async fn set_up_tools(
         }
     }
     // Python in a container, where the profile allows it and Docker is here.
+    let mut no_sandbox: Option<String> = None;
     if profile.python != crate::permissions::Mode::Off {
         let (sb, extra) = crate::sandbox::effective(store, &env.config.sandbox)?;
-        if sb.enabled && crate::sandbox::status(&sb.docker).await.installed {
+        let docker = if sb.enabled {
+            Some(crate::sandbox::status(&sb.docker).await)
+        } else {
+            no_sandbox = Some("Python containers are turned off in Settings".into());
+            None
+        };
+        if docker.as_ref().is_some_and(|d| !d.installed) {
+            no_sandbox = Some("Docker is not installed on this PC".into());
+        }
+        if docker.is_some_and(|d| d.installed) {
             // An epic's steps use the container profile set for the epic,
             // unless the step was given its own.
             let epic_python = task
@@ -117,9 +131,14 @@ pub(super) async fn set_up_tools(
                 ws.map(|w| w.path.as_path()),
                 profile.write_files != crate::permissions::Mode::Off,
             ) {
-                Ok(plan) => toolbox.sandbox = plan,
+                Ok(plan) => {
+                    if plan.is_none() {
+                        no_sandbox = Some("Python is turned off for this task".into());
+                    }
+                    toolbox.sandbox = plan;
+                }
                 Err(e) => {
-                    store.add_event(run_id, "note", &json!({"python": format!("{e:#}")}))?;
+                    no_sandbox = Some(format!("its container could not be set up: {e:#}"));
                 }
             }
         }
@@ -262,6 +281,10 @@ pub(super) async fn set_up_tools(
         .then(|| crate::cloud::escalation(&env.config, store, task).ok())
         .flatten();
     toolbox.stronger_model = stronger.as_ref().map(|(_, m)| m.clone());
+    // Say on the task page why Python has no container.
+    if let Some(why) = &no_sandbox {
+        store.add_event(run_id, "note", &json!({"python": why}))?;
+    }
     Ok(Setup {
         toolbox,
         space_kind,
@@ -271,5 +294,6 @@ pub(super) async fn set_up_tools(
         schedule_kind,
         stronger,
         cloud,
+        no_sandbox,
     })
 }
