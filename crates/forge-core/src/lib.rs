@@ -44,6 +44,7 @@ pub mod question;
 pub mod queue;
 pub mod quiet;
 pub mod reading;
+pub mod recall;
 pub mod repomap;
 pub mod report;
 pub mod reputation;
