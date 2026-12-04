@@ -1,0 +1,550 @@
+//! The JSON API used by the CLI on this PC and by paired devices.
+
+use forge_core::Locked;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Extension, Json, Router};
+use forge_core::runner::Answer;
+use forge_core::store::{ApprovalStatus, Device, NewTask, Store, Task, TaskStatus};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::auth::{hash_token, new_token};
+use crate::{code_api, gui_api, models_api, plan_api, review_api, sandbox_api, Shared};
+
+mod approvals;
+mod devices;
+mod status;
+mod task_actions;
+mod tasks;
+use approvals::*;
+use devices::*;
+use status::*;
+use task_actions::*;
+use tasks::*;
+
+pub struct ApiError(pub(crate) StatusCode, pub(crate) String);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"error": self.1}))).into_response()
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(e: anyhow::Error) -> Self {
+        let msg = format!("{e:#}");
+        let code = if msg.starts_with("no ") || msg.contains("not found") {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        ApiError(code, msg)
+    }
+}
+
+pub(crate) type ApiResult = Result<Json<Value>, ApiError>;
+
+fn forbidden(msg: &str) -> ApiError {
+    ApiError(StatusCode::FORBIDDEN, msg.into())
+}
+
+pub(crate) fn conflict(msg: &str) -> ApiError {
+    ApiError(StatusCode::CONFLICT, msg.into())
+}
+
+pub fn router(shared: Arc<Shared>) -> Router {
+    let api = Router::new()
+        .route("/api/status", get(status))
+        .route("/api/tasks", get(list_tasks).post(add_task))
+        .route("/api/tasks/:id", get(get_task))
+        .route("/api/tasks/:id/model", post(set_task_model))
+        .route("/api/tasks/:id/place", post(set_task_place))
+        .route("/api/tasks/:id/minds", post(set_task_minds))
+        .route("/api/minds", get(minds_settings).post(save_minds_settings))
+        .route("/api/tasks/:id/queue", post(queue_task))
+        .route("/api/tasks/:id/allow-web", post(allow_web))
+        .route("/api/tasks/:id/pause", post(pause_task))
+        .route("/api/tasks/:id/resume", post(resume_task))
+        .route("/api/tasks/:id/close", post(close_task))
+        .route("/api/tasks/:id/reopen", post(reopen_task))
+        .route("/api/tasks/:id/notes", post(add_note))
+        .route("/api/tasks/:id/stop", post(stop_task))
+        .route("/api/tasks/:id/drop", post(drop_task))
+        .route("/api/tasks/:id/done", post(done_task))
+        .route("/api/runs/:id/events", get(run_events))
+        .route("/api/approvals", get(list_approvals))
+        .route("/api/approvals/:id", post(decide))
+        .route(
+            "/api/schedules",
+            get(crate::schedule_api::list).post(crate::schedule_api::add),
+        )
+        .route("/api/schedules/preview", post(crate::schedule_api::preview))
+        .route(
+            "/api/schedules/upcoming",
+            get(crate::schedule_api::upcoming),
+        )
+        .route("/api/schedules/day", get(crate::schedule_api::day))
+        .route(
+            "/api/schedules/starters",
+            get(crate::schedule_api::starters).post(crate::schedule_api::add_starters),
+        )
+        .route(
+            "/api/schedules/starters/remove",
+            post(crate::schedule_api::remove_starters),
+        )
+        .route(
+            "/api/schedule-tools",
+            get(crate::schedule_tools_api::summary),
+        )
+        .route(
+            "/api/schedule-tools/practice",
+            post(crate::schedule_tools_api::set_practice),
+        )
+        .route("/api/schedules/:name/runs", get(crate::schedule_api::runs))
+        .route(
+            "/api/schedules/:name/skip",
+            post(crate::schedule_api::skip_next),
+        )
+        .route("/api/schedules/:name/edit", post(crate::schedule_api::edit))
+        .route(
+            "/api/schedules/:name",
+            axum::routing::delete(crate::schedule_api::delete),
+        )
+        .route(
+            "/api/schedules/:name/enabled",
+            post(crate::schedule_api::set_enabled),
+        )
+        .route(
+            "/api/schedules/:name/run",
+            post(crate::schedule_api::run_now),
+        )
+        .route(
+            "/api/quiet-hours",
+            post(crate::schedule_api::set_quiet_hours),
+        )
+        .route("/api/tasks/:id/later", post(crate::schedule_api::run_later))
+        .route("/api/devices", get(list_devices).post(pair_device))
+        .route("/api/devices/address", get(device_address))
+        .route("/api/notify/send", post(send_notice))
+        .route("/api/devices/:name", axum::routing::delete(revoke_device))
+        .route("/api/shutdown", post(shutdown))
+        .route(
+            "/api/projects",
+            get(crate::projects_api::overview).post(crate::projects_api::save),
+        )
+        .route(
+            "/api/projects/:name/branches",
+            get(crate::projects_api::branches).post(crate::projects_api::clean_branches),
+        )
+        .route(
+            "/api/projects/:name/ignore",
+            get(crate::projects_api::ignore).post(crate::projects_api::save_ignore),
+        )
+        .route("/api/mockups", get(crate::mockups_api::list))
+        .route("/api/mockups/:id", get(crate::mockups_api::one))
+        .route("/api/mockups/:id/html", get(crate::mockups_api::html))
+        .route("/api/mockups/:id/shot", get(crate::mockups_api::shot))
+        .route("/api/mockups/:id/ticket", post(crate::mockups_api::ticket))
+        .route(
+            "/api/mockups/:id/comments",
+            post(crate::mockups_api::comment),
+        )
+        .route(
+            "/api/mockups/comments/:cid",
+            axum::routing::delete(crate::mockups_api::delete_comment),
+        )
+        .route(
+            "/api/mockups/:id/changes",
+            post(crate::mockups_api::changes),
+        )
+        .route(
+            "/api/mockups/:id/approve",
+            post(crate::mockups_api::approve),
+        )
+        .route(
+            "/api/rules",
+            get(crate::projects_api::rules).post(crate::projects_api::save_rule),
+        )
+        .route("/api/tasks/:id/split", post(plan_api::split_task))
+        .route(
+            "/api/tasks/:id/split-decision",
+            post(plan_api::split_decision),
+        )
+        .route(
+            "/api/settings/split",
+            get(plan_api::get_split_mode).post(plan_api::set_split_mode),
+        )
+        .route("/api/tasks/:id/move", post(crate::projects_api::move_task))
+        .route("/api/tasks/:id/bump", post(crate::projects_api::bump))
+        .route("/api/resources", get(gui_api::resources))
+        .route("/api/resources/history", get(gui_api::resources_history))
+        .route("/api/activity", get(gui_api::activity))
+        .route("/api/inbox/read", post(gui_api::inbox_read))
+        .route("/api/changelog", get(gui_api::changelog))
+        .route("/api/sessions", get(gui_api::sessions))
+        .route(
+            "/api/epics",
+            get(plan_api::list_epics).post(plan_api::add_epic),
+        )
+        .route("/api/epics/import", post(plan_api::import_epic))
+        .route("/api/epics/:id", get(plan_api::get_epic))
+        .route("/api/epics/:id/markdown", get(plan_api::epic_markdown))
+        .route("/api/epics/:id/approve", post(plan_api::approve_epic))
+        .route("/api/epics/:id/space", post(plan_api::set_epic_space))
+        .route("/api/epics/:id/models", post(plan_api::set_epic_models))
+        .route("/api/epics/:id/open", post(plan_api::open_epic_folder))
+        .route("/api/tasks/:id/profile", post(plan_api::set_task_profile))
+        .route("/api/epics/:id/replan", post(plan_api::replan_epic))
+        .route("/api/epics/:id/stop", post(plan_api::stop_epic))
+        .route("/api/epics/:id/pause", post(plan_api::pause_epic))
+        .route("/api/epics/:id/resume", post(plan_api::resume_epic))
+        .route("/api/epics/:id/back", post(plan_api::back_epic))
+        .route("/api/epics/:id/goal", post(plan_api::change_goal))
+        .route("/api/epics/:id/add", post(plan_api::add_to_epic))
+        .route("/api/epics/:id/archive", post(plan_api::archive_epic))
+        .route("/api/epics/:id/delete", post(plan_api::delete_epic))
+        .route("/api/prompts", get(plan_api::prompts))
+        .route("/api/prompts/:name", post(plan_api::save_prompt))
+        .route("/api/prompts/:name/restore", post(plan_api::restore_prompt))
+        .route(
+            "/api/prompts/:name/trial",
+            post(plan_api::start_prompt_trial).delete(plan_api::stop_prompt_trial),
+        )
+        .route("/api/tasks/:id/escalate", post(plan_api::escalate))
+        .route("/api/spend", get(plan_api::spend))
+        .route(
+            "/api/step-aside",
+            get(plan_api::step_aside).post(plan_api::set_step_aside),
+        )
+        .route("/api/report", get(plan_api::report))
+        .route("/api/sandbox", get(sandbox_api::overview))
+        .route("/api/sandbox/enabled", post(sandbox_api::set_enabled))
+        .route("/api/sandbox/shared", post(sandbox_api::start_shared))
+        .route(
+            "/api/sandbox/containers/:name/stop",
+            post(sandbox_api::stop),
+        )
+        .route("/api/sandbox/profiles", post(sandbox_api::save_profile))
+        .route(
+            "/api/sandbox/profiles/:name",
+            axum::routing::delete(sandbox_api::delete_profile),
+        )
+        .route(
+            "/api/sandbox/profiles/:name/build",
+            post(sandbox_api::build),
+        )
+        .route("/api/tasks/:id/sandbox", post(sandbox_api::set_task))
+        .route("/api/tasks/:id/changes", get(review_api::changes))
+        .route("/api/tasks/:id/code", get(code_api::overview))
+        .route("/api/tasks/:id/code/files", get(code_api::files))
+        .route("/api/tasks/:id/code/diff", get(code_api::diff))
+        .route("/api/tasks/:id/code/patch", get(code_api::patch))
+        .route("/api/tasks/:id/code/revert", post(code_api::revert))
+        .route("/api/tasks/:id/code/open", post(code_api::open))
+        .route("/api/tasks/:id/code/take", post(code_api::take))
+        .route("/api/tasks/:id/code/compare/:other", get(code_api::compare))
+        .route(
+            "/api/tasks/:id/code/compare/:other/diff",
+            get(code_api::compare_diff),
+        )
+        .route("/api/epics/:id/code", get(code_api::epic_log))
+        .route("/api/tasks/:id/changes/merge", post(review_api::accept))
+        .route("/api/tasks/:id/changes/discard", post(review_api::discard))
+        .route("/api/tasks/:id/snapshot", get(review_api::snapshot))
+        .route(
+            "/api/tasks/:id/snapshot/undo",
+            post(review_api::undo_snapshot),
+        )
+        .route("/api/tasks/:id/changes/pr", post(review_api::pull_request))
+        .route("/api/notices", get(gui_api::notices))
+        .route("/api/models/installed", get(models_api::installed))
+        .route("/api/models/pull", post(models_api::pull))
+        .route("/api/models/remove", post(models_api::remove))
+        .route("/api/models/trial", post(models_api::trial))
+        .route("/api/models/avoid", post(models_api::set_avoid))
+        .route("/api/hold", post(gui_api::set_hold))
+        .route("/api/notify", post(gui_api::set_notify))
+        .route(
+            "/api/command-rules",
+            get(gui_api::command_rules).post(gui_api::set_command_rules),
+        )
+        .route(
+            "/api/command-rules/remove",
+            post(gui_api::remove_command_kind),
+        )
+        .route("/api/notify/test", post(gui_api::test_notification))
+        .route("/api/try", get(crate::try_api::list))
+        .route("/api/try/enabled", post(crate::try_api::set_enabled))
+        .route("/api/try/:key", post(crate::try_api::start))
+        .route("/api/tray/report", post(gui_api::tray_report))
+        .route("/api/costs", get(plan_api::costs))
+        .route("/api/costs/settings", post(plan_api::save_cost_settings))
+        .route(
+            "/api/connections",
+            get(crate::connections_api::page).post(crate::connections_api::save),
+        )
+        .route("/api/connections/reads", get(crate::connections_api::reads))
+        .route(
+            "/api/connections/places",
+            get(crate::connections_api::places),
+        )
+        .route("/api/connections/brief", get(crate::connections_api::brief))
+        .route(
+            "/api/connections/:name",
+            axum::routing::delete(crate::connections_api::remove),
+        )
+        .route(
+            "/api/connections/:name/test",
+            post(crate::connections_api::test),
+        )
+        .route("/api/noticed", get(crate::noticed_api::page))
+        .route("/api/noticed/look", post(crate::noticed_api::look_now))
+        .route(
+            "/api/noticed/settings",
+            post(crate::noticed_api::save_settings),
+        )
+        .route(
+            "/api/noticed/day/pause",
+            post(crate::noticed_api::pause_day),
+        )
+        .route(
+            "/api/noticed/day/forget",
+            post(crate::noticed_api::forget_today),
+        )
+        .route("/api/noticed/:id", post(crate::noticed_api::act))
+        .route("/api/problems", get(plan_api::problems))
+        .route("/api/problems/seen", post(plan_api::problems_seen))
+        .route("/api/diagnostics", get(plan_api::diagnostics))
+        .route("/api/scores", get(gui_api::scores))
+        .route(
+            "/api/grading",
+            get(crate::grading_api::settings).post(crate::grading_api::save_settings),
+        )
+        .route("/api/grading/quality", get(crate::grading_api::quality))
+        .route(
+            "/api/variety",
+            get(crate::variety_api::map).post(crate::variety_api::save_settings),
+        )
+        .route("/api/variety/now", post(crate::variety_api::map_now))
+        .route(
+            "/api/bench",
+            get(crate::bench_api::page).post(crate::bench_api::save_settings),
+        )
+        .route("/api/bench/run", post(crate::bench_api::run_now))
+        .route("/api/bench/lean", post(crate::bench_api::save_lean))
+        .route("/api/bench/stop", post(crate::bench_api::stop))
+        .route("/api/bench/tasks", post(crate::bench_api::put_task))
+        .route(
+            "/api/bench/tasks/:key",
+            post(crate::bench_api::set_active).delete(crate::bench_api::remove),
+        )
+        .route("/api/tasks/:id/bench", post(crate::bench_api::from_task))
+        .route(
+            "/api/scout",
+            get(crate::scout_api::page).post(crate::scout_api::save_settings),
+        )
+        .route("/api/scout/now", post(crate::scout_api::look_now))
+        .route("/api/scout/decide", post(crate::scout_api::decide))
+        .route("/api/scout/try", post(crate::scout_api::try_now))
+        .route("/api/scout/skip", post(crate::scout_api::skip))
+        .route("/api/scout/add", post(crate::scout_api::add))
+        .route("/api/variety/twins", get(crate::variety_api::twins))
+        .route(
+            "/api/reading",
+            get(crate::reading_api::settings).post(crate::reading_api::save_settings),
+        )
+        .route("/api/reading/setup", post(crate::reading_api::setup))
+        .route("/api/reading/try", post(crate::reading_api::try_file))
+        .route("/api/grading/past", post(crate::grading_api::score_past))
+        .route(
+            "/api/tasks/:id/scores",
+            get(crate::grading_api::task_scores),
+        )
+        .route("/api/runs/:id/score", post(crate::grading_api::score_now))
+        .route(
+            "/api/runs/:id/your-score",
+            post(crate::grading_api::your_score),
+        )
+        .route("/api/models", get(gui_api::models))
+        .route("/api/roles", get(gui_api::roles))
+        .route("/api/playbooks", get(gui_api::playbooks))
+        .route("/api/playbooks/:name/run", post(gui_api::run_playbook))
+        .route("/api/runs/:id/walkthrough", get(gui_api::walkthrough))
+        .route("/api/runs/:id/files/:name", get(gui_api::run_file))
+        .route("/api/runs/:id/rate", post(gui_api::rate))
+        .route(
+            "/api/memory",
+            get(gui_api::memory_list).post(gui_api::memory_add),
+        )
+        .route("/api/memory/:id/approve", post(gui_api::memory_approve))
+        .route("/api/memory/:id/archive", post(gui_api::memory_archive))
+        .route("/api/memory/:id/privacy", post(gui_api::memory_privacy))
+        .route("/api/memory/:id/history", get(gui_api::memory_history))
+        .route("/api/memory/:id/restore", post(gui_api::memory_restore))
+        .route("/api/memory/:id/keep", post(gui_api::memory_keep))
+        .route("/api/memory/:id/confirm", post(gui_api::memory_confirm))
+        .route("/api/memory/settle", post(gui_api::memory_settle))
+        .route("/api/memory/export", get(gui_api::memory_export))
+        .route(
+            "/api/memory/keys",
+            get(crate::memory_api::keys).post(crate::memory_api::add_key),
+        )
+        .route(
+            "/api/memory/keys/:name",
+            axum::routing::delete(crate::memory_api::remove_key),
+        )
+        .route("/api/memory/reads", get(crate::memory_api::reads))
+        .route("/api/memory/sync", post(crate::memory_api::sync_now))
+        .route("/api/task-tools", get(gui_api::task_tools))
+        .route(
+            "/api/task-tools/mcp/:name/check",
+            post(gui_api::check_mcp_server),
+        )
+        .route(
+            "/api/rules/suggestions/dismiss",
+            post(gui_api::dismiss_rule_suggestion),
+        )
+        .route(
+            "/api/backups",
+            get(gui_api::backups).post(gui_api::backup_now),
+        )
+        .route("/api/update/install", post(gui_api::install_update))
+        .route("/api/update/check", post(gui_api::check_update))
+        .route("/api/update/progress", get(gui_api::update_progress))
+        .route(
+            "/api/docs",
+            get(crate::docs_api::list).post(crate::docs_api::add),
+        )
+        .route("/api/docs/search", get(crate::docs_api::search))
+        .route(
+            "/api/docs/catalog/:slug",
+            post(crate::docs_api::add_catalog),
+        )
+        .route(
+            "/api/docs/:slug",
+            axum::routing::delete(crate::docs_api::remove),
+        )
+        .route("/api/docs/:slug/build", post(crate::docs_api::rebuild))
+        .route("/api/docs/:slug/links", post(crate::docs_api::set_links))
+        .route("/api/tasks/:id/docs", post(crate::docs_api::set_task_docs))
+        .route("/api/feedback", get(crate::feedback_api::overview))
+        .route(
+            "/api/feedback/settings",
+            post(crate::feedback_api::save_settings),
+        )
+        .route("/api/feedback/run", post(crate::feedback_api::run_now))
+        .route("/api/feedback/replay", post(crate::feedback_api::replay))
+        .route("/api/findings/:id/apply", post(crate::feedback_api::apply))
+        .route(
+            "/api/findings/:id/dismiss",
+            post(crate::feedback_api::dismiss),
+        )
+        .route(
+            "/api/wishes/:name/dismiss",
+            post(crate::feedback_api::dismiss_wish),
+        )
+        .route(
+            "/api/tasks/:id/ask-claude",
+            post(crate::feedback_api::ask_claude),
+        )
+        .layer(middleware::from_fn_with_state(shared.clone(), authenticate));
+    Router::new()
+        .route(
+            "/api/health",
+            get(|| async { Json(json!({"ok": true, "version": env!("CARGO_PKG_VERSION")})) }),
+        )
+        // Memory keys, not device tokens, open these.
+        .route("/mcp/memory", post(crate::memory_api::mcp))
+        .route("/metrics", get(crate::metrics::metrics))
+        .route(
+            "/memory/sync",
+            get(crate::memory_api::sync_list).post(crate::memory_api::sync_take),
+        )
+        .merge(api)
+        .merge(crate::ui::router())
+        .with_state(shared)
+}
+
+/// Every API call needs a device token. Requests through `tailscale serve`
+/// can also be limited to named Tailscale logins.
+async fn authenticate(
+    State(shared): State<Arc<Shared>>,
+    ConnectInfo(_peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    mut req: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    let token = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::UNAUTHORIZED,
+                "a device token is needed; pair this device with `forge devices pair`".into(),
+            )
+        })?;
+    let store = shared.store()?;
+    let device = store.device_for_token(&hash_token(token))?.ok_or_else(|| {
+        ApiError(
+            StatusCode::UNAUTHORIZED,
+            "unknown or revoked device token".into(),
+        )
+    })?;
+    let allowed = &shared.env.config.daemon.tailscale_users;
+    if !allowed.is_empty() {
+        if let Some(login) = headers
+            .get("tailscale-user-login")
+            .and_then(|v| v.to_str().ok())
+        {
+            if !allowed.iter().any(|a| a.eq_ignore_ascii_case(login)) {
+                return Err(forbidden("this Tailscale user is not allowed"));
+            }
+        }
+    }
+    req.extensions_mut().insert(device);
+    Ok(next.run(req).await)
+}
+
+pub(crate) fn require_local(d: &Device) -> Result<(), ApiError> {
+    if d.role == "local" {
+        Ok(())
+    } else {
+        Err(forbidden("this can only be done on the main PC"))
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct Shutdown {
+    /// Stop running tasks too; they are queued again for after the restart.
+    #[serde(default)]
+    force: bool,
+}
+
+/// Stop the service, e.g. to install an update. Main PC only. Refuses while
+/// tasks run unless `force`, which puts them back in the queue.
+async fn shutdown(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    body: Option<Json<Shutdown>>,
+) -> ApiResult {
+    require_local(&device)?;
+    let force = body.map(|b| b.0.force).unwrap_or_default();
+    let running = shared.running.locked().len();
+    if running > 0 && !force {
+        return Err(conflict(&format!(
+            "{running} task(s) are running; wait for them or stop anyway (they will run again afterwards)"
+        )));
+    }
+    let requeued = crate::worker::requeue_running(&shared, "Forge stopped to update")?;
+    forge_core::problems::mark_stopping(&shared.paths.data_dir);
+    shared.shutdown.notify_one();
+    Ok(Json(json!({ "stopping": true, "requeued": requeued })))
+}

@@ -1,0 +1,665 @@
+//! Tasks: list, add, read, and set their model, place and minds.
+
+use super::*;
+
+#[derive(Deserialize)]
+pub(super) struct TaskQuery {
+    status: Option<String>,
+    project: Option<String>,
+    /// Also give the newest tasks' conversations (the Expanded view).
+    #[serde(default)]
+    expand: bool,
+}
+
+/// How many tasks get their conversation in the Expanded list.
+pub(super) const EXPANDED_TASKS: usize = 40;
+
+/// A task as a conversation, oldest first: what you asked, your messages
+/// and answers, and each run's answer, question or error with its stats.
+pub(crate) fn conversation(
+    shared: &Shared,
+    store: &Store,
+    task: &Task,
+) -> anyhow::Result<Vec<Value>> {
+    let mut out: Vec<(chrono::DateTime<chrono::Utc>, Value)> = Vec::new();
+    let ask = if task.spec.trim().is_empty() {
+        task.title.trim()
+    } else {
+        task.spec.trim()
+    };
+    out.push((
+        task.created_at,
+        json!({"who": "you", "kind": "ask", "body": ask}),
+    ));
+    for n in store.list_notes(task.id)? {
+        // Shown in their own places on the task page.
+        if matches!(
+            n.kind.as_str(),
+            "checklist"
+                | forge_core::steps::PROPOSAL_NOTE
+                | forge_core::steps::WHOLE_NOTE
+                | forge_core::feedback::ASK_CLAUDE_NOTE
+                | forge_core::feedback::ASK_CLAUDE_DONE_NOTE
+        ) {
+            continue;
+        }
+        let who = match (n.author.as_str(), n.kind.as_str()) {
+            ("you", "attachment") => "you",
+            (_, forge_core::runner::SUGGESTED_NOTE) => "forge",
+            ("you", _) => "you",
+            (_, "question") => "ask",
+            ("forge", _) => "forge",
+            _ => "model",
+        };
+        let body = if n.kind == "attachment" {
+            format!("Attached: {}", n.body.trim())
+        } else {
+            n.body.trim().to_string()
+        };
+        out.push((
+            n.at,
+            json!({"who": who, "kind": n.kind, "body": body, "author": n.author}),
+        ));
+    }
+    let costs = forge_core::costs::runs(
+        store,
+        &shared.env.config,
+        chrono::DateTime::<chrono::Utc>::MIN_UTC,
+        Some(task.id),
+    )?;
+    // Questions with answers to pick from, by their text.
+    let mut asked: std::collections::HashMap<String, Value> = Default::default();
+    for r in store.list_runs(Some(task.id))? {
+        let events = store.list_events(r.id)?;
+        for e in events.iter().filter(|e| e.kind == "question") {
+            if let (Some(q), Some(a)) = (e.data["question"].as_str(), e.data.get("asked")) {
+                asked.insert(q.trim().to_string(), a.clone());
+            }
+        }
+        let why = events
+            .iter()
+            .find(|e| e.kind == "route")
+            .map(|e| e.data["why"].clone());
+        // How each file was read (see forge_core::reading).
+        let read: Vec<&Value> = events
+            .iter()
+            .filter(|e| e.kind == "read")
+            .map(|e| &e.data)
+            .collect();
+        let stats = json!({
+            "run_id": r.id, "model": r.model, "backend": r.backend, "outcome": r.outcome,
+            "total_ms": r.total_ms, "prompt_tokens": r.prompt_tokens,
+            "completion_tokens": r.completion_tokens, "tokens_per_second": r.tokens_per_second,
+            "cost": costs.iter().find(|c| c.run_id == r.id), "why": why, "read": read,
+        });
+        let Some(at) = r.finished_at else {
+            out.push((
+                r.started_at,
+                json!({"who": "working", "kind": "running", "body": "", "run": stats}),
+            ));
+            continue;
+        };
+        // A question is already in the notes.
+        if r.outcome.as_deref() == Some("waiting") {
+            continue;
+        }
+        let text = r.output.trim();
+        if !text.is_empty() {
+            out.push((
+                at,
+                json!({"who": "model", "kind": "answer", "body": text, "run": stats}),
+            ));
+        } else if let Some(e) = r.error.as_deref().filter(|e| !e.trim().is_empty()) {
+            out.push((
+                at,
+                json!({"who": "error", "kind": "error", "body": e.trim(), "run": stats}),
+            ));
+        }
+    }
+    for (_, v) in out.iter_mut() {
+        if v["who"] == "ask" {
+            if let Some(a) = v["body"].as_str().and_then(|b| asked.get(b.trim())) {
+                v["asked"] = a.clone();
+            }
+        }
+    }
+    out.sort_by_key(|(at, _)| *at);
+    Ok(out
+        .into_iter()
+        .map(|(at, mut v)| {
+            v["at"] = json!(at);
+            v
+        })
+        .collect())
+}
+
+pub(super) async fn list_tasks(
+    State(shared): State<Arc<Shared>>,
+    Query(q): Query<TaskQuery>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let tasks = match q.status {
+        Some(s) => store
+            .tasks_with_status(s.parse()?)?
+            .into_iter()
+            .filter(|t| q.project.as_deref().is_none_or(|p| t.project == p))
+            .collect(),
+        None => store.list_tasks(q.project.as_deref())?,
+    };
+    if !q.expand {
+        return Ok(Json(json!(tasks)));
+    }
+    let mut tasks = tasks;
+    tasks.sort_by_key(|t| std::cmp::Reverse(t.id));
+    let out: Vec<Value> = tasks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let mut v = json!(t);
+            if i < EXPANDED_TASKS {
+                v["conversation"] = json!(conversation(&shared, &store, t).unwrap_or_default());
+            }
+            v
+        })
+        .collect();
+    Ok(Json(json!(out)))
+}
+
+#[derive(Deserialize)]
+pub(super) struct AddTask {
+    project: String,
+    title: String,
+    #[serde(default)]
+    spec: String,
+    kind: Option<String>,
+    model: Option<String>,
+    backend: Option<String>,
+    profile: Option<String>,
+    reviewer: Option<String>,
+    role: Option<String>,
+    #[serde(default = "yes")]
+    queue: bool,
+    /// How it runs Python: "shared", "own" or "off".
+    #[serde(default)]
+    python: String,
+    python_profile: Option<String>,
+    /// Start later: "tonight", "in 2 hours", "tomorrow at 6am".
+    #[serde(default)]
+    at: Option<String>,
+    /// Doc packs to search, on top of the project's and role's.
+    #[serde(default)]
+    docs: Vec<String>,
+    /// Two minds: two models answer, then a merge (see `minds.rs`).
+    #[serde(default)]
+    minds: bool,
+}
+
+pub(super) fn yes() -> bool {
+    true
+}
+
+pub(super) async fn add_task(
+    State(shared): State<Arc<Shared>>,
+    Json(mut b): Json<AddTask>,
+) -> ApiResult {
+    // "@tester check the importer" hands the task to that role.
+    if b.role.is_none() {
+        if let Some((role, rest)) = forge_core::roles::mention(&shared.env.config.roles, &b.title) {
+            if !rest.is_empty() {
+                b.title = rest;
+            }
+            b.role = Some(role);
+        }
+    }
+    // The project's defaults fill in what the task leaves out.
+    if let Some(p) = shared.store()?.get_project(b.project.trim())? {
+        let d = p.defaults;
+        if b.role.is_none() {
+            b.role = d.role;
+        }
+        if b.profile.is_none() {
+            b.profile = d.profile;
+        }
+        if b.backend.is_none() {
+            b.backend = d.backend;
+        }
+        if b.python.is_empty() {
+            if let Some(py) = d.python {
+                let (mode, prof) = match py.split_once(':') {
+                    Some((m, p)) => (m.to_string(), Some(p.to_string())),
+                    None => (py, None),
+                };
+                b.python = mode;
+                if b.python_profile.is_none() {
+                    b.python_profile = prof;
+                }
+            }
+        }
+    }
+    // An ask with a link, a repository or "look up" that says nothing about
+    // what it may do would get the chat profile, which has no web: give it
+    // the research one (read the web, write notes in its own folder).
+    let mut web_why = None;
+    if b.profile.is_none()
+        && b.role.is_none()
+        && shared.env.config.default_profile.is_none()
+        && b.kind
+            .as_deref()
+            .is_none_or(|k| k == "task" || k.is_empty())
+    {
+        if let Some(why) = forge_core::permissions::web_reason(&format!("{}\n{}", b.title, b.spec))
+        {
+            b.profile = Some("research".into());
+            web_why = Some(why);
+        }
+    }
+    if let Some(p) = &b.profile {
+        forge_core::permissions::find_profile(&shared.env.config.profiles, p)?;
+    }
+    if let Some(be) = &b.backend {
+        shared.env.config.pick(Some(be))?;
+    }
+    if let Some(r) = &b.role {
+        forge_core::roles::find_role(&shared.env.config.roles, r)?;
+    }
+    let sandbox = sandbox_api::choice(&shared, &b.python, b.python_profile.as_deref())?;
+    let lib = forge_core::docs::Library::new(&shared.env.data_dir);
+    for d in &b.docs {
+        lib.get(d)?;
+    }
+    // "away": start when you have left the PC for a while.
+    let away = b.at.as_deref().is_some_and(|a| {
+        matches!(
+            a.trim().to_lowercase().as_str(),
+            "away" | "when i'm away" | "when away"
+        )
+    });
+    let not_before = if away {
+        None
+    } else {
+        crate::schedule_api::parse_at(b.at.as_deref())?
+    };
+    let store = shared.store()?;
+    let mut task = store.add_task(&NewTask {
+        project: b.project,
+        title: b.title,
+        spec: b.spec,
+        kind: b.kind,
+        model: b.model,
+        backend: b.backend,
+        profile: b.profile,
+        reviewer: b.reviewer,
+        role: b.role,
+        queued: b.queue,
+        sandbox,
+        ..Default::default()
+    })?;
+    if not_before.is_some() {
+        store.set_not_before(task.id, not_before)?;
+        task.not_before = not_before;
+    }
+    if away {
+        store.set_away(task.id, true)?;
+        task.away = true;
+    }
+    if b.minds && forge_core::minds::allowed(&task) {
+        store.set_task_minds(task.id, 1)?;
+        task.minds = 1;
+    }
+    if !b.docs.is_empty() {
+        let mut links = forge_core::docs::Links::load(&store)?;
+        links.set_for_task(task.id, b.docs);
+        links.save(&store)?;
+    }
+    if let Some(why) = web_why {
+        store.add_note(
+            task.id,
+            "forge",
+            "message",
+            &format!("This task may read the web (the research permissions) because {why}. Change it on this page before it starts if it should not."),
+        )?;
+    }
+    shared.wake.notify_one();
+    let mut out = json!(task);
+    out["web_why"] = json!(web_why);
+    Ok(Json(out))
+}
+
+/// "Allow web for this task and run again": a task that handed back for
+/// want of the web gets the research permissions (or keeps its own, if
+/// they already reach the web) and runs again.
+pub(super) async fn allow_web(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    if task.status == TaskStatus::Running {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "the task is already running".into(),
+        ));
+    }
+    let now = shared.env.profile_for(&task)?;
+    let profile = if forge_core::permissions::reaches_web(&now) {
+        now.name.clone()
+    } else {
+        store.set_task_profile(id, Some("research"))?;
+        "research".to_string()
+    };
+    store.add_note(
+        id,
+        "you",
+        "message",
+        "You may use the web for this task now (web_search, web_fetch and get_repo for public repositories). Carry on from where you stopped.",
+    )?;
+    store.set_task_status(id, TaskStatus::Queued)?;
+    shared.wake.notify_one();
+    Ok(Json(json!({"queued": id, "profile": profile})))
+}
+
+/// Whether the task page offers "Allow web and run again": the task can't
+/// reach the web, isn't running, and it or you asked for the web.
+pub(super) fn web_offer(shared: &Shared, task: &Task, notes: &[forge_core::store::Note]) -> bool {
+    if task.status == TaskStatus::Running || task.status == TaskStatus::Queued {
+        return false;
+    }
+    let Ok(p) = shared.env.profile_for(task) else {
+        return false;
+    };
+    if forge_core::permissions::reaches_web(&p) {
+        return false;
+    }
+    let last_you = notes.iter().rev().find(|n| n.author == "you");
+    let handed = notes
+        .iter()
+        .rev()
+        .find(|n| n.kind == "hand-back")
+        .is_some_and(|n| {
+            let b = n.body.to_lowercase();
+            [
+                "web",
+                "internet",
+                "network",
+                "url",
+                "online",
+                "browse",
+                "fetch",
+                "repository",
+                "clone",
+            ]
+            .iter()
+            .any(|w| b.contains(w))
+        });
+    handed
+        || last_you.is_some_and(|n| forge_core::permissions::asks_for_web(&n.body))
+        || forge_core::permissions::web_reason(&format!("{}\n{}", task.title, task.spec)).is_some()
+}
+
+pub(super) async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    let (live, now) = shared
+        .running
+        .locked()
+        .get(&id)
+        .map(|(t, _)| {
+            (
+                Some(t.live.clone()),
+                json!({"step": t.step, "steps": t.steps, "context": t.context, "started_at": t.started_at}),
+            )
+        })
+        .unwrap_or((None, Value::Null));
+    let runs = store.list_runs(Some(id))?;
+    let notes = store.list_notes(id)?;
+    // Why each run got its model, as the router said.
+    let mut why_model = serde_json::Map::new();
+    for r in &runs {
+        if let Some(e) = store
+            .list_events(r.id)?
+            .into_iter()
+            .find(|e| e.kind == "route")
+        {
+            why_model.insert(r.id.to_string(), e.data["why"].clone());
+        }
+    }
+    let skill = forge_core::reputation::skill_for(
+        task.role.as_deref(),
+        &task.kind,
+        &task.title,
+        &task.spec,
+    );
+    Ok(Json(json!({
+        "task": task,
+        "skill": skill,
+        "why_model": why_model,
+        "web_offer": web_offer(&shared, &task, &notes),
+        "closed": is_closed(&notes),
+        // A plan this task wrote that waits on the epic's page for you.
+        "epic_review": match task.epic_id {
+            Some(e) if matches!(task.kind.as_str(), "plan" | "replan") => store
+                .get_epic(e)?
+                .filter(|e| e.stage == "review" && !e.archived)
+                .and_then(|e| e.proposal.map(|p| json!({"epic": e.id, "questions": p.plan.questions.len(), "steps": p.plan.tasks.len()}))),
+            _ => None,
+        },
+        "notes": notes,
+        "runs": runs,
+        "costs": forge_core::costs::runs(
+            &store,
+            &shared.env.config,
+            chrono::DateTime::<chrono::Utc>::MIN_UTC,
+            Some(id),
+        )?,
+        "live": live,
+        // What it is doing now, for the Working now panel.
+        "now": now,
+        "waiting": forge_core::waiting::for_task(&store, &task)?,
+        // Steps split from this one, and the step this one was split from.
+        "children": store
+            .children_of(id)?
+            .iter()
+            .map(|c| json!({"id": c.id, "title": c.title, "status": c.status, "wait_for": c.wait_for, "role": c.role, "model": c.model}))
+            .collect::<Vec<_>>(),
+        "parent": match task.parent_id {
+            Some(p) => store.get_task(p)?.map(|p| json!({"id": p.id, "title": p.title})),
+            None => None,
+        },
+        "may_split": forge_core::steps::may_split(&store, &task),
+        // Two minds: the two answers this task merges.
+        "minds": minds_of(&store, &task)?,
+        "proposal": forge_core::steps::open_proposal(&store, &task)?,
+        "checklist": checklist(&store, &task)?,
+        // What "done" meant and what was shown, and the Ask Claude card.
+        "feedback": crate::feedback_api::for_task(&shared, &store, &task)?,
+        "docs": crate::docs_api::for_task(&shared, &task),
+        "conversation": conversation(&shared, &store, &task)?,
+    })))
+}
+
+/// The two answers a Two minds task merges, with what each said.
+pub(super) fn minds_of(
+    store: &forge_core::store::Store,
+    task: &Task,
+) -> anyhow::Result<Vec<Value>> {
+    if task.minds != 1 {
+        return Ok(Vec::new());
+    }
+    let grades = store.latest_grades()?;
+    let mut out = Vec::new();
+    for c in store.children_of(task.id)?.iter().filter(|c| c.minds == 2) {
+        let run = store
+            .list_runs(Some(c.id))?
+            .into_iter()
+            .filter(|r| !r.output.trim().is_empty())
+            .max_by_key(|r| r.id);
+        out.push(json!({
+            "id": c.id,
+            "title": c.title,
+            "status": c.status,
+            "model": run.as_ref().map(|r| r.model.clone()).or(c.model.clone()),
+            "answer": run.as_ref().map(|r| forge_core::tools::truncate_middle(
+                forge_core::variety::strip_thinking(&r.output), 2500)),
+            "score": run.as_ref().and_then(|r| grades.get(&r.id)).and_then(|g| g.score),
+        }));
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+pub(super) struct SetMinds {
+    on: bool,
+}
+
+/// Turn Two minds on or off for a task that has not made its two answers.
+pub(super) async fn set_task_minds(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<SetMinds>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    if !forge_core::minds::allowed(&task) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Two minds is for ordinary tasks and steps, not an epic's planning or final check."
+                .into(),
+        ));
+    }
+    if !store.children_of(id)?.is_empty() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "this task already has its two answers (or parts); run it again as it is".into(),
+        ));
+    }
+    store.set_task_minds(id, if b.on { 1 } else { 0 })?;
+    Ok(Json(json!({"task": id, "minds": b.on})))
+}
+
+/// Settings › Two minds: the model that merges.
+pub(super) async fn minds_settings(State(shared): State<Arc<Shared>>) -> ApiResult {
+    Ok(Json(
+        json!({"settings": forge_core::minds::load(&shared.store()?)?}),
+    ))
+}
+
+pub(super) async fn save_minds_settings(
+    State(shared): State<Arc<Shared>>,
+    Json(s): Json<forge_core::minds::Settings>,
+) -> ApiResult {
+    Ok(Json(
+        json!({"settings": forge_core::minds::save(&shared.store()?, &s)?}),
+    ))
+}
+
+#[derive(Deserialize)]
+pub(super) struct SetModel {
+    /// None or empty: let Forge pick the best model for the task.
+    model: Option<String>,
+}
+
+/// Choose the model a task runs on next, or hand the choice back to Forge.
+pub(super) async fn set_task_model(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<SetModel>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    if task.status == TaskStatus::Running {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "the task is running; change its model once it stops".into(),
+        ));
+    }
+    let model = b.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
+    store.set_task_model(id, model)?;
+    Ok(Json(json!({"task": id, "model": model})))
+}
+
+#[derive(Deserialize)]
+pub(super) struct SetPlace {
+    /// A place from forge.toml; none lets Forge pick when there is room.
+    backend: Option<String>,
+}
+
+/// Move a task that has not started to another place to run: another PC,
+/// the cloud, or wherever has room. Used by the Board. Its model is left
+/// for Forge to pick there, since the one it had may not be on that PC.
+pub(super) async fn set_task_place(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<SetPlace>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    if matches!(task.status, TaskStatus::Running | TaskStatus::Checking) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "the task is running; move it once it stops".into(),
+        ));
+    }
+    let backend = b
+        .backend
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty());
+    if let Some(name) = backend {
+        let known = shared.env.config.find(name).ok_or_else(|| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "there is no place called '{name}'; the places are: {}",
+                    shared
+                        .env
+                        .config
+                        .backends
+                        .iter()
+                        .map(|b| b.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )
+        })?;
+        if known.kind == forge_core::backend::BackendKind::Human {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "a model can't hand a task to you this way; answer or reply to it instead".into(),
+            ));
+        }
+    }
+    if task.backend.as_deref() != backend {
+        store.set_task_backend(id, backend)?;
+        if task.model.is_some() {
+            store.set_task_model(id, None)?;
+        }
+        shared.wake.notify_one();
+    }
+    Ok(Json(json!({"task": id, "backend": backend})))
+}
+
+pub(super) async fn queue_task(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    if task.status == TaskStatus::Running {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "the task is already running".into(),
+        ));
+    }
+    store.set_task_status(id, TaskStatus::Queued)?;
+    shared.wake.notify_one();
+    Ok(Json(json!({"queued": id})))
+}
