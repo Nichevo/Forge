@@ -653,11 +653,40 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "tray_notify": crate::gui_api::tray_notify(&store)?,
         "tray_report": *shared.tray_report.locked(),
         "latest_notice": shared.notices.locked().back().map(|n| n.id),
-        "agents": agents(&shared).await,
+        "agents": agents_now(&shared),
         "version": forge_core::update::CURRENT_VERSION,
         "update_available": *shared.update.locked(),
         "update_checked": *shared.update_checked.locked(),
     })))
+}
+
+/// The other PCs' last GPU readings, asking again in the background when
+/// they are over 5 seconds old. A PC that is off made every status call
+/// wait out a 5-second timeout before; now only the background ask waits.
+fn agents_now(shared: &Arc<Shared>) -> Value {
+    let mut cached = shared.agent_reports.locked();
+    let stale = cached
+        .0
+        .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(5));
+    if stale
+        && shared
+            .env
+            .config
+            .backends
+            .iter()
+            .any(|b| b.agent_url.is_some())
+    {
+        // Marked as asked now, so only one ask is out at a time.
+        cached.0 = Some(std::time::Instant::now());
+        let shared = shared.clone();
+        tokio::spawn(async move {
+            let fresh = agents(&shared).await;
+            let mut c = shared.agent_reports.locked();
+            c.0 = Some(std::time::Instant::now());
+            c.1 = fresh;
+        });
+    }
+    cached.1.clone()
 }
 
 /// GPU readings from the agents on other PCs.

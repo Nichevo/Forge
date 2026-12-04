@@ -176,6 +176,9 @@ pub struct Shared {
     pub(crate) approvals: Mutex<HashMap<i64, oneshot::Sender<Answer>>>,
     /// Why Forge is stepping aside for another program right now, if it is.
     pub(crate) stepping_aside: Arc<Mutex<Option<String>>>,
+    /// The other PCs' GPU readings, and when they were last asked for.
+    /// The window's status shows these rather than waiting on each PC.
+    pub(crate) agent_reports: Mutex<(Option<std::time::Instant>, serde_json::Value)>,
     /// Programs you added in the window to always step aside for.
     pub(crate) step_aside_list: Mutex<Vec<String>>,
     pub(crate) running: Mutex<HashMap<i64, (RunningTask, tokio::task::AbortHandle)>>,
@@ -296,6 +299,7 @@ impl Shared {
             paths,
             approvals: Mutex::new(HashMap::new()),
             stepping_aside: Arc::new(Mutex::new(None)),
+            agent_reports: Mutex::new((None, serde_json::Value::Array(Vec::new()))),
             step_aside_list: Mutex::new(Vec::new()),
             running: Mutex::new(HashMap::new()),
             missed: Mutex::new(Vec::new()),
