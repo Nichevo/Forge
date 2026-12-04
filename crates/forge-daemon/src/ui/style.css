@@ -904,7 +904,7 @@ tr.clickable { cursor: pointer; }
 
 /* Time spent stepping aside (This PC). */
 .aside-line { margin: 8px 0; }
-.aside-bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--line); margin: 6px 0 4px; }
+.aside-bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--track); margin: 6px 0 4px; }
 .aside-bar i, .aside-key i { display: block; height: 100%; }
 .aside-key { display: inline-flex; align-items: center; gap: 4px; margin-right: 12px; }
 .aside-key i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
@@ -937,3 +937,42 @@ a.file-line { text-decoration: underline dotted; }
 .bug-pill { text-transform: uppercase; font-size: 11px; }
 .dt tr.bug-high td.c, .dt tr.bug-medium td.c { box-shadow: inset 3px 0 0 var(--bad); }
 .dt tr.bug-row td { padding: 0; }
+
+/* Mermaid diagrams in answers. The frame that draws them stays hidden. */
+.diagram-frame { position: absolute; width: 1px; height: 1px; border: 0; left: -10000px; top: 0; }
+.diagram { margin: 8px 0 2px; overflow-x: auto; }
+.diagram img { max-width: 100%; height: auto; display: block; }
+.diagram-source summary { cursor: pointer; }
+
+/* Whose code survived: written (light) and still there (solid). */
+.survival { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.surv-row { display: grid; grid-template-columns: minmax(90px, 180px) minmax(0, 1fr) max-content; gap: 10px; align-items: center; }
+.surv-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.surv-bar { position: relative; height: 16px; }
+.surv-bar i, .surv-bar b { position: absolute; inset: 0 auto 0 0; border-radius: 4px; }
+.surv-bar i { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.surv-bar b { background: var(--accent); }
+
+/* Epic branch graph. */
+.graph-card { overflow: hidden; }
+.graph-wrap { overflow-x: auto; margin: 8px 0 4px; }
+.epic-graph { width: 100%; max-width: 900px; min-width: 520px; height: auto; display: block; }
+.epic-graph .g-main { stroke: var(--text); stroke-width: 3; }
+.epic-graph .g-branch { fill: none; stroke-width: 3; }
+.epic-graph .g-branch.open { stroke-dasharray: 6 4; }
+.dt .bug-row td { font-family: "Segoe UI", system-ui, sans-serif; white-space: normal; }
+.epic-graph text { font: 12px "Segoe UI", system-ui, sans-serif; fill: var(--muted); paint-order: stroke; stroke: var(--panel); stroke-width: 4px; }
+.epic-graph .g-k { fill: var(--text); font-weight: 600; }
+.epic-graph .g-label { fill: var(--text); }
+.epic-graph a:hover .g-branch { stroke-width: 4.5; }
+
+/* Work trail: the ask, the plan, each step and the follow-ups. */
+.trail { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0 14px; }
+.trail-node { border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; font-size: 13px; background: var(--panel); color: var(--text); text-decoration: none; }
+.trail-node small { display: block; color: var(--muted); font-size: 12px; }
+a.trail-node:hover { border-color: var(--accent); }
+.trail-node.ask { border-color: var(--accent); background: var(--accent-soft); }
+.trail-node.ok { border-left: 3px solid var(--ok); }
+.trail-node.bad { border-left: 3px solid var(--bad); }
+.trail-node.now { border-left: 3px solid var(--accent); }
+.trail-arrow { color: var(--muted); }

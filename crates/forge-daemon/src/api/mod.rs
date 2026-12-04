@@ -196,6 +196,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/epics/import", post(plan_api::import_epic))
         .route("/api/epics/:id", get(plan_api::get_epic))
+        .route("/api/epics/:id/graph", get(plan_api::epic_graph))
         .route("/api/epics/:id/markdown", get(plan_api::epic_markdown))
         .route("/api/epics/:id/approve", post(plan_api::approve_epic))
         .route("/api/epics/:id/space", post(plan_api::set_epic_space))
@@ -265,6 +266,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
             get(code_api::compare_diff),
         )
         .route("/api/epics/:id/code", get(code_api::epic_log))
+        .route("/api/tasks/:id/code/survival", get(code_api::survival))
+        .route("/api/epics/:id/code/survival", get(code_api::epic_survival))
         .route("/api/tasks/:id/changes/merge", post(review_api::accept))
         .route("/api/tasks/:id/changes/discard", post(review_api::discard))
         .route("/api/tasks/:id/snapshot", get(review_api::snapshot))

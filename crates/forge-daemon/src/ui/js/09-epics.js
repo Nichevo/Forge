@@ -202,6 +202,8 @@ async function epic(id) {
         h("td", {}, h("strong", {}, r.id + " "), r.text),
         h("td", {}, r.tasks.map((t) => h("a", { href: "#/tasks/" + t, style: "margin-right:8px" }, "#" + t + (byId[t] && byId[t].status === "done" ? " ✓" : "")))))))
       ) : empty(c.status === "planning" ? "The plan is being written. Requirements appear once it covers every part of the goal." : "No requirements.")),
+    c.total > 0 && !e.proposal && workTrail(epicTrail(c)),
+    c.total > 0 && !e.proposal && epicGraphCard(id),
     h("h2", {}, "Steps"),
     epicSteps(c, byId),
     c.log.length > 0 && h("h2", {}, "What happened"),
@@ -628,4 +630,101 @@ function epicReads(id, reads) {
     h("summary", {}, reads.length ? "Can also read: " + reads.join(", ") : "Let it read other folders or drives"),
     h("p", { class: "muted small" }, "One folder or drive per line, like C:\\ or D:\\Media. They appear read-only inside the container under /read (C:\\ is /read/C), and steps are told where. Nothing there can be changed or deleted."),
     box, h("button", { class: "small primary", onclick: save }, "Save"));
+}
+
+// ---------- Branch graph ----------
+
+// Each step's branch drawn off the epic's base branch over time: merged
+// branches join back, working ones run on to now, and runs that failed or
+// were handed back are marked red.
+function epicGraphCard(id) {
+  const box = h("div", { class: "card graph-card" }, h("div", { class: "muted small" }, "Drawing the branches…"));
+  api("GET", "/api/epics/" + id + "/graph").then((g) => box.replaceChildren(epicGraph(g))).catch((e) => box.replaceChildren(h("div", { class: "bad small" }, e.message)));
+  return box;
+}
+
+function epicGraph(g) {
+  const started = g.steps.filter((s) => s.start);
+  const waiting = g.steps.length - started.length;
+  const head = h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "Branches"),
+    h("span", { class: "muted small" }, (g.git ? "off " + (g.base || "the base branch") : "steps over time (the folder has no git)") + (waiting ? " · " + waiting + " not started yet" : "")));
+  if (!started.length) return h("div", {}, head, empty("No step has started yet."));
+  const now = Date.now();
+  const t0 = Math.min(...started.map((s) => Date.parse(s.start)));
+  // Lanes: a step takes the first lane free when it starts.
+  const lanes = [];
+  const rows = started.slice().sort((a, b) => Date.parse(a.start) - Date.parse(b.start)).map((s) => {
+    const a = Date.parse(s.start), b = s.end ? Date.parse(s.end) : now;
+    let lane = lanes.findIndex((end) => end < a);
+    if (lane < 0) { lane = lanes.length; lanes.push(b); } else lanes[lane] = b;
+    return { s, a, b, lane };
+  });
+  const W = 760, L = 70, R = 76, laneH = 30;
+  const above = Math.ceil(lanes.length / 2), below = Math.floor(lanes.length / 2);
+  const mainY = 22 + above * laneH + 14, H = mainY + below * laneH + 40;
+  // Order, not clock time: each start or end gets its own place along the
+  // line, so short steps don't vanish and labels don't pile up. Steps
+  // still going end at "now".
+  const events = rows.flatMap((r) => [{ r, end: false, t: r.a }, ...(r.s.end ? [{ r, end: true, t: r.b }] : [])])
+    .sort((x, y) => x.t - y.t || (x.r === y.r ? x.end - y.end : 0));
+  const slot = (W - L - R) / (events.length + 1);
+  const pos = new Map();
+  events.forEach((e, i) => pos.set(e.r.s.id + (e.end ? "e" : "s"), L + i * slot));
+  const X = (r, end) => (end && !r.s.end ? W - R : pos.get(r.s.id + (end ? "e" : "s")));
+  const laneY = (lane) => (lane % 2 === 0 ? mainY - (Math.floor(lane / 2) + 1) * laneH : mainY + (Math.floor(lane / 2) + 1) * laneH);
+  const kids = [svgEl("line", { x1: L, x2: W - R, y1: mainY, y2: mainY, class: "g-main" }),
+    svgEl("text", { x: 8, y: mainY + 4, class: "g-k" }, (g.base || "base").slice(0, 10))];
+  rows.forEach(({ s, lane }, i) => {
+    const colour = STEP_COLOURS[i % STEP_COLOURS.length];
+    const y = laneY(lane), xa = X(rows[i], false), xb = Math.max(X(rows[i], true), xa + 40);
+    const joins = s.merged === true || (!g.git && s.status === "done");
+    const open = !s.end;
+    const d = `M${xa},${mainY} C${xa + 10},${mainY} ${xa + 4},${y} ${xa + 14},${y} L${joins ? xb - 14 : xb},${y}` + (joins ? ` C${xb - 4},${y} ${xb - 10},${mainY} ${xb},${mainY}` : "");
+    const link = svgEl("a", { href: "#/tasks/" + s.id },
+      svgEl("title", {}, "#" + s.id + " " + s.title + " · " + (STATUS_WORDS[s.status] || s.status) + (s.merged === false ? " · not merged" + (s.ahead ? " (" + s.ahead + " commits)" : "") : s.merged ? " · merged" : "") + (s.troubles ? " · " + s.troubles + " run(s) went wrong" : "")),
+      svgEl("path", { d, class: "g-branch" + (open ? " open" : ""), stroke: colour }),
+      svgEl("circle", { cx: xa + 14, cy: y, r: 4, fill: "var(--panel)", stroke: colour, "stroke-width": 2.5 }),
+      joins ? svgEl("circle", { cx: xb, cy: mainY, r: 5, fill: colour })
+        : svgEl("circle", { cx: xb, cy: y, r: 4.5, fill: s.status === "failed" ? "var(--bad)" : "var(--panel)", stroke: s.status === "failed" ? "var(--bad)" : colour, "stroke-width": 2.5 }),
+      s.troubles ? svgEl("circle", { cx: (xa + xb) / 2, cy: y, r: 5, fill: "var(--bad)" }) : null,
+      svgEl("text", { x: xa + 22, y: y < mainY ? y - 8 : y + 16, class: "g-label" }, ("#" + s.id + " " + s.title).slice(0, 38)),
+      open && !joins ? svgEl("text", { x: xb + 8, y: y + 4, class: "g-k" }, s.status === "running" || s.status === "checking" ? "working" : (STATUS_WORDS[s.status] || s.status)) : null);
+    kids.push(link);
+  });
+  const day = (t) => new Date(t).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  kids.push(svgEl("text", { x: L, y: H - 8, class: "g-k" }, day(t0)), svgEl("text", { x: W - R, y: H - 8, class: "g-k", "text-anchor": "end" }, "now"),
+    svgEl("text", { x: (L + W - R) / 2, y: H - 8, "text-anchor": "middle" }, "in order, not to scale"));
+  return h("div", {}, head,
+    h("div", { class: "graph-wrap" }, svgEl("svg", { viewBox: `0 0 ${W} ${H}`, class: "epic-graph", role: "img", "aria-label": "Branch graph of the epic's steps" }, kids)),
+    h("div", { class: "muted small" }, "A branch that joins back is merged. Red marks a run that failed or was handed back. Click a branch to open its step."));
+}
+
+// ---------- Work trail ----------
+
+// One piece of work from your ask to its follow-ups, each part clickable.
+function workTrail(nodes) {
+  if (!nodes || nodes.length < 2) return null;
+  return h("div", { class: "trail", role: "list" }, nodes.map((n, i) => [
+    i ? h("span", { class: "trail-arrow", "aria-hidden": "true" }, "→") : null,
+    h(n.href ? "a" : "span", { class: "trail-node " + (n.kind || ""), href: n.href || null, role: "listitem", title: n.tip || null },
+      n.label, n.sub && h("small", {}, n.sub))]));
+}
+
+function shortText(s, n) { s = String(s || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; }
+
+function epicTrail(c) {
+  const e = c.epic;
+  const steps = c.tasks.filter((t) => !["plan", "replan", "replaced"].includes(t.kind) && t.status !== "cancelled" && !t.parent_id);
+  const nodes = [{ label: "Your ask", sub: "“" + shortText(e.goal, 40) + "”", kind: "ask" },
+    { label: "Plan", sub: steps.length + " step" + (steps.length === 1 ? "" : "s") + (c.epic.milestones.length ? ", " + c.epic.milestones.length + " milestones" : "") }];
+  const shown = steps.slice(0, 8);
+  for (const t of shown) {
+    const bad = t.status === "failed" || t.retries > 0;
+    nodes.push({ label: (c.outline && c.outline[t.id] ? c.outline[t.id] + " " : "") + shortText(t.title, 26), sub: (STATUS_WORDS[t.status] || t.status) + (t.retries ? ", tried again" : ""),
+      kind: t.status === "done" && !t.retries ? "ok" : bad ? "bad" : t.status === "running" ? "now" : "", href: "#/tasks/" + t.id, tip: "#" + t.id + " " + t.title });
+  }
+  if (steps.length > shown.length) nodes.push({ label: "+" + (steps.length - shown.length) + " more", sub: "below" });
+  for (const l of c.log.filter((l) => l.kind === "goal" || l.kind === "you").slice(-2)) nodes.push({ label: "Follow-up", sub: "“" + shortText(l.text, 34) + "”", kind: "ask" });
+  if (e.stage === "done") nodes.push({ label: "Done", sub: c.done + " of " + c.total + " steps", kind: "ok" });
+  return nodes;
 }

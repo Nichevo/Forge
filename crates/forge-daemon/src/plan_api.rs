@@ -1454,3 +1454,66 @@ pub async fn back_epic(
     shared.wake.notify_one();
     Ok(Json(json!({"epic": id, "again": again, "files": files})))
 }
+
+/// An epic's steps as branches off its base: when each started and ended,
+/// whether its branch is merged, and the runs that went wrong. Drawn as
+/// the branch graph on the epic page.
+pub async fn epic_graph(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let (tasks, runs, root) = {
+        let store = shared.store()?;
+        if store.get_epic(id)?.is_none() {
+            return Err(ApiError(StatusCode::NOT_FOUND, format!("no epic {id}")));
+        }
+        let tasks: Vec<_> = store
+            .tasks_for_epic(id)?
+            .into_iter()
+            .filter(|t| !matches!(t.kind.as_str(), "plan" | "replan" | "replaced"))
+            .filter(|t| t.status != TaskStatus::Cancelled)
+            .collect();
+        let mut runs = std::collections::BTreeMap::new();
+        for t in &tasks {
+            runs.insert(t.id, store.list_runs(Some(t.id))?);
+        }
+        let root = match tasks.first() {
+            Some(t) => forge_core::space::root_for(&store, &shared.paths.data_dir, t)?,
+            None => None,
+        };
+        (tasks, runs, root)
+    };
+    let (base, branches) = match &root {
+        Some(r) if forge_core::workspace::is_git_repo(r).await => (
+            forge_core::workspace::current_branch(r).await.ok(),
+            forge_core::workspace::task_branches(r)
+                .await
+                .unwrap_or_default(),
+        ),
+        _ => (None, Vec::new()),
+    };
+    let steps: Vec<Value> = tasks
+        .iter()
+        .map(|t| {
+            let rs = runs.get(&t.id).map(Vec::as_slice).unwrap_or(&[]);
+            let start = rs.first().map(|r| r.started_at);
+            let end = if matches!(t.status, TaskStatus::Done | TaskStatus::Failed) {
+                rs.iter().filter_map(|r| r.finished_at).max()
+            } else {
+                None
+            };
+            let troubles = rs
+                .iter()
+                .filter(|r| matches!(r.status, forge_core::store::RunStatus::Failed)
+                    || r.outcome.as_deref().is_some_and(|o| o.contains("hand")))
+                .count();
+            let branch = t.branch.as_deref().and_then(|b| branches.iter().find(|x| x.name == b));
+            json!({
+                "id": t.id, "title": t.title, "status": t.status, "kind": t.kind,
+                "parent_id": t.parent_id, "after": t.after_task,
+                "branch": t.branch, "merged": branch.map(|b| b.merged), "ahead": branch.map(|b| b.ahead),
+                "start": start, "end": end, "runs": rs.len(), "troubles": troubles,
+            })
+        })
+        .collect();
+    Ok(Json(
+        json!({"base": base, "git": !branches.is_empty() || base.is_some(), "steps": steps}),
+    ))
+}
