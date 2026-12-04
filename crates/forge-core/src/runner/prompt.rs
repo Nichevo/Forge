@@ -123,6 +123,7 @@ pub fn environment(
     tools: &[&str],
     no_sandbox: Option<&str>,
     all_contained: bool,
+    reads: &[(std::path::PathBuf, String)],
 ) -> Option<String> {
     if !tools.contains(&"run_command") && !tools.contains(&"run_python") {
         return None;
@@ -157,6 +158,17 @@ pub fn environment(
         ));
     } else if tools.contains(&"run_command") {
         s.push_str(" To run Python, call it as python; no need to check first that it is there or which version it is.");
+    }
+    if tools.contains(&"run_python") && !reads.is_empty() {
+        let list: Vec<String> = reads
+            .iter()
+            .map(|(h, t)| format!("{} is at {t}", h.display()))
+            .collect();
+        s.push_str(&format!(
+            " The container can also read these folders of the PC, but not change them: {}. Use those paths \
+             in code and commands (not drive letters).",
+            list.join("; ")
+        ));
     }
     s.push_str(
         " Facts about this PC (drive space, memory, GPU, what is running) come from system_info; \

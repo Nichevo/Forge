@@ -252,6 +252,13 @@ pub async fn get_epic(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
     }
     let store = shared.store()?;
     let log = store.epic_log(id)?;
+    // Where its steps run, worked out for a step that does the work.
+    let containment = match coverage.tasks.iter().find(|t| {
+        t.role.as_deref() != Some("you") && !matches!(t.kind.as_str(), "plan" | "replan" | "verify")
+    }) {
+        Some(t) => Some(forge_core::containment::for_task(&store, &shared.env, t)?),
+        None => None,
+    };
     let diff = forge_core::epics::diff(&store, id)?;
     drop(store);
     let mut out = json!(coverage);
@@ -270,6 +277,8 @@ pub async fn get_epic(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
         "git": git,
         "python": python,
         "container": container,
+        "reads": forge_core::epics::read_paths(&shared.store()?, id)?,
+        "containment": containment,
         "profiles": profiles,
         "tasks": setup,
         "planned": planned,
@@ -283,6 +292,8 @@ pub struct EpicSpace {
     space: Option<String>,
     /// Container profile its steps share; `off` for none, empty for the default.
     python: Option<String>,
+    /// Folders on this PC its container may read, never change.
+    reads: Option<Vec<String>>,
 }
 
 /// Change where an epic works. Steps that already started keep their folder.
@@ -298,9 +309,27 @@ pub async fn set_epic_space(
     if store.get_epic(id)?.is_none() {
         return Err(ApiError(StatusCode::NOT_FOUND, format!("no epic {id}")));
     }
-    apply_space(&store, id, b.space.as_deref(), b.python.as_deref())?;
-    store.add_epic_log(id, "space", "You changed where it works.")?;
-    Ok(Json(json!({"epic": store.get_epic(id)?})))
+    if let Some(r) = &b.reads {
+        let reads = forge_core::epics::set_read_paths(&store, id, r)
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+        store.add_epic_log(
+            id,
+            "space",
+            &if reads.is_empty() {
+                "Its container reads only its own folder.".to_string()
+            } else {
+                format!("Its container may read (not change): {}.", reads.join(", "))
+            },
+        )?;
+    }
+    if b.space.is_some() || b.python.is_some() {
+        apply_space(&store, id, b.space.as_deref(), b.python.as_deref())?;
+        store.add_epic_log(id, "space", "You changed where it works.")?;
+    }
+    Ok(Json(json!({
+        "epic": store.get_epic(id)?,
+        "reads": forge_core::epics::read_paths(&store, id)?,
+    })))
 }
 
 /// Lock an epic to chosen models (or unlock it): its steps, retries and
@@ -373,6 +402,61 @@ pub async fn open_epic_folder(
     std::fs::create_dir_all(&dir).map_err(anyhow::Error::from)?;
     open_in_explorer(&dir)?;
     Ok(Json(json!({"folder": dir})))
+}
+
+/// Make an epic's folder a git repository, so each later step works on a
+/// branch of its own. Not while a step is running in it.
+pub async fn make_epic_repo(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    require_local(&device)?;
+    let (dir, busy) = {
+        let store = shared.store()?;
+        let e = store
+            .get_epic(id)?
+            .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no epic {id}")))?;
+        let dir = forge_core::space::epic_space(&shared.paths.data_dir, id, &e.space)
+            .or_else(|| {
+                store
+                    .get_project(&e.project)
+                    .ok()
+                    .flatten()
+                    .and_then(|p| p.root)
+                    .map(std::path::PathBuf::from)
+            })
+            .ok_or_else(|| {
+                ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "this epic has no folder yet; pick one under Setup".into(),
+                )
+            })?;
+        let busy = store
+            .tasks_for_epic(id)?
+            .iter()
+            .any(|t| t.status == forge_core::store::TaskStatus::Running);
+        (dir, busy)
+    };
+    if busy {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "a step is working in this folder now; try again when it stops, or pause the epic"
+                .into(),
+        ));
+    }
+    let commit = forge_core::workspace::make_repo(&dir)
+        .await
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    shared.store()?.add_epic_log(
+        id,
+        "space",
+        &format!(
+            "Made {} a git repository (first commit {commit}). Steps that start from now on each get a branch of their own.",
+            dir.display()
+        ),
+    )?;
+    Ok(Json(json!({"folder": dir, "commit": commit})))
 }
 
 fn open_in_explorer(dir: &std::path::Path) -> anyhow::Result<()> {

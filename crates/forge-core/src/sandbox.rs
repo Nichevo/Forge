@@ -354,6 +354,51 @@ pub struct Plan {
     pub epic_id: Option<i64>,
     /// Where Forge notes each container's last use.
     pub data_dir: PathBuf,
+    /// Folders on this PC mounted read-only, and where the code sees them.
+    pub reads: Vec<(PathBuf, String)>,
+}
+
+/// Where a folder on this PC shows inside the container, read-only:
+/// `C:\` at `/read/C`, `D:\Media\TV` at `/read/D/Media/TV`.
+pub fn read_target(host: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for (i, piece) in host
+        .split(['\\', '/'])
+        .filter(|s| !s.is_empty())
+        .enumerate()
+    {
+        let piece = if i == 0 {
+            piece.trim_end_matches(':')
+        } else {
+            piece
+        };
+        let clean: String = piece
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || "._- ".contains(c) {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        parts.push(clean);
+    }
+    if parts.is_empty() {
+        "/read/root".into()
+    } else {
+        format!("/read/{}", parts.join("/"))
+    }
+}
+
+/// The read-only folders, as one label on the container, so a change to
+/// them makes Forge start the container afresh.
+fn reads_label(p: &Plan) -> String {
+    p.reads
+        .iter()
+        .map(|(h, t)| format!("{}={t}", h.display()))
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 pub fn shared_name(profile: &str) -> String {
@@ -467,6 +512,7 @@ pub fn plan(
         task_id,
         epic_id: epic.map(|e| e.id),
         data_dir: data_dir.to_path_buf(),
+        reads: Vec::new(),
     }))
 }
 
@@ -708,6 +754,15 @@ pub fn run_args(p: &Plan) -> Vec<String> {
         "--mount".into(),
         mount,
     ];
+    for (host, target) in &p.reads {
+        args.push("--mount".into());
+        args.push(format!(
+            "type=bind,source={},target={target},readonly",
+            host.to_string_lossy()
+        ));
+    }
+    args.push("--label".into());
+    args.push(format!("forge.reads={}", reads_label(p)));
     if p.mode == Mode::Own {
         args.push("--label".into());
         args.push(format!("forge.task={}", p.task_id));
@@ -737,10 +792,35 @@ pub async fn ensure_container(p: &Plan) -> Result<()> {
         .with_context(|| format!("making {}", p.host_dir.display()))?;
     let state = docker(
         &p.docker,
-        &["inspect", "--format", "{{.State.Running}}", &p.container],
+        &[
+            "inspect",
+            "--format",
+            "{{.State.Running}}|{{index .Config.Labels \"forge.reads\"}}",
+            &p.container,
+        ],
         Duration::from_secs(20),
     )
     .await;
+    // A container made with other read-only folders is made afresh.
+    let state = match state {
+        Ok(s) => {
+            let (running, reads) = s.trim().split_once('|').unwrap_or((s.trim(), ""));
+            // Containers from before this label have no read-only folders.
+            let reads = if reads == "<no value>" { "" } else { reads };
+            if reads != reads_label(p) {
+                let _ = docker(
+                    &p.docker,
+                    &["rm", "-f", &p.container],
+                    Duration::from_secs(60),
+                )
+                .await;
+                Err(anyhow!("made afresh"))
+            } else {
+                Ok(running.to_string())
+            }
+        }
+        Err(e) => Err(e),
+    };
     match state.as_deref() {
         Ok("true") => return Ok(()),
         Ok(_) => {
@@ -1102,6 +1182,23 @@ mod tests {
         }
         assert!(args.contains("target=/work"));
         assert!(args.ends_with("sleep infinity"));
+        // Folders an epic may read are mounted read-only under /read.
+        let mut p = p;
+        p.reads = vec![(PathBuf::from("C:\\"), read_target("C:\\"))];
+        let args = run_args(&p).join(" ");
+        assert!(
+            args.contains("source=C:\\,target=/read/C,readonly"),
+            "{args}"
+        );
+        assert!(args.contains("forge.reads=C:\\=/read/C"), "{args}");
+    }
+
+    #[test]
+    fn read_folders_get_plain_paths_inside() {
+        assert_eq!(read_target("C:\\"), "/read/C");
+        assert_eq!(read_target("D:\\Media\\TV Shows"), "/read/D/Media/TV Shows");
+        assert_eq!(read_target("/home/me/data"), "/read/home/me/data");
+        assert_eq!(read_target("E:\\odd$name"), "/read/E/odd_name");
     }
 
     #[test]
