@@ -1,6 +1,7 @@
 //! Reviewing a task's changes before they reach your copy of the project:
 //! the files it changed with their diff, then merge or throw them away.
 
+use forge_core::Locked;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -34,7 +35,7 @@ fn worktree(task: &Task) -> Option<PathBuf> {
 }
 
 fn not_while_running(shared: &Shared, id: i64) -> Result<(), ApiError> {
-    if shared.running.lock().unwrap().contains_key(&id) {
+    if shared.running.locked().contains_key(&id) {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "the task is running; wait for it to finish or stop it first".into(),

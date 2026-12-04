@@ -43,6 +43,7 @@ mod ui;
 mod variety_api;
 mod worker;
 
+use forge_core::Locked;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -130,20 +131,20 @@ impl Default for RunClock {
 
 impl RunClock {
     pub fn pause(&self) {
-        let mut p = self.paused.lock().unwrap();
+        let mut p = self.paused.locked();
         if p.1.is_none() {
             p.1 = Some(std::time::Instant::now());
         }
     }
     pub fn resume(&self) {
-        let mut p = self.paused.lock().unwrap();
+        let mut p = self.paused.locked();
         if let Some(since) = p.1.take() {
             p.0 += since.elapsed();
         }
     }
     /// Working time so far.
     pub fn active(&self) -> std::time::Duration {
-        let p = self.paused.lock().unwrap();
+        let p = self.paused.locked();
         let waiting = p.0 + p.1.map(|s| s.elapsed()).unwrap_or_default();
         self.started.elapsed().saturating_sub(waiting)
     }
@@ -175,6 +176,9 @@ pub struct Shared {
     pub(crate) approvals: Mutex<HashMap<i64, oneshot::Sender<Answer>>>,
     /// Why Forge is stepping aside for another program right now, if it is.
     pub(crate) stepping_aside: Arc<Mutex<Option<String>>>,
+    /// The other PCs' GPU readings, and when they were last asked for.
+    /// The window's status shows these rather than waiting on each PC.
+    pub(crate) agent_reports: Mutex<(Option<std::time::Instant>, serde_json::Value)>,
     /// Programs you added in the window to always step aside for.
     pub(crate) step_aside_list: Mutex<Vec<String>>,
     pub(crate) running: Mutex<HashMap<i64, (RunningTask, tokio::task::AbortHandle)>>,
@@ -295,6 +299,7 @@ impl Shared {
             paths,
             approvals: Mutex::new(HashMap::new()),
             stepping_aside: Arc::new(Mutex::new(None)),
+            agent_reports: Mutex::new((None, serde_json::Value::Array(Vec::new()))),
             step_aside_list: Mutex::new(Vec::new()),
             running: Mutex::new(HashMap::new()),
             missed: Mutex::new(Vec::new()),
@@ -320,7 +325,7 @@ impl Shared {
 
     /// The latest reading of this PC, if the sampler has taken one.
     pub(crate) fn reading(&self) -> Option<forge_core::resources::Reading> {
-        self.readings.lock().unwrap().back().cloned()
+        self.readings.locked().back().cloned()
     }
 
     /// Write a problem to the service's log and the failure log.
@@ -347,13 +352,13 @@ impl Shared {
             "model_server": r.as_ref().map(|r| &r.model_server),
             "others_cpu_percent": r.as_ref().map(|r| r.others.cpu_percent),
             "fullscreen": r.as_ref().and_then(|r| r.others.fullscreen.clone()),
-            "stepping_aside": *self.stepping_aside.lock().unwrap(),
-            "running": self.running.lock().unwrap().len(),
+            "stepping_aside": *self.stepping_aside.locked(),
+            "running": self.running.locked().len(),
         })
     }
 
     pub(crate) fn set_waiting_reason(&self, task_id: i64, why: Option<String>) {
-        let mut w = self.waiting_reasons.lock().unwrap();
+        let mut w = self.waiting_reasons.locked();
         match why {
             Some(why) => {
                 w.insert(task_id, why);
@@ -365,7 +370,7 @@ impl Shared {
     }
 
     pub(crate) fn add_notice(&self, title: &str, body: &str, tags: &str) {
-        let mut list = self.notices.lock().unwrap();
+        let mut list = self.notices.locked();
         let id = list.back().map_or(1, |n| n.id + 1);
         list.push_back(Notice {
             id,
@@ -384,8 +389,7 @@ impl Shared {
     /// seconds, so the window leaves notifying to it.
     pub(crate) fn tray_running(&self) -> bool {
         self.tray_seen
-            .lock()
-            .unwrap()
+            .locked()
             .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(30))
     }
 
@@ -474,12 +478,12 @@ pub fn prepare(shared: &Shared) -> Result<()> {
     let store = shared.store()?;
     forge_core::problems::import_crashes(&store, &shared.env.secrets, &shared.paths.data_dir)?;
     if let Some(held) = store.get_setting("on_hold")? {
-        *shared.on_hold.lock().unwrap() = held.as_bool().unwrap_or(false);
+        *shared.on_hold.locked() = held.as_bool().unwrap_or(false);
     }
     // A doc pack left half built when Forge stopped is marked as failed.
     let _ = forge_core::docs::Library::new(&shared.paths.data_dir).recover();
     if let Some(list) = store.get_setting("step_aside_for")? {
-        *shared.step_aside_list.lock().unwrap() = serde_json::from_value(list).unwrap_or_default();
+        *shared.step_aside_list.locked() = serde_json::from_value(list).unwrap_or_default();
     }
     for run in store.list_runs(None)? {
         if run.status == forge_core::store::RunStatus::Running {
@@ -594,7 +598,7 @@ pub async fn serve(paths: Paths) -> Result<()> {
     for w in workers {
         w.abort();
     }
-    let running: Vec<i64> = shared.running.lock().unwrap().keys().copied().collect();
+    let running: Vec<i64> = shared.running.locked().keys().copied().collect();
     for id in running {
         worker::stop_task(&shared, id, "Forge was stopped")?;
     }

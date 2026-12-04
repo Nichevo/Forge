@@ -1266,9 +1266,7 @@ pub fn stays_inside(cmd: &str) -> bool {
             Some(f) if f.eq_ignore_ascii_case("nul") || f == "/dev/null" => true,
             Some(f) => !value_escapes(f),
         };
-        let program_ok = ws
-            .first()
-            .map_or(true, |w| !escapes(w) || program_path_ok(w));
+        let program_ok = ws.first().is_none_or(|w| !escapes(w) || program_path_ok(w));
         target_ok && program_ok && ws.iter().skip(1).all(|w| !escapes(w))
     })
 }

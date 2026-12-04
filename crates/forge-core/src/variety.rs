@@ -470,7 +470,7 @@ pub fn all_pairs(
 ) -> Vec<Pair> {
     let picked: Vec<&Answer> = answers
         .iter()
-        .filter(|a| skill.map_or(true, |s| a.skill == s))
+        .filter(|a| skill.is_none_or(|s| a.skill == s))
         .collect();
     let mut out = Vec::new();
     for (i, a) in models.iter().enumerate() {
@@ -712,7 +712,7 @@ pub fn quality(
     let mut sums: HashMap<String, (f64, usize)> = HashMap::new();
     for a in answers
         .iter()
-        .filter(|a| skill.map_or(true, |s| a.skill == s))
+        .filter(|a| skill.is_none_or(|s| a.skill == s))
     {
         let v = match (a.run_id.and_then(|r| scores.get(&r)), a.correct) {
             (Some(s), _) => Some(*s),
@@ -756,7 +756,7 @@ pub fn build(store: &Store, models: &[(String, Option<u64>)], skill: Option<&str
     let counts = |m: &str| {
         answers
             .iter()
-            .filter(|a| a.model == m && skill.map_or(true, |s| a.skill == s))
+            .filter(|a| a.model == m && skill.is_none_or(|s| a.skill == s))
             .count()
     };
     let dots: Vec<Dot> = names
@@ -767,10 +767,10 @@ pub fn build(store: &Store, models: &[(String, Option<u64>)], skill: Option<&str
             let mut far: Option<(String, f64)> = None;
             for (j, o) in names.iter().enumerate() {
                 if let Some(d) = dist[i][j].filter(|_| i != j) {
-                    if near.as_ref().map_or(true, |(_, x)| d < *x) {
+                    if near.as_ref().is_none_or(|(_, x)| d < *x) {
                         near = Some((o.clone(), d));
                     }
-                    if far.as_ref().map_or(true, |(_, x)| d > *x) {
+                    if far.as_ref().is_none_or(|(_, x)| d > *x) {
                         far = Some((o.clone(), d));
                     }
                 }
@@ -1020,7 +1020,7 @@ pub fn new_task_answers(store: &Store) -> Result<Vec<Answer>> {
         }
         let skill = crate::reputation::skill_for(t.role.as_deref(), &t.kind, &t.title, &t.spec);
         let key = (task_item(t), r.model.clone());
-        if latest.get(&key).map_or(true, |(o, _)| r.id > o.id) {
+        if latest.get(&key).is_none_or(|(o, _)| r.id > o.id) {
             latest.insert(key, (r, skill.to_string()));
         }
     }
@@ -1031,7 +1031,7 @@ pub fn new_task_answers(store: &Store) -> Result<Vec<Answer>> {
     let mut out: Vec<Answer> = latest
         .iter()
         .filter(|((item, _), _)| models_per_item.get(item.as_str()).copied().unwrap_or(0) >= 2)
-        .filter(|(key, (r, _))| kept.get(key).map_or(true, |run| *run != Some(r.id)))
+        .filter(|(key, (r, _))| kept.get(key).is_none_or(|run| *run != Some(r.id)))
         .map(|((item, model), (r, skill))| Answer {
             item: item.clone(),
             skill: skill.clone(),

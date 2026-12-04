@@ -2,6 +2,7 @@
 //! any other dashboard. It takes a metrics key (`forge devices metrics-key`),
 //! which opens nothing else, or a device token.
 
+use forge_core::Locked;
 use std::fmt::Write;
 use std::sync::Arc;
 
@@ -179,7 +180,7 @@ pub async fn metrics(
         "forge_tasks_running",
         "gauge",
         "Tasks running now.",
-        shared.running.lock().unwrap().len() as f64,
+        shared.running.locked().len() as f64,
     );
     if let Some(r) = shared.reading() {
         o.one(

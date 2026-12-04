@@ -537,7 +537,7 @@ pub fn outline(tasks: &[Task], milestones: usize) -> BTreeMap<i64, String> {
     for t in top.iter().filter(|t| {
         milestones == 0
             || t.milestone
-                .map_or(true, |m| m < 0 || m as usize >= milestones)
+                .is_none_or(|m| m < 0 || m as usize >= milestones)
     }) {
         counter += 1;
         let n = counter.to_string();

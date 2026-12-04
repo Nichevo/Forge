@@ -1,5 +1,6 @@
 //! The JSON API used by the CLI on this PC and by paired devices.
 
+use forge_core::Locked;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -191,6 +192,9 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/profile", post(plan_api::set_task_profile))
         .route("/api/epics/:id/replan", post(plan_api::replan_epic))
         .route("/api/epics/:id/stop", post(plan_api::stop_epic))
+        .route("/api/epics/:id/pause", post(plan_api::pause_epic))
+        .route("/api/epics/:id/resume", post(plan_api::resume_epic))
+        .route("/api/epics/:id/back", post(plan_api::back_epic))
         .route("/api/epics/:id/goal", post(plan_api::change_goal))
         .route("/api/epics/:id/add", post(plan_api::add_to_epic))
         .route("/api/epics/:id/archive", post(plan_api::archive_epic))
@@ -509,8 +513,7 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
     let store = shared.store()?;
     let running: Vec<_> = shared
         .running
-        .lock()
-        .unwrap()
+        .locked()
         .values()
         .map(|(t, _)| t.snapshot())
         .collect();
@@ -554,7 +557,7 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
     queued_list.sort_by_key(|t| t.id);
     let all = store.list_tasks(None)?;
     let queue_why = {
-        let reasons = shared.waiting_reasons.lock().unwrap().clone();
+        let reasons = shared.waiting_reasons.locked().clone();
         crate::gui_api::queue_reasons(&all, &reasons)
     };
     let to_read = crate::gui_api::to_read(&store, &all)?;
@@ -616,7 +619,7 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
             .collect::<Vec<_>>(),
         "pending_approvals": store.list_approvals(Some(ApprovalStatus::Pending))?,
         "suggested": suggested_tasks(&store)?,
-        "missed_schedules": *shared.missed.lock().unwrap(),
+        "missed_schedules": *shared.missed.locked(),
         // Which project each running task and each approval belongs to,
         // so the window can show one project at a time.
         "task_projects": task_projects,
@@ -634,7 +637,7 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "queued_tasks": queued_tasks,
         "limits": shared.env.config.limits,
         "cloud_ready": shared.env.config.cloud.backend.is_some(),
-        "stepping_aside": *shared.stepping_aside.lock().unwrap(),
+        "stepping_aside": *shared.stepping_aside.locked(),
         "problems_unseen": store.unseen_problems()?,
         "noticed": crate::noticed_api::showing(&store, 5),
         "bench": forge_core::bench::headline(&store).ok().flatten(),
@@ -648,16 +651,45 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
             .filter(|b| b.cloud)
             .map(|b| b.name.clone())
             .collect::<Vec<_>>(),
-        "on_hold": *shared.on_hold.lock().unwrap(),
+        "on_hold": *shared.on_hold.locked(),
         "tray": shared.tray_running(),
         "tray_notify": crate::gui_api::tray_notify(&store)?,
-        "tray_report": *shared.tray_report.lock().unwrap(),
-        "latest_notice": shared.notices.lock().unwrap().back().map(|n| n.id),
-        "agents": agents(&shared).await,
+        "tray_report": *shared.tray_report.locked(),
+        "latest_notice": shared.notices.locked().back().map(|n| n.id),
+        "agents": agents_now(&shared),
         "version": forge_core::update::CURRENT_VERSION,
-        "update_available": *shared.update.lock().unwrap(),
-        "update_checked": *shared.update_checked.lock().unwrap(),
+        "update_available": *shared.update.locked(),
+        "update_checked": *shared.update_checked.locked(),
     })))
+}
+
+/// The other PCs' last GPU readings, asking again in the background when
+/// they are over 5 seconds old. A PC that is off made every status call
+/// wait out a 5-second timeout before; now only the background ask waits.
+fn agents_now(shared: &Arc<Shared>) -> Value {
+    let mut cached = shared.agent_reports.locked();
+    let stale = cached
+        .0
+        .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(5));
+    if stale
+        && shared
+            .env
+            .config
+            .backends
+            .iter()
+            .any(|b| b.agent_url.is_some())
+    {
+        // Marked as asked now, so only one ask is out at a time.
+        cached.0 = Some(std::time::Instant::now());
+        let shared = shared.clone();
+        tokio::spawn(async move {
+            let fresh = agents(&shared).await;
+            let mut c = shared.agent_reports.locked();
+            c.0 = Some(std::time::Instant::now());
+            c.1 = fresh;
+        });
+    }
+    cached.1.clone()
 }
 
 /// GPU readings from the agents on other PCs.
@@ -696,7 +728,7 @@ async fn shutdown(
 ) -> ApiResult {
     require_local(&device)?;
     let force = body.map(|b| b.0.force).unwrap_or_default();
-    let running = shared.running.lock().unwrap().len();
+    let running = shared.running.locked().len();
     if running > 0 && !force {
         return Err(conflict(&format!(
             "{running} task(s) are running; wait for them or stop anyway (they will run again afterwards)"
@@ -845,7 +877,7 @@ async fn list_tasks(State(shared): State<Arc<Shared>>, Query(q): Query<TaskQuery
         Some(s) => store
             .tasks_with_status(s.parse()?)?
             .into_iter()
-            .filter(|t| q.project.as_deref().map_or(true, |p| t.project == p))
+            .filter(|t| q.project.as_deref().is_none_or(|p| t.project == p))
             .collect(),
         None => store.list_tasks(q.project.as_deref())?,
     };
@@ -945,7 +977,7 @@ async fn add_task(State(shared): State<Arc<Shared>>, Json(mut b): Json<AddTask>)
         && shared.env.config.default_profile.is_none()
         && b.kind
             .as_deref()
-            .map_or(true, |k| k == "task" || k.is_empty())
+            .is_none_or(|k| k == "task" || k.is_empty())
     {
         if let Some(why) = forge_core::permissions::web_reason(&format!("{}\n{}", b.title, b.spec))
         {
@@ -1102,8 +1134,7 @@ async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> Api
         .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
     let (live, now) = shared
         .running
-        .lock()
-        .unwrap()
+        .locked()
         .get(&id)
         .map(|(t, _)| {
             (
@@ -1772,7 +1803,7 @@ fn carry_on(
     note: Option<String>,
 ) -> anyhow::Result<bool> {
     let id = approval.id;
-    let sender = shared.approvals.lock().unwrap().remove(&id);
+    let sender = shared.approvals.locked().remove(&id);
     let resumed_live = match sender {
         Some(tx) => {
             let answer = if allow {

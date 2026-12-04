@@ -415,7 +415,7 @@ async fn tick(shared: &Arc<Shared>) -> anyhow::Result<()> {
         .config
         .models
         .in_trial_hours(chrono::Local::now().hour());
-    let away = forge_core::resources::idle_seconds().map_or(true, |s| s >= IDLE_FOR);
+    let away = forge_core::resources::idle_seconds().is_none_or(|s| s >= IDLE_FOR);
     let bench_running = forge_core::bench::rounds(&store)?.iter().any(|r| !r.done());
     if !night || !away || busy(shared) || bench_running {
         return Ok(());

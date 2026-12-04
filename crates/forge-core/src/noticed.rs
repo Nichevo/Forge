@@ -310,7 +310,7 @@ impl Finding {
     pub fn showing(&self, now: DateTime<Utc>) -> bool {
         match self.status.as_str() {
             "new" => true,
-            "later" => self.until.map_or(true, |u| u <= now),
+            "later" => self.until.is_none_or(|u| u <= now),
             _ => false,
         }
     }
@@ -523,7 +523,7 @@ pub fn due(s: &Settings, last: Option<DateTime<Utc>>, now: DateTime<Utc>, zone: 
     if now - start > Duration::hours(18) {
         return false;
     }
-    last.map_or(true, |l| l < start)
+    last.is_none_or(|l| l < start)
 }
 
 /// Weigh what the sources found and keep the best, at most what is left
@@ -1142,7 +1142,7 @@ pub fn from_pc(
     let mut unused: Vec<(String, u64)> = store
         .list_models(None)?
         .into_iter()
-        .filter(|m| m.first_seen < month && last_used.get(&m.name).map_or(true, |t| *t < month))
+        .filter(|m| m.first_seen < month && last_used.get(&m.name).is_none_or(|t| *t < month))
         .filter_map(|m| m.size_mb.map(|s| (m.name, s)))
         .collect();
     let model_line = |(name, mb): &(String, u64)| {
@@ -2071,7 +2071,7 @@ pub async fn from_news(
     // Only fresh items, once each.
     let mut seen = HashSet::new();
     items.retain(|i| {
-        i.when.map_or(true, |w| now - w < Duration::days(7))
+        i.when.is_none_or(|w| now - w < Duration::days(7))
             && seen.insert(i.link.clone())
             && !i.link.is_empty()
     });

@@ -4,6 +4,20 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.46.0
+
+- **Pause an epic, or send it back a step.** The epic page has **Pause the epic** (nothing new starts, running steps pause where they are, Resume carries on) and **Go back to a step**: that step and every one after it run again, told what to do differently, with the option to put the folder back as it was before that step.
+- **Tasks stay off your PC's software.** Tasks and the planner are told that the Python container sees only the task's folder, that facts about the PC (such as drive space) come from `system_info`, that repeating work is a Forge schedule, and never to install software on the PC unless asked. A task with no container is told why, and the task page says so.
+- **The window no longer stalls when the other PC is off.** Every status update asked the second PC's agent for its GPU reading and waited up to 5 seconds for it. Readings are now fetched in the background: with a PC that does not answer, a status update went from 5 seconds to 6 ms.
+- **Plans with small slips are read, not handed back.** A milestone given by name, step numbers counted from 0, written as text or by title, and one requirement given as text are read as meant. What is still wrong is said in plain words.
+- **Two windows opening Forge at once can't break the database.** Migrations take the write lock first, so two connections no longer both try to create the same table.
+- **One failed request no longer breaks the rest.** If a request crashed while holding a shared lock, every later request touching it failed until Forge restarted. They now carry on.
+- **Same task, other models only lists real re-runs** (trials, bake-offs and replays), not a schedule's daily run with the same title.
+- **Cloud spend that fails to save shows on the Problems page**, so it can't slip past the spend cap unseen.
+- **Security updates** for the libraries that read ZIP, Word, PowerPoint, Excel and PDF files and for the bundled SQLite, after advisories against the old versions.
+- **Lighter in the background.** The window checks for changes every 15 seconds while it is hidden or minimised (every 2 while you can see it), and tasks are indexed by status.
+- **Under the hood.** File readers moved into their own crate; the tools, the store, the task runner, the API tests and the window's script (6,500 lines) are split into files of a few hundred lines each; the longest functions are broken up. New CI checks: dependency advisories and licences, the oldest supported Rust, CodeQL, a lint and unit tests for the window's script, and monthly dependency updates.
+
 ## 0.45.3
 
 - **Plans read as plans.** A planning task's conversation shows its questions (with why, the choices and what Forge assumes if you don't answer), the requirements and the steps, instead of raw JSON. The JSON is still there under **Show the JSON**.

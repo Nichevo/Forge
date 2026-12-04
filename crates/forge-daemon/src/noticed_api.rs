@@ -3,6 +3,7 @@
 //! (when you turn it on) your day, and the Noticed page's API. See
 //! `forge_core::noticed`.
 
+use forge_core::Locked;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -152,7 +153,7 @@ async fn look_inner(shared: &Arc<Shared>, by_hand: bool) -> Result<noticed::Last
             let stale = settings
                 .news
                 .memory_topics_at
-                .map_or(true, |t| Utc::now() - t > chrono::Duration::days(7));
+                .is_none_or(|t| Utc::now() - t > chrono::Duration::days(7));
             if let (true, Some((backend, name))) = (stale, &model) {
                 let facts: Vec<String> = {
                     let store = shared.store()?;
@@ -255,8 +256,7 @@ pub(crate) async fn look_if_due(shared: &Arc<Shared>) -> Result<()> {
     if !noticed::due(&settings, last.at, Utc::now(), zone(shared)) {
         return Ok(());
     }
-    if !shared.running.lock().unwrap().is_empty() || shared.stepping_aside.lock().unwrap().is_some()
-    {
+    if !shared.running.locked().is_empty() || shared.stepping_aside.locked().is_some() {
         return Ok(());
     }
     if let Some(idle) = forge_core::resources::idle_seconds() {
@@ -292,7 +292,7 @@ async fn watch_once(shared: &Arc<Shared>) -> Result<()> {
     let zone = zone(shared);
     let data = shared.paths.data_dir.clone();
     if s.sources.apps {
-        let reading = shared.readings.lock().unwrap().back().cloned();
+        let reading = shared.readings.locked().back().cloned();
         if let Some(r) = reading {
             noticed::note_busy(&data, &r, now.with_timezone(&zone).date_naive())?;
         }
@@ -350,8 +350,7 @@ async fn summarise_if_due(
     .await?;
     let about = day::describe(&list, &files, &commits);
     // The model only while nothing else needs the PC.
-    let quiet = shared.running.lock().unwrap().is_empty()
-        && shared.stepping_aside.lock().unwrap().is_none();
+    let quiet = shared.running.locked().is_empty() && shared.stepping_aside.locked().is_none();
     let (note, suggestion) = match (
         quiet,
         local_model(shared, s.day.model.as_deref().or(s.model.as_deref()))?,

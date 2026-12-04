@@ -3,6 +3,7 @@
 //! task, and the loop that runs the weekly look back while the PC is idle
 //! (see `forge_core::feedback` and `forge_core::lookback`).
 
+use forge_core::Locked;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -301,9 +302,9 @@ pub async fn ask_claude(
 /// Something is using the PC or Forge is working: the look back's model
 /// calls wait.
 fn busy(shared: &Shared) -> bool {
-    !shared.running.lock().unwrap().is_empty()
-        || shared.stepping_aside.lock().unwrap().is_some()
-        || *shared.on_hold.lock().unwrap()
+    !shared.running.locked().is_empty()
+        || shared.stepping_aside.locked().is_some()
+        || *shared.on_hold.locked()
 }
 
 /// Seconds the keyboard and mouse must be still before a look back starts.

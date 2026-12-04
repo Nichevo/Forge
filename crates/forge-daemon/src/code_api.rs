@@ -4,6 +4,7 @@
 //! copying a patch and opening the work in VS Code. See
 //! `forge_core::history` for how the history is kept.
 
+use forge_core::Locked;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -44,7 +45,7 @@ fn history_of(shared: &Shared, task: &Task) -> Result<History, ApiError> {
 
 /// True if a running task works in this folder.
 fn folder_busy(shared: &Shared, folder: &std::path::Path) -> Result<bool, ApiError> {
-    let ids: Vec<i64> = shared.running.lock().unwrap().keys().copied().collect();
+    let ids: Vec<i64> = shared.running.locked().keys().copied().collect();
     let store = shared.store()?;
     for id in ids {
         if let Some(t) = store.get_task(id)? {
@@ -126,7 +127,7 @@ pub async fn overview(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
             pending = !t.is_empty();
         }
     }
-    let running = shared.running.lock().unwrap().contains_key(&id);
+    let running = shared.running.locked().contains_key(&id);
     let steps: Vec<_> = steps
         .into_iter()
         .map(|s| {
@@ -540,7 +541,7 @@ pub async fn epic_log(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
                 continue;
             }
             // Only this epic's steps, plus starts and your own changes.
-            let ours = s.meta.task_id.map_or(true, |t| names.contains_key(&t));
+            let ours = s.meta.task_id.is_none_or(|t| names.contains_key(&t));
             if !ours {
                 continue;
             }
@@ -550,4 +551,49 @@ pub async fn epic_log(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
     }
     rows.sort_by_key(|r| std::cmp::Reverse(r["step"]["at"].as_i64().unwrap_or(0)));
     Ok(Json(json!({"steps": rows, "folders": folders.len()})))
+}
+
+/// Put a step's folder back as it was before `tasks`' first recorded
+/// checkpoint, undoing that step and everything after it there. Recorded
+/// as your own change, so it can be undone in turn. `None` when the steps
+/// recorded nothing.
+pub(crate) async fn put_back_before(
+    shared: &Shared,
+    tasks: &[i64],
+    first: &Task,
+    label: &str,
+) -> Result<Option<String>, ApiError> {
+    let h = history_of(shared, first)?;
+    not_busy(shared, &h)?;
+    let steps = h.steps().await?;
+    let Some(step) = steps
+        .iter()
+        .find(|s| s.meta.task_id.is_some_and(|t| tasks.contains(&t)))
+    else {
+        return Ok(None);
+    };
+    let from = match &step.parent {
+        Some(p) => p.clone(),
+        None => return Ok(None),
+    };
+    let now = h.now().await?;
+    let patch = h.diff(&from, &now, None, true).await?;
+    if patch.trim().is_empty() {
+        return Ok(None);
+    }
+    h.unapply(&patch)
+        .await
+        .map_err(|e| ApiError(StatusCode::CONFLICT, format!("{e:#}")))?;
+    let title = format!("You put the folder back as it was before {label}");
+    h.record(
+        Kind::Revert,
+        &Meta {
+            task_id: Some(first.id),
+            title: title.clone(),
+            role: Some("you".into()),
+            ..Meta::default()
+        },
+    )
+    .await?;
+    Ok(Some(title))
 }

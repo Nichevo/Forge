@@ -579,7 +579,7 @@ fn fill_fix(w: &mut Wish) {
     w.fix = "build".into();
     w.fix_text = "No Forge tool or common MCP server does this yet. Copy the request below into Claude Code to add it to Forge.".into();
     w.request = Some(format!(
-        "Add a tool named `{}` to Forge's task tools (crates/forge-core/src/tools.rs). Local models asked for it {} time(s){}.\n\
+        "Add a tool named `{}` to Forge's task tools (crates/forge-core/src/tools/). Local models asked for it {} time(s){}.\n\
          What they wanted it for:\n{}\n\
          Follow AGENTS.md: the tool goes through permissions::Guard, gets a plain description for approval cards (explain.rs), \
          a test, and a line in the README.",
@@ -645,7 +645,7 @@ pub fn best_local(store: &Store, cfg: &ForgeConfig, skill: &str) -> Result<Optio
     let scores = crate::reputation::scores_for_skill(&all, skill);
     let local = scores
         .into_iter()
-        .filter(|s| cfg.find(&s.backend).map_or(true, |b| !b.cloud))
+        .filter(|s| cfg.find(&s.backend).is_none_or(|b| !b.cloud))
         .filter(|s| s.runs > 0)
         .max_by(|a, b| a.value().total_cmp(&b.value()));
     Ok(local.map(|s| LocalRecord {

@@ -9,6 +9,7 @@
 //!
 //! One snapshot per task, under `snapshots/task-N` in Forge's data folder.
 
+use crate::Locked;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -192,7 +193,7 @@ impl Snapshot {
         let Some(rel) = self.relative(path) else {
             return Ok(());
         };
-        let mut m = self.state.lock().unwrap();
+        let mut m = self.state.locked();
         if m.files.contains_key(&rel) {
             return Ok(());
         }
@@ -203,7 +204,7 @@ impl Snapshot {
     /// Before the task's first command: copy the whole folder, so whatever
     /// the command changes can be put back.
     pub fn before_command(&self) -> Result<()> {
-        let mut m = self.state.lock().unwrap();
+        let mut m = self.state.locked();
         if m.listed.is_some() {
             return Ok(());
         }
@@ -225,12 +226,12 @@ impl Snapshot {
 
     /// True when commands ran on a folder too big to copy whole.
     pub fn partial(&self) -> bool {
-        self.state.lock().unwrap().partial
+        self.state.locked().partial
     }
 
     /// What differs now from before the task.
     pub fn changes(&self) -> Vec<Change> {
-        let m = self.state.lock().unwrap();
+        let m = self.state.locked();
         let mut out = Vec::new();
         for (rel, before) in &m.files {
             let now = self.root.join(rel);
@@ -278,7 +279,7 @@ impl Snapshot {
     /// snapshot.
     pub fn undo(&self) -> Result<Undone> {
         let changes = self.changes();
-        let m = self.state.lock().unwrap();
+        let m = self.state.locked();
         let mut done = Undone::default();
         for c in &changes {
             let now = self.root.join(&c.path);

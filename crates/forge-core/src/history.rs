@@ -16,6 +16,7 @@
 //! `.gitignore`, `.forgeignore` and rebuilt folders such as `node_modules`
 //! are left out, and a folder too big to record is skipped with a note.
 
+use crate::Locked;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -167,7 +168,7 @@ pub fn dir_for(data_dir: &Path, folder: &Path) -> PathBuf {
 /// one at a time.
 fn lock_for(git_dir: &Path) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: Mutex<Option<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = Mutex::new(None);
-    let mut g = LOCKS.lock().unwrap();
+    let mut g = LOCKS.locked();
     g.get_or_insert_with(HashMap::new)
         .entry(git_dir.to_path_buf())
         .or_default()

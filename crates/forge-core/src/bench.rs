@@ -743,7 +743,7 @@ pub fn nightly_due(store: &Store) -> Result<bool> {
         .filter(|r| r.label == "nightly")
         .map(|r| r.started_at)
         .max()
-        .map_or(true, |t| Utc::now() - t > Duration::hours(20)))
+        .is_none_or(|t| Utc::now() - t > Duration::hours(20)))
 }
 
 /// When a round ran, how many passed, how many were judged, and why it ran.

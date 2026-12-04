@@ -4,8 +4,10 @@ description = "Core library for Forge: Ollama client, task store, resource monit
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+publish.workspace = true
 
 [dependencies]
+forge-files = { path = "../forge-files" }
 anyhow.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
@@ -21,31 +23,20 @@ sysinfo.workspace = true
 toml.workspace = true
 tokio.workspace = true
 regex.workspace = true
-html2text.workspace = true
-pdf-extract.workspace = true
 cron.workspace = true
 sha2.workspace = true
 getrandom.workspace = true
 zip.workspace = true
 base64 = "0.22"
-# Reading files of other kinds (see reading.rs, ocr.rs, transcribe.rs).
-calamine = { version = "0.39", default-features = false, features = ["dates"] }
-quick-xml = "0.37"
 mail-parser = "0.11"
-cfb = "0.16"
-csv = "1"
-lopdf = "0.34"
-fax = "0.2.7"
-flate2 = "1"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "webp", "gif", "bmp"] }
-ocrs = "0.14"
-rten = "0.28"
-rten-tensor = "0.28"
-symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4", "mp3", "flac", "wav", "pcm", "ogg", "vorbis", "adpcm"] }
 tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect"] }
 
 [target.'cfg(windows)'.dependencies]
 keyring.workspace = true
 
 [dev-dependencies]
+# Only to build sample files in tests; the readers themselves are in forge-files.
+lopdf = "0.42"
+flate2 = "1"
+cfb = "0.16"
 axum.workspace = true

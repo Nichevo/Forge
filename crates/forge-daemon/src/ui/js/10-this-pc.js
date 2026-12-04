@@ -1,0 +1,375 @@
+// ---------- Morning report ----------
+
+async function report() {
+  const r = await api("GET", "/api/report");
+  return h("div", {},
+    h("div", { class: "row spread" }, h("h1", {}, "Morning report"), h("span", { class: "muted small" }, "since " + new Date(r.since).toLocaleString())),
+    h("div", { class: "banner" }, r.markdown.split("\n").find((l) => /\d+ done/.test(l)) || ""),
+    h("div", { class: "card md" }, markdown(r.markdown, null)));
+}
+
+// ---------- Problems: the failure log ----------
+
+let problemsAll = false;
+async function problems() {
+  const r = await api("GET", "/api/problems" + (problemsAll ? "?all=true" : ""));
+  const list = r.problems;
+  const copy = h("button", { class: "primary", onclick: act(async () => {
+    const d = await api("GET", "/api/diagnostics");
+    try {
+      await navigator.clipboard.writeText(d.text);
+    } catch {
+      // No clipboard here: show the text to copy by hand.
+      const box = h("textarea", { class: "prompt", readonly: "readonly" });
+      box.value = d.text;
+      document.getElementById("diag").replaceChildren(h("div", { class: "card" },
+        h("p", { class: "muted small" }, "Select all of this and copy it."), box));
+      box.select();
+      return null;
+    }
+    return d;
+  }, (d) => d ? "Copied. Secrets, your user name, home folder and email addresses were taken out." : "Copy the text below") }, "Copy diagnostics");
+  return h("div", {},
+    h("div", { class: "row spread" },
+      h("h1", {}, "Problems"),
+      h("div", { class: "row" },
+        h("label", { class: "row small", style: "gap:6px;margin:0" },
+          h("input", { type: "checkbox", checked: problemsAll ? "checked" : null, onchange: (e) => { problemsAll = e.target.checked; render(); } }),
+          "Show seen ones"),
+        r.unseen > 0 && h("button", { onclick: act(() => api("POST", "/api/problems/seen", {}), "Marked as seen") }, "Mark all seen"),
+        copy)),
+    h("p", { class: "muted" }, "Every failure Forge hits, with what caused it and what was going on at the time. ",
+      "Copy diagnostics puts these, your settings and the service log on the clipboard, with secrets and personal paths taken out, ready to paste into an issue or a chat."),
+    h("div", { id: "diag" }),
+    list.length === 0 ? empty(problemsAll ? "No problems recorded." : "No new problems.") :
+      h("div", {}, list.map(problemCard)));
+}
+
+function problemCard(p) {
+  const ctx = p.context || {};
+  const pc = ctx.pc || {};
+  const facts = [
+    p.task_id && h("a", { href: "#/tasks/" + p.task_id }, "Task " + p.task_id + (ctx.title ? ": " + ctx.title : "")),
+    ctx.model && (ctx.model + (ctx.backend ? " on " + ctx.backend : "")),
+    ctx.minutes !== undefined && ctx.minutes !== null && ctx.minutes + " min in",
+    pc.cpu_percent !== undefined && pc.cpu_percent !== null && "CPU " + Math.round(pc.cpu_percent) + "%",
+    pc.ram_used_mb && "RAM " + gb(pc.ram_used_mb) + "/" + gb(pc.ram_total_mb) + " GB",
+    pc.gpus && pc.gpus[0] && "VRAM " + gb(pc.gpus[0].vram_used_mb) + "/" + gb(pc.gpus[0].vram_total_mb) + " GB",
+    pc.stepping_aside && "stepping aside",
+  ].filter(Boolean);
+  const hasMore = (p.detail && p.detail !== p.summary) || Object.keys(ctx).length > 0;
+  return h("div", { class: "card problem " + p.level + (p.seen ? " seen" : "") },
+    h("div", { class: "row spread" },
+      h("div", { class: "row" }, pill(p.level), h("span", { class: "muted small" }, p.source)),
+      h("span", { class: "muted small", title: new Date(p.last_at).toLocaleString() },
+        ago(p.last_at) + (p.count > 1 ? " · " + p.count + " times since " + new Date(p.first_at).toLocaleString() : ""))),
+    h("div", { class: "summary" }, p.summary),
+    facts.length > 0 && h("div", { class: "muted small facts" }, facts.flatMap((f, i) => i ? [" · ", f] : [f])),
+    hasMore && h("details", {},
+      h("summary", { class: "small" }, "Cause and context"),
+      p.detail && p.detail !== p.summary && h("pre", {}, p.detail),
+      Object.keys(ctx).length > 0 && h("pre", {}, JSON.stringify(ctx, null, 2))));
+}
+
+// ---------- This PC: what Forge is using ----------
+
+function moveSelect(t) {
+  const names = ((projectsCache && projectsCache.projects) || []).map((p) => p.name);
+  if (!names.includes(t.project)) names.push(t.project);
+  const sel = select(names.map((n) => [n, n === t.project ? "In " + n : "Move to " + n]), t.project, { title: "Which project this task is in", class: "small" });
+  sel.addEventListener("change", act(async () => {
+    const r = await api("POST", `/api/tasks/${t.id}/move`, { project: sel.value });
+    await loadProjects(true);
+    return r;
+  }, (r) => "Moved to " + r.project));
+  return sel;
+}
+
+// One line on why nothing runs, counting the queued tasks by what holds
+// them up; each task's own reason is listed under Queued.
+function queuedSummary(list, here) {
+  const where = here ? " in this project" : "";
+  if (!list.length) return "Nothing is running" + where + ".";
+  const steps = list.filter((t) => (t.why || "").startsWith("not waiting for the GPU")).length;
+  const room = list.length - steps;
+  const parts = [];
+  if (steps) parts.push(steps + " wait for earlier steps");
+  if (room) parts.push(room + " wait for room to run");
+  return "Nothing is running" + where + ". " + list.length + " queued: " + parts.join(", ") + ". Why each one waits is under Queued.";
+}
+
+function waitingReason(t) {
+  if (!["queued", "handed-back"].includes(t.status)) return "";
+  if (t.not_before && new Date(t.not_before) > new Date()) return "";
+  return (status.waiting_reasons || {})[String(t.id)] || "";
+}
+
+function mb(v) {
+  if (v === null || v === undefined) return "–";
+  return v >= 1024 ? gb(v) + " GB" : Math.round(v) + " MB";
+}
+function rate(kbps) {
+  if (kbps === null || kbps === undefined) return "–";
+  return kbps >= 1024 ? (kbps / 1024).toFixed(1) + " MB/s" : Math.round(kbps) + " KB/s";
+}
+function biggestGpu(r) {
+  return (r.gpus || []).reduce((a, g) => (!a || g.vram_total_mb > a.vram_total_mb ? g : a), null);
+}
+
+// Small meters in the sidebar: CPU, RAM and network, always in view.
+function drawMeters() {
+  const el = document.getElementById("meters");
+  const r = status.reading;
+  if (!r) { el.replaceChildren(); return; }
+  const meter = (name, value, pct) => h("div", { class: "gpu" },
+    h("div", { class: "label" }, h("span", {}, name), h("span", {}, value)),
+    pct === null ? "" : h("div", { class: "bar" }, h("div", { style: "width:" + Math.min(100, Math.max(0, pct)) + "%" })));
+  el.replaceChildren(
+    meter("CPU", Math.round(r.cpu_percent) + "%", r.cpu_percent),
+    meter("RAM", gb(r.ram_used_mb) + "/" + gb(r.ram_total_mb) + " GB", r.ram_total_mb ? (100 * r.ram_used_mb) / r.ram_total_mb : 0),
+    meter("Network", "↓" + rate(r.net_down_kbps) + " ↑" + rate(r.net_up_kbps), null));
+}
+
+// A line chart on a canvas. `series` is [{label, color, values}]; nulls are gaps.
+// opts: { legend: "peak" to show each line's highest value instead of its
+// last, labels: [left, right] under the graph }. A series with dash: true
+// is drawn dashed (an average under its peak).
+function chart(series, max, format, opts) {
+  opts = opts || {};
+  const canvas = h("canvas", { class: "chart", height: "140" });
+  const legend = h("div", { class: "legend" }, series.map((s) => {
+    const vals = s.values.filter((v) => v !== null && v !== undefined);
+    const shown = opts.legend === "peak" ? (vals.length ? Math.max(...vals) : undefined) : [...s.values].reverse().find((v) => v !== null && v !== undefined);
+    return h("span", {}, h("i", { style: "background:" + s.color + (s.dash ? ";opacity:.55" : "") }), s.label + " " + (shown === undefined ? "–" : format(shown)));
+  }), opts.labels && h("span", { class: "chart-span muted" }, opts.labels[0] + " → " + opts.labels[1]));
+  requestAnimationFrame(() => {
+    const ratio = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth || 400, hgt = 140;
+    canvas.width = w * ratio; canvas.height = hgt * ratio;
+    const c = canvas.getContext("2d");
+    c.scale(ratio, ratio);
+    const css = getComputedStyle(document.documentElement);
+    const top = Math.max(max || 0, ...series.flatMap((s) => s.values.filter((v) => v !== null && v !== undefined)), 1);
+    c.strokeStyle = css.getPropertyValue("--line"); c.lineWidth = 1;
+    c.fillStyle = css.getPropertyValue("--muted"); c.font = "11px system-ui";
+    for (const f of [0, 0.5, 1]) {
+      const y = 4 + (hgt - 8) * (1 - f);
+      c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke();
+      if (f > 0) c.fillText(format(top * f), 4, y + 12);
+    }
+    for (const s of series) {
+      const n = s.values.length;
+      c.strokeStyle = s.color; c.lineWidth = s.dash ? 1.5 : 2; c.setLineDash(s.dash ? [4, 3] : []); c.globalAlpha = s.dash ? 0.7 : 1; c.beginPath();
+      let pen = false;
+      s.values.forEach((v, i) => {
+        if (v === null || v === undefined) { pen = false; return; }
+        const x = n < 2 ? w : (w * i) / (n - 1);
+        const y = 4 + (hgt - 8) * (1 - v / top);
+        if (pen) c.lineTo(x, y); else c.moveTo(x, y);
+        pen = true;
+      });
+      c.stroke();
+      c.setLineDash([]); c.globalAlpha = 1;
+    }
+  });
+  return h("div", {}, canvas, legend);
+}
+
+const COLORS = { a: "#d9661f", b: "#2f6fb0", c: "#2f8a4c", d: "#8e5bb5" };
+
+// This PC over an hour to a month, from the minute Forge keeps (30 days).
+const USAGE_RANGES = [["1h", "1 hour"], ["6h", "6 hours"], ["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"]];
+let usageRange = "24h";
+try { usageRange = localStorage.getItem("forge-usage-range") || "24h"; } catch (e) { /* private window */ }
+let usageCache = null;
+async function usageOverTime(g) {
+  // The page redraws every 2 s; the minutes change once a minute.
+  if (!usageCache || usageCache.range !== usageRange || Date.now() - usageCache.got > 30000) {
+    usageCache = { range: usageRange, got: Date.now(), data: (await api("GET", "/api/resources/history?range=" + usageRange)).over };
+  }
+  const o = usageCache.data;
+  const chips = h("div", { class: "chip-row" }, USAGE_RANGES.map(([k, label]) =>
+    h("button", { class: "small" + (k === usageRange ? " primary" : ""), onclick: () => {
+      usageRange = k; try { localStorage.setItem("forge-usage-range", k); } catch (e) { /* fine */ }
+      render();
+    } }, label)));
+  const head = h("div", { class: "row spread" }, h("h2", {}, "Over time"), chips);
+  if (!o.minutes) return h("div", {}, head, empty("Forge keeps a minute of use at a time from version 0.45.1. The first shows here a minute after it starts."));
+  // One slot per step, so a time Forge was off shows as a gap.
+  const since = new Date(o.since).getTime();
+  const slots = Math.ceil((new Date(o.until).getTime() - since) / (o.step_s * 1000));
+  const line = (k) => {
+    const out = new Array(slots).fill(null);
+    for (const p of o.points) {
+      const i = Math.floor((new Date(p.at).getTime() - since) / (o.step_s * 1000));
+      if (i >= 0 && i < slots) out[i] = p[k];
+    }
+    return out;
+  };
+  const long = usageRange === "7d" || usageRange === "30d";
+  const at = (iso) => new Date(iso).toLocaleString([], long ? { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" } : { hour: "numeric", minute: "2-digit" });
+  const labels = [at(o.since), "now"];
+  const pk = o.peaks || {};
+  const peakTile = (name, key, fmt, of) => pk[key] && h("div", { class: "card tile" },
+    h("div", { class: "muted small" }, "Highest " + name), h("div", { class: "big" }, fmt(pk[key].value) + (of ? " / " + of : "")), h("div", { class: "muted small" }, at(pk[key].at)));
+  const gpuName = g ? g.name.replace("NVIDIA GeForce ", "") : "GPU";
+  const card = (title, c) => h("div", { class: "card" }, h("h3", {}, title), c);
+  const pct = (v) => Math.round(v) + "%";
+  // Busiest hours of the day (your time), averaged over the range.
+  const hours = o.hours || [];
+  const strip = (label, key, top, fmt) => {
+    const has = hours.some((x) => x.minutes && x[key] !== null && x[key] !== undefined);
+    if (!has) return null;
+    return h("div", { class: "hour-row" }, h("span", { class: "hour-label small muted" }, label),
+      hours.map((x) => {
+        const v = x[key];
+        const f = x.minutes && v !== null && v !== undefined ? Math.min(1, v / (top || 1)) : null;
+        return h("span", { class: "hour-cell" + (f === null ? " none" : ""), style: f === null ? null : "--f:" + f.toFixed(2),
+          title: x.hour + ":00 · " + (f === null ? "no readings" : fmt(v) + " on average over " + x.minutes + " min") });
+      }));
+  };
+  return h("div", {},
+    head,
+    h("p", { class: "muted small" }, "Solid lines are the peaks, dashed the averages, each point " + (o.step_s >= 3600 ? Math.round(o.step_s / 360) / 10 + " h" : Math.round(o.step_s / 60) + " min") + ". Forge keeps 30 days."),
+    h("div", { class: "grid tiles" },
+      peakTile("CPU", "cpu", pct),
+      peakTile("RAM", "ram_mb", (v) => gb(v), o.ram_total_mb && gb(o.ram_total_mb) + " GB"),
+      peakTile("VRAM", "vram_mb", (v) => gb(v), o.vram_total_mb && gb(o.vram_total_mb) + " GB"),
+      peakTile("GPU busy", "gpu", pct),
+      peakTile("GPU power", "power_w", (v) => Math.round(v) + " W"),
+      peakTile("download", "down_kbps", rate)),
+    h("div", { class: "grid charts", style: "margin-top:12px" },
+      card("CPU", chart([{ label: "Peak", color: COLORS.a, values: line("cpu_max") }, { label: "Average", color: COLORS.a, dash: true, values: line("cpu_avg") }], 100, pct, { legend: "peak", labels })),
+      card("RAM", chart([{ label: "Peak", color: COLORS.a, values: line("ram_max_mb") }, { label: "Average", color: COLORS.a, dash: true, values: line("ram_avg_mb") },
+        { label: "Models", color: COLORS.b, values: line("models_max_mb") }, { label: "Forge", color: COLORS.c, values: line("forge_max_mb") }], o.ram_total_mb, mb, { legend: "peak", labels })),
+      o.vram_total_mb && card("VRAM, " + gpuName, chart([{ label: "Peak", color: COLORS.a, values: line("vram_max_mb") }, { label: "Average", color: COLORS.a, dash: true, values: line("vram_avg_mb") }], o.vram_total_mb, mb, { legend: "peak", labels })),
+      pk.gpu && card("GPU busy", chart([{ label: "Peak", color: COLORS.b, values: line("gpu_max") }, { label: "Average", color: COLORS.b, dash: true, values: line("gpu_avg") }], 100, pct, { legend: "peak", labels })),
+      card("Network", chart([{ label: "Down", color: COLORS.b, values: line("down_max_kbps") }, { label: "Up", color: COLORS.d, values: line("up_max_kbps") }], 0, rate, { legend: "peak", labels })),
+      card("Tasks running", chart([{ label: "Most at once", color: COLORS.c, values: line("tasks") }], 2, (v) => String(Math.round(v)), { legend: "peak", labels }))),
+    h("h3", {}, "Busiest hours of the day"),
+    h("p", { class: "muted small" }, "The average for each hour of the day over the " + USAGE_RANGES.find((r) => r[0] === usageRange)[1] + ", in your time. Darker is busier; point at a square for the number."),
+    h("div", { class: "card hours" },
+      h("div", { class: "hour-row" }, h("span", { class: "hour-label" }), hours.map((x) => h("span", { class: "hour-cell head small muted" }, x.hour % 3 === 0 ? String(x.hour) : ""))),
+      strip("CPU", "cpu", 100, pct),
+      strip("GPU", "gpu", 100, pct),
+      strip("RAM", "ram_mb", o.ram_total_mb, (v) => gb(v) + " GB"),
+      strip("VRAM", "vram_mb", o.vram_total_mb, (v) => gb(v) + " GB")));
+}
+
+async function system() {
+  const [d, spend, aside] = await Promise.all([api("GET", "/api/resources"), api("GET", "/api/spend"), api("GET", "/api/step-aside")]);
+  const r = d.now;
+  const lim = d.limits;
+  const hist = d.history || [];
+  if (!r) return h("div", {}, h("h1", {}, "This PC"), empty("The first reading comes a few seconds after Forge starts."));
+  const g = biggestGpu(r);
+  const col = (k) => hist.map((x) => x[k]);
+  const tile = (name, value, sub) => h("div", { class: "card tile" },
+    h("div", { class: "muted small" }, name), h("div", { class: "big" }, value), h("div", { class: "muted small" }, sub || ""));
+  return h("div", {},
+    h("h1", {}, "This PC"),
+    h("p", { class: "muted" }, "What this PC is doing now, over the last ten minutes and over up to 30 days (with its peaks and busiest hours), what Forge itself uses, and the limits Forge keeps to. A task waits rather than start when starting it would cross a limit."),
+    h("div", { class: "grid tiles" },
+      tile("CPU, whole PC", Math.round(r.cpu_percent) + "%", "Forge " + r.forge.cpu_percent.toFixed(1) + "% · models " + r.model_server.cpu_percent.toFixed(1) + "%"),
+      tile("RAM, whole PC", gb(r.ram_used_mb) + " / " + gb(r.ram_total_mb) + " GB", "Forge " + mb(r.forge.ram_mb) + " · models " + mb(r.model_server.ram_mb)),
+      g ? tile("VRAM, " + g.name.replace("NVIDIA GeForce ", ""), gb(g.vram_used_mb) + " / " + gb(g.vram_total_mb) + " GB",
+        [g.util_percent !== null && g.util_percent !== undefined && "busy " + g.util_percent + "%", g.temperature_c && g.temperature_c + " °C", g.power_w && Math.round(g.power_w) + " W"].filter(Boolean).join(" · "))
+        : tile("GPU", "No reading", "No NVIDIA GPU was found"),
+      tile("Network, whole PC", "↓ " + rate(r.net_down_kbps), "↑ " + rate(r.net_up_kbps)),
+      tile("Cloud spend this month", "$" + spend.summary.month_usd.toFixed(2) + " / $" + spend.summary.monthly_cap_usd.toFixed(0),
+        spend.backend ? "today $" + spend.summary.today_usd.toFixed(2) + " · at most $" + spend.summary.task_cap_usd.toFixed(2) + " a task" : "no cloud backend set"),
+      tile("Free disk", r.disk_free_mb === null || r.disk_free_mb === undefined ? "–" : gb(r.disk_free_mb) + " GB", "where Forge keeps its data")),
+    aside.now && h("div", { class: "banner aside", style: "margin-top:12px" }, "Forge is stepping aside: " + aside.now + "."),
+    h("h2", {}, "Last ten minutes"),
+    h("div", { class: "grid charts" },
+      h("div", { class: "card" }, h("h3", {}, "CPU"), chart([{ label: "PC", color: COLORS.a, values: col("cpu") }], 100, (v) => Math.round(v) + "%")),
+      h("div", { class: "card" }, h("h3", {}, "RAM"), chart([
+        { label: "PC", color: COLORS.a, values: col("ram_used_mb") },
+        { label: "Models", color: COLORS.b, values: col("model_ram_mb") },
+        { label: "Forge", color: COLORS.c, values: col("forge_ram_mb") }], r.ram_total_mb, mb)),
+      g && h("div", { class: "card" }, h("h3", {}, "VRAM"), chart([{ label: "Used", color: COLORS.a, values: col("vram_used_mb") }], g.vram_total_mb, mb)),
+      h("div", { class: "card" }, h("h3", {}, "Network"), chart([
+        { label: "Down", color: COLORS.b, values: col("net_down_kbps") },
+        { label: "Up", color: COLORS.d, values: col("net_up_kbps") }], 0, rate))),
+    await usageOverTime(g),
+    h("h2", {}, "Running tasks"),
+    d.running.length ? h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, "Task"), h("th", {}, "Model"), h("th", { class: "num" }, "VRAM"), h("th", { class: "num" }, "RAM"), h("th", { class: "num" }, "Downloaded"), h("th", {}, "Started")),
+      d.running.map((t) => h("tr", { class: "clickable", onclick: () => (location.hash = "#/tasks/" + t.task_id) },
+        h("td", {}, "#" + t.task_id + " " + t.title), h("td", {}, t.model, h("div", { class: "muted small" }, t.backend)),
+        h("td", { class: "num" }, mb(t.vram_mb)), h("td", { class: "num" }, mb(t.ram_mb)),
+        h("td", { class: "num" }, t.web_mb.toFixed(1) + " / " + lim.max_web_mb_per_task + " MB"), h("td", {}, ago(t.started_at))))))
+      : empty("Nothing is running."),
+    h("h2", {}, "Waiting to start"),
+    d.waiting.length ? d.waiting.map((w) => h("div", { class: "card clickable attention", onclick: () => (location.hash = "#/tasks/" + w.task_id) },
+      h("strong", {}, "#" + w.task_id + " " + w.title), h("div", { class: "muted" }, w.why)))
+      : empty("No task is held back by a limit."),
+    h("h2", {}, "Other programs"),
+    h("p", { class: "muted small" }, aside.enabled
+      ? "Forge steps aside, starting nothing new and pausing running tasks, while a full-screen game or app runs, while other programs keep the CPU or GPU busy, or while a program on your list is open."
+      : "Stepping aside is turned off ([limits] step_aside = false)."),
+    stepAsideTable(aside),
+    h("h2", {}, "Models loaded now"),
+    d.loaded_models.length ? h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, "Model"), h("th", {}, "Where"), h("th", { class: "num" }, "VRAM"), h("th", { class: "num" }, "RAM (spilled)")),
+      d.loaded_models.map((m) => h("tr", {}, h("td", {}, m.model), h("td", {}, m.backend), h("td", { class: "num" }, mb(m.vram_mb)),
+        h("td", { class: "num" + (m.ram_mb > 0 ? " warn" : "") }, mb(m.ram_mb))))))
+      : empty("No model is loaded on this PC."),
+    h("h2", {}, "Limits"),
+    h("p", { class: "muted small" }, "Change these under [limits] in forge.toml, then restart Forge."),
+    h("div", { class: "table-wrap" }, h("table", {},
+      [["Tasks running at once", lim.max_running],
+       ["VRAM kept free", mb(lim.vram_reserve_mb)],
+       ["Let models spill into RAM", lim.allow_cpu_offload ? "yes" : "no"],
+       ["RAM kept free", mb(lim.min_free_ram_mb)],
+       ["Start no task above CPU", lim.max_cpu_percent + "%"],
+       ["Start no task above GPU heat", lim.max_gpu_temp_c + " °C"],
+       ["Disk kept free", mb(lim.min_free_disk_mb)],
+       ["Longest a task may work", lim.max_task_minutes + " minutes (waiting for you does not count)"],
+       ["Most a task may download", lim.max_web_mb_per_task + " MB"],
+       ["Schedules fire at most every", lim.min_schedule_minutes + " minutes"],
+       ["Service log started afresh at", lim.max_log_mb + " MB"],
+       ["Finished task worktrees removed after", lim.keep_worktrees_days ? lim.keep_worktrees_days + " days" : "never"],
+       ["Cloud spend each month at most", "$" + spend.summary.monthly_cap_usd.toFixed(2)],
+       ["Cloud spend per task at most", "$" + spend.summary.task_cap_usd.toFixed(2)],
+       ["Step aside when other programs use more CPU than", lim.max_other_cpu_percent + "%"],
+       ["Step aside when the GPU is busy (not with Forge) above", lim.max_other_gpu_percent + "%"],
+       ["Step aside when other programs hold more VRAM than", mb(lim.max_other_vram_mb)],
+       ["Step aside on battery (laptops)", lim.step_aside_on_battery ? "yes" : "no"],
+       ["\"When I'm away\" tasks start after", lim.away_minutes + " min without keyboard or mouse"],
+       ["Unload models while stepping aside", lim.unload_when_stepping_aside ? "yes" : "no"],
+       ["Send to the cloud after", spend.backend && spend.escalate_after_handbacks ? spend.escalate_after_handbacks + " hand-backs" : "never by itself"]]
+        .map(([k, v]) => h("tr", {}, h("td", {}, k), h("td", { class: "num" }, v))))));
+}
+
+function stepAsideTable(aside) {
+  const list = aside.list || [];
+  const save = (next) => act(() => api("POST", "/api/step-aside", { list: next }), "Saved");
+  const listed = (name) => list.concat(aside.from_config || []).some((n) => n.toLowerCase() === name.toLowerCase());
+  const o = aside.others;
+  const add = h("input", { "data-keep": "aside-add", placeholder: "A program's name, e.g. obs64 or Resolve" });
+  return h("div", {},
+    o && h("div", { class: "muted small", style: "margin-bottom:6px" },
+      "All other programs: CPU " + o.cpu_percent.toFixed(0) + "% · RAM " + mb(o.ram_mb) + (o.vram_mb != null ? " · VRAM " + mb(o.vram_mb) : "") + (o.fullscreen ? " · " + o.fullscreen + " is open" : "")),
+    o && o.top.length ? h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, "Program"), h("th", { class: "num" }, "CPU"), h("th", { class: "num" }, "RAM"), h("th", { class: "num" }, "VRAM"), h("th", {}, "")),
+      o.top.map((a) => h("tr", {},
+        h("td", {}, a.name, a.processes > 1 ? h("span", { class: "muted small" }, " ×" + a.processes) : ""),
+        h("td", { class: "num" }, a.cpu_percent.toFixed(1) + "%"), h("td", { class: "num" }, mb(a.ram_mb)), h("td", { class: "num" }, mb(a.vram_mb)),
+        h("td", {}, listed(a.name) ? h("span", { class: "pill active" }, "steps aside") :
+          h("button", { class: "small", onclick: save(list.concat([a.name])) }, "Always step aside"))))))
+      : empty("No readings of other programs yet."),
+    h("div", { class: "card" },
+      h("h3", {}, "Always step aside for"),
+      (aside.from_config || []).length ? h("div", { class: "muted small" }, "From forge.toml: " + aside.from_config.join(", ")) : "",
+      list.length ? h("div", { class: "row", style: "margin:8px 0" }, list.map((n) =>
+        h("span", { class: "pill chip" }, n, " ", h("button", { class: "link", title: "Remove", onclick: save(list.filter((x) => x !== n)) }, "×"))))
+        : h("div", { class: "muted small", style: "margin:8px 0" }, "No programs yet. Add one here or from the table above."),
+      h("div", { class: "row" }, h("div", { class: "grow" }, add),
+        h("button", { onclick: act(async () => {
+          if (!add.value.trim()) throw new Error("Type a program's name first.");
+          const r = await api("POST", "/api/step-aside", { list: list.concat([add.value.trim()]) });
+          add.value = "";
+          return r;
+        }, "Added") }, "Add"))));
+}

@@ -2,6 +2,7 @@
 //! task to the cloud, cloud spend, the morning report, stepping aside and
 //! the failure log.
 
+use forge_core::Locked;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -920,9 +921,9 @@ pub async fn report(State(shared): State<Arc<Shared>>, Query(q): Query<ReportQue
 pub async fn step_aside(State(shared): State<Arc<Shared>>) -> ApiResult {
     let limits = &shared.env.config.limits;
     Ok(Json(json!({
-        "now": *shared.stepping_aside.lock().unwrap(),
+        "now": *shared.stepping_aside.locked(),
         "enabled": limits.step_aside,
-        "list": *shared.step_aside_list.lock().unwrap(),
+        "list": *shared.step_aside_list.locked(),
         "from_config": limits.step_aside_for,
         "others": shared.reading().map(|r| r.others),
     })))
@@ -951,7 +952,7 @@ pub async fn set_step_aside(
     shared
         .store()?
         .set_setting("step_aside_for", &json!(list))?;
-    *shared.step_aside_list.lock().unwrap() = list.clone();
+    *shared.step_aside_list.locked() = list.clone();
     Ok(Json(json!({"list": list})))
 }
 
@@ -989,14 +990,13 @@ pub async fn diagnostics(
     let store = shared.store()?;
     let running: Vec<_> = shared
         .running
-        .lock()
-        .unwrap()
+        .locked()
         .values()
         .map(|(t, _)| t.snapshot())
         .collect();
     let live = json!({
         "running": running,
-        "waiting_reasons": *shared.waiting_reasons.lock().unwrap(),
+        "waiting_reasons": *shared.waiting_reasons.locked(),
         "pc": shared.pc_now(),
         "others": shared.reading().map(|r| r.others),
     });
@@ -1096,7 +1096,7 @@ pub async fn split_task(
     Path(id): Path<i64>,
     Json(b): Json<SplitIn>,
 ) -> ApiResult {
-    if shared.running.lock().unwrap().contains_key(&id) {
+    if shared.running.locked().contains_key(&id) {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "the task is running; stop it first, or let it finish".into(),
@@ -1146,7 +1146,7 @@ pub async fn split_decision(
     Path(id): Path<i64>,
     Json(b): Json<SplitDecision>,
 ) -> ApiResult {
-    if shared.running.lock().unwrap().contains_key(&id) {
+    if shared.running.locked().contains_key(&id) {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "the task is running; stop it first, or let it finish".into(),
@@ -1208,4 +1208,94 @@ pub async fn set_split_mode(
     })?;
     forge_core::steps::set_mode(&shared.store()?, mode)?;
     Ok(Json(json!({"mode": mode})))
+}
+
+/// Pause an epic: nothing new starts, and running steps pause where they
+/// are (what they did is kept).
+pub async fn pause_epic(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let running = forge_core::epics::pause(&shared.store()?, id)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    let mut paused = 0;
+    for t in running {
+        if crate::worker::pause_running(&shared, t).is_ok() {
+            shared.set_waiting_reason(t, None);
+            paused += 1;
+        }
+    }
+    Ok(Json(json!({"epic": id, "paused_running": paused})))
+}
+
+/// Carry a paused epic on.
+pub async fn resume_epic(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let n = forge_core::epics::resume(&shared.store()?, id)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    shared.wake.notify_one();
+    Ok(Json(json!({"epic": id, "resumed": n})))
+}
+
+#[derive(Deserialize)]
+pub struct Back {
+    /// The step to go back to; it and every later step run again.
+    step: i64,
+    /// Why, told to the steps.
+    #[serde(default)]
+    why: String,
+    /// Also put the folder back as it was before that step.
+    #[serde(default)]
+    undo_files: bool,
+}
+
+/// Go back to an earlier step of an epic.
+pub async fn back_epic(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(id): Path<i64>,
+    Json(b): Json<Back>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let first = store
+        .get_task(b.step)?
+        .filter(|t| t.epic_id == Some(id))
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                format!("step {} is not in epic {id}", b.step),
+            )
+        })?;
+    // Check first, so files are not touched for a refused go-back.
+    let running: Vec<String> = store
+        .tasks_for_epic(id)?
+        .iter()
+        .filter(|t| {
+            t.id >= b.step && matches!(t.status, TaskStatus::Running | TaskStatus::Checking)
+        })
+        .map(|t| format!("#{} {}", t.id, t.title))
+        .collect();
+    if !running.is_empty() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!(
+                "{} still running: pause the epic first, then go back",
+                running.join(", ")
+            ),
+        ));
+    }
+    drop(store);
+    let mut files = None;
+    if b.undo_files {
+        require_local(&device)?;
+        let later: Vec<i64> = shared
+            .store()?
+            .tasks_for_epic(id)?
+            .iter()
+            .filter(|t| t.id >= b.step)
+            .map(|t| t.id)
+            .collect();
+        let label = format!("step #{} {}", first.id, first.title);
+        files = crate::code_api::put_back_before(&shared, &later, &first, &label).await?;
+    }
+    let again = forge_core::epics::redo_from(&shared.store()?, id, b.step, &b.why)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    shared.wake.notify_one();
+    Ok(Json(json!({"epic": id, "again": again, "files": files})))
 }

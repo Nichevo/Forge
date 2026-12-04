@@ -107,9 +107,9 @@ impl State {
     pub fn due(&self) -> bool {
         self.on
             && self.busy().is_none()
-            && self.last_look.map_or(true, |t| {
-                Utc::now() - t > Duration::days(self.every_days.max(1))
-            })
+            && self
+                .last_look
+                .is_none_or(|t| Utc::now() - t > Duration::days(self.every_days.max(1)))
     }
     /// The trial in progress, if any.
     pub fn busy(&self) -> Option<&Trial> {

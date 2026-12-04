@@ -2,6 +2,7 @@
 //! models, roles and playbooks, walkthroughs, ratings, memory and updates.
 //! Memory and updates are for this PC only; memory stays private.
 
+use forge_core::Locked;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -496,8 +497,8 @@ pub async fn check_update(State(shared): State<Arc<Shared>>) -> ApiResult {
     Ok(Json(json!({
         "found": found,
         "version": forge_core::update::CURRENT_VERSION,
-        "update_available": *shared.update.lock().unwrap(),
-        "checked": *shared.update_checked.lock().unwrap(),
+        "update_available": *shared.update.locked(),
+        "checked": *shared.update_checked.locked(),
     })))
 }
 
@@ -533,7 +534,7 @@ pub async fn install_update(
 ) -> ApiResult {
     require_local(&device)?;
     let now = body.map(|b| b.0.now).unwrap_or_default();
-    let running = shared.running.lock().unwrap().len();
+    let running = shared.running.locked().len();
     if running > 0 && !now {
         return Err(crate::api::conflict(&format!(
             "{running} task(s) are running; wait for them or update now (they run again afterwards)"
@@ -541,12 +542,7 @@ pub async fn install_update(
     }
     let dir = forge_core::update::install_dir()?;
     let [forge, _, _] = forge_core::update::program_names();
-    let to = shared
-        .update
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|u| u.version.clone());
+    let to = shared.update.locked().as_ref().map(|u| u.version.clone());
     // Written now so the window never sees the last update's result.
     forge_core::update::write_progress(
         &shared.paths.data_dir,
@@ -583,8 +579,7 @@ pub async fn install_update(
 pub async fn resources(State(shared): State<Arc<Shared>>) -> ApiResult {
     let history: Vec<Value> = shared
         .readings
-        .lock()
-        .unwrap()
+        .locked()
         .iter()
         .map(|r| {
             let gpu = r.gpus.iter().max_by_key(|g| g.vram_total_mb);
@@ -628,8 +623,7 @@ pub async fn resources(State(shared): State<Arc<Shared>>) -> ApiResult {
     }
     let running: Vec<Value> = shared
         .running
-        .lock()
-        .unwrap()
+        .locked()
         .values()
         .map(|(t, _)| {
             let t = t.snapshot();
@@ -648,7 +642,7 @@ pub async fn resources(State(shared): State<Arc<Shared>>) -> ApiResult {
             })
         })
         .collect();
-    let reasons = shared.waiting_reasons.lock().unwrap().clone();
+    let reasons = shared.waiting_reasons.locked().clone();
     let store = shared.store()?;
     let mut waiting = Vec::new();
     for (id, why) in reasons {
@@ -714,11 +708,11 @@ pub async fn notices(
     Query(q): Query<NoticesQuery>,
 ) -> ApiResult {
     if q.tray {
-        *shared.tray_seen.lock().unwrap() = Some(std::time::Instant::now());
+        *shared.tray_seen.locked() = Some(std::time::Instant::now());
     }
     // The tray shows nothing when its notifications are turned off.
     let quiet = q.tray && !tray_notify(&shared.store()?)?;
-    let list = shared.notices.lock().unwrap();
+    let list = shared.notices.locked();
     let latest = list.back().map_or(0, |n| n.id);
     let new: Vec<_> = match q.after {
         None => Vec::new(),
@@ -732,9 +726,9 @@ pub async fn notices(
     Ok(Json(json!({
         "latest": latest,
         "notices": new,
-        "on_hold": *shared.on_hold.lock().unwrap(),
-        "running": shared.running.lock().unwrap().len(),
-        "stepping_aside": *shared.stepping_aside.lock().unwrap(),
+        "on_hold": *shared.on_hold.locked(),
+        "running": shared.running.locked().len(),
+        "stepping_aside": *shared.stepping_aside.locked(),
     })))
 }
 
@@ -907,7 +901,7 @@ pub async fn tray_report(
             context: json!({"windows_state": b.windows}),
         });
     }
-    *shared.tray_report.lock().unwrap() = Some(json!({
+    *shared.tray_report.locked() = Some(json!({
         "at": chrono::Utc::now(),
         "shown": b.shown,
         "windows": b.windows,
@@ -941,7 +935,7 @@ pub async fn set_hold(State(shared): State<Arc<Shared>>, Json(b): Json<Hold>) ->
     shared
         .store()?
         .set_setting("on_hold", &Value::Bool(b.on_hold))?;
-    *shared.on_hold.lock().unwrap() = b.on_hold;
+    *shared.on_hold.locked() = b.on_hold;
     if !b.on_hold {
         shared.wake.notify_one();
     }
@@ -956,7 +950,10 @@ pub(crate) fn queue_reasons(
     reasons: &std::collections::HashMap<i64, String>,
 ) -> std::collections::HashMap<i64, String> {
     use forge_core::store::TaskStatus;
-    let find = |id: i64| tasks.iter().find(|t| t.id == id);
+    // By id: a linear search per lookup made this quadratic in the queue.
+    let by_id: std::collections::HashMap<i64, &forge_core::store::Task> =
+        tasks.iter().map(|t| (t.id, t)).collect();
+    let find = |id: i64| by_id.get(&id).copied();
     let open = |id: &i64| {
         find(*id).is_some_and(|t| !matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled))
     };
@@ -993,7 +990,7 @@ pub(crate) fn queue_reasons(
             .wait_for
             .iter()
             .chain(t.after_task.iter())
-            .filter(|id| open(id) && find(**id).map_or(true, |c| c.parent_id != Some(t.id)))
+            .filter(|id| open(id) && find(**id).is_none_or(|c| c.parent_id != Some(t.id)))
             .map(|id| describe(*id))
             .collect();
         let why = if parts > 0 {
@@ -1021,12 +1018,11 @@ pub async fn activity(State(shared): State<Arc<Shared>>) -> ApiResult {
     let store = shared.store()?;
     let running: Vec<crate::RunningTask> = shared
         .running
-        .lock()
-        .unwrap()
+        .locked()
         .values()
         .map(|(t, _)| t.snapshot())
         .collect();
-    let reasons = shared.waiting_reasons.lock().unwrap().clone();
+    let reasons = shared.waiting_reasons.locked().clone();
     let tasks = store.list_tasks(None)?;
     let brief = |t: &forge_core::store::Task| {
         json!({
@@ -1097,7 +1093,7 @@ pub async fn activity(State(shared): State<Arc<Shared>>) -> ApiResult {
         .filter(|t| {
             t.backend
                 .as_deref()
-                .map_or(true, |b| !named.contains(b) || b == "you")
+                .is_none_or(|b| !named.contains(b) || b == "you")
         })
         .map(|t| queued_json(t))
         .collect();

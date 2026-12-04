@@ -1,0 +1,577 @@
+// The Forge window. Plain JavaScript, no build step. Everything shown is
+// built with DOM calls and textContent, never innerHTML, because task
+// output comes from models and web pages.
+"use strict";
+
+const TOKEN_KEY = "forge-token";
+let token = "";
+let status = null;
+let refreshTimer = null;
+let view = { name: "home", arg: null };
+
+// ---------- helpers ----------
+
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k === "style") el.style.cssText = v; // CSSOM, allowed by the page's CSP
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "value") el.value = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat(Infinity)) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+function readStore(key) {
+  try { return localStorage.getItem(key) || ""; } catch { return ""; }
+}
+function writeStore(key, value) {
+  try { value ? localStorage.setItem(key, value) : localStorage.removeItem(key); } catch { /* private window: not kept */ }
+}
+
+function toast(msg, isError) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.className = isError ? "error" : "";
+  t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { t.hidden = true; }, isError ? 7000 : 3000);
+}
+
+class NeedToken extends Error {}
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: Object.assign(
+      { Authorization: "Bearer " + token },
+      body === undefined ? {} : { "Content-Type": "application/json" }
+    ),
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (res.status === 401) throw new NeedToken("This window needs its token again.");
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.status + " " + res.statusText);
+  return data;
+}
+
+// Run an action from a button: disable it, show errors, refresh after.
+function act(fn, done) {
+  return async (ev) => {
+    const btn = ev && ev.currentTarget;
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fn();
+      if (done) toast(typeof done === "function" ? done(r) : done);
+      await refreshStatus();
+      render();
+    } catch (e) {
+      handleError(e);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+}
+
+function handleError(e) {
+  if (e instanceof NeedToken) { token = ""; writeStore(TOKEN_KEY, ""); showConnect(e.message); return; }
+  toast(e.message || String(e), true);
+}
+
+function ago(iso) {
+  if (!iso) return "";
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (s < 60) return "just now";
+  if (s < 3600) return Math.floor(s / 60) + " min ago";
+  if (s < 86400) return Math.floor(s / 3600) + " h ago";
+  return Math.floor(s / 86400) + " d ago";
+}
+
+// Task statuses in words that say who it waits on.
+const STATUS_WORDS = { running: "working", "handed-back": "will try again", waiting: "waiting for you", paused: "paused", done: "finished", "needs-review": "needs review" };
+function pill(s, closed) {
+  if (closed) return h("span", { class: "pill closed" }, "closed");
+  return h("span", { class: "pill " + s }, STATUS_WORDS[s] || String(s).replace("-", " "));
+}
+function gb(mb) { return (mb / 1024).toFixed(1); }
+function empty(text) { return h("div", { class: "empty" }, text); }
+
+function field(labelText, input) { return h("div", {}, h("label", {}, labelText), input); }
+function select(options, value, attrs) {
+  return h("select", attrs || {}, options.map(([v, t]) => h("option", { value: v, selected: v === value }, t)));
+}
+
+// ---------- token and start ----------
+
+function takeTokenFromUrl() {
+  const m = location.hash.match(/token=([A-Za-z0-9_]+)/);
+  if (m) {
+    writeStore(TOKEN_KEY, m[1]);
+    // The tray icon can open the window on a page, e.g. &go=/tasks/12.
+    const go = location.hash.match(/[&]go=(\/[A-Za-z0-9_/-]*)/);
+    history.replaceState(null, "", location.pathname + "#" + (go ? go[1] : "/"));
+  }
+  token = readStore(TOKEN_KEY);
+}
+
+function showConnect(message) {
+  clearInterval(refreshTimer);
+  const input = h("input", { placeholder: "forge_...", autocomplete: "off" });
+  const main = document.getElementById("main");
+  main.replaceChildren(
+    h("div", { class: "token-box card" },
+      h("h1", {}, "Connect to Forge"),
+      h("p", { class: "muted" }, message ||
+        "On the main PC, open Forge from the Start menu and this is done for you. On another device, pair it in Settings on the main PC and paste the token here."),
+      field("Device token", input),
+      h("div", { class: "row", style: "margin-top:12px" },
+        h("button", { class: "primary", onclick: () => {
+          token = input.value.trim();
+          writeStore(TOKEN_KEY, token);
+          start();
+        } }, "Connect"))
+    )
+  );
+}
+
+async function start() {
+  if (!token) return showConnect();
+  try {
+    await refreshStatus();
+  } catch (e) {
+    return handleError(e);
+  }
+  route();
+  clearInterval(refreshTimer);
+  refreshTimer = setInterval(tick, 2000);
+}
+
+// Every 2 seconds while you can see the window; every 15 while it is
+// hidden or minimised, which still brings notifications in good time.
+const HIDDEN_POLL_MS = 15000;
+let lastPoll = 0;
+async function tick() {
+  if (document.hidden && Date.now() - lastPoll < HIDDEN_POLL_MS) return;
+  lastPoll = Date.now();
+  try {
+    await refreshStatus();
+    if (busyOnPage()) return;
+    if (view.name === "home" || view.name === "activity" || view.name === "board" || view.name === "system" || (view.name === "task" && isLive(view.arg))) render();
+    else if (view.name === "noticed" && noticedLooking) render();
+    else if (view.name === "epic" && (status.running || []).length) render();
+  } catch (e) {
+    if (e instanceof NeedToken) handleError(e);
+  }
+}
+// Back in view: catch up at once rather than at the next slow tick.
+document.addEventListener("visibilitychange", () => { if (!document.hidden && token && refreshTimer) tick(); });
+
+function isLive(id) {
+  return status && status.running.some((r) => String(r.task_id) === String(id));
+}
+
+// ---------- projects ----------
+
+// The project the window shows; "" is All projects.
+let currentProject = readStore("forge-project") || "";
+let projectsCache = null;
+let projectsAt = 0;
+async function loadProjects(force) {
+  if (force || !projectsCache || Date.now() - projectsAt > 15000) {
+    projectsCache = await api("GET", "/api/projects");
+    projectsAt = Date.now();
+    if (currentProject && !projectsCache.projects.some((p) => p.name === currentProject)) setProject("");
+  }
+  return projectsCache;
+}
+function projectInfo(name) {
+  return ((projectsCache && projectsCache.projects) || []).find((p) => p.name === name);
+}
+function projectColor(name) {
+  const p = projectInfo(name);
+  return p ? p.color : "#8a8178";
+}
+function setProject(name) {
+  currentProject = name;
+  writeStore("forge-project", name);
+  drawProjectSwitch();
+}
+// Does this item belong in the project the window shows?
+function inProject(project) {
+  return !currentProject || project === currentProject;
+}
+function projectTag(name) {
+  return h("span", { class: "ptag", style: "--pc:" + projectColor(name) }, name);
+}
+function drawProjectSwitch() {
+  const el = document.getElementById("project-switch");
+  if (!el || !projectsCache) return;
+  const opts = [["", "All projects"], ...projectsCache.projects.map((p) => [p.name, p.name + (p.waiting ? "  (" + p.waiting + ")" : "")]), ["+new", "+ New project"]];
+  const sel = select(opts, currentProject, { "aria-label": "Project", id: "project-select" });
+  sel.addEventListener("change", () => {
+    if (sel.value === "+new") { sel.value = currentProject; location.hash = "#/projects/new"; return; }
+    setProject(sel.value);
+    if (["task", "epic"].includes(view.name)) location.hash = "#/";
+    else render(true);
+  });
+  el.replaceChildren(
+    h("label", { for: "project-select" }, "Project"),
+    h("div", { class: "pswitch", style: "--pc:" + (currentProject ? projectColor(currentProject) : "#9aa1ad") }, sel));
+}
+
+async function refreshStatus() {
+  status = await api("GET", "/api/status");
+  announceUpdate();
+  try { await loadProjects(); } catch (e) { if (e instanceof NeedToken) throw e; }
+  drawSidebar();
+  drawProjectSwitch();
+  checkNotices().catch(() => {});
+}
+
+// ---------- notifications ----------
+
+let lastNotice = null;
+function notificationsOn() { return readStore("forge-notify") !== "off"; }
+
+// New notifications become a toast in the window, and a Windows
+// notification when the window is in the background (unless the tray icon
+// is running: it shows them instead).
+async function checkNotices() {
+  const latest = status.latest_notice || 0;
+  if (lastNotice === null) { lastNotice = latest; return; }
+  if (latest <= lastNotice) return;
+  const r = await api("GET", "/api/notices?after=" + lastNotice);
+  lastNotice = r.latest;
+  for (const n of r.notices) {
+    if (!document.hidden) toast(n.title + (n.body ? ": " + n.body.split("\n")[0] : ""), n.kind === "failed");
+    else if (!status.tray && notificationsOn() && "Notification" in window && Notification.permission === "granted") {
+      const note = new Notification(n.title, { body: n.body, icon: "/icon.svg", tag: "forge-" + n.id });
+      note.onclick = () => { window.focus(); location.hash = n.link; note.close(); };
+    }
+  }
+}
+
+async function trySettings() {
+  const r = await api("GET", "/api/try");
+  const on = h("input", { type: "checkbox", checked: r.enabled ? "checked" : null });
+  on.onchange = act(() => api("POST", "/api/try/enabled", { on: on.checked }), on.checked ? "Test asks are back on Home" : "Test asks hidden from Home");
+  return h("div", { class: "card" },
+    h("label", { class: "row", style: "gap:8px;margin:0" }, on, "Show one-click test asks on Home"),
+    h("div", { class: "muted small", style: "margin-top:6px" }, "Each one shows a feature (the clock, Python, questions, assumptions, approvals, reviewing a change) and says what to expect. Turn this off once you are done testing."));
+}
+
+function notificationSettings() {
+  const supported = "Notification" in window;
+  const allowed = supported && Notification.permission === "granted";
+  const on = h("input", { type: "checkbox" });
+  // With the tray icon running, Forge itself remembers the choice, because
+  // the tray shows the notifications, not this window.
+  on.checked = status.tray ? status.tray_notify !== false : notificationsOn();
+  on.onchange = async () => {
+    if (status.tray) {
+      await api("POST", "/api/notify", { tray: on.checked });
+      status.tray_notify = on.checked;
+    } else {
+      writeStore("forge-notify", on.checked ? "on" : "off");
+      if (on.checked && supported && Notification.permission === "default") await Notification.requestPermission();
+    }
+    render();
+  };
+  const rep = status.tray_report;
+  const test = h("button", { class: "small", onclick: act(async () => {
+    const r = await api("POST", "/api/notify/test", {});
+    // The tray picks it up within a few seconds and says how it went.
+    setTimeout(render, 7000);
+    return r;
+  }, (r) => r.tray ? "Sent. It should pop up within 5 seconds." : "Sent. It shows here in the window; start the tray icon for Windows notifications.") }, "Send test notification");
+  const report = status.tray && rep && h("div", { class: "small", style: "margin-top:8px" },
+    rep.shown && rep.windows === "accepts" ? "Last notification: Windows took it and is showing notifications. If you did not see it, check Windows Settings → System → Notifications: Do not disturb is off and Forge is allowed." :
+    rep.shown ? h("span", { class: "warn-text" }, "Last notification: Windows took it but is holding notifications back (" + rep.windows_words + "). They show in the notification centre instead of popping up.") :
+    h("span", { class: "warn-text" }, "Last notification: Windows did not take it. " + (rep.error || "") + " Try Quit on the tray icon's menu and start Forge again."));
+  return h("div", { class: "card" },
+    h("div", { class: "row spread" },
+      h("label", { class: "row", style: "gap:8px;margin:0" }, on, "Tell me when a task finishes, fails or needs me"),
+      test),
+    h("div", { class: "muted small", style: "margin-top:6px" },
+      status.tray ? (on.checked
+        ? "The Forge icon in the taskbar tray pops up a Windows notification when a task finishes, fails or needs your answer. Click one to open that task. While this window is in front, they also show as a note at the bottom of the window."
+        : "Off: the tray icon stays quiet. While this window is in front, notes still show at the bottom of the window.") :
+      !supported ? "This browser cannot show notifications; they appear in the window instead." :
+      allowed ? "They show as notifications when this window is in the background, and in the window when it is in front." :
+      Notification.permission === "denied" ? "Notifications are blocked for this page in the browser's site settings." :
+      h("span", {}, "They appear in the window. ", h("button", { class: "small", onclick: act(async () => { await Notification.requestPermission(); }, "Done") }, "Allow notifications"), " to see them when the window is in the background.")),
+    report);
+}
+
+// ---------- sidebar ----------
+
+function drawSidebar() {
+  const gpus = [];
+  for (const g of status.gpus || []) gpus.push(["This PC", g]);
+  for (const a of status.agents || []) {
+    for (const g of (a.report && a.report.gpus) || []) gpus.push([a.backend, g]);
+  }
+  document.getElementById("gpus").replaceChildren(
+    ...(gpus.length ? gpus.map(([place, g]) => {
+      const pct = g.vram_total_mb ? Math.round((100 * g.vram_used_mb) / g.vram_total_mb) : 0;
+      return h("div", { class: "gpu", title: g.name },
+        h("div", { class: "label" }, h("span", {}, place + " · " + g.name.replace("NVIDIA GeForce ", "")),
+          h("span", {}, gb(g.vram_used_mb) + "/" + gb(g.vram_total_mb) + " GB")),
+        h("div", { class: "bar" }, h("div", { style: "width:" + pct + "%" })));
+    }) : [h("div", { class: "gpu" }, h("div", { class: "label" }, "No GPU readings"))])
+  );
+  drawMeters();
+  const v = document.getElementById("version");
+  v.replaceChildren("Forge " + status.version,
+    status.update_available && !updateWatch ? h("div", {}, h("a", { href: "#/updates" }, "Update to " + status.update_available.version)) : "");
+  const approvals = status.pending_approvals || [];
+  const asking = new Set(approvals.map((a) => a.task_id));
+  const waiting = approvals.length + (status.waiting || []).filter((t) => !asking.has(t.id)).length + (status.epic_reviews || []).length;
+  const badge = (sel, label, n, title) => {
+    const a = document.querySelector(sel);
+    if (a) a.replaceChildren(label, n ? h("span", { class: "count", title }, n) : "");
+  };
+  badge('#nav a[data-view="home"]', "Inbox", waiting, "Waiting for you");
+  badge('#nav a[data-view="settings"]', "Settings", status.problems_unseen || 0, "New problems: Settings › Problems");
+  const working = (status.running || []).length;
+  const tasksLink = document.querySelector('#nav a[data-view="tasks"]');
+  if (tasksLink) tasksLink.replaceChildren("Tasks", working ? h("span", { class: "count quiet", title: working + " running" }, working + " running") : "");
+  document.title = waiting ? `(${waiting}) Forge` : "Forge";
+}
+
+// ---------- pages and their tabs ----------
+
+// The sidebar has five places plus Settings. Pages that used to have their
+// own sidebar link are tabs inside one of them; their old links still work.
+const PAGE_GROUPS = [
+  { nav: "home", tabs: [["home", "#/", "Inbox"], ["noticed", "#/noticed", "Noticed"]] },
+  { nav: "tasks", tabs: [["tasks", "#/tasks", "List"], ["board", "#/board", "Board"], ["epics", "#/epics", "Epics"], ["activity", "#/activity", "Activity"]] },
+  { nav: "schedules", tabs: [] },
+  { nav: "library", tabs: [["memory", "#/memory", "Memory"], ["docs", "#/docs", "Docs"], ["mockups", "#/mockups", "Mockups"], ["playbooks", "#/playbooks", "Playbooks"]] },
+  { nav: "system", tabs: [["system", "#/system", "Live use"], ["models", "#/models", "Models"], ["containers", "#/containers", "Containers"]] },
+  { nav: "settings", tabs: [["settings", "#/settings", "General"], ["updates", "#/updates", "Updates"], ["connections", "#/connections", "Connections"], ["lookback", "#/lookback", "Look back"], ["problems", "#/problems", "Problems"]] },
+];
+// Detail pages and the tab they belong under.
+const PAGE_OF = { task: "tasks", codeView: "tasks", compareView: "tasks", codeLog: "epics", epic: "epics", report: "home", projectSettings: "home", studio: "mockups", capture: "home" };
+function pageGroup(name) {
+  const page = PAGE_OF[name] || name;
+  return PAGE_GROUPS.find((g) => g.nav === page || g.tabs.some((t) => t[0] === page)) || PAGE_GROUPS[0];
+}
+function pageTabs(name) {
+  const g = pageGroup(name);
+  if (!g.tabs.some((t) => t[0] === name)) return null;
+  const counts = { noticed: (status.noticed && status.noticed.count) || 0, problems: status.problems_unseen || 0, updates: status.update_available ? 1 : 0 };
+  return h("nav", { class: "page-tabs", "aria-label": "Pages" }, g.tabs.map(([key, href, label]) =>
+    h("a", { href, class: key === name ? "on" : null, "aria-current": key === name ? "page" : null }, label,
+      counts[key] ? h("span", { class: "count" }, counts[key]) : "")));
+}
+
+// ---------- jump anywhere (Ctrl+K) ----------
+
+const JUMP_PAGES = [
+  ["Inbox", "#/", "What needs you, results to read, what's running"], ["Noticed", "#/noticed", "Inbox"],
+  ["Tasks", "#/tasks", "Tasks"], ["Board", "#/board", "Tasks: where work runs"], ["Epics", "#/epics", "Tasks"], ["Activity", "#/activity", "Tasks"],
+  ["Schedules", "#/schedules", "Day, week and list"], ["Quiet hours", "#/schedules", "Schedules"],
+  ["Memory", "#/memory", "Library"], ["Docs", "#/docs", "Library"], ["Mockups", "#/mockups", "Library"], ["Playbooks", "#/playbooks", "Library"],
+  ["This PC", "#/system", "Live use"], ["Models", "#/models", "This PC"], ["Containers", "#/containers", "This PC"],
+  ["Settings", "#/settings", "General"], ["Updates", "#/updates", "Settings"], ["Check for updates", "#/updates", "Settings"], ["Connections", "#/connections", "Settings"], ["Look back", "#/lookback", "Settings"], ["Problems", "#/problems", "Settings"],
+  ["Morning report", "#/report", "Inbox"], ["New project", "#/projects/new", "Projects"], ["Quick capture", "#/capture", "Press N"],
+];
+let jumpTasks = null;
+function openJump() {
+  if (!token || document.getElementById("jump-box")) return;
+  const input = h("input", { type: "text", placeholder: "Go to a page or task…", "aria-label": "Search pages and tasks", autocomplete: "off" });
+  const list = h("div", { class: "jump-list", role: "listbox" });
+  let rows = [], sel = 0;
+  const close = () => { box.remove(); };
+  const go = (href) => { close(); if (location.hash === href) render(true); else location.hash = href; };
+  const draw = () => {
+    const q = input.value.trim().toLowerCase();
+    const pages = JUMP_PAGES.filter(([n, , w]) => !q || n.toLowerCase().includes(q) || w.toLowerCase().includes(q)).map(([n, href, w]) => [n, href, w]);
+    const tasks = (jumpTasks || []).filter((t) => q && (String(t.id) === q.replace("#", "") || t.title.toLowerCase().includes(q))).slice(0, 8)
+      .map((t) => ["#" + t.id + " " + t.title, "#/tasks/" + t.id, t.status]);
+    rows = pages.concat(tasks).slice(0, 14);
+    sel = Math.min(sel, Math.max(0, rows.length - 1));
+    list.replaceChildren(...(rows.length ? rows.map(([n, href, w], i) => h("button", { type: "button", class: "jump-row" + (i === sel ? " on" : ""), role: "option", "aria-selected": i === sel ? "true" : "false",
+      onclick: () => go(href) }, h("span", {}, n), h("span", { class: "muted small" }, w)))
+      : [h("div", { class: "muted small", style: "padding:10px 14px" }, "Nothing matches.")]));
+  };
+  input.addEventListener("input", () => { sel = 0; draw(); });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { sel = Math.min(rows.length - 1, sel + 1); draw(); e.preventDefault(); }
+    else if (e.key === "ArrowUp") { sel = Math.max(0, sel - 1); draw(); e.preventDefault(); }
+    else if (e.key === "Enter" && rows[sel]) { go(rows[sel][1]); e.preventDefault(); }
+    else if (e.key === "Escape") { close(); e.preventDefault(); }
+  });
+  const box = h("div", { id: "jump-box", onclick: (e) => { if (e.target === box) close(); } },
+    h("div", { class: "jump-panel", role: "dialog", "aria-label": "Jump to" }, input, list,
+      h("div", { class: "jump-foot muted small" }, "↑ ↓ to pick · Enter to open · Esc to close")));
+  document.body.append(box);
+  draw();
+  input.focus();
+  if (!jumpTasks) api("GET", "/api/tasks").then((l) => { jumpTasks = l.sort((a, b) => b.id - a.id); draw(); }).catch(() => {});
+}
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "k" || e.key === "K")) {
+    e.preventDefault();
+    const open = document.getElementById("jump-box");
+    if (open) open.remove(); else { jumpTasks = null; openJump(); }
+  }
+});
+document.addEventListener("click", (e) => {
+  if (e.target.closest && e.target.closest("#jump")) { jumpTasks = null; openJump(); }
+});
+
+// ---------- routing ----------
+
+function route() {
+  const parts = location.hash.replace(/^#\/?/, "").split("/");
+  const name = parts[0] || "home";
+  const detail = { tasks: "task", epics: "epic", projects: "projectSettings", mockups: "studio", code: "codeView", compare: "compareView", codelog: "codeLog" };
+  view = { name: parts[1] && detail[name] ? detail[name] : name, arg: parts[1] || null };
+  if (view.arg) view.arg = decodeURIComponent(view.arg);
+  if (view.name === "task" && status) markRead([Number(view.arg)]).catch(() => {});
+  const section = pageGroup(view.name).nav;
+  for (const a of document.querySelectorAll("#nav a[data-view]")) {
+    a.classList.toggle("active", a.dataset.view === section);
+  }
+  render(true);
+}
+
+let renderSeq = 0;
+async function render(fresh) {
+  if (!status) return;
+  const seq = ++renderSeq;
+  const views = { home, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, system, problems, settings, updates: updatesPage, schedules, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
+  const fn = views[view.name] || home;
+  try {
+    let node = await fn(view.arg, fresh);
+    if (seq !== renderSeq || !node) return;
+    const tabs = pageTabs(view.name);
+    if (tabs) node = h("div", {}, tabs, node);
+    const main = document.getElementById("main");
+    // Keep what the person is typing when the page refreshes itself.
+    const keep = [...main.querySelectorAll("[data-keep]")].map((el) => [el.dataset.keep, el.type === "checkbox" ? el.checked : el.value]);
+    const focused = document.activeElement && document.activeElement.dataset.keep;
+    const before = keepPlace(main);
+    main.replaceChildren(node);
+    for (const [k, v] of keep) {
+      const el = main.querySelector(`[data-keep="${k}"]`);
+      if (el && el.type === "checkbox") el.checked = v;
+      else if (el && v) el.value = v;
+    }
+    putPlace(main, before);
+    if (focused) { const el = main.querySelector(`[data-keep="${focused}"]`); if (el) el.focus({ preventScroll: true }); }
+  } catch (e) {
+    handleError(e);
+  }
+}
+
+// ---------- keeping your place when a page redraws ----------
+
+// Pages that follow a running task redraw every 2 seconds. What you had
+// scrolled, opened or were following is put back afterwards: a box you
+// scrolled up in stays where you left it (with a "New output" button when
+// more arrives), one you were at the bottom of follows the new output, and
+// sections you opened stay open.
+let placeView = "";
+function placeKey(el, root) {
+  if (el.dataset.keep) return "k:" + el.dataset.keep;
+  const parts = [];
+  for (let e = el; e && e !== root; e = e.parentElement) {
+    const sibs = [...e.parentElement.children].filter((c) => c.tagName === e.tagName && c.className === e.className);
+    parts.push(e.tagName + "." + e.className + ":" + sibs.indexOf(e));
+  }
+  return parts.reverse().join(">");
+}
+const FOLLOW = ".live, .act-live, .follow";
+function atBottom(el) { return el.scrollHeight - el.scrollTop - el.clientHeight < 8; }
+function pageAtBottom() { const d = document.documentElement; return d.scrollHeight - window.scrollY - window.innerHeight < 24; }
+function keepPlace(main) {
+  const here = view.name + "/" + (view.arg || "");
+  const same = here === placeView;
+  placeView = here;
+  if (!same) return null;
+  const boxes = new Map();
+  for (const el of main.querySelectorAll("*")) {
+    if (el.scrollHeight > el.clientHeight + 4 && el.tagName !== "TEXTAREA" && /auto|scroll/.test(getComputedStyle(el).overflowY)) {
+      boxes.set(placeKey(el, main), { top: el.scrollTop, bottom: atBottom(el), height: el.scrollHeight, unseen: el.dataset.unseen === "1" });
+    }
+  }
+  const open = new Map();
+  for (const d of main.querySelectorAll("details")) open.set(placeKey(d, main), d.open);
+  const d = document.documentElement;
+  return { boxes, open, y: window.scrollY, bottom: pageAtBottom() && window.scrollY > 0, height: d.scrollHeight };
+}
+function putPlace(main, was) {
+  // A box that follows output starts at its newest line.
+  for (const el of main.querySelectorAll(FOLLOW)) {
+    if (!was || !was.boxes.has(placeKey(el, main))) el.scrollTop = el.scrollHeight;
+  }
+  if (!was) return;
+  for (const d of main.querySelectorAll("details")) {
+    const o = was.open.get(placeKey(d, main));
+    if (o !== undefined && o !== d.open) d.open = o;
+  }
+  for (const el of main.querySelectorAll("*")) {
+    const b = was.boxes.get(placeKey(el, main));
+    if (!b || el.tagName === "TEXTAREA") continue;
+    if (b.bottom) { el.scrollTop = el.scrollHeight; continue; }
+    el.scrollTop = b.top;
+    // Only boxes of output get "New output"; a list that changed (the
+    // Inbox after you answer, say) just keeps your place.
+    if (el.matches(FOLLOW) && (b.unseen || el.scrollHeight > b.height + 4)) newOutputButton(el);
+  }
+  const d = document.documentElement;
+  if (was.bottom) window.scrollTo(0, d.scrollHeight);
+  else {
+    if (Math.abs(window.scrollY - was.y) > 1) window.scrollTo(0, was.y);
+    if (view.name === "task" && (pageNew || d.scrollHeight > was.height + 4) && !pageAtBottom()) showPageNew();
+  }
+}
+// "New output" under a box you scrolled up in; it goes when you reach the end.
+function newOutputButton(el) {
+  el.dataset.unseen = "1";
+  if (el.nextElementSibling && el.nextElementSibling.classList.contains("new-output")) return;
+  const btn = h("button", { type: "button", class: "new-output small", onclick: () => { el.scrollTop = el.scrollHeight; } }, "New output \u2193");
+  el.after(btn);
+  el.addEventListener("scroll", () => { if (atBottom(el)) { delete el.dataset.unseen; btn.remove(); } });
+}
+// The same for the page itself, on a task's page.
+let pageNew = false;
+function showPageNew() {
+  pageNew = true;
+  let btn = document.getElementById("page-new");
+  if (!btn) {
+    btn = h("button", { id: "page-new", type: "button", class: "new-output page", onclick: () => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" }) }, "New output \u2193");
+    document.body.append(btn);
+  }
+  btn.hidden = false;
+}
+window.addEventListener("scroll", () => {
+  if (pageNew && pageAtBottom()) { pageNew = false; const b = document.getElementById("page-new"); if (b) b.hidden = true; }
+});
+window.addEventListener("hashchange", () => { pageNew = false; const b = document.getElementById("page-new"); if (b) b.hidden = true; });
+
+// While you are using the page (a list is open, you are typing, picking,
+// or selecting text), the 2-second redraw waits so nothing closes or moves
+// under you.
+let pointerHeld = false;
+document.addEventListener("pointerdown", () => { pointerHeld = true; }, true);
+document.addEventListener("pointerup", () => { pointerHeld = false; }, true);
+document.addEventListener("pointercancel", () => { pointerHeld = false; }, true);
+function busyOnPage() {
+  const main = document.getElementById("main");
+  if (!main) return false;
+  if (pointerHeld || boardDrag) return true;
+  const a = document.activeElement;
+  if (a && main.contains(a) && (a.tagName === "SELECT" || ((a.tagName === "INPUT" || a.tagName === "TEXTAREA") && !a.dataset.keep && a.type !== "checkbox" && a.type !== "radio"))) return true;
+  const sel = window.getSelection && window.getSelection();
+  return !!(sel && !sel.isCollapsed && main.contains(sel.anchorNode));
+}

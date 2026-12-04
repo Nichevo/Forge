@@ -1,0 +1,760 @@
+// ---------- Tasks ----------
+
+let taskFilter = "";
+let tasksView = (() => { try { return localStorage.getItem("forge-tasks-view") || "list"; } catch (e) { return "list"; } })();
+let tasksClosed = new Set();
+async function tasks() {
+  const expanded = tasksView === "expanded";
+  const q = [taskFilter && "status=" + taskFilter, currentProject && "project=" + encodeURIComponent(currentProject), expanded && "expand=true"].filter(Boolean).join("&");
+  const list = await api("GET", "/api/tasks" + (q ? "?" + q : ""));
+  list.sort((a, b) => b.id - a.id);
+  const filters = [["", "All"], ["running", "Running"], ["queued", "Queued"], ["waiting", "Waiting for you"], ["done", "Done"], ["failed", "Failed"], ["handed-back", "Handed back"]];
+  const setView = (v) => { tasksView = v; try { localStorage.setItem("forge-tasks-view", v); } catch (e) { /* kept for this window only */ } render(); };
+  const shown = list.slice(0, expanded ? 40 : 300);
+  return h("div", {},
+    h("div", { class: "row spread" }, h("h1", {}, currentProject ? "Tasks in " + currentProject : "Tasks"),
+      h("div", { class: "row" },
+        h("div", { class: "seg", role: "group", "aria-label": "View" },
+          h("button", { class: expanded ? "" : "on", onclick: () => setView("list") }, "List"),
+          h("button", { class: expanded ? "on" : "", title: "Each task as a conversation you can reply to", onclick: () => setView("expanded") }, "Expanded")),
+        h("button", { class: "primary", onclick: () => (location.hash = "#/") }, "New task"))),
+    h("div", { class: "row spread" },
+      h("div", { class: "tabs" }, filters.map(([v, t]) =>
+        h("button", { class: taskFilter === v ? "on" : "", onclick: () => { taskFilter = v; render(); } }, t))),
+      expanded && list.length ? h("div", { class: "row", style: "margin-bottom:14px" },
+        h("button", { class: "small", onclick: () => { tasksClosed.clear(); render(); } }, "Expand all"),
+        h("button", { class: "small", onclick: () => { shown.forEach((t) => tasksClosed.add(t.id)); render(); } }, "Collapse all")) : null),
+    !list.length ? empty("No tasks here yet.")
+    : expanded ? h("div", { class: "task-list" }, shown.map(taskCard),
+        list.length > shown.length && h("p", { class: "muted small" }, "Showing the newest " + shown.length + ". Switch to List to see all " + list.length + "."))
+    : h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, "#"), h("th", {}, "Task"), h("th", {}, "Status"), h("th", {}, "Project"), h("th", {}, "Role"), h("th", {}, "Updated")),
+      shown.map((t) => h("tr", { class: "clickable", onclick: () => (location.hash = "#/tasks/" + t.id) },
+        h("td", {}, t.id), h("td", {}, t.title), h("td", {}, pill(t.status)),
+        h("td", {}, projectTag(t.project)), h("td", {}, t.role || ""), h("td", { class: "muted" }, ago(t.updated_at))))))
+  );
+}
+
+// One task in the Expanded list: its header, and its conversation.
+function taskCard(t) {
+  const conv = t.conversation || [];
+  const runs = conv.filter((m) => m.run);
+  const last = runs[runs.length - 1];
+  const cost = runs.reduce((sum, m) => sum + ((m.run.cost && m.run.cost.cost) || 0), 0);
+  const open = !tasksClosed.has(t.id);
+  const body = open ? chatView(t, conv, true) : null;
+  return h("div", { class: "task-card" },
+    h("div", { class: "task-head", onclick: () => { open ? tasksClosed.add(t.id) : tasksClosed.delete(t.id); render(); } },
+      h("span", { class: "muted" }, "#" + t.id),
+      h("span", { class: "task-title" }, t.title),
+      pill(t.status === "waiting" ? "waiting" : t.status)),
+    h("div", { class: "task-meta" },
+      projectTag(t.project), t.role && h("span", {}, "role " + t.role),
+      last && h("span", {}, h("b", {}, last.run.model), last.run.backend ? " on " + last.run.backend : ""),
+      cost > 0 && h("span", {}, h("b", {}, money(cost, status.currency || ""))),
+      h("span", {}, ago(t.updated_at)),
+      h("a", { href: "#/tasks/" + t.id, onclick: (e) => e.stopPropagation() }, "Open")),
+    body);
+}
+
+// A task as a chat: your asks and messages on the right, Forge's answers,
+// questions and errors on the left, run stats behind "Details", and a
+// reply box at the end that carries the same task on.
+// Answers you opened with "Show full answer", by task and message, so the
+// redraw every few seconds does not fold them away again.
+const shownInFull = new Set();
+// What a running task is writing, as its reply bubble: the text after its
+// last tool call, rendered, with the tools it used so far as a small line.
+// Thinking is not shown, only that it is thinking.
+function liveReply(live) {
+  const text = String(live || "");
+  const tools = [...text.matchAll(/^\[tool\] (.+)$/gm)].map((m) => m[1].trim()).filter(Boolean);
+  let now = text.split(/^\[tool\] .*$/m).pop();
+  const thinking = /<think>(?![\s\S]*<\/think>)/.test(now);
+  now = now.replace(/<think>[\s\S]*?(<\/think>|$)/g, "").trim();
+  const used = [];
+  for (const n of tools) if (used[used.length - 1] !== n) used.push(n);
+  return h("div", {},
+    used.length > 0 && h("div", { class: "live-tools muted small" }, "Used: " + used.slice(-8).join(", ") + (used.length > 8 ? " and " + (used.length - 8) + " more" : "")),
+    now ? h("div", { class: "live-text" }, markdown(now))
+      : h("div", { class: "muted" }, thinking ? "Thinking…" : tools.length ? "Working with " + tools[tools.length - 1] + "…" : "On it…"));
+}
+
+// A planning step answers in JSON so Forge can read the plan. In the
+// conversation it reads as a plan: what it said first, its questions with
+// their answers to pick, the requirements and the steps. The JSON stays
+// behind "Show the JSON".
+function planFromText(text) {
+  const a = text.indexOf("{"), b = text.lastIndexOf("}");
+  if (a < 0 || b <= a) return null;
+  try {
+    const plan = JSON.parse(text.slice(a, b + 1));
+    if (!plan || typeof plan !== "object" || !(Array.isArray(plan.tasks) || Array.isArray(plan.questions))) return null;
+    const before = text.slice(0, a).replace(/```(json)?\s*$/i, "").trim();
+    const after = text.slice(b + 1).replace(/^\s*```/, "").trim();
+    return { plan, before, after, json: text.slice(a, b + 1) };
+  } catch (e) { return null; }
+}
+function planView(p, epicId) {
+  const { plan } = p;
+  const qs = plan.questions || [], reqs = plan.requirements || [], steps = plan.tasks || [], ms = plan.milestones || [];
+  const raw = h("pre", { class: "mono small plan-json", hidden: true }, p.json);
+  return h("div", { class: "plan-view" },
+    p.before && markdown(p.before),
+    qs.length > 0 && h("div", {},
+      h("h4", {}, qs.length === 1 ? "1 question for you" : qs.length + " questions for you"),
+      h("ol", { class: "plan-qs" }, qs.map((q) => h("li", {},
+        h("b", {}, q.q || q.question || ""),
+        q.why && h("div", { class: "muted small" }, "Why it matters: " + q.why),
+        (q.options || []).length > 0 && h("ul", { class: "small" }, q.options.map((o) => h("li", {}, typeof o === "string" ? o : [o.answer, o.leads_to ? h("span", { class: "muted" }, " → " + o.leads_to) : ""]))),
+        (q.assume || q.assumption) && h("div", { class: "small" }, h("span", { class: "muted" }, "If you don't answer: "), q.assume || q.assumption)))),
+      epicId && h("a", { class: "button small primary", href: "#/epics/" + epicId }, "Answer on the epic's page")),
+    reqs.length > 0 && h("div", {},
+      h("h4", {}, "Requirements"),
+      h("ul", { class: "small" }, reqs.map((r) => h("li", {}, h("b", {}, (r.id || "") + " "), r.text || "")))),
+    steps.length > 0 && h("div", {},
+      h("h4", {}, steps.length === 1 ? "1 step" : steps.length + " steps"),
+      h("ol", { class: "small plan-steps" }, steps.map((st) => h("li", {},
+        h("b", {}, st.title || ""),
+        st.role && h("span", { class: "pill", style: "margin-left:6px" }, st.role),
+        st.milestone && ms[st.milestone - 1] ? h("span", { class: "muted" }, " · " + ms[st.milestone - 1]) : "",
+        (st.covers || []).length > 0 && h("span", { class: "muted" }, " · covers " + st.covers.join(", ")))))),
+    p.after && markdown(p.after),
+    h("button", { class: "link small", onclick: (e) => { raw.hidden = !raw.hidden; e.currentTarget.textContent = raw.hidden ? "Show the JSON" : "Hide the JSON"; } }, "Show the JSON"),
+    raw);
+}
+
+function chatView(t, conv, clamp, live) {
+  const cur = status.currency || "";
+  // The question the task waits on: the last one, with no reply after it.
+  const lastAsk = conv.map((m) => m.who).lastIndexOf("ask");
+  const openAsk = t.status === "waiting" && lastAsk >= 0 && !conv.slice(lastAsk + 1).some((m) => m.who === "you") ? lastAsk : -1;
+  const openCard = openAsk >= 0 && hasChoices(conv[openAsk].asked);
+  const items = conv.map((m, i) => {
+    if (m.who === "ask" && hasChoices(m.asked) && !clamp)
+      return h("div", { class: "event msg ask" }, h("div", { class: "who" }, "Forge asks you" + (m.at ? " · " + ago(m.at) : "")), questionCard(t, m, i === openAsk));
+    if (m.who === "forge") return h("div", { class: "msg-note muted small" }, m.body);
+    if (m.who === "working") return h("div", { class: "msg model working" }, h("div", { class: "who" }, "Writing now" + (m.run ? " · " + m.run.model : "")), h("div", { class: "bubble" }, live !== undefined ? liveReply(live) : h("span", { class: "muted" }, "On it…")));
+    const who = { you: "You", model: "Forge", ask: "Forge asks you", error: "What went wrong" }[m.who] || m.author || "Forge";
+    const fullKey = t.id + ":" + i;
+    const long = clamp && m.who === "model" && m.body.length > 420;
+    const folded = long && !shownInFull.has(fullKey);
+    const asPlan = m.who === "model" && ["plan", "replan"].includes(t.kind) ? planFromText(m.body) : null;
+    const bubble = h("div", { class: "bubble" }, asPlan ? planView(asPlan, t.epic_id) : m.who === "model" ? markdown(m.body) : m.body);
+    const el = h("div", { class: "event msg " + m.who + (folded ? " clamp" : "") },
+      h("div", { class: "who" }, who + (m.at ? " · " + ago(m.at) : "")),
+      m.run && m.run.read && m.run.read.length ? readStep(m.run.read) : null, bubble);
+    const links = h("div", { class: "msg-links" });
+    if (long) links.append(h("button", { class: "link", onclick: (e) => {
+      const on = el.classList.toggle("clamp");
+      if (on) shownInFull.delete(fullKey); else shownInFull.add(fullKey);
+      e.currentTarget.textContent = on ? "Show full answer" : "Show less";
+    } }, folded ? "Show full answer" : "Show less"));
+    if (m.run) {
+      const r = m.run;
+      const stats = h("div", { class: "msg-stats", hidden: true },
+        h("div", {}, h("b", {}, r.model), r.backend ? " on " + r.backend : "", r.total_ms ? " · took " + secs(r.total_ms) : "", r.tokens_per_second ? " · " + r.tokens_per_second.toFixed(0) + " tokens/s" : ""),
+        r.cost ? costLine(r.cost, cur) : null,
+        r.why && h("div", {}, h("b", {}, "Why this model: "), r.why),
+        h("a", { href: "#/tasks/" + t.id, class: "small" }, "Run " + r.run_id + " in full"));
+      links.append(h("button", { class: "link", onclick: (e) => { stats.hidden = !stats.hidden; e.currentTarget.textContent = stats.hidden ? "Details" : "Hide details"; } }, "Details"));
+      el.append(links, stats);
+    } else if (long) el.append(links);
+    if (m.who === "you" && ["correction", "message", "answer"].includes(m.kind))
+      el.append(h("button", { class: "link small", title: "Every task in this project, or in all projects, follows it from now on", onclick: (e) => ruleEditor(e.target, m.body, t.project) }, "Save as rule"));
+    return el;
+  });
+  return h("div", { class: "chat" }, items, openCard && !clamp ? null : replyBox(t));
+}
+
+// True if a question came with answers to pick from, or several questions.
+function hasChoices(a) {
+  return !!a && (a.questions || []).length > 0 && (a.questions.length > 1 || a.questions.some((q) => (q.options || []).length > 0));
+}
+
+// What you picked on an open question, kept while the page redraws.
+const questionPicks = {};
+
+// A model's question with answers to pick from. While the task waits on it:
+// click an answer per question (or write your own), add a note, send. Once
+// answered: what it asked and what it offered, with your reply below it.
+function questionCard(t, m, open) {
+  const qs = m.asked.questions;
+  const key = t.id + "|" + m.at;
+  // A recommended answer starts picked; a question with none starts blank.
+  const hasRec = (q) => q.recommended !== undefined && q.recommended !== null && !!(q.options || [])[q.recommended];
+  const picks = questionPicks[key] || (questionPicks[key] = qs.map((q) => ({ pick: hasRec(q) ? q.recommended : (q.options || []).length ? null : -1, other: "" })));
+  const reply = (useRecommended) => {
+    const answers = qs.map((q, i) => {
+      const p = picks[i];
+      const pick = useRecommended && hasRec(q) ? q.recommended : p.pick;
+      const a = pick === null ? "" : pick >= 0 ? q.options[pick].answer : p.other.trim();
+      if (!a) throw new Error(qs.length > 1 ? `Answer question ${i + 1}, or pick one of its answers.` : "Pick an answer or write your own.");
+      return a;
+    });
+    return qs.length === 1 ? answers[0] : qs.map((q, i) => `${i + 1}. ${q.question} -> ${answers[i]}`).join("\n");
+  };
+  const freeAnswer = (p, hidden) => h("input", { type: "text", class: "q-other", value: p.other, placeholder: "Your answer", hidden: hidden || null,
+    oninput: (e) => { p.other = e.target.value; }, onkeydown: (e) => { if (e.key === "Enter") send(false)(e); } });
+  const note = h("textarea", { "data-keep": "reply-" + t.id, rows: 2, spellcheck: "true", placeholder: "Anything else to tell it? (optional)" });
+  const keep = h("input", { type: "checkbox" });
+  const send = (useRecommended) => act(async () => {
+    let body = reply(useRecommended);
+    if (note.value.trim()) body += "\nNote: " + note.value.trim();
+    const r = await api("POST", `/api/tasks/${t.id}/notes`, { kind: "answer", body, remember: keep.checked });
+    note.value = "";
+    delete questionPicks[key];
+    return r;
+  }, (r) => r.remembered && r.remembered.error ? "Sent, but not remembered: " + r.remembered.error : r.remembered && r.remembered.id ? "Sent and remembered" : "Sent; the task carries on");
+  // Only when every question has a recommended answer.
+  const recommended = qs.every(hasRec);
+  const body = h("div", { class: "qcard" + (open ? " open" : "") },
+    m.asked.intro && h("p", { class: "q-intro" }, m.asked.intro),
+    qs.map((q, i) => {
+      const opts = q.options || [];
+      const p = picks[i];
+      const option = (j, label, leads) => {
+        const chosen = open && p.pick === j;
+        const radio = open && h("input", { type: "radio", name: "q-" + t.id + "-" + i, checked: chosen || null, onchange: (e) => {
+          p.pick = j;
+          const box = e.target.closest(".q-opts");
+          box.querySelectorAll(".q-opt").forEach((o) => o.classList.toggle("chosen", o.contains(e.target)));
+          const typed = box.querySelector(".q-other");
+          if (typed) { typed.hidden = j !== -1; if (j === -1) typed.focus(); }
+        } });
+        const other = j === -1 && open && freeAnswer(p, !chosen);
+        return h(open ? "label" : "div", { class: "q-opt" + (chosen ? " chosen" : "") + (j === q.recommended ? " rec" : "") },
+          radio || h("span", { class: "q-letter" }, String.fromCharCode(97 + j) + ")"),
+          h("span", { class: "q-answer" }, label, j === q.recommended && h("span", { class: "q-rec", title: q.recommended_why || null }, "Recommended")),
+          j === q.recommended && q.recommended_why && h("span", { class: "q-leads" }, h("b", {}, "Why recommended: "), q.recommended_why),
+          leads && h("span", { class: "q-leads" }, h("b", {}, "Leads to: "), leads),
+          other);
+      };
+      return h("div", { class: "q-item" },
+        h("div", { class: "q-head" }, qs.length > 1 && h("span", { class: "q-num" }, String(i + 1)), h("span", { class: "q-text" }, q.question)),
+        q.why && h("div", { class: "q-why" }, "Why it matters: " + q.why),
+        h("div", { class: "q-opts" },
+          opts.map((o, j) => option(j, o.answer, o.leads_to)),
+          open && (opts.length ? option(-1, "Something else…", "") : freeAnswer(p, false))),
+        open && opts.length > 0 && (hasRec(q)
+          ? h("div", { class: "q-skip" }, "If you carry on without answering, it goes with \u201c" + q.options[q.recommended].answer + "\u201d.")
+          : h("div", { class: "q-skip" }, "No recommended answer: this one is up to you. If you carry on without answering, it makes an assumption and says what it was.")));
+    }),
+    open && h("div", { class: "q-foot" },
+      note,
+      h("div", { class: "row", style: "margin-top:8px;gap:10px;flex-wrap:wrap" },
+        h("button", { class: "primary", onclick: send(false) }, qs.length > 1 ? "Send answers" : "Send answer"),
+        recommended && h("button", { title: "Sends the answer marked Recommended for every question", onclick: send(true) }, qs.length > 1 ? "Use the recommended answers" : "Use the recommended answer"),
+        h("button", { class: "danger", title: "Answer no: the task stops here and nothing more runs", onclick: act(() => api("POST", `/api/tasks/${t.id}/drop`), "Cancelled; nothing more runs") }, "No, stop the task"),
+        h("label", { class: "row small", style: "gap:6px;margin:0", title: "Saved to Forge's memory; models are told it, so they do not ask again" }, keep, "Remember my answers"))));
+  note.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(false)(e); });
+  return body;
+}
+
+const READ_BY = { direct: "Read directly", ocr: "OCR", "ocr+vision": "OCR, checked by the vision model", vision: "Vision model", tesseract: "Tesseract", whisper: "Whisper" };
+
+// How the files in a run were read: kind, method, and how sure OCR was, so
+// you know which numbers to check against the original.
+function readStep(read) {
+  const total = read.reduce((s, r) => s + (r.seconds || 0), 0);
+  const unsure = read.filter((r) => (r.sure != null && r.sure < 0.8) || (r.problems || []).length).length;
+  return h("details", { class: "read-step" },
+    h("summary", {}, "Read " + read.length + " file" + (read.length === 1 ? "" : "s"),
+      h("span", { class: "muted" }, " · " + (total >= 1 ? Math.round(total) + " s" : "under a second")),
+      unsure ? h("span", { class: "read-check" }, " · " + unsure + " to check") : null),
+    h("div", { class: "read-rows" }, read.map((r) => h("div", { class: "read-row" },
+      h("code", { class: "read-file" }, r.file),
+      h("div", { class: "read-how" },
+        h("div", {}, h("b", {}, r.kind), r.pages ? " · " + r.pages + (r.pages === 1 ? " page" : " pages") : ""),
+        h("div", { class: "muted" }, r.how),
+        (r.problems || []).map((p) => h("div", { class: "bad-text" }, "Not read: " + p))),
+      h("span", { class: "pill" + (r.sure != null && r.sure < 0.8 ? " waiting" : "") },
+        (READ_BY[r.method] || r.method) + (r.sure != null ? " · " + Math.round(r.sure * 100) + "% sure" : ""))))));
+}
+
+function secs(ms) { const s = ms / 1000; return s >= 90 ? (s / 60).toFixed(1) + " min" : Math.round(s) + " s"; }
+
+// The box under a task's conversation. What sending does depends on where
+// the task is: an answer to its question, a note it reads at its next step,
+// or a follow-up that runs it again with what it said before.
+function replyBox(t) {
+  const running = t.status === "running" || t.status === "checking";
+  const asks = t.status === "waiting";
+  const forYou = t.backend === "you";
+  const box = h("textarea", { "data-keep": "reply-" + t.id, rows: 2, spellcheck: "true",
+    placeholder: asks && forYou ? "Your decision, changes to the defaults, or a question. A model picks it up from here." : asks ? "Your answer" : running ? "A message for it; it reads this at its next step" : t.status === "queued" ? "A note for when it starts" : forYou ? "Notes on what you did" : t.status === "failed" ? "Reply to carry on, e.g. \"allow web access\" or \"try a smaller file\"" : "Follow up on this answer" });
+  const keep = h("input", { type: "checkbox" });
+  const send = act(async () => {
+    if (!box.value.trim()) throw new Error("Write something first.");
+    const follow = !asks && !running && t.status !== "queued" && !forYou;
+    const r = await api("POST", `/api/tasks/${t.id}/notes`, { kind: asks ? "answer" : "message", body: box.value, run: follow, remember: asks && keep.checked });
+    box.value = "";
+    return r;
+  }, (r) => r.remembered && r.remembered.error ? "Sent, but not remembered: " + r.remembered.error : r.remembered && r.remembered.id ? "Sent and remembered" : r.handed_to_model ? "Sent; a model takes it from here" : r.requeued ? "Sent; the task carries on" : "Sent");
+  box.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(e); });
+  return h("div", { class: "reply" },
+    h("div", { class: "reply-row" }, box, h("button", { class: "primary", onclick: send }, asks ? "Answer" : "Send")),
+    h("div", { class: "muted small" },
+      asks && forYou ? "A model reads your reply, goes with what you said (defaults for anything you leave out) and finishes the step. Ctrl+Enter sends."
+      : asks ? h("span", { class: "row", style: "gap:14px" },
+        h("label", { class: "row small", style: "gap:6px;margin:0", title: "Saved to Forge's memory; models are told it, so they do not ask again" }, keep, "Remember my answer"),
+        h("span", {}, "Or ", h("button", { class: "link", onclick: act(() => api("POST", `/api/tasks/${t.id}/queue`), "Carrying on") }, "carry on without answering"), "; it says what it assumed."))
+      : running || t.status === "queued" || forYou ? ""
+      : "Carries this task on, with everything it already knows. Ctrl+Enter sends."));
+}
+
+function planWaitWords(e) {
+  const steps = e.steps === 1 ? "1 step" : e.steps + " steps";
+  return e.questions ? (e.questions === 1 ? "1 question" : e.questions + " questions") + " to answer, then approve " + steps : "Approve " + steps;
+}
+
+// Resume now, tonight or tomorrow morning.
+function resumeButtons(id) {
+  return h("span", { class: "row", style: "gap:6px" },
+    h("button", { class: "primary", onclick: act(() => api("POST", `/api/tasks/${id}/resume`, {}), "Carrying on") }, "Resume"),
+    h("button", { title: "Carry on tonight, when you are not using the PC", onclick: act(() => api("POST", `/api/tasks/${id}/resume`, { at: "tonight" }), (r) => "Carries on " + localTime(r.not_before)) }, "Resume tonight"),
+    h("button", { onclick: act(() => api("POST", `/api/tasks/${id}/resume`, { at: "tomorrow at 8am" }), (r) => "Carries on " + localTime(r.not_before)) }, "Resume tomorrow"));
+}
+
+// One plain line under the title: what it is doing and who it waits on.
+function statusLine(t, d, running) {
+  const words = d.closed ? "Closed. Reply below, or Reopen, to carry it on."
+    : running ? "Working now. Pause keeps what it has done; Cancel stops for good."
+    : t.status === "paused" ? "Paused by you. Nothing runs until you resume it; it carries on from where it stopped."
+    : t.status === "queued" ? "Waiting for its turn to start."
+    : t.status === "handed-back" ? "It will try again by itself. Pause or Close it if you don't want that."
+    : t.status === "waiting" ? "Waiting for you: " + (d.waiting && d.waiting.why ? d.waiting.why : "see below") + "."
+    : t.status === "done" && d.epic_review ? "Finished planning. The plan now waits for your OK on the epic's page."
+    : t.status === "done" ? "Finished. Reply below to carry on, or Close it if you are done with it."
+    : t.status === "failed" ? "Failed. Run it again, reply with what to change, or Close it."
+    : t.status === "cancelled" ? "Cancelled. Run it again if you change your mind."
+    : "";
+  return words ? h("div", { class: "small status-line", style: "margin:-6px 0 12px" }, words) : "";
+}
+
+let openRun = null;
+let runsOpen = false;
+async function task(id, fresh) {
+  if (fresh) openRun = null;
+  const d = await api("GET", "/api/tasks/" + id);
+  const t = d.task;
+  const runs = (d.runs || []).slice().sort((a, b) => b.id - a.id);
+  const latest = runs[0];
+  const running = t.status === "running" || t.status === "checking";
+  // The reply box under the conversation; "Mark done" sends what is in it.
+  const message = { get value() { const b = document.querySelector('[data-keep="reply-' + id + '"]'); return b ? b.value : ""; } };
+  const actions = h("div", { class: "row" },
+    !running && t.status !== "queued" && t.status !== "paused" && t.backend !== "you" && (d.waiting && d.waiting.kind === "question"
+      ? h("button", { title: "The model goes with its recommended answers (or makes a sensible assumption), says what it went with, and carries on", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Carrying on") }, "Carry on without answering")
+      : h("button", { class: "primary", onclick: act(() => api("POST", `/api/tasks/${id}/queue`), "Queued") }, t.status === "done" ? "Run again" : "Run")),
+    (running || ["queued", "handed-back", "waiting", "ready"].includes(t.status)) && t.backend !== "you" &&
+      h("button", { title: "Stop for now and keep what it has done. Resume carries on from there.", onclick: act(() => api("POST", `/api/tasks/${id}/pause`), "Paused") }, "Pause"),
+    t.status === "paused" && resumeButtons(id),
+    running && h("button", { class: "danger", title: "Stop for good. Run it again later if you change your mind.", onclick: act(() => api("POST", `/api/tasks/${id}/stop`), "Cancelled") }, "Cancel"),
+    !running && !d.closed && ["done", "failed", "waiting", "handed-back"].includes(t.status) &&
+      h("button", { title: "This conversation is finished: it leaves the Inbox and stops waiting for you. Reply or Reopen to carry on.", onclick: act(() => api("POST", `/api/tasks/${id}/close`), "Closed") }, "Close"),
+    d.closed && h("button", { title: "Carry this conversation on", onclick: act(() => api("POST", `/api/tasks/${id}/reopen`), "Reopened: reply below to carry on") }, "Reopen"),
+    !running && ["waiting", "failed", "handed-back", "ready", "queued", "draft", "paused"].includes(t.status) &&
+      h("button", { class: "danger", title: "Stop here: nothing more runs, and anything it was asking you is dropped. Run it again later if you change your mind.", onclick: act(() => api("POST", `/api/tasks/${id}/drop`), "Cancelled") }, "Cancel task"),
+    !running && t.backend !== "you" && ["waiting", "failed", "handed-back", "ready", "queued"].includes(t.status) &&
+      (status.cloud_backends || []).filter((b) => b !== t.backend).map((b) =>
+        h("button", { title: "Within the cloud spend caps", onclick: act(() => api("POST", `/api/tasks/${id}/escalate`, { to: b }), (r) => "Queued for " + r.model + " on " + r.backend) }, "Send to " + b)),
+    ["queued", "handed-back"].includes(t.status) && (t.bump
+      ? h("span", { class: "pill" }, "Starts next")
+      : h("button", { title: "Start this ahead of everything else queued", onclick: act(() => api("POST", `/api/tasks/${id}/bump`, { on: true }), "It starts next") }, "Do this next")),
+    t.epic_id && h("a", { href: "#/epics/" + t.epic_id, class: "small" }, "Epic #" + t.epic_id),
+    t.status === "done" && !t.epic_id && !t.parent_id && !(t.batch || "").startsWith("bench-") &&
+      h("button", { title: "Put this ask on the bench: it runs again every night with the others, judged by the review model, so you can tell whether Forge is getting better at work like this", onclick: act(() => api("POST", `/api/tasks/${id}/bench`), "Added to the bench (Models › Bench)") }, "Add to bench"),
+    t.backend === "you" && t.status !== "done" && h("button", { title: "Go ahead with the defaults written in this step", onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: "Go ahead with the defaults written in this step." }), "Going with the defaults") }, "Go with the defaults"),
+    t.backend === "you" && t.status !== "done" && h("button", { title: "You did it yourself; what is in the reply box is kept as what you did", onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: message.value }), "Marked done") }, "Mark done"));
+  return h("div", {},
+    h("div", { class: "row spread" },
+      h("h1", {}, "#" + t.id + " " + t.title),
+      pill(t.status, d.closed)),
+    statusLine(t, d, running),
+    h("div", { class: "muted small", style: "margin:-8px 0 14px" },
+      [t.project, d.skill && d.skill !== "general" && d.skill + " work", t.role && "role " + t.role, d.docs && d.docs.packs && d.docs.packs.length && "docs: " + d.docs.packs.map((p) => p.slug).join(", "), t.model && "model " + t.model, t.backend && "on " + t.backend, t.batch && "playbook " + t.batch, "Python: " + describeSandbox(t.sandbox, !!t.epic_id)]
+        .filter(Boolean).join(" · ")),
+    actions,
+    // Where it works, its Python and its model, as small chips that open a
+    // list; changes apply from its next run.
+    !running && h("div", { class: "chip-row", role: "group", "aria-label": "Task settings" },
+      moveSelect(t),
+      pythonPicker(id, t.sandbox, await pythonOptions(!!t.epic_id), !!t.epic_id),
+      t.backend !== "you" && modelPicker(id, t.model, await modelOptions("Model: best for the task")),
+      t.backend !== "you" && t.minds !== 2 && !["plan", "replan", "verify"].includes(t.kind) && !(d.children || []).length && !t.parent_id &&
+        h("button", { class: "small chip-toggle" + (t.minds === 1 ? " on" : ""), title: "Two models that answer differently each answer, then a merge keeps the best of both. Applies from its next run.",
+          onclick: act(() => api("POST", `/api/tasks/${id}/minds`, { on: t.minds !== 1 }), t.minds === 1 ? "One model from now on" : "Two minds from its next run") },
+          t.minds === 1 ? "Two minds: on" : "Two minds: off"),
+      taskTotals(d.costs)),
+    isLive(id) && status.running.find((r) => String(r.task_id) === String(id)).paused && h("div", { class: "banner aside", style: "margin-top:14px" },
+      "Paused: Forge is stepping aside because " + status.running.find((r) => String(r.task_id) === String(id)).paused + "."),
+    // A question is answered in the conversation below.
+    d.proposal ? h("div", { class: "card attention", style: "margin-top:14px" }, proposalCard(t, d.proposal, { roles: await roleOptions(), models: await modelOptions() }))
+      : d.waiting && d.waiting.kind !== "question" && waitingBanner(d.waiting, t),
+    d.waiting && d.waiting.kind === "question" && h("div", { class: "banner attention row spread", style: "margin-top:14px" },
+      h("span", {}, h("strong", {}, "It asked you a question. "), "Answer it at the end of the conversation."),
+      h("button", { class: "small", onclick: () => document.querySelector('[data-keep="reply-' + id + '"]').focus() }, "Answer")),
+    d.web_offer && allowWebBanner(t),
+    d.epic_review && h("div", { class: "banner attention row spread", style: "margin-top:14px" },
+      h("span", {}, h("strong", {}, "The plan waits for you. "), planWaitWords(d.epic_review) + ", on the epic's page. Nothing runs until you approve it."),
+      h("a", { class: "button small primary", href: "#/epics/" + d.epic_review.epic }, d.epic_review.questions ? "Answer and approve" : "Review and approve")),
+    t.not_before && new Date(t.not_before) > new Date() && ["queued", "handed-back"].includes(t.status) && h("div", { class: "banner row spread", style: "margin-top:14px" },
+      h("span", {}, "Starts " + localTime(t.not_before) + ", as asked."),
+      h("button", { class: "small primary", onclick: act(() => api("POST", `/api/tasks/${id}/later`, {}), "Starting as soon as there is room") }, "Start now")),
+    waitingReason(t) && h("div", { class: "banner", style: "margin-top:14px" },
+      h("strong", {}, "Waiting to start: "), waitingReason(t), " ",
+      h("a", { href: "#/system" }, "See this PC")),
+    d.parent && h("div", { class: "muted small", style: "margin-top:10px" }, "Part of ", h("a", { href: "#/tasks/" + d.parent.id }, "#" + d.parent.id + " " + d.parent.title), ", which finishes up once all its parts are done."),
+    (d.minds || []).length ? mindsCard(t, d.minds) : (d.children || []).length ? childSteps(d.children) : "",
+    t.minds === 2 && d.parent && h("div", { class: "muted small", style: "margin-top:10px" }, "One of two answers for ", h("a", { href: "#/tasks/" + d.parent.id }, "#" + d.parent.id), "; it may read but not change anything."),
+    !running && d.may_split && !d.proposal && !["done", "cancelled"].includes(t.status) && splitBox(t),
+    !running && latest && assumptionsCard(t, latest),
+    !running && d.feedback && d.feedback.ask_claude && askClaudeCard(t, d.feedback.ask_claude),
+    !running && await scoreSection(t, runs),
+    (() => {
+      // The conversation, with what it is doing now and its checklist
+      // beside it (under it on a narrow window).
+      const panel = workingNow(t, d);
+      // What it is writing now is its reply in the conversation, not a
+      // box of its own; the page follows it as it grows.
+      const main = h("div", { class: "task-main" },
+        h("h2", {}, "Conversation"),
+        h("div", { class: "card chat-card" }, chatView(t, d.conversation || [], false, d.live === null ? undefined : d.live)));
+      return panel ? h("div", { class: "task-grid" }, main, h("div", { class: "task-side" }, panel)) : main;
+    })(),
+    t.workspace && codeLink(t, running),
+    t.branch && !running && changesSection(t),
+    !t.branch && t.workspace && await snapshotSection(t, running),
+    await taskMockups(t.id),
+    runs.length ? h("details", { class: "runs", open: runsOpen || null, ontoggle: (e) => { runsOpen = e.currentTarget.open; } },
+      h("summary", {}, h("h2", { style: "display:inline" }, "Runs"), h("span", { class: "muted small" }, " " + runs.length + " · each run's steps, costs and checks")),
+      runs.map((r) => runCard(r, r === latest, (d.costs || []).find((c) => c.run_id === r.id), (d.why_model || {})[r.id])))
+      : null
+  );
+}
+
+// A folder without git is changed in place; Forge kept copies, so the
+// task's changes can be undone.
+async function snapshotSection(t, running) {
+  let r;
+  try { r = await api("GET", `/api/tasks/${t.id}/snapshot`); } catch (e) { if (e instanceof NeedToken) throw e; return null; }
+  if (!r.exists || !r.changes.length) return null;
+  const label = { changed: "changed", added: "added", removed: "removed" };
+  return h("div", {}, h("h2", {}, "Changes in your folder"),
+    h("div", { class: "card" },
+      h("p", { class: "muted small", style: "margin-top:0" }, "This folder has no git, so the task changed it in place. Forge kept a copy of each file first. ",
+        h("code", {}, r.folder)),
+      h("div", { class: "table-wrap" }, h("table", { class: "small" },
+        r.changes.slice(0, 200).map((c) => h("tr", {}, h("td", {}, h("span", { class: "pill " + (c.kind === "removed" ? "failed" : c.kind === "added" ? "done" : "") }, label[c.kind] || c.kind)), h("td", {}, h("code", {}, c.path)))))),
+      r.changes.length > 200 && h("p", { class: "muted small" }, "…and " + (r.changes.length - 200) + " more."),
+      r.partial && h("p", { class: "muted small" }, "The folder was too big to copy whole before the task's commands, so files a command changed may not all come back."),
+      !running && h("div", { class: "row", style: "margin-top:8px" },
+        h("button", { class: "danger", onclick: act(async () => {
+          if (!confirm(`Undo all ${r.changes.length} change(s) in ${r.folder}? Changed and removed files come back as they were; files the task added are deleted.`)) throw new Error("Kept.");
+          return api("POST", `/api/tasks/${t.id}/snapshot/undo`, {});
+        }, (x) => "Undone: " + x.undone.restored + " put back, " + x.undone.removed + " removed") }, "Undo these changes"))));
+}
+
+// A model's proposal to split this task into parts, or to make it an
+// epic, waiting for you. Split it as proposed (or after editing the parts:
+// title, which parts each waits for, role and model), make it an epic, or
+// keep going as one step. `opts` holds the role and model choices.
+const proposalEdits = {};
+function proposalCard(t, p, opts) {
+  const parts = p.parts || [];
+  const editing = proposalEdits[t.id];
+  const decide = (choice, body) => act(async () => {
+    const r = await api("POST", `/api/tasks/${t.id}/split-decision`, { choice, ...(body ? body() : {}) });
+    delete proposalEdits[t.id];
+    return r;
+  }, (r) => r.epic ? "Epic #" + r.epic + " is being planned; approve its plan on Epics" : r.children ? "Split into " + r.children.length + " parts" : "Carrying on as one step");
+  const waitsFor = (part, i) => part.after == null ? (i ? "after " + i : "starts first") : part.after.length ? "after " + part.after.join(" and ") : "starts straight away";
+  const sideBySide = parts.some((x) => x.after != null);
+  let rows;
+  if (editing) {
+    rows = h("div", { class: "split-edit" },
+      h("div", { class: "split-row head muted small" }, h("span", {}, "#"), h("span", {}, "Part"), h("span", {}, "Waits for"), h("span", {}, "Role"), h("span", {}, "Model"), h("span", {})),
+      editing.map((part, i) => h("div", { class: "split-row" },
+        h("span", { class: "outline-num" }, String(i + 1)),
+        h("input", { type: "text", value: part.title, "aria-label": "Part " + (i + 1), oninput: (e) => { part.title = e.target.value; } }),
+        h("input", { type: "text", value: part.after == null ? (i ? String(i) : "") : part.after.join(", "), placeholder: i ? String(i) : "none", "aria-label": "Parts it waits for",
+          title: "Numbers of the parts it waits for, like 1, 2. Empty: starts straight away.",
+          oninput: (e) => { const v = e.target.value.trim(); part.after = v ? v.split(/[ ,]+/).map(Number).filter((n) => n > 0) : []; } }),
+        select(opts.roles.map(([v, l]) => [v, v ? v : "Same as now"]), part.role || "", { "aria-label": "Role", onchange: (e) => { part.role = e.target.value || null; } }),
+        select(opts.models.map(([v, l]) => [v, v ? l : "Forge picks"]), part.model || "", { "aria-label": "Model", onchange: (e) => { part.model = e.target.value || null; } }),
+        h("button", { class: "small", title: "Remove this part", "aria-label": "Remove part " + (i + 1), onclick: () => { editing.splice(i, 1); render(); } }, "×"))),
+      editing.length < 6 && h("button", { class: "small", style: "justify-self:start", onclick: () => { editing.push({ title: "", after: null }); render(); } }, "Add a part"));
+  } else if (parts.length) {
+    rows = h("div", { class: "split-parts" }, parts.map((part, i) => h("div", { class: "split-part" },
+      h("span", { class: "outline-num" }, String(i + 1)),
+      h("span", { class: "grow" }, part.title, part.spec && h("div", { class: "muted small" }, part.spec)),
+      h("span", { class: "muted small" }, [waitsFor(part, i), part.role && "role " + part.role, part.model].filter(Boolean).join(" · ")))));
+  }
+  return h("div", { class: "proposal" },
+    h("div", { class: "proposal-head" }, p.kind === "epic" ? "This looks like a project. Make it an epic?" : "This looks bigger than one go. Split it into " + parts.length + " parts?"),
+    p.reason && h("div", { class: "muted small" }, "Why: " + p.reason.trim().replace(/[.!]?$/, ".") + (sideBySide && !editing ? " Parts that do not wait for each other run side by side." : "")),
+    p.kind === "epic" && h("div", { class: "small" }, "Goal: " + p.goal + ". The planner writes a plan with requirements and steps, which you approve before anything runs; this task ends."),
+    rows,
+    h("div", { class: "row wrap", style: "margin-top:10px" },
+      p.kind !== "epic" && h("button", { class: "primary", onclick: decide("split", editing ? () => ({ parts: editing.filter((x) => x.title.trim()) }) : null) }, editing ? "Split into these parts" : "Split it"),
+      p.kind !== "epic" && !editing && h("button", { onclick: () => { proposalEdits[t.id] = parts.map((x) => ({ ...x })); render(); } }, "Edit parts"),
+      editing && h("button", { onclick: () => { delete proposalEdits[t.id]; render(); } }, "Cancel"),
+      h("button", { class: p.kind === "epic" ? "primary" : "", onclick: decide("epic") }, "Make it an epic"),
+      h("button", { onclick: decide("one") }, "Keep going as one")),
+    h("div", { class: "muted small", style: "margin-top:6px" }, "Settings › Tasks sets whether models ask first, split on their own, or never split."));
+}
+
+// The checklist a model keeps for its task, with what it is doing now while
+// it runs: its current step, steps so far, and how full its context is.
+function workingNow(t, d) {
+  const items = Array.isArray(d.checklist) ? d.checklist : [];
+  const proof = d.feedback && d.feedback.proof && Array.isArray(d.feedback.proof.lines) && d.feedback.proof.lines.length ? d.feedback.proof : null;
+  const proofLines = proof ? proof.lines : [];
+  const now = d.now;
+  if (!now && !items.length) return null;
+  const done = items.filter((i) => i.state === "done").length;
+  const mark = { done: "✓", doing: "●", todo: "○" };
+  return h("aside", { class: "card working-now", "aria-label": now ? "Working now" : "Its checklist" },
+    now && h("div", {},
+      h("div", { class: "wn-label" }, "Working now"),
+      h("div", { class: "wn-step" }, now.step || "Thinking…"),
+      h("div", { class: "muted small" }, [now.steps ? now.steps + (now.steps === 1 ? " step" : " steps") : "", now.started_at && "started " + ago(now.started_at)].filter(Boolean).join(" · ")),
+      contextGauge(now.context)),
+    items.length > 0 && h("div", { style: now ? "margin-top:12px" : "" },
+      h("div", { class: "wn-label" }, "Its checklist", h("span", { class: "muted" }, " · " + done + " of " + items.length + " done")),
+      h("div", { class: "wn-bar", style: "margin:6px 0 8px" }, h("div", { style: `width:${Math.max(2, Math.round((100 * done) / items.length))}%` })),
+      items.map((i) => checklistLine(i, mark, proofLines)),
+      proof && h("div", { class: "muted small", style: "margin-top:6px" },
+        "Proof before done: " + proof.lines.filter((l) => l.state === "done" && l.backed).length + " of " + proof.lines.length + " shown with evidence from its tools.")));
+}
+
+// One checklist line, with its evidence, and "not checked" when the last
+// finished run did not back it with what its tools did.
+function checklistLine(i, mark, proofLines) {
+  const p = proofLines.find((l) => l.text === i.text);
+  const unchecked = p && !(p.state === "done" && p.backed);
+  return h("div", {},
+    h("div", { class: "wn-item " + (i.state || "todo") + (unchecked ? " unchecked" : "") },
+      h("span", { class: "wn-mark", "aria-hidden": "true" }, unchecked ? "?" : mark[i.state] || "○"),
+      h("span", { class: "grow" }, i.text, unchecked && h("span", { class: "pill warning", style: "margin-left:6px" }, "not checked"))),
+    i.evidence && h("div", { class: "wn-ev" }, "Evidence: " + i.evidence));
+}
+
+// Ask Claude for help: one question, the whole task, or keep it local.
+function askClaudeCard(t, a) {
+  const cur = a.currency || "";
+  const head = { before: "This kind of work is hard for your local models", "low-score": "The answer scored low", stuck: "It keeps being handed back" }[a.trigger] || "Ask Claude for help?";
+  const send = (choice, done) => act(() => api("POST", `/api/tasks/${t.id}/ask-claude`, { choice }), (r) => r.message || done);
+  return h("div", { class: "card attention ask-claude", style: "margin-top:14px" },
+    h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "Ask " + shortModel(a.model) + " for help?"), h("span", { class: "pill warning" }, head)),
+    h("p", { class: "small", style: "margin:6px 0 0" }, a.why),
+    h("div", { class: "costs" },
+      h("div", { class: "opt" }, h("strong", {}, "Ask one question"), "It reads the task and the last try and gives advice; your local model carries on. About " + money(a.ask_cost, cur) + "."),
+      h("div", { class: "opt" }, h("strong", {}, "Hand it to " + shortModel(a.model)), "It does the rest. About " + money(a.hand_cost, cur) + "."),
+      h("div", { class: "opt" }, h("strong", {}, "Keep it local"), "Free. The next try is told what went wrong last time.")),
+    h("div", { class: "muted small" }, "Cloud spend this month: " + money(a.month_spent, cur) + " of " + money(a.month_cap, cur) + ". Costs are estimates; the caps always apply."),
+    h("div", { class: "row", style: "margin-top:10px" },
+      h("button", { class: "primary", onclick: send("ask", "Asked") }, "Ask one question"),
+      h("button", { onclick: send("hand", "Handed over") }, "Hand to " + shortModel(a.model)),
+      h("button", { onclick: send("keep", "Kept local") }, "Keep local"),
+      h("button", { class: "small", title: "From now on, new " + a.skill + " tasks go straight to the cloud model, within the caps. Undo under Settings › Feedback loop.", onclick: send("always", "Sent; " + a.skill + " work goes to Claude from now on") }, "Always for " + a.skill + " work")));
+}
+
+// Follow-up tasks your tasks noticed and suggested: start one or drop it.
+function suggestedCards(list) {
+  return list.map((t) => h("div", { class: "card" },
+    h("div", { class: "row spread" }, h("h3", {}, !currentProject && projectTag(t.project), "#" + t.id + " " + t.title), h("span", { class: "pill" }, "suggested")),
+    h("div", { class: "muted small" }, t.why),
+    t.spec && t.spec !== t.title && h("div", { class: "small", style: "margin-top:4px" }, t.spec.length > 300 ? t.spec.slice(0, 300) + "…" : t.spec),
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("button", { class: "primary", onclick: act(() => api("POST", `/api/tasks/${t.id}/queue`), "Started") }, "Start"),
+      h("button", { onclick: act(() => api("POST", `/api/tasks/${t.id}/drop`), "Dropped") }, "Drop"),
+      h("a", { href: "#/tasks/" + t.id, class: "small" }, "Open"))));
+}
+
+// A waiting task on Home, answered right there: its question with answers
+// to pick, a reply box, or its split proposal.
+function homeWaiting(t, opts) {
+  const head = h("div", { class: "row spread" },
+    h("h3", {}, !currentProject && projectTag(t.project), h("a", { href: "#/tasks/" + t.id }, "#" + t.id + " " + t.title)),
+    pill(t.proposal ? "split" : t.status));
+  if (t.proposal) return h("div", { class: "card attention" }, head, proposalCard(t, t.proposal, opts));
+  if (t.waiting && t.waiting.kind === "question") {
+    if (hasChoices(t.asked)) return h("div", { class: "card attention" }, head, questionCard(t, { asked: t.asked, at: "home" }, true));
+    const box = h("input", { type: "text", "data-keep": "home-answer-" + t.id, placeholder: "Your answer", "aria-label": "Your answer to #" + t.id });
+    const send = act(async () => {
+      if (!box.value.trim()) throw new Error("Write your answer first.");
+      const r = await api("POST", `/api/tasks/${t.id}/notes`, { kind: "answer", body: box.value });
+      box.value = "";
+      return r;
+    }, "Sent; the task carries on");
+    box.addEventListener("keydown", (e) => { if (e.key === "Enter") send(e); });
+    return h("div", { class: "card attention" }, head,
+      h("div", { style: "margin:4px 0 8px" }, t.waiting.why.replace(/^It asked you: /, "")),
+      h("div", { class: "row" }, h("div", { class: "grow" }, box), h("button", { class: "primary", onclick: send }, "Answer"),
+        h("button", { title: "It goes with a sensible assumption and says what it assumed", onclick: act(() => api("POST", `/api/tasks/${t.id}/queue`), "Carrying on") }, "Carry on without")));
+  }
+  return h("div", { class: "card attention clickable", onclick: () => (location.hash = "#/tasks/" + t.id) }, head,
+    h("div", { class: "muted small" }, t.waiting ? t.waiting.why : t.backend === "you" ? "Assigned to you" : "Waiting for you"));
+}
+
+// The steps a task was split into, in the order they run.
+function childSteps(kids) {
+  const done = kids.filter((k) => k.status === "done").length;
+  return h("div", {}, h("h2", {}, "Split into steps"),
+    h("div", { class: "card" },
+      h("div", { class: "muted small" }, done + " of " + kids.length + " done. They run in this task's folder, each after the parts it waits for; then this task runs again to put their work together."),
+      kids.map((k, i) => {
+        const waits = (k.wait_for || []).map((w) => kids.findIndex((x) => x.id === w) + 1).filter((n) => n > 0);
+        const how = [waits.length ? "after " + waits.join(" and ") : i ? "starts straight away" : "", k.role && "role " + k.role, k.model].filter(Boolean).join(" · ");
+        return h("div", { class: "act-item clickable row spread", onclick: () => (location.hash = "#/tasks/" + k.id) },
+          h("span", {}, h("span", { class: "outline-num" }, String(i + 1)), "#" + k.id + " " + k.title, how && h("span", { class: "muted small" }, "  " + how)), pill(k.status));
+      })));
+}
+
+// Two minds: the two answers side by side; the merge is this task's own
+// answer in the conversation below.
+function mindsCard(t, minds) {
+  const done = minds.filter((m) => m.status === "done").length;
+  return h("div", {}, h("h2", {}, "Two minds"),
+    h("div", { class: "card" },
+      h("div", { class: "muted small" }, done < minds.length
+        ? done + " of " + minds.length + " answers ready. This task then runs again to merge them: it checks both, keeps what is right and says where each part came from."
+        : "Both answers are in. The merged answer is this task's own answer below, with a \"Where it came from\" list."),
+      h("div", { class: "minds" }, minds.map((m, i) => h("div", { class: "mind" },
+        h("div", { class: "row spread" },
+          h("a", { href: "#/tasks/" + m.id }, h("strong", {}, "Mind " + (i + 1) + ": " + (m.model || "picking a model"))),
+          h("span", { class: "row" }, m.score !== null && m.score !== undefined && h("span", { class: "small" }, m.score.toFixed(1) + " / 10"), pill(m.status))),
+        m.answer ? h("pre", { class: "mind-answer" }, m.answer) : h("div", { class: "muted small" }, m.status === "done" ? "No answer recorded." : "Not answered yet."))))));
+}
+
+// Split a step that is too big into smaller ones yourself: one per line.
+// A line can be "Title: what to do".
+function splitBox(t) {
+  const box = h("textarea", { "data-keep": "split-" + t.id, rows: 4, placeholder: "One step per line, in order. For example:\nAdd the form: fields for name and email\nSave it\nAdd tests" });
+  return h("details", { class: "card", style: "margin-top:14px" },
+    h("summary", {}, "Split into steps"),
+    h("p", { class: "muted small" }, "For a step too big to finish in one go. Each line becomes a step; they run in order in this task's folder, then this task runs again to finish up. 2 to 6 steps. To run some side by side, or give a part its own role or model, split it and edit the parts from a model's proposal, or use the API."),
+    box,
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("button", { class: "primary", onclick: act(async () => {
+        const steps = box.value.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
+          const m = l.match(/^(?:[-*•]|\d+[.)])?\s*([^:]{2,80}):\s+(.+)$/);
+          return m ? { title: m[1].trim(), spec: m[2].trim() } : { title: l.replace(/^(?:[-*•]|\d+[.)])\s*/, ""), spec: "" };
+        });
+        const r = await api("POST", `/api/tasks/${t.id}/split`, { steps });
+        box.value = "";
+        return r;
+      }, (r) => "Split into " + (r.children || []).length + " steps") }, "Split")));
+}
+
+// Why a task is waiting for you and what to do, with Allow and Refuse
+// right here when it needs your OK.
+function waitingBanner(w, t) {
+  if (w.kind === "question") {
+    // The question, big, with the answer box right under it.
+    const box = h("textarea", { "data-keep": "task-answer-" + t.id, placeholder: "Your answer" });
+    const keep = h("input", { type: "checkbox" });
+    return h("div", { class: "banner attention question", style: "margin-top:14px" },
+      h("div", { class: "small muted" }, "The model asked you:"),
+      h("div", { class: "asked" }, w.why.replace(/^It asked you: /, "")),
+      box,
+      h("div", { class: "row", style: "margin-top:8px" },
+        h("button", { class: "primary", onclick: act(async () => {
+          if (!box.value.trim()) throw new Error("Write your answer first.");
+          const r = await api("POST", `/api/tasks/${t.id}/notes`, { kind: "answer", body: box.value, remember: keep.checked });
+          box.value = "";
+          return r;
+        }, (r) => r.remembered && r.remembered.error ? "Sent, but not remembered: " + r.remembered.error : r.remembered ? "Sent and remembered" : "Sent; the task carries on") }, "Send answer"),
+        h("label", { class: "row small", style: "gap:6px;margin:0", title: "Saved to Forge's memory; models are told it, so they do not ask again" }, keep, "Remember my answer"),
+        h("span", { class: "muted small" }, "Or press Carry on without answering, and it will assume and say what it assumed.")));
+  }
+  const d = w.details;
+  return h("div", { class: "banner attention" + (approvalRisky(d) ? " risky" : ""), style: "margin-top:14px" },
+    h("div", {}, h("strong", {}, "Waiting for you: "), d && d.headline ? "it wants to " + d.headline + "." : w.why),
+    d ? approvalExplained(d, "") : h("div", { class: "small", style: "margin-top:4px" }, h("strong", {}, "What to do: "), w.todo),
+    w.approval && h("div", { class: "row", style: "margin-top:8px" },
+      h("button", { class: "primary", onclick: act(() => api("POST", "/api/approvals/" + w.approval, { allow: true }), "Allowed") }, "Allow"),
+      h("button", { class: "danger", onclick: act(() => api("POST", "/api/approvals/" + w.approval, { allow: false }), "Refused") }, "Refuse"),
+      alwaysButton(w.approval, d)));
+}
+
+// The assumptions a model listed at the top of its answer, under a line
+// "Assumptions:", one per "- " line.
+function assumptionsIn(text) {
+  const lines = (text || "").split("\n");
+  const start = lines.findIndex((l) => /^\W*assumptions?\W*:?\W*$/i.test(l.trim()));
+  if (start < 0) return [];
+  const out = [];
+  for (const l of lines.slice(start + 1)) {
+    const m = l.match(/^\s*(?:[-*•]|\d+[.)])\s+(.*)$/);
+    if (m) out.push(m[1].replace(/\*\*/g, "").trim());
+    else if (l.trim() === "" && out.length === 0) continue;
+    else break;
+  }
+  return out;
+}
+
+// Each assumption with a Correct button: your correction re-runs the task,
+// and can be remembered so models are told it next time.
+function assumptionsCard(t, run) {
+  const list = assumptionsIn(run.output);
+  if (!list.length) return null;
+  return h("div", { class: "card assumptions", style: "margin-top:14px" },
+    h("h3", {}, "Assumptions"),
+    h("p", { class: "muted small" }, "What the model assumed. Correct any that are wrong and the task runs again with your correction."),
+    list.map((a, i) => {
+      const row = h("div", { class: "assumption" });
+      const show = () => row.replaceChildren(
+        h("div", { class: "row spread" }, h("span", {}, a),
+          h("button", { class: "small", onclick: () => edit() }, "Correct")));
+      const edit = () => {
+        const box = h("input", { "data-keep": `assume-${t.id}-${i}`, placeholder: "What is actually true" });
+        const keep = h("input", { type: "checkbox", checked: "checked" });
+        row.replaceChildren(
+          h("div", { class: "muted small" }, a),
+          box,
+          h("div", { class: "row", style: "margin-top:6px" },
+            h("button", { class: "primary small", onclick: act(async () => {
+              if (!box.value.trim()) throw new Error("Write the correction first.");
+              await api("POST", `/api/tasks/${t.id}/notes`, { kind: "correction", body: `The assumption "${a}" is wrong: ${box.value.trim()}`, remember: keep.checked });
+              if (t.status !== "waiting") await api("POST", `/api/tasks/${t.id}/queue`, {});
+              return null;
+            }, "Running again with your correction") }, "Correct and run again"),
+            h("label", { class: "row small", style: "gap:6px;margin:0" }, keep, "Remember this for future tasks"),
+            h("button", { class: "small", onclick: () => show() }, "Cancel")));
+        box.focus();
+      };
+      show();
+      return row;
+    }));
+}
+
+// A run's result for the task, not just whether the run went through:
+// a run that stopped to ask you is "waiting for you", never "succeeded".
+function runPill(r) {
+  const label = { waiting: "waiting for you", "handed-back": "handed back" }[r.outcome] || r.outcome;
+  if (!r.outcome || r.status !== "succeeded") return pill(r.status);
+  return h("span", { class: "pill " + r.outcome }, label);
+}
+
+function runCard(r, isLatest, cost, why) {
+  const open = openRun === r.id || (openRun === null && isLatest);
+  const body = h("div", {});
+  const cur = status.currency || "";
+  const card = h("div", { class: "card" },
+    h("div", { class: "row spread" },
+      h("div", { class: "row" },
+        h("strong", {}, "Run " + r.id), runPill(r),
+        h("span", { class: "muted small" }, r.model + (r.backend ? " on " + r.backend : "") + " · " + ago(r.started_at))),
+      h("div", { class: "row" },
+        h("button", { title: "Good result", onclick: act(() => api("POST", `/api/runs/${r.id}/rate`, { up: true }), "Thanks, noted") }, "👍"),
+        h("button", { title: "Bad result", onclick: act(() => api("POST", `/api/runs/${r.id}/rate`, { up: false }), "Noted") }, "👎"),
+        h("button", { onclick: () => { openRun = open ? -1 : r.id; render(); } }, open ? "Hide" : "Show"))),
+    why && h("div", { class: "muted small", style: "margin-top:4px" }, h("strong", {}, "Why this model: "), why),
+    cost && costLine(cost, cur),
+    body);
+  if (open) loadWalkthrough(r, body);
+  return card;
+}

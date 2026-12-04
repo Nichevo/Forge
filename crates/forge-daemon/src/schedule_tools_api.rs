@@ -8,6 +8,7 @@
 //! variety map, it waits until no task runs, Forge is not stepping aside
 //! and the PC has been idle for a while, unless you press Practise now.
 
+use forge_core::Locked;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -38,7 +39,7 @@ static DOING: Mutex<String> = Mutex::new(String::new());
 static TICKING: AtomicBool = AtomicBool::new(false);
 
 fn doing(text: &str) {
-    *DOING.lock().unwrap() = text.to_string();
+    *DOING.locked() = text.to_string();
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,7 +86,7 @@ pub async fn summary(State(shared): State<Arc<Shared>>) -> ApiResult {
     v["practice"] = json!({
         "on": p.on,
         "last": p.last,
-        "doing": DOING.lock().unwrap().clone(),
+        "doing": DOING.locked().clone(),
         "drills": schedule_plan::drills(),
     });
     Ok(Json(v))
@@ -158,7 +159,7 @@ async fn tick_inner(shared: &Arc<Shared>) -> anyhow::Result<()> {
     if busy(shared) {
         return Ok(());
     }
-    let idle = forge_core::resources::idle_seconds().map_or(true, |s| s >= IDLE_FOR);
+    let idle = forge_core::resources::idle_seconds().is_none_or(|s| s >= IDLE_FOR);
     if !idle && !forced {
         return Ok(());
     }
@@ -175,7 +176,7 @@ async fn tick_inner(shared: &Arc<Shared>) -> anyhow::Result<()> {
         .filter(|m| {
             p.last
                 .get(m)
-                .map_or(true, |t| now - *t >= chrono::Duration::days(EVERY_DAYS))
+                .is_none_or(|t| now - *t >= chrono::Duration::days(EVERY_DAYS))
         })
         .collect();
     let Some(model) = due.first().cloned() else {

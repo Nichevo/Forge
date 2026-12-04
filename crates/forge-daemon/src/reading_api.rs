@@ -1,6 +1,7 @@
 //! Settings > Reading files: how Forge reads scans, pictures and
 //! recordings, setting up OCR and speech to text, and trying a file.
 
+use forge_core::Locked;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::extract::State;
@@ -78,7 +79,7 @@ pub async fn settings(State(shared): State<Arc<Shared>>) -> ApiResult {
             "models": models,
             "windows": cfg!(windows),
         },
-        "setup": setup_state().lock().unwrap().clone(),
+        "setup": setup_state().locked().clone(),
     })))
 }
 
@@ -113,7 +114,7 @@ pub async fn setup(
         ));
     }
     {
-        let mut st = setup_state().lock().unwrap();
+        let mut st = setup_state().locked();
         if st.running {
             return Err(ApiError(
                 StatusCode::CONFLICT,
@@ -135,7 +136,7 @@ pub async fn setup(
     let what = b.what.clone();
     tokio::spawn(async move {
         let progress = |step: &str, done: u64, total: u64| {
-            let mut st = setup_state().lock().unwrap();
+            let mut st = setup_state().locked();
             st.step = step.to_string();
             st.done_mb = done / 1_048_576;
             st.total_mb = total / 1_048_576;
@@ -153,7 +154,7 @@ pub async fn setup(
             )
             .await
         };
-        let mut st = setup_state().lock().unwrap();
+        let mut st = setup_state().locked();
         st.running = false;
         st.error = result.err().map(|e| format!("{e:#}"));
         st.step = if st.error.is_some() {
