@@ -6,6 +6,7 @@ pub mod anthropic;
 pub mod backend;
 pub mod backup;
 pub mod bench;
+pub mod brief;
 pub mod browser;
 pub mod chat;
 pub mod clarify;

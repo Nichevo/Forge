@@ -204,6 +204,9 @@ pub struct ForgeConfig {
     pub playbooks: Vec<crate::roles::Playbook>,
     #[serde(default)]
     pub memory: crate::memory::MemoryConfig,
+    /// The brief each task gets before it starts (see `brief.rs`).
+    #[serde(default)]
+    pub brief: crate::brief::BriefConfig,
     #[serde(default)]
     pub backup: crate::backup::BackupConfig,
     #[serde(default)]

@@ -590,8 +590,32 @@ pub async fn run_task<H: RunHooks>(
         !uses_tools && !specs.is_empty(),
         Some(&about),
     );
-    // What memory knows that bears on this task, for a fresh start.
-    if opts.resume_from.is_none() {
+    // The brief: what memory, past tasks, the docs and git history say
+    // about this task, numbered so the model can cite it (a fresh start).
+    let mut brief_sources: Vec<crate::brief::Source> = Vec::new();
+    if opts.resume_from.is_none() && env.config.brief.on {
+        let inputs = crate::brief::Inputs {
+            store,
+            task: &task,
+            memory: toolbox.memory.as_ref(),
+            facts: env.config.memory.recall,
+            docs: toolbox.docs.as_ref(),
+            repo_folder: ws
+                .as_ref()
+                .filter(|w| w.repo.is_some())
+                .map(|w| w.path.as_path()),
+            cloud,
+        };
+        brief_sources = crate::brief::gather(&env.config.brief, &inputs);
+        if let (false, Some(first_user)) = (
+            brief_sources.is_empty(),
+            messages.iter_mut().find(|m| m.role == "user"),
+        ) {
+            first_user
+                .content
+                .push_str(&crate::brief::prompt_text(&brief_sources));
+        }
+    } else if opts.resume_from.is_none() {
         if let Some(m) = toolbox.memory.as_ref() {
             let query = format!("{} {}", task.title, task.spec);
             let facts = m
@@ -690,6 +714,15 @@ pub async fn run_task<H: RunHooks>(
     let mut gaps_noted: std::collections::HashSet<String> = Default::default();
     // Tokens in use after the last turn, to shorten older steps in time.
     let mut last_used = 0u64;
+    // Steps folded into a summary, kept whole for recall_steps; what the
+    // model read on its last turn; sources the run drew on.
+    let mut folded = crate::recall::Folded::default();
+    let mut last_prompt = 0u64;
+    let mut sources_seen: std::collections::HashSet<(String, String)> = Default::default();
+    for src in &brief_sources {
+        sources_seen.insert((src.kind.clone(), src.label.clone()));
+        store.add_event(run_id, "source", &json!({"from": "brief", "source": src}))?;
+    }
     let mut nudged_split = false;
 
     // Tool calls left without results by an earlier run (a question or an
@@ -766,6 +799,21 @@ pub async fn run_task<H: RunHooks>(
                 }
                 if last_used.max(estimate) * 4 >= window as u64 * 3 {
                     if let Some(cut) = compact_range(&messages) {
+                        folded.keep(&messages[cut.clone()]);
+                        if !all_specs.iter().any(|s| s.name == "recall_steps") {
+                            let sp = crate::tools::spec(
+                                "recall_steps",
+                                crate::recall::TOOL_NOTE,
+                                json!({"type":"object","properties":{"query":{"type":"string","description":"Words to look for: a file name, a function, an error, a number."}},"required":["query"]}),
+                            );
+                            all_specs.push(sp.clone());
+                            tools_on.insert("recall_steps".into());
+                            if lean_on {
+                                specs = crate::lean::shown(&all_specs, &tools_on);
+                            } else {
+                                specs.push(sp);
+                            }
+                        }
                         let summary = summarise_steps(
                             backend,
                             &opts.model,
@@ -775,7 +823,8 @@ pub async fn run_task<H: RunHooks>(
                         .await;
                         let n = cut.len();
                         let note = ChatMessage::user(format!(
-                            "[Forge: to save room, {n} earlier messages were folded into this summary.]\n{summary}"
+                            "[Forge: to save room, {n} earlier messages were folded into this summary. Their full text is kept: \
+                             look it up with recall_steps.]\n{summary}"
                         ));
                         store.add_event(run_id, "message", &serde_json::to_value(&note)?)?;
                         messages.splice(cut, [note]);
@@ -820,6 +869,18 @@ pub async fn run_task<H: RunHooks>(
                     messages.push(m);
                 }
             }
+            // Folded steps that match what the model is doing now come
+            // back on their own, a few at a time.
+            if let Some(back) = folded.bring_back(&crate::recall::now_query(&messages)) {
+                let m = ChatMessage::user(back);
+                store.add_event(run_id, "message", &serde_json::to_value(&m)?)?;
+                store.add_event(run_id, "note", &json!({"recalled": folded.recalled}))?;
+                hooks.event("recalled", &json!({"pieces": folded.recalled}));
+                messages.push(m);
+            }
+            // Counted the same way as the whole task below, so the two
+            // compare (a server's own count can leave out its cache).
+            last_prompt = estimate_tokens(&messages);
             steps += 1;
             // Splitting is for early on: after the first few turns,
             // split_task and make_epic go out of sight (unless the window
@@ -1057,6 +1118,13 @@ pub async fn run_task<H: RunHooks>(
                     text.push_str(crate::schedule_plan::GUIDE);
                 }
                 text
+            } else if call.name == "recall_steps" {
+                let q = call
+                    .arguments
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                folded.answer(q)
             } else if call.name == "run_check" && loop_check.is_some() {
                 let cmd = loop_check.clone().unwrap_or_default();
                 match ws.as_ref() {
@@ -1554,6 +1622,18 @@ pub async fn run_task<H: RunHooks>(
                     &mut gaps_noted,
                 )?;
             }
+            // What it read, for the sources under its answer.
+            if !result.starts_with("Error") {
+                if let Some(src) = crate::brief::used(&call.name, &call.arguments) {
+                    if sources_seen.insert((src.kind.clone(), src.label.clone())) {
+                        store.add_event(
+                            run_id,
+                            "source",
+                            &json!({"from": "used", "source": src}),
+                        )?;
+                    }
+                }
+            }
             let mut msg = ChatMessage::tool_result(&call, result);
             if !images.is_empty() {
                 store.add_event(run_id, "image", &json!({"files": images}))?;
@@ -1565,6 +1645,20 @@ pub async fn run_task<H: RunHooks>(
             messages.push(msg);
         }
     };
+
+    // What the model saw: how much of the task it read on its last turn,
+    // against the whole task, and what recall and the brief added.
+    store.add_event(
+        run_id,
+        "seen",
+        &json!({
+            "read": last_prompt,
+            "total": folded.tokens + estimate_tokens(&messages),
+            "folded": !folded.is_empty(),
+            "recalled": folded.recalled,
+            "brief": brief_sources.len(),
+        }),
+    )?;
 
     // Keep each mockup the run wrote as a version for the mockup studio.
     if toolbox.guard.profile().write_files != crate::permissions::Mode::Off {
