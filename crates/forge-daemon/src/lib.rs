@@ -110,6 +110,10 @@ pub struct RunningTask {
     pub step: Option<String>,
     /// Tool steps so far in this run.
     pub steps: u32,
+    /// Waiting for you to answer an approval. A waiting task gives up its
+    /// place: it does not count against `max_running` or `max_parallel`,
+    /// and when you answer it waits for a turn before carrying on.
+    pub waiting: bool,
 }
 
 /// How long a run has been working, leaving out the time it waited for
@@ -181,6 +185,10 @@ pub struct Shared {
     pub(crate) agent_reports: Mutex<(Option<std::time::Instant>, serde_json::Value)>,
     /// Programs you added in the window to always step aside for.
     pub(crate) step_aside_list: Mutex<Vec<String>>,
+    /// Programs you said Forge never steps aside for.
+    pub(crate) never_aside_list: Mutex<Vec<String>>,
+    /// Stepping aside as it happens, for the time it costs.
+    pub(crate) aside: Mutex<forge_core::aside::Tracker>,
     pub(crate) running: Mutex<HashMap<i64, (RunningTask, tokio::task::AbortHandle)>>,
     pub(crate) missed: Mutex<Vec<Missed>>,
     pub(crate) wake: Notify,
@@ -190,6 +198,10 @@ pub struct Shared {
     pub(crate) update: Mutex<Option<AvailableUpdate>>,
     /// When Forge last looked for a new release, and whether it reached GitHub.
     pub(crate) update_checked: Mutex<Option<UpdateCheck>>,
+    /// "Update when quiet": when you asked. No new task starts, and the
+    /// update installs once no task is working (tasks waiting for your
+    /// answer are put back in the queue).
+    pub(crate) update_when_quiet: Mutex<Option<DateTime<Utc>>>,
     /// Container profiles whose image is being built.
     pub(crate) building: Mutex<std::collections::HashSet<String>>,
     /// The latest readings of this PC, newest last (10 minutes' worth).
@@ -301,12 +313,15 @@ impl Shared {
             stepping_aside: Arc::new(Mutex::new(None)),
             agent_reports: Mutex::new((None, serde_json::Value::Array(Vec::new()))),
             step_aside_list: Mutex::new(Vec::new()),
+            never_aside_list: Mutex::new(Vec::new()),
+            aside: Mutex::new(Default::default()),
             running: Mutex::new(HashMap::new()),
             missed: Mutex::new(Vec::new()),
             wake: Notify::new(),
             shutdown: Notify::new(),
             update: Mutex::new(None),
             update_checked: Mutex::new(None),
+            update_when_quiet: Mutex::new(None),
             readings: Mutex::new(std::collections::VecDeque::new()),
             building: Mutex::new(std::collections::HashSet::new()),
             waiting_reasons: Mutex::new(HashMap::new()),
@@ -468,6 +483,7 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
         tokio::spawn(schedule_tools_api::run_practice(shared.clone())),
         tokio::spawn(memory_api::keep_in_sync(shared.clone())),
         tokio::spawn(noticed_api::watch(shared.clone())),
+        tokio::spawn(worker::update_when_quiet(shared.clone())),
         tokio::spawn(worker::check_updates(shared)),
     ]
 }
@@ -477,6 +493,8 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
 pub fn prepare(shared: &Shared) -> Result<()> {
     let store = shared.store()?;
     forge_core::problems::import_crashes(&store, &shared.env.secrets, &shared.paths.data_dir)?;
+    // Repeats logged by older versions, one line each, become one.
+    store.merge_repeat_problems()?;
     if let Some(held) = store.get_setting("on_hold")? {
         *shared.on_hold.locked() = held.as_bool().unwrap_or(false);
     }
@@ -484,6 +502,9 @@ pub fn prepare(shared: &Shared) -> Result<()> {
     let _ = forge_core::docs::Library::new(&shared.paths.data_dir).recover();
     if let Some(list) = store.get_setting("step_aside_for")? {
         *shared.step_aside_list.locked() = serde_json::from_value(list).unwrap_or_default();
+    }
+    if let Some(list) = store.get_setting(forge_core::aside::NEVER_KEY)? {
+        *shared.never_aside_list.locked() = serde_json::from_value(list).unwrap_or_default();
     }
     for run in store.list_runs(None)? {
         if run.status == forge_core::store::RunStatus::Running {
@@ -543,15 +564,15 @@ pub async fn serve(paths: Paths) -> Result<()> {
     let shared = Arc::new(Shared::new(paths, config));
 
     prepare(&shared)?;
-    if unclean {
+    // Windows restarting or shutting down is expected: noted in the log
+    // only. A warning is kept when the service ended some other way.
+    if unclean && restarted {
+        eprintln!("Windows restarted or shut down while Forge was running; tasks that were running start again");
+    } else if unclean {
         shared.problem(forge_core::problems::NewProblem::new(
             forge_core::problems::Level::Warning,
             "service",
-            if restarted {
-                "Windows restarted or shut down while Forge was running, so it could not stop on its own; tasks that were running start again"
-            } else {
-                "The service did not shut down cleanly last time: it was ended from outside or crashed"
-            },
+            "The service did not shut down cleanly last time: it was ended from outside or crashed",
         ));
     }
 

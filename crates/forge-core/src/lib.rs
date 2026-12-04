@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod allow;
 pub mod anthropic;
+pub mod aside;
 pub mod backend;
 pub mod backup;
 pub mod bench;

@@ -137,6 +137,7 @@ pub(super) async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "limits": shared.env.config.limits,
         "cloud_ready": shared.env.config.cloud.backend.is_some(),
         "stepping_aside": *shared.stepping_aside.locked(),
+        "stepping_aside_since": shared.aside.locked().open.as_ref().map(|o| o.from),
         "problems_unseen": store.unseen_problems()?,
         "noticed": crate::noticed_api::showing(&store, 5),
         "bench": forge_core::bench::headline(&store).ok().flatten(),
@@ -159,6 +160,7 @@ pub(super) async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "version": forge_core::update::CURRENT_VERSION,
         "update_available": *shared.update.locked(),
         "update_checked": *shared.update_checked.locked(),
+        "update_when_quiet": *shared.update_when_quiet.locked(),
     })))
 }
 

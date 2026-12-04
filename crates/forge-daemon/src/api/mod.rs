@@ -226,6 +226,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
             "/api/step-aside",
             get(plan_api::step_aside).post(plan_api::set_step_aside),
         )
+        .route("/api/step-aside/never", post(plan_api::set_never_aside))
         .route("/api/report", get(plan_api::report))
         .route("/api/sandbox", get(sandbox_api::overview))
         .route("/api/sandbox/enabled", post(sandbox_api::set_enabled))

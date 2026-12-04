@@ -24,18 +24,16 @@ impl Store {
     }
 
     /// Add a problem to the failure log, or count it again if the same one
-    /// (same place, task and summary) was logged in the last hour and has
-    /// not been seen yet.
+    /// (same place, task and summary) is already there and not seen yet,
+    /// however long ago it was first logged.
     pub fn add_problem(&self, p: &crate::problems::NewProblem) -> Result<i64> {
-        let hour_ago = (Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
         let same: Option<i64> = self
             .conn
             .query_row(
                 "SELECT id FROM problems
-                 WHERE source = ?1 AND task_id IS ?2 AND summary = ?3
-                   AND seen = 0 AND last_at >= ?4
+                 WHERE source = ?1 AND task_id IS ?2 AND summary = ?3 AND seen = 0
                  ORDER BY id DESC LIMIT 1",
-                params![p.source, p.task_id, p.summary, hour_ago],
+                params![p.source, p.task_id, p.summary],
                 |r| r.get(0),
             )
             .optional()?;
@@ -115,6 +113,44 @@ impl Store {
             });
         }
         Ok(out)
+    }
+
+    /// Fold unseen repeats of the same problem (same place, task and
+    /// summary) into one with their counts added, as the log keeps them
+    /// from now on. Returns how many were folded in.
+    pub fn merge_repeat_problems(&self) -> Result<usize> {
+        type Group = (i64, i64, String, String, Option<i64>, String);
+        let groups: Vec<Group> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT MAX(id), SUM(count), MIN(first_at), source, task_id, summary
+                 FROM problems WHERE seen = 0
+                 GROUP BY source, task_id, summary HAVING COUNT(*) > 1",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        let mut folded = 0;
+        for (keep, count, first, source, task_id, summary) in groups {
+            folded += self.conn.execute(
+                "DELETE FROM problems WHERE seen = 0 AND id != ?1
+                 AND source = ?2 AND task_id IS ?3 AND summary = ?4",
+                params![keep, source, task_id, summary],
+            )?;
+            self.conn.execute(
+                "UPDATE problems SET count = ?2, first_at = ?3 WHERE id = ?1",
+                params![keep, count, first],
+            )?;
+        }
+        Ok(folded)
     }
 
     /// How many problems you have not looked at yet.

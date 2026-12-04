@@ -7,6 +7,10 @@
 //! 3. Projects at the same level take turns: the one that started a task
 //!    longest ago goes first, so one busy project cannot hold the GPUs.
 //! 4. Within a project, first come, first served.
+//!
+//! Forge's own background work (the bench, model trials, scout trials and
+//! replays) goes in a low lane behind all of that, however long it has waited,
+//! unless you bump it.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -48,6 +52,18 @@ pub fn effective_priority(
     (project_priority + waited / AGE_STEP_HOURS).min(3)
 }
 
+/// Forge's own background work: the bench, new-model and scout trials,
+/// replays from the look back and bake-offs. It waits behind your tasks.
+pub fn background(t: &Task) -> bool {
+    if t.project == crate::bench::PROJECT {
+        return true;
+    }
+    let title = t.title.trim_start().to_ascii_lowercase();
+    ["[bench]", "[trial]", "[replay]", "[bake-off]", "[scout]"]
+        .iter()
+        .any(|p| title.starts_with(p))
+}
+
 /// Put queued tasks in the order they should start.
 pub fn order(
     mut tasks: Vec<Task>,
@@ -59,6 +75,8 @@ pub fn order(
         let p = priority.get(&t.project).copied().unwrap_or(0);
         (
             Reverse(t.bump),
+            // Background work last, unless you bumped it.
+            !t.bump && background(t),
             Reverse(effective_priority(p, t.updated_at, now)),
             // Never started counts as longest ago.
             last_start
@@ -111,6 +129,18 @@ mod tests {
         );
         list[0].bump = true;
         assert_eq!(order(list, &prio, &HashMap::new(), now)[0].project, "low");
+    }
+
+    #[test]
+    fn background_work_waits_behind_yours_however_old() {
+        let mut list = tasks(&[("bench", 600), ("low", 1), ("home", 300)]);
+        list[2].title = "[trial] Sum a list".into();
+        let prio = HashMap::from([("low".to_string(), -1)]);
+        let now = Utc::now();
+        let order1 = order(list.clone(), &prio, &HashMap::new(), now);
+        assert_eq!(projects(&order1), ["low", "bench", "home"]);
+        list[0].bump = true;
+        assert_eq!(order(list, &prio, &HashMap::new(), now)[0].project, "bench");
     }
 
     #[test]

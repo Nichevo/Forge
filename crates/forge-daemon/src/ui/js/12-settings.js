@@ -29,10 +29,18 @@ function updateCard(s) {
   return h("div", { class: "card" },
     u ? h("div", {},
       h("h3", {}, "Forge " + u.version + " is available"),
-      h("p", { class: "muted small" }, "You have " + s.version + ". Update now downloads it, restarts Forge and the tray icon, and this window reconnects by itself. Running tasks start again afterwards."),
+      h("p", { class: "muted small" }, "You have " + s.version + ". Update now downloads it, restarts Forge and the tray icon, and this window reconnects by itself. If a task is working, Update when tasks finish waits for it; tasks waiting for your answer ask again afterwards."),
       u.notes && h("div", { class: "changelog" }, markdown(u.notes.slice(0, 4000))),
-      h("div", { class: "row" },
-        h("button", { class: "primary", disabled: !!updateWatch, onclick: act(startUpdate) }, "Update now"),
+      s.update_when_quiet ? h("div", { class: "banner row spread" },
+        h("span", {}, "Updating when the running tasks finish (asked " + ago(s.update_when_quiet) + "). Nothing new starts until then."),
+        h("span", { class: "row" },
+          h("button", { class: "small", onclick: act(() => startUpdate(true), "Updating now") }, "Update now anyway"),
+          h("button", { class: "small", onclick: act(() => api("POST", "/api/update/install", { cancel: true }), "Not updating; tasks start again") }, "Cancel")))
+      : h("div", { class: "row" },
+        working(s) ? h("button", { class: "primary", disabled: !!updateWatch, title: "Nothing new starts; Forge updates as soon as no task is working",
+          onclick: act(() => api("POST", "/api/update/install", { when_quiet: true }), "Forge updates when the running tasks finish") }, "Update when tasks finish")
+          : h("button", { class: "primary", disabled: !!updateWatch, onclick: act(() => startUpdate(false)) }, "Update now"),
+        working(s) && h("button", { disabled: !!updateWatch, onclick: act(() => startUpdate(true)) }, "Stop them and update now"),
         checkBtn,
         h("a", { href: u.page, target: "_blank", rel: "noopener" }, "What's new")))
     : h("div", { class: "row spread" },
@@ -41,10 +49,13 @@ function updateCard(s) {
     checked);
 }
 
-async function startUpdate() {
-  const busy = (status.running || []).length;
-  if (busy && !confirm(busy + " task(s) are running. Update now? They stop and run again after the update.")) return;
-  const r = await api("POST", "/api/update/install", { now: busy > 0 });
+// Tasks working now (not counting ones waiting for your answer).
+function working(s) { return (s.running || []).filter((t) => !t.waiting).length; }
+
+async function startUpdate(force) {
+  const busy = working(status);
+  if (force && busy && !confirm(busy + " task(s) are working. Stop them and update now? They run again after the update.")) return;
+  const r = await api("POST", "/api/update/install", { now: true });
   updateWatch = { from: status.version, to: r.to, stage: "starting", message: "Starting the update", started: Date.now() };
   drawUpdatePanel();
   setTimeout(followUpdate, 1000);
@@ -123,7 +134,7 @@ function drawUpdatePanel() {
     w.stage === "failed" && h("p", { class: "small muted" }, "Forge is still on " + w.from + " and nothing was changed. Try again, or run forge update in PowerShell to see every step."),
     w.log && h("pre", { class: "small" }, w.log),
     ended && h("div", { class: "row", style: "margin-top:8px" },
-      w.stage === "failed" && h("button", { class: "small primary", onclick: act(async () => { updateWatch = null; drawUpdatePanel(); await startUpdate(); }) }, "Try again"),
+      w.stage === "failed" && h("button", { class: "small primary", onclick: act(async () => { updateWatch = null; drawUpdatePanel(); await startUpdate(true); }) }, "Try again"),
       close),
   ].filter(Boolean));
 }

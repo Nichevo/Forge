@@ -417,3 +417,33 @@ fn opening_a_new_database_from_many_threads_at_once_migrates_it_once() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn repeated_problems_fold_into_one_until_seen() {
+    use crate::problems::{Level, NewProblem};
+    let store = Store::open_in_memory().unwrap();
+    let p = || NewProblem::new(Level::Warning, "service", "did not shut down cleanly");
+    let a = store.add_problem(&p()).unwrap();
+    // Logged long ago still counts as the same one while unseen.
+    store
+        .conn
+        .execute("UPDATE problems SET first_at = '2026-01-01T00:00:00Z', last_at = '2026-01-01T00:00:00Z'", [])
+        .unwrap();
+    assert_eq!(store.add_problem(&p()).unwrap(), a);
+    // Rows from older versions, one per repeat, are folded on start.
+    store
+        .conn
+        .execute(
+            "INSERT INTO problems (first_at, last_at, level, source, task_id, run_id, summary, detail, context)
+             VALUES ('2025-12-01T00:00:00Z', '2025-12-01T00:00:00Z', 'warning', 'service', NULL, NULL, 'did not shut down cleanly', '', '{}')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(store.merge_repeat_problems().unwrap(), 1);
+    let list = store.list_problems(10, false).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].count, 3);
+    assert_eq!(list[0].first_at.format("%Y-%m").to_string(), "2025-12");
+    store.mark_problems_seen().unwrap();
+    assert_ne!(store.add_problem(&p()).unwrap(), a);
+}

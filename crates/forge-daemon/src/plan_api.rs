@@ -1014,8 +1014,49 @@ pub async fn step_aside(State(shared): State<Arc<Shared>>) -> ApiResult {
         "enabled": limits.step_aside,
         "list": *shared.step_aside_list.locked(),
         "from_config": limits.step_aside_for,
+        "never": *shared.never_aside_list.locked(),
+        "never_from_config": limits.never_step_aside_for,
         "others": shared.reading().map(|r| r.others),
+        "time": aside_time(&shared)?,
     })))
+}
+
+/// Time stepped aside today and over the last week, by reason.
+pub(crate) fn aside_time(shared: &Shared) -> Result<serde_json::Value, ApiError> {
+    let now = chrono::Utc::now();
+    let mut log = forge_core::aside::load(&shared.store()?);
+    if let Some(open) = shared.aside.locked().so_far(now) {
+        log.push(open);
+    }
+    let (today, week) = forge_core::aside::today_and_week(&log, now);
+    Ok(json!({"today": today, "week": week}))
+}
+
+/// Programs Forge never steps aside for, set in the window.
+pub async fn set_never_aside(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Json(b): Json<StepAsideList>,
+) -> ApiResult {
+    require_local(&device)?;
+    let list = tidy_names(&b.list);
+    shared
+        .store()?
+        .set_setting(forge_core::aside::NEVER_KEY, &json!(list))?;
+    *shared.never_aside_list.locked() = list.clone();
+    Ok(Json(json!({"list": list})))
+}
+
+fn tidy_names(names: &[String]) -> Vec<String> {
+    let mut list: Vec<String> = names
+        .iter()
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty() && n.len() <= 100)
+        .collect();
+    list.sort_by_key(|n| n.to_ascii_lowercase());
+    list.dedup_by_key(|n| n.to_ascii_lowercase());
+    list.truncate(50);
+    list
 }
 
 #[derive(Deserialize)]
@@ -1029,15 +1070,7 @@ pub async fn set_step_aside(
     Json(b): Json<StepAsideList>,
 ) -> ApiResult {
     require_local(&device)?;
-    let mut list: Vec<String> = b
-        .list
-        .iter()
-        .map(|n| n.trim().to_string())
-        .filter(|n| !n.is_empty() && n.len() <= 100)
-        .collect();
-    list.sort_by_key(|n| n.to_ascii_lowercase());
-    list.dedup_by_key(|n| n.to_ascii_lowercase());
-    list.truncate(50);
+    let list = tidy_names(&b.list);
     shared
         .store()?
         .set_setting("step_aside_for", &json!(list))?;

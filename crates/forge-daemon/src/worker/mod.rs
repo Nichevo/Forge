@@ -103,23 +103,108 @@ impl RunHooks for DaemonHooks {
         } else {
             format!("{action}\n{explained}\nAsking because {reason}\nApproval #{id}")
         };
+        let task_id = self.task_id;
         async move {
-            // Waiting for you does not count towards the run time limit.
+            // Waiting for you does not count towards the run time limit,
+            // and gives up the task's place so queued work can start.
             if let Some(c) = &clock {
                 c.pause();
             }
+            set_waiting(&shared, task_id, true);
+            shared.wake.notify_one();
             shared.notify(&title, &body, "question").await;
             let answer = match tokio::time::timeout(Duration::from_secs(hours * 3600), rx).await {
                 Ok(Ok(a)) => a,
                 _ => Answer::Later,
             };
             shared.approvals.locked().remove(&id);
+            // Answered: carry on once there is a turn free again.
+            if !matches!(answer, Answer::Later) {
+                take_turn_back(&shared, task_id).await;
+            } else {
+                set_waiting(&shared, task_id, false);
+            }
             if let Some(c) = &clock {
                 c.resume();
             }
             answer
         }
     }
+}
+
+fn set_waiting(shared: &Shared, task_id: i64, on: bool) {
+    if let Some((t, _)) = shared.running.locked().get_mut(&task_id) {
+        t.waiting = on;
+    }
+}
+
+/// After you answer an approval, the task takes its place back when the
+/// limits allow, so a task that started while it waited is not joined by
+/// a second one over `max_running`. Checked and claimed under one lock.
+async fn take_turn_back(shared: &Arc<Shared>, task_id: i64) {
+    let mut said = false;
+    loop {
+        {
+            let mut running = shared.running.locked();
+            let Some(backend) = running.get(&task_id).map(|(t, _)| t.backend.clone()) else {
+                return;
+            };
+            if turn_free(shared, &running, &backend, task_id) {
+                if let Some((t, _)) = running.get_mut(&task_id) {
+                    t.waiting = false;
+                    if said {
+                        t.paused = None;
+                    }
+                }
+                return;
+            }
+            if !said {
+                if let Some((t, _)) = running.get_mut(&task_id) {
+                    t.paused = Some(
+                        "you answered; it carries on when the task using its place finishes".into(),
+                    );
+                }
+                said = true;
+            }
+        }
+        tokio::select! {
+            _ = shared.wake.notified() => {}
+            _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+        }
+    }
+}
+
+/// Is there a free turn for a task on `backend`, not counting `me` or
+/// tasks waiting for you?
+fn turn_free(
+    shared: &Shared,
+    running: &std::collections::HashMap<i64, (RunningTask, tokio::task::AbortHandle)>,
+    backend: &str,
+    me: i64,
+) -> bool {
+    let config = &shared.env.config;
+    let active = || {
+        running
+            .iter()
+            .filter(move |(id, (t, _))| **id != me && !t.waiting)
+            .map(|(_, (t, _))| t)
+    };
+    let limit = config
+        .find(backend)
+        .and_then(|b| b.max_parallel)
+        .unwrap_or(1)
+        .max(1) as usize;
+    if active().filter(|t| t.backend == backend).count() >= limit {
+        return false;
+    }
+    let local = config.find(backend).is_none_or(|b| b.is_local());
+    if config.placement.auto && !local {
+        return true;
+    }
+    let total = active()
+        .filter(|t| !config.placement.auto || config.find(&t.backend).is_none_or(|b| b.is_local()))
+        .count();
+    total < config.limits.max_running.max(1)
 }
 
 /// Start every queued task that has room, then wait to be woken.
@@ -178,6 +263,10 @@ async fn supervise_epics(shared: &Arc<Shared>) -> Result<()> {
 }
 
 async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
+    // Updating once things are quiet: nothing new starts.
+    if shared.update_when_quiet.locked().is_some() {
+        return Ok(());
+    }
     // `&mut` so the store can be held across awaits in a spawned task.
     let mut store = shared.store()?;
     let mut candidates = store.tasks_with_status(TaskStatus::Queued)?;
@@ -300,6 +389,7 @@ fn start(
         web_mb: 0.0,
         clock: Arc::new(crate::RunClock::default()),
         paused: None,
+        waiting: false,
     };
     let clock = info.clock.clone();
     let sh = shared.clone();

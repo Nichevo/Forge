@@ -40,8 +40,15 @@ pub async fn backup_now(
 
 #[derive(Deserialize, Default)]
 pub struct InstallUpdate {
+    /// Stop running tasks and update now (they run again afterwards).
     #[serde(default)]
     now: bool,
+    /// Update once no task is working; nothing new starts meanwhile.
+    #[serde(default)]
+    when_quiet: bool,
+    /// Take back an "update when quiet".
+    #[serde(default)]
+    cancel: bool,
 }
 
 /// Look for a new release now, instead of waiting for the daily check.
@@ -88,13 +95,34 @@ pub async fn install_update(
     body: Option<Json<InstallUpdate>>,
 ) -> ApiResult {
     require_local(&device)?;
-    let now = body.map(|b| b.0.now).unwrap_or_default();
-    let running = shared.running.locked().len();
-    if running > 0 && !now {
+    let body = body.map(|b| b.0).unwrap_or_default();
+    if body.cancel {
+        *shared.update_when_quiet.locked() = None;
+        shared.wake.notify_one();
+        return Ok(Json(json!({"cancelled": true})));
+    }
+    let working = crate::worker::working(&shared);
+    if working > 0 && body.when_quiet && !body.now {
+        let at = *shared
+            .update_when_quiet
+            .locked()
+            .get_or_insert_with(chrono::Utc::now);
+        return Ok(Json(json!({"when_quiet": at, "working": working})));
+    }
+    if working > 0 && !body.now {
         return Err(crate::api::conflict(&format!(
-            "{running} task(s) are running; wait for them or update now (they run again afterwards)"
+            "{working} task(s) are working; update when they finish, or update now (they run again afterwards)"
         )));
     }
+    let to = spawn_update(&shared, true)?;
+    Ok(Json(json!({"updating": true, "to": to})))
+}
+
+/// Start `forge update`, which stops this service, swaps the programs and
+/// starts Forge again. `now` lets it stop tasks still running (they are
+/// queued again).
+pub(crate) fn spawn_update(shared: &Shared, now: bool) -> Result<Option<String>, ApiError> {
+    *shared.update_when_quiet.locked() = None;
     let dir = forge_core::update::install_dir()?;
     let [forge, _, _] = forge_core::update::program_names();
     let to = shared.update.locked().as_ref().map(|u| u.version.clone());
@@ -125,5 +153,5 @@ pub async fn install_update(
         );
         return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR, msg));
     }
-    Ok(Json(json!({"updating": true, "to": to})))
+    Ok(to)
 }

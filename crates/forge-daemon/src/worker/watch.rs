@@ -67,7 +67,10 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                 let limits = &shared.env.config.limits;
                 let mut list = limits.step_aside_for.clone();
                 list.extend(shared.step_aside_list.locked().iter().cloned());
-                let r = sampler.read(&list, limits.lower_model_priority);
+                let mut r = sampler.read(&list, limits.lower_model_priority);
+                let mut never = limits.never_step_aside_for.clone();
+                never.extend(shared.never_aside_list.locked().iter().cloned());
+                forge_core::aside::ignore(&mut r, &never);
                 let generating = shared
                     .running
                     .locked()
@@ -91,6 +94,30 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                                 *now = None;
                             }
                         }
+                    }
+                }
+                // Keep how long Forge stood aside, and whether work waited.
+                let state = shared.stepping_aside.locked().clone();
+                let running = !shared.running.locked().is_empty();
+                let starting = state.is_some() && shared.aside.locked().open.is_none();
+                let work = running
+                    || (starting
+                        && shared
+                            .store()
+                            .and_then(|s| {
+                                s.tasks_with_status(forge_core::store::TaskStatus::Queued)
+                            })
+                            .is_ok_and(|q| !q.is_empty()));
+                let done = shared
+                    .aside
+                    .locked()
+                    .note(Utc::now(), state.as_deref(), work);
+                if let Some(span) = done {
+                    if let Err(e) = shared
+                        .store()
+                        .and_then(|s| forge_core::aside::keep(&s, span))
+                    {
+                        eprintln!("could not keep the step-aside time: {e:#}");
                     }
                 }
                 minute.push(r.clone());

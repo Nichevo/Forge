@@ -60,6 +60,9 @@ pub struct LimitsConfig {
     /// Programs Forge always steps aside for while they run, by name, e.g.
     /// `["obs64", "Resolve", "Premiere"]`. The window adds to this list.
     pub step_aside_for: Vec<String>,
+    /// Programs Forge never steps aside for, even full screen or busy, e.g.
+    /// `["Steam", "Wallpaper Engine"]`. The window adds to this list.
+    pub never_step_aside_for: Vec<String>,
     /// Other programs together using more CPU than this.
     pub max_other_cpu_percent: f32,
     /// The GPU busier than this while Forge is not using it.
@@ -95,6 +98,7 @@ impl Default for LimitsConfig {
             keep_worktrees_days: 7,
             step_aside: true,
             step_aside_for: Vec::new(),
+            never_step_aside_for: Vec::new(),
             max_other_cpu_percent: 60.0,
             max_other_gpu_percent: 50,
             max_other_vram_mb: 4096,

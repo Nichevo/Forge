@@ -264,16 +264,20 @@ function homeBanners(s) {
       h("span", {}, "Quiet hours (" + quietWords(s.quiet_hours) + "): nothing new starts until they end."),
       h("a", { href: "#/schedules" }, "Change")),
     s.stepping_aside && h("div", { class: "banner aside row spread" },
-      h("span", {}, "Forge is stepping aside: " + s.stepping_aside + ". Nothing new starts, and running tasks pause, until it is over."),
+      h("span", {}, "Forge is stepping aside" + (s.stepping_aside_since ? " (since " + ago(s.stepping_aside_since) + ")" : "") + ": " + s.stepping_aside + ". Nothing new starts, and running tasks pause, until it is over."),
       h("a", { href: "#/system" }, "This PC")),
     s.problems_unseen > 0 && h("div", { class: "banner problems row spread" },
       h("span", {}, s.problems_unseen === 1 ? "1 new problem was logged." : s.problems_unseen + " new problems were logged."),
       h("a", { href: "#/problems" }, "Problems")),
     s.update_available && !updateWatch && h("div", { class: "banner row spread" },
-      h("span", {}, "Forge " + s.update_available.version + " is out."),
+      h("span", {}, s.update_when_quiet ? "Forge " + s.update_available.version + " installs when the running tasks finish. Nothing new starts until then."
+        : "Forge " + s.update_available.version + " is out."),
       h("div", { class: "row" },
         h("a", { href: s.update_available.page, target: "_blank", rel: "noopener" }, "What's new"),
-        h("button", { class: "small primary", onclick: act(startUpdate) }, "Update now"))),
+        s.update_when_quiet ? h("a", { href: "#/updates" }, "Change")
+          : working(s) ? h("button", { class: "small primary", title: "Nothing new starts; Forge updates as soon as no task is working",
+            onclick: act(() => api("POST", "/api/update/install", { when_quiet: true }), "Forge updates when the running tasks finish") }, "Update when tasks finish")
+            : h("button", { class: "small primary", onclick: act(() => startUpdate(false)) }, "Update now"))),
   ];
 }
 

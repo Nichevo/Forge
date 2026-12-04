@@ -13,9 +13,15 @@ pub(super) async fn check_room(
     let config = &shared.env.config;
     let (busy, total) = {
         let running = shared.running.locked();
-        let busy = running
+        // A task waiting for your answer gives up its place.
+        let running: Vec<&RunningTask> = running
             .values()
-            .filter(|(t, _)| t.backend == backend.name())
+            .map(|(t, _)| t)
+            .filter(|t| !t.waiting)
+            .collect();
+        let busy = running
+            .iter()
+            .filter(|t| t.backend == backend.name())
             .count();
         // With automatic placement each PC has its own GPU: tasks on another
         // PC do not count against this PC's max_running, and a task for
@@ -24,8 +30,8 @@ pub(super) async fn check_room(
             running.len()
         } else if backend.config().is_local() {
             running
-                .values()
-                .filter(|(t, _)| config.find(&t.backend).is_none_or(|b| b.is_local()))
+                .iter()
+                .filter(|t| config.find(&t.backend).is_none_or(|b| b.is_local()))
                 .count()
         } else {
             0
@@ -72,11 +78,12 @@ pub(super) async fn check_room(
     };
     if cfg.kind == BackendKind::Ollama {
         if let Ok(Some(loaded)) = backend.loaded_models().await {
+            // A waiting task's model may be unloaded to make room.
             let in_use: Vec<String> = shared
                 .running
                 .locked()
                 .values()
-                .filter(|(t, _)| t.backend == backend.name())
+                .filter(|(t, _)| t.backend == backend.name() && !t.waiting)
                 .map(|(t, _)| t.model.clone())
                 .collect();
             need.loaded = loaded.iter().any(|m| m.name == model);
