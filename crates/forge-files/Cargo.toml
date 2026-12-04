@@ -29,3 +29,6 @@ ocrs = "0.14"
 rten = "0.28"
 rten-tensor = "0.28"
 symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4", "mp3", "flac", "wav", "pcm", "ogg", "vorbis", "adpcm"] }
+
+[lints]
+workspace = true

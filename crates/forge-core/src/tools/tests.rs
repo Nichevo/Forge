@@ -965,3 +965,42 @@ async fn web_search_without_a_brave_key_still_searches() {
     assert!(out.contains("Found it"), "{out}");
     assert!(out.contains("found no Brave key"), "{out}");
 }
+
+#[test]
+fn container_tasks_run_their_commands_in_the_container() {
+    let (mut tb, dir) = toolbox("coder");
+    let plan = |tb: &Toolbox, cmd: &str| match tb
+        .plan(&call("run_command", json!({ "command": cmd })))
+        .unwrap()
+    {
+        Plan::Act(a) => a[0].clone(),
+        _ => panic!("expected an action"),
+    };
+    // No container: on the PC.
+    assert!(matches!(plan(&tb, "python t.py"), Action::Run(_)));
+    tb.sandbox = crate::sandbox::plan(
+        &crate::sandbox::SandboxConfig::default(),
+        &[],
+        &dir,
+        1,
+        None,
+        None,
+        None,
+        true,
+    )
+    .unwrap();
+    assert!(tb.sandbox.is_some());
+    // The shared container: Python goes there, other commands stay.
+    assert!(matches!(
+        plan(&tb, "uv run python t.py"),
+        Action::Contained(_)
+    ));
+    assert!(matches!(plan(&tb, "git status"), Action::Run(_)));
+    // An epic step: everything goes there, whatever it asks for.
+    tb.contain_all = true;
+    assert!(matches!(
+        plan(&tb, "winget install Python.Python.3.12"),
+        Action::Contained(_)
+    ));
+    assert!(matches!(plan(&tb, "dir D:\\"), Action::Contained(_)));
+}

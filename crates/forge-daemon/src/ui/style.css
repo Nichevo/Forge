@@ -272,7 +272,8 @@ pre.diff .hunk { color: var(--info); background: #2f6fb014; }
 /* Installed models */
 .pill.fit-fits { background: #2f8a4c22; color: var(--ok); }
 .pill.fit-tight { background: #b7791f22; color: var(--warn); }
-.pill.fit-spills { background: #c0392b22; color: var(--bad); }
+.pill.fit-spills { background: #b7791f22; color: var(--warn); }
+.pill.fit-too-big { background: #c0392b22; color: var(--bad); }
 tr.suggest td { background: #b7791f0d; }
 .warn-text { color: var(--warn); }
 .pull { margin-top: 10px; }

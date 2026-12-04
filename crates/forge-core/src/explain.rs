@@ -152,6 +152,10 @@ pub fn details(actions: &[Action], workspace: &Path, undo: Undo) -> Details {
                 d.always_why_not = always_why_not(c).unwrap_or_default();
                 runs = true;
             }
+            Action::Contained(c) => {
+                d.command = c.clone();
+                runs = true;
+            }
             Action::Git(args) => d.command = format!("git {}", args.join(" ")),
             Action::Python(first) => d.command = first.clone(),
             _ => {}
@@ -239,6 +243,17 @@ fn action(a: &Action, workspace: &Path) -> (String, String, Vec<Effect>) {
         Action::Run(c) => {
             let (what, fx) = command(c);
             ("run a command".into(), what, fx)
+        }
+        Action::Contained(c) => {
+            let (what, fx) = command(c);
+            (
+                "run a command in its container".into(),
+                format!(
+                    "In the task's container (Linux, no internet, sees only the task folder): {}",
+                    lower_first(&what)
+                ),
+                fx,
+            )
         }
         Action::Git(args) => {
             let (what, fx) = git(args);
@@ -584,6 +599,7 @@ fn or_here(xs: &[&str], here: &str) -> String {
 const PROBES: &[&str] = &["--version", "-version", "--help", "/?", "version"];
 
 /// One program and its arguments.
+#[allow(clippy::too_many_lines)] // a table of known programs
 fn program(words: &[String]) -> (String, Vec<Effect>) {
     use Effect::*;
     let raw = &words[0];
@@ -862,9 +878,24 @@ fn program(words: &[String]) -> (String, Vec<Effect>) {
             "list" | "show" | "freeze" | "--version" => {
                 ("Lists the installed Python packages.".into(), vec![Reads])
             }
+            "run" if name == "uv" => uv_run(args),
             "run" if args.len() > 1 => program(&args[1..]),
+            "tool" if name == "uv" && p.get(1).is_some_and(|w| *w == "run") => (
+                format!(
+                    "Downloads if needed and runs the Python tool {}.",
+                    or_here(&p[2..], "named")
+                ),
+                vec![Network, RunsCode],
+            ),
             _ => (format!("Runs {name} {sub}."), vec![Unknown]),
         },
+        "uvx" => (
+            format!(
+                "Downloads if needed and runs the Python tool {}.",
+                or_here(&p, "named")
+            ),
+            vec![Network, RunsCode],
+        ),
         "npm" | "pnpm" | "yarn" | "bun" => match sub.as_str() {
             "install" | "i" | "ci" | "add" | "" => (
                 format!(
@@ -1006,6 +1037,69 @@ fn program(words: &[String]) -> (String, Vec<Effect>) {
     }
 }
 
+/// `uv run [options] program ...`: what the program does, run through uv.
+fn uv_run(args: &[String]) -> (String, Vec<Effect>) {
+    use Effect::*;
+    // Options that take a value, as `--python 3.12` or `-p 3.12`.
+    const WITH_VALUE: &[&str] = &[
+        "--python",
+        "-p",
+        "--with",
+        "--project",
+        "--directory",
+        "--env-file",
+        "--extra",
+        "--group",
+        "--index",
+        "--from",
+        "--with-requirements",
+        "--package",
+    ];
+    let mut i = args
+        .iter()
+        .position(|a| a.eq_ignore_ascii_case("run"))
+        .map_or(args.len(), |r| r + 1);
+    let mut python = None;
+    let mut extra = false;
+    while i < args.len() && args[i].starts_with('-') {
+        let a = args[i].to_ascii_lowercase();
+        let (flag, inline) = a
+            .split_once('=')
+            .map_or((a.as_str(), None), |(f, v)| (f, Some(v)));
+        if flag == "--with" || flag == "--with-requirements" {
+            extra = true;
+        }
+        if WITH_VALUE.contains(&flag) {
+            let v = inline
+                .map(str::to_string)
+                .or_else(|| args.get(i + 1).cloned());
+            if flag == "--python" || flag == "-p" {
+                python = v;
+            }
+            if inline.is_none() {
+                i += 1;
+            }
+        }
+        i += 1;
+    }
+    if i >= args.len() {
+        return (
+            "Runs the project's Python program through uv.".into(),
+            vec![RunsCode],
+        );
+    }
+    let (what, mut fx) = program(&args[i..]);
+    let mut how = String::from("Through uv");
+    if let Some(v) = python {
+        how.push_str(&format!(" with Python {v}"));
+    }
+    if extra {
+        how.push_str(", downloading the extra packages it names");
+        fx.push(Network);
+    }
+    (format!("{how}: {}", lower_first(&what)), fx)
+}
+
 fn python(args: &[String]) -> (String, Vec<Effect>) {
     use Effect::*;
     let p = plain(args);
@@ -1020,6 +1114,13 @@ fn python(args: &[String]) -> (String, Vec<Effect>) {
                 (w, fx)
             }
             "pytest" | "unittest" => ("Runs the Python tests.".into(), vec![RunsCode]),
+            "py_compile" | "compileall" | "tabnanny" => (
+                format!(
+                    "Checks {} for Python syntax errors; it only reads the code.",
+                    or_here(&plain(&args[i + 2..]), "the Python files")
+                ),
+                vec![Reads],
+            ),
             "venv" => (
                 "Creates a Python virtual environment folder.".into(),
                 vec![Changes],
@@ -1401,6 +1502,20 @@ pub fn programs(cmd: &str) -> Vec<String> {
         .collect()
 }
 
+/// A command that only runs Python and its tools (python, pip, uv,
+/// pytest), with echo between: it belongs in the task's container.
+pub fn python_only(cmd: &str) -> bool {
+    let progs = programs(cmd);
+    let py = |p: &str| {
+        p.starts_with("python")
+            || matches!(
+                p,
+                "py" | "pip" | "pip3" | "uv" | "uvx" | "pytest" | "ruff" | "mypy"
+            )
+    };
+    progs.iter().any(|p| py(p)) && progs.iter().all(|p| py(p) || p == "echo")
+}
+
 /// The first entry of your dangerous list that the command uses. A single
 /// word matches a program or argument (`del`, `reg`, `-EncodedCommand`);
 /// an entry with a space or `|` matches anywhere in the command (`| iex`).
@@ -1518,6 +1633,50 @@ mod tests {
 
     fn kinds(d: &Details) -> Vec<Effect> {
         d.tags.iter().map(|t| t.kind).collect()
+    }
+
+    #[test]
+    fn uv_run_says_what_it_runs() {
+        let (w, fx) = command(
+            "uv run --python 3.12 python -m py_compile disk_check/tool.py && echo SYNTAX_OK",
+        );
+        assert!(
+            w.starts_with(
+                "Through uv with Python 3.12: checks disk_check/tool.py for Python syntax errors"
+            ),
+            "{w}"
+        );
+        assert!(!fx.contains(&Effect::Unknown), "{fx:?}");
+        let (w, fx) = command("uv run --with pandas script.py");
+        assert!(
+            w.contains("downloading the extra packages") && w.contains("script.py"),
+            "{w}"
+        );
+        assert!(fx.contains(&Effect::Network));
+        let (w, _) = command("uvx ruff check .");
+        assert!(w.contains("Python tool ruff"), "{w}");
+    }
+
+    #[test]
+    fn python_commands_are_known() {
+        assert!(python_only(
+            "uv run --python 3.12 python -m py_compile t.py && echo OK"
+        ));
+        assert!(python_only("pip install pandas"));
+        assert!(python_only("python3.12 tool.py"));
+        assert!(!python_only("dir && python t.py"));
+        assert!(!python_only("winget install Python.Python.3.12"));
+    }
+
+    #[test]
+    fn container_commands_say_where_they_run() {
+        let d = details(
+            &[Action::Contained("python -m py_compile tool.py".into())],
+            &PathBuf::from("/work"),
+            Undo::Snapshot,
+        );
+        assert_eq!(d.headline, "run a command in its container");
+        assert!(d.what.contains("no internet"), "{}", d.what);
     }
 
     #[test]

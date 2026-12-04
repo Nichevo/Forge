@@ -88,8 +88,11 @@ pub enum Fit {
     Fits,
     /// Fits, just: long prompts may push part of it into RAM.
     Tight,
-    /// Bigger than the GPU: part runs from RAM, much slower.
+    /// Bigger than the GPU, but the GPU and RAM together hold it: part
+    /// runs from RAM, slower (much less so for a mixture-of-experts model).
     Spills,
+    /// More than the GPU and RAM together: it can't run on this PC.
+    TooBig,
     /// The GPU's size or the model's is not known.
     Unknown,
 }
@@ -145,12 +148,18 @@ pub fn auto_context(
         .max(floor)
 }
 
+/// RAM left for Windows and your programs when a model spills into RAM.
+const RAM_KEEP_MB: u64 = 8 * 1024;
+
 /// Does a model fit a GPU with `vram_mb`, counting `ctx` tokens of context?
+/// `ram_mb` is the PC's RAM, when known: a model bigger than the GPU can
+/// still run with part of it in RAM, unless even both are too small.
 pub fn fit_ctx(
     size_mb: Option<u64>,
     kv_per_token: Option<u64>,
     ctx: u32,
     vram_mb: Option<u64>,
+    ram_mb: Option<u64>,
 ) -> Fit {
     let (Some(size), Some(vram)) = (size_mb, vram_mb) else {
         return Fit::Unknown;
@@ -160,9 +169,34 @@ pub fn fit_ctx(
         Fit::Fits
     } else if need <= vram {
         Fit::Tight
+    } else if ram_mb.is_some_and(|r| need > vram + r.saturating_sub(RAM_KEEP_MB)) {
+        Fit::TooBig
     } else {
         Fit::Spills
     }
+}
+
+/// A mixture-of-experts model: only a few of its experts work on each
+/// token (the `a3b` in `35b-a3b` is 3 billion active), so the part held
+/// in RAM slows it far less than a dense model of the same size.
+pub fn is_moe(name: &str, family: Option<&str>) -> bool {
+    let n = name.to_ascii_lowercase();
+    family.is_some_and(|f| f.to_ascii_lowercase().contains("moe"))
+        || n.contains("moe")
+        || n.split([':', '-', '_', '/']).any(|w| {
+            w.len() > 2
+                && w.starts_with('a')
+                && w.ends_with('b')
+                && w[1..w.len() - 1].parse::<f64>().is_ok()
+        })
+        || n.contains("mixtral")
+}
+
+/// This PC's RAM in MB.
+pub fn ram_total_mb() -> Option<u64> {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_memory();
+    Some(sys.total_memory() / 1_048_576).filter(|m| *m > 0)
 }
 
 /// Does a model of `size_mb` fit a GPU with `vram_mb`?
@@ -197,6 +231,10 @@ pub struct ModelRow {
     pub context_length: Option<u64>,
     pub capabilities: Vec<String>,
     pub fit: Fit,
+    /// A mixture-of-experts model, which runs well partly from RAM.
+    pub moe: bool,
+    /// The context window the fit was worked out for, in tokens.
+    pub fit_ctx: u32,
     /// GPU memory it needs with the usual context, in MB.
     pub needs_mb: Option<u64>,
     pub loaded: bool,
@@ -338,7 +376,10 @@ pub fn removal_reason(
             "not used for {idle} days, and other models do better at everything it has done"
         ));
     }
-    if row.fit == Fit::Spills && others_fit && row.runs >= 3 {
+    if row.fit == Fit::TooBig {
+        return Some("too big for this PC's GPU and RAM together, so it can't run".into());
+    }
+    if row.fit == Fit::Spills && !row.moe && others_fit && row.runs >= 3 {
         return Some(
             "too big for this GPU, so it runs slowly from RAM, and other models lead".into(),
         );
@@ -389,6 +430,8 @@ pub struct Live {
     pub backend: String,
     pub note: Option<String>,
     pub vram_mb: Option<u64>,
+    /// The PC's RAM, for a backend on this PC.
+    pub ram_mb: Option<u64>,
     pub manages: bool,
     pub problem: Option<String>,
     pub installed: Vec<crate::backend::ModelEntry>,
@@ -419,6 +462,10 @@ pub async fn probe(cfg: &ForgeConfig, known: &[ModelRecord]) -> Vec<Live> {
         };
         live.manages = backend.manages_models();
         live.vram_mb = crate::router::vram_mb(&backend);
+        live.ram_mb = bc
+            .ram_gb
+            .map(|g| (g * 1024.0) as u64)
+            .or_else(|| bc.is_local().then(ram_total_mb).flatten());
         match backend.list_models().await {
             Ok(m) => live.installed = m,
             Err(e) => {
@@ -510,6 +557,22 @@ pub fn assemble(store: &Store, cfg: &ForgeConfig, lives: &[Live]) -> Result<Vec<
                     .filter(|s| s.backend == live.backend && s.model == m.name)
                     .collect();
                 let runs: i64 = mine.iter().map(|s| s.runs).sum();
+                // The window a task really gets on this model: Forge sizes
+                // it to the GPU when auto_context is on.
+                let kv = rec.and_then(|r| r.kv_per_token);
+                let max = rec.and_then(|r| r.context_length);
+                let ctx = if cfg.models.auto_context {
+                    auto_context(
+                        size_mb,
+                        kv,
+                        max,
+                        live.vram_mb,
+                        cfg.models.context,
+                        cfg.models.max_context,
+                    )
+                } else {
+                    context_for(cfg.models.context, max)
+                };
                 let done: i64 = mine.iter().map(|s| s.done).sum();
                 let speeds: Vec<f64> = mine.iter().filter_map(|s| s.tokens_per_second).collect();
                 ModelRow {
@@ -525,19 +588,10 @@ pub fn assemble(store: &Store, cfg: &ForgeConfig, lives: &[Live]) -> Result<Vec<
                         .or(rec.and_then(|r| r.quantization.clone())),
                     context_length: rec.and_then(|r| r.context_length),
                     capabilities: rec.map(|r| r.capabilities.clone()).unwrap_or_default(),
-                    fit: fit_ctx(
-                        size_mb,
-                        rec.and_then(|r| r.kv_per_token),
-                        context_for(cfg.models.context, rec.and_then(|r| r.context_length)),
-                        live.vram_mb,
-                    ),
-                    needs_mb: size_mb.map(|s| {
-                        needed_mb_ctx(
-                            s,
-                            rec.and_then(|r| r.kv_per_token),
-                            context_for(cfg.models.context, rec.and_then(|r| r.context_length)),
-                        )
-                    }),
+                    fit: fit_ctx(size_mb, kv, ctx, live.vram_mb, live.ram_mb),
+                    moe: is_moe(&m.name, rec.and_then(|r| r.family.as_deref())),
+                    fit_ctx: ctx,
+                    needs_mb: size_mb.map(|s| needed_mb_ctx(s, kv, ctx)),
                     loaded: live.loaded.contains(&m.name),
                     runs: u.runs,
                     last_used: u.last,
@@ -741,6 +795,8 @@ mod tests {
             context_length: None,
             capabilities: vec!["completion".into(), "tools".into()],
             fit: Fit::Fits,
+            moe: false,
+            fit_ctx: 16_384,
             needs_mb: None,
             loaded: false,
             runs: 0,
@@ -760,10 +816,55 @@ mod tests {
         // A 20 GB model on a 32 GB 5090 fits; on an 8 GB 2080 it spills.
         // Context counts: a 21 GB model fits a 32 GB GPU at 16k, not at 128k.
         let kv = Some(98_304);
-        assert_eq!(fit_ctx(Some(21_700), kv, 16_384, Some(32_768)), Fit::Fits);
         assert_eq!(
-            fit_ctx(Some(21_700), kv, 131_072, Some(32_768)),
+            fit_ctx(Some(21_700), kv, 16_384, Some(32_768), None),
+            Fit::Fits
+        );
+        assert_eq!(
+            fit_ctx(Some(21_700), kv, 131_072, Some(32_768), None),
             Fit::Spills
+        );
+        // Bigger than the 5090 but within it and 94 GB of RAM: runs, slower.
+        assert_eq!(
+            fit_ctx(
+                Some(35_226),
+                Some(98_304),
+                16_384,
+                Some(32_607),
+                Some(96_000)
+            ),
+            Fit::Spills
+        );
+        // More than both: it can't run.
+        assert_eq!(
+            fit_ctx(Some(140_000), kv, 16_384, Some(32_607), Some(96_000)),
+            Fit::TooBig
+        );
+        assert!(is_moe("qwen4:35b-a3b", None) && is_moe("x", Some("qwen3moe")));
+        assert!(!is_moe("gemma4:31b", Some("gemma4")) && !is_moe("llama3:70b", None));
+        // Gemma-style sliding windows: only 1 layer in 6 grows with the
+        // context, so 64k fits a 19 GB model where counting every layer
+        // said it needed 50 GB.
+        let gemma = serde_json::json!({
+            "gemma4.block_count": 60, "gemma4.attention.head_count": 32,
+            "gemma4.attention.head_count_kv": 16, "gemma4.embedding_length": 5376,
+            "gemma4.attention.key_length": 512, "gemma4.attention.value_length": 512,
+            "gemma4.attention.sliding_window": 1024
+        });
+        let g = crate::ollama::kv_bytes_per_token(&gemma);
+        assert_eq!(g, Some(10 * 16 * 1024 * 2));
+        assert_eq!(
+            fit_ctx(Some(19_456), g, 16_384, Some(32_607), None),
+            Fit::Fits
+        );
+        let pattern = serde_json::json!({
+            "m.block_count": 4, "m.attention.head_count": 8, "m.attention.head_count_kv": [2, 2, 4, 4],
+            "m.embedding_length": 1024, "m.attention.key_length": 128,
+            "m.attention.sliding_window": 512, "m.attention.sliding_window_pattern": [true, false, true, false]
+        });
+        assert_eq!(
+            crate::ollama::kv_bytes_per_token(&pattern),
+            Some((2 + 4) * 256 * 2)
         );
         assert_eq!(context_for(16_384, Some(8_192)), 8_192);
         assert_eq!(context_for(16_384, None), 16_384);

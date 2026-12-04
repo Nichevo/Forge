@@ -3,7 +3,7 @@ members = ["crates/forge-core", "crates/forge-files", "crates/forge-cli", "crate
 resolver = "2"
 
 [workspace.package]
-version = "0.46.0"
+version = "0.47.0"
 edition = "2021"
 rust-version = "1.94"
 publish = false
@@ -35,3 +35,6 @@ ratatui = "0.29"
 winresource = { version = "0.1", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 keyring = { version = "3", features = ["windows-native"] }
+
+[workspace.lints.clippy]
+too_many_lines = "warn"

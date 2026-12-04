@@ -33,7 +33,15 @@ impl Toolbox {
                     .into_iter()
                     .map(Action::UseSecret)
                     .collect();
-                actions.insert(0, Action::Run(command));
+                // A task with a container runs every command there.
+                actions.insert(
+                    0,
+                    if self.contained(&command) {
+                        Action::Contained(command)
+                    } else {
+                        Action::Run(command)
+                    },
+                );
                 Plan::Act(actions)
             }
             "git" => {

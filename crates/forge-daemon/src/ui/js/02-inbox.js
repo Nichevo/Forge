@@ -194,6 +194,8 @@ async function home() {
         title: "#" + t.id + " " + t.title, sub: t.proposal ? "Wants to split into steps" : t.waiting ? t.waiting.why.replace(/^It asked you: /, "") : "Waiting for you", at: t.updated_at, project: t.project, t })),
       ...(s.epic_reviews || []).filter((e) => inProject(e.project)).map((e) => ({ key: "e:" + e.id, tag: ["Plan", "q"], title: "Epic #" + e.id + " " + e.goal,
         sub: planWaitWords(e), project: e.project, epicReview: e })),
+      ...(currentProject ? [] : s.scout_decide || []).map((m) => ({ key: "m:" + m.model, tag: ["Keep?", "q"], title: m.model,
+        sub: "Tested: " + m.advice, at: m.tried_at, scoutModel: m })),
     ], "Nothing needs you right now."],
     ["To read", toRead.map((t) => ({ key: "r:" + t.id, tag: [t.status === "done" ? "Done" : t.status === "failed" ? "Failed" : "Check", t.status === "done" ? "ok" : "risky"], title: "#" + t.id + " " + t.title, sub: "Finished " + ago(t.updated_at), at: t.updated_at, project: t.project, t }))],
     ["Forge noticed", noticed.map((f) => ({ key: "n:" + f.id, tag: ["Noticed", "plain"], title: f.title, sub: f.detail || f.fix || "", at: f.found_at, f }))],
@@ -208,7 +210,7 @@ async function home() {
   if (at < 0) {
     // What you had picked is gone (answered, say): take the row that moved
     // into its place, or the first thing that needs you.
-    const firstNeed = items.findIndex((i) => /^(a|w):/.test(i.key));
+    const firstNeed = items.findIndex((i) => /^(a|w|m):/.test(i.key));
     at = inboxSel && inboxIdx < items.length ? inboxIdx : firstNeed > 0 ? firstNeed : 0;
     inboxSel = items[at].key;
   }
@@ -287,6 +289,7 @@ async function inboxPane(it, ctx) {
     return h("div", {}, card, it.t.web_offer && allowWebBanner(it.t), h("div", { class: "row" }, open(it.t.id)));
   }
   if (it.f) return noticedCard(it.f);
+  if (it.scoutModel) return scoutDecideCard(it.scoutModel);
   if (it.key.startsWith("s:")) return suggestedCards([it.t])[0];
   if (it.r) {
     const r = it.r;
@@ -539,4 +542,20 @@ function inQuietHours(spec) {
   const [a, b] = spec.split("-").map((x) => parseInt(x, 10));
   const hr = new Date().getHours();
   return a < b ? hr >= a && hr < b : hr >= a || hr < b;
+}
+
+// A model the scout tried, waiting for your Keep or Remove.
+function scoutDecideCard(m) {
+  const decide = (keep) => act(() => api("POST", "/api/scout/decide", { model: m.model, keep }), keep ? m.model + " kept" : m.model + " removed from the PC");
+  const keepBtn = keyed(h("button", { class: m.keep ? "primary" : "" }, "Keep"), "a");
+  keepBtn.onclick = decide(true);
+  const removeBtn = keyed(h("button", { class: m.keep ? "danger" : "danger primary" }, "Remove"), "d");
+  removeBtn.onclick = decide(false);
+  return h("div", { class: "card" },
+    h("div", { class: "row spread" }, h("h3", {}, m.model), m.gb ? h("span", { class: "muted small" }, m.gb + " GB on the disk") : ""),
+    h("p", { class: "small muted" }, m.by_you ? "You asked Forge to try this model." : "The model scout picked it: " + m.why + "."),
+    h("p", {}, h("b", {}, "Result: "), m.result),
+    h("p", {}, h("b", {}, "Forge suggests: "), m.advice),
+    h("p", { class: "muted small" }, "Keep leaves it in your model list for tasks to use. Remove deletes it from the PC. Nothing happens until you choose."),
+    h("div", { class: "row" }, keepBtn, removeBtn, h("a", { href: "#/models", class: "button" }, "See the bench")));
 }

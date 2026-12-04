@@ -542,9 +542,15 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_updated ON tasks(updated_at);
 "#;
 
+/// Read every model's context memory again: sliding-window layers are now
+/// left out, and Gemma models were counted several times too big.
+pub(super) const MIGRATION_28: &str = r#"
+UPDATE models SET kv_per_token = NULL;
+"#;
+
 /// Every migration in order; the schema version is how many have run.
 /// Add a new one at the end.
-pub(super) const MIGRATIONS: [&str; 27] = [
+pub(super) const MIGRATIONS: [&str; 28] = [
     MIGRATION_1,
     MIGRATION_2,
     MIGRATION_3,
@@ -572,4 +578,5 @@ pub(super) const MIGRATIONS: [&str; 27] = [
     MIGRATION_25,
     MIGRATION_26,
     MIGRATION_27,
+    MIGRATION_28,
 ];

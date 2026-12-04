@@ -117,11 +117,21 @@ pub(super) fn dangerous_word(
 /// What the task has to work with, said up front so a model doesn't go
 /// looking around the PC to find out (where Python is, which version).
 /// `no_sandbox` says why the task has no Python container, when it has none.
-pub fn environment(tools: &[&str], no_sandbox: Option<&str>) -> Option<String> {
+/// `all_contained`: the task has its own or its epic's container, so
+/// every command runs there rather than on the PC.
+pub fn environment(
+    tools: &[&str],
+    no_sandbox: Option<&str>,
+    all_contained: bool,
+) -> Option<String> {
     if !tools.contains(&"run_command") && !tools.contains(&"run_python") {
         return None;
     }
-    let os = if cfg!(windows) {
+    let contained = all_contained && tools.contains(&"run_python");
+    let os = if contained {
+        "Linux inside this task's container (run_command uses sh there, with no internet; the \
+         current folder is this task's folder and nothing else of the PC is visible)"
+    } else if cfg!(windows) {
         "Windows, and run_command uses cmd.exe"
     } else if cfg!(target_os = "macos") {
         "macOS, and run_command uses sh"
@@ -129,14 +139,16 @@ pub fn environment(tools: &[&str], no_sandbox: Option<&str>) -> Option<String> {
         "Linux, and run_command uses sh"
     };
     let mut s = format!(
-        "Where you are working: this PC runs {os}. Stay inside your workspace. Do not look at or run things \
+        "Where you are working: {}{os}. Stay inside your workspace. Do not look at or run things \
          elsewhere on the PC (other folders, installed programs, system settings) unless the task needs it, \
-         and never just to see what is there."
+         and never just to see what is there.",
+        if contained { "" } else { "this PC runs " }
     );
     if tools.contains(&"run_python") {
         s.push_str(
-            " For Python, use run_python: Python 3 in a container with no internet. It sees only this task's \
-             folder, not the rest of the PC. Do not look for Python on the PC or check its version.",
+            " For Python, use run_python, or python, pip or uv in run_command: they all run in the same \
+             Linux container, never on the PC. It sees only this task's folder, has no internet, and nothing \
+             can be installed. Do not look for Python on the PC or check its version. Use / in paths.",
         );
     } else if let Some(why) = no_sandbox {
         s.push_str(&format!(

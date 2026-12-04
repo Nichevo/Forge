@@ -28,6 +28,11 @@ pub async fn page(State(shared): State<Arc<Shared>>) -> ApiResult {
         .iter()
         .map(|t| scout::verdict(t, s.to_beat))
         .collect();
+    let advice: Vec<Option<String>> = s
+        .trials
+        .iter()
+        .map(|t| t.undecided().then(|| scout::advice(t, s.to_beat).1))
+        .collect();
     let next = s
         .last_look
         .map(|t| t + chrono::Duration::days(s.every_days.max(1)));
@@ -43,6 +48,7 @@ pub async fn page(State(shared): State<Arc<Shared>>) -> ApiResult {
     Ok(Json(json!({
         "scout": s,
         "verdicts": verdicts,
+        "advice": advice,
         "next_look": next,
         "waiting_for": waiting_for,
         "download_gb": download_gb,
@@ -332,17 +338,7 @@ async fn look(shared: &Arc<Shared>) -> anyhow::Result<scout::State> {
         if gb.is_some_and(|g| g > s.max_gb) {
             continue;
         }
-        trials.push(Trial {
-            model,
-            gb,
-            why,
-            state: "waiting".into(),
-            batch: None,
-            passed: None,
-            judged: None,
-            note: String::new(),
-            progress: None,
-        });
+        trials.push(Trial::new(&model, gb, &why));
     }
     let gap_words = if gaps.is_empty() {
         "no clear gaps yet".to_string()
@@ -398,18 +394,21 @@ async fn tick(shared: &Arc<Shared>) -> anyhow::Result<()> {
                     t.state = "tried".into();
                     t.passed = Some(r.passed());
                     t.judged = Some(r.judged());
+                    t.tried_at = Some(chrono::Utc::now());
                 })?;
             }
             None => {
                 scout::update(&store, &t.model, |t| {
                     t.state = "failed".into();
                     t.note = "its bench round was stopped".into();
+                    t.tried_at = Some(chrono::Utc::now());
                 })?;
             }
         }
         report_if_done(shared).await?;
         return Ok(());
     }
+    remind_undecided(shared, &s).await?;
     let night = shared
         .env
         .config
@@ -462,6 +461,7 @@ async fn try_one(shared: &Arc<Shared>, t: Trial) -> anyhow::Result<()> {
         scout::update(&store, &t.model, |t| {
             t.state = "failed".into();
             t.note = format!("download failed: {e:#}");
+            t.tried_at = Some(chrono::Utc::now());
         })?;
         report_if_done(shared).await?;
         return Ok(());
@@ -475,6 +475,12 @@ async fn try_one(shared: &Arc<Shared>, t: Trial) -> anyhow::Result<()> {
         .and_then(|m| m.size_bytes)
         .map(|b| b / 1_048_576);
     store.upsert_model(be.name(), &t.model, size, facts.as_ref())?;
+    // A model you named had no size until now.
+    if let (None, Some(mb)) = (t.gb, size) {
+        scout::update(&store, &t.model, |t| {
+            t.gb = Some((mb as f64 / 1024.0 * 10.0).round() / 10.0)
+        })?;
+    }
     match forge_core::bench::start_round(
         &store,
         &shared.paths.data_dir,
@@ -514,17 +520,82 @@ async fn report_if_done(shared: &Arc<Shared>) -> anyhow::Result<()> {
     }
     let lines: Vec<String> = fresh
         .iter()
-        .map(|t| format!("{}: {}", t.model, scout::verdict(t, s.to_beat)))
+        .map(|t| {
+            format!(
+                "{}: {}. {}",
+                t.model,
+                scout::verdict(t, s.to_beat),
+                scout::advice(t, s.to_beat).1
+            )
+        })
         .collect();
     shared
         .notify(
-            "Model scout results",
+            "Model scout: Keep or Remove?",
             &format!(
-                "{}. Keep or Remove them in Models › Bench; a model you remove is deleted from the PC.",
-                lines.join(". ")
+                "{} Answer in the Inbox under Needs you; a model you remove is deleted from the PC.",
+                lines.join(" ")
             ),
             "mag",
         )
         .await;
     Ok(())
+}
+
+/// A tried model left waiting for Keep or Remove for a week: say so once,
+/// since it takes room on the disk until you answer.
+async fn remind_undecided(shared: &Arc<Shared>, s: &scout::State) -> anyhow::Result<()> {
+    let due = chrono::Utc::now() - chrono::Duration::days(scout::REMIND_AFTER_DAYS);
+    for t in s
+        .trials
+        .iter()
+        .filter(|t| t.undecided() && !t.reminded && t.tried_at.is_some_and(|at| at < due))
+    {
+        let size = t.gb.map(|g| format!(" ({g:.1} GB)")).unwrap_or_default();
+        shared
+            .notify(
+                "Model scout: still waiting for you",
+                &format!(
+                    "{}{size} has been on the PC for a week since its test. {} Keep or Remove it in the Inbox.",
+                    t.model,
+                    scout::advice(t, s.to_beat).1
+                ),
+                "mag",
+            )
+            .await;
+        scout::update(&shared.store()?, &t.model, |t| t.reminded = true)?;
+    }
+    Ok(())
+}
+
+/// Tried models waiting for your Keep or Remove, with Forge's advice: for
+/// the Inbox.
+pub(crate) fn to_decide(store: &forge_core::store::Store) -> anyhow::Result<serde_json::Value> {
+    let s = scout::load(store)?;
+    Ok(json!(s
+        .trials
+        .iter()
+        .filter(|t| t.undecided())
+        .map(|t| {
+            let (keep, advice) = scout::advice(t, s.to_beat);
+            json!({
+                "model": t.model, "gb": t.gb, "why": t.why, "state": t.state,
+                "tried_at": t.tried_at, "by_you": t.by_you,
+                "result": scout::verdict(t, s.to_beat),
+                "keep": keep, "advice": advice,
+            })
+        })
+        .collect::<Vec<_>>()))
+}
+
+/// Add a model to try by name.
+pub async fn add(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Json(b): Json<ModelBody>,
+) -> ApiResult {
+    require_local(&device)?;
+    let t = scout::add_by_name(&shared.store()?, &b.model)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(json!({"trial": t})))
 }

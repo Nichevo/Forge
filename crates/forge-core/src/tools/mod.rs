@@ -210,6 +210,9 @@ pub struct Toolbox {
     pub timezone: chrono_tz::Tz,
     /// Where this task's Python runs, if it may.
     pub sandbox: Option<crate::sandbox::Plan>,
+    /// Every command runs in the container, not just Python: an epic's
+    /// steps, and tasks you gave a container yourself.
+    pub contain_all: bool,
     /// Copies of what the task changes, in a folder without git.
     pub snapshot: Option<Arc<crate::snapshot::Snapshot>>,
     /// Reference docs this task can search (see `docs.rs`).
@@ -280,6 +283,7 @@ impl Toolbox {
             timezone: crate::everyday::local_zone(None),
             snapshot: None,
             sandbox: None,
+            contain_all: false,
             docs: None,
             mcp: None,
             delegates: Vec::new(),

@@ -40,3 +40,6 @@ lopdf = "0.42"
 flate2 = "1"
 cfb = "0.16"
 axum.workspace = true
+
+[lints]
+workspace = true

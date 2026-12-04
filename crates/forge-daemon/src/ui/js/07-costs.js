@@ -405,7 +405,7 @@ async function scoutSection() {
     h("div", { class: "row spread" },
       h("h2", { style: "margin:0" }, "Model scout"),
       h("label", { class: "row small", style: "gap:6px" }, on, "Look every " + s.every_days + " days")),
-    h("p", { class: "muted small" }, "Once a month the scout reads the newest models with tools in Ollama's library, picks up to " + s.try_at_most + " that fit your GPU (" + s.max_gb + " GB at most) and fill the gaps on the variety map, then downloads each and runs the bench on it at night. Nothing stays on the PC unless you press Keep."),
+    h("p", { class: "muted small" }, "Once a month the scout reads the newest models with tools in Ollama's library, picks up to " + s.try_at_most + " that fit your GPU (" + s.max_gb + " GB at most) and fill the gaps on the variety map, then downloads each and runs the bench on it between your trial hours while you are away. When a test ends it asks you in the Inbox, under Needs you, whether to Keep or Remove the model, with its score and a suggestion. A model stays on the PC until you answer."),
     h("div", { class: "muted small" },
       s.last_look ? "Last look " + when(s.last_look) + (r.next_look ? " · next " + when(r.next_look) : "") : "No look yet: the first one runs tonight while you are away."),
     s.last_note && h("p", { class: "small" }, s.last_note),
@@ -419,13 +419,14 @@ async function scoutSection() {
         h("td", { class: "muted" }, t.why),
         h("td", {}, SCOUT_STATE[t.state] || t.state, t.state === "downloading" && t.progress !== undefined && t.progress !== null
           ? h("div", { class: "bar light", style: "margin-top:4px;min-width:80px" }, h("div", { style: "width:" + t.progress + "%" })) : ""),
-        h("td", {}, r.verdicts[i] || ""),
+        h("td", {}, r.verdicts[i] || "", r.advice && r.advice[i] ? h("div", { class: "muted" }, r.advice[i]) : ""),
         h("td", {}, t.state === "waiting" && h("span", { class: "row", style: "gap:6px" },
           h("button", { class: "small primary", onclick: act(() => api("POST", "/api/scout/try", { model: t.model }), "Downloading " + t.model + " now; the bench runs when it is in") }, "Try now"),
           h("button", { class: "small", onclick: act(() => api("POST", "/api/scout/skip", { model: t.model }), t.model + " skipped") }, "Skip")),
           (t.state === "tried" || t.state === "failed") && h("span", { class: "row", style: "gap:6px" },
           h("button", { class: "small primary", onclick: act(() => api("POST", "/api/scout/decide", { model: t.model, keep: true }), t.model + " kept") }, "Keep"),
           h("button", { class: "small danger", onclick: act(() => api("POST", "/api/scout/decide", { model: t.model, keep: false }), t.model + " removed from the PC") }, "Remove"))))))) : "",
+    scoutAddBox(s),
     h("div", { class: "row", style: "margin-top:10px" },
       h("button", { disabled: busy, onclick: act(() => api("POST", "/api/scout/now"), (x) => x.scout.last_note || "Looked") }, "Look now")));
 }
@@ -569,4 +570,20 @@ async function varietySection() {
           await api("POST", "/api/minds", { merge_model: merge.value || null });
           return api("POST", "/api/variety", Object.assign({}, s, { on: on.checked, twin_below: Number(below.value), embed_model: embed.value }));
         }, "Saved.") }, "Save"))));
+}
+
+// Try a model you name: from Ollama's library or a GGUF on Hugging Face.
+function scoutAddBox(s) {
+  const name = h("input", { type: "text", placeholder: "qwen3:8b or hf.co/unsloth/Some-Model-GGUF:UD-Q4_K_XL", style: "flex:1;min-width:220px", "aria-label": "Model to try" });
+  const add = act(async () => {
+    const r = await api("POST", "/api/scout/add", { model: name.value });
+    name.value = "";
+    return r;
+  }, (r) => r.trial.model + " added: it is tested with the scout's next night run, or press Try now");
+  name.addEventListener("keydown", (e) => { if (e.key === "Enter") add(); });
+  return h("div", { style: "margin-top:10px" },
+    h("div", { class: "row", style: "gap:6px" }, name, h("button", { onclick: add }, "Try this model")),
+    h("div", { class: "muted small", style: "margin-top:4px" },
+      "Type the name as ollama pull takes it. For a Hugging Face GGUF, copy the repo and pick a file size: the scout's own picks stay under " + s.max_gb +
+      " GB, but a model you name is tried at any size, so pick one that fits your GPU's memory with room left for the conversation."));
 }

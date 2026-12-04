@@ -54,6 +54,7 @@ async fn tasks_recall_and_add_to_memory() {
         api_key: None,
         max_parallel: None,
         vram_gb: None,
+        ram_gb: None,
         cloud: false,
         note: None,
         agent_url: None,

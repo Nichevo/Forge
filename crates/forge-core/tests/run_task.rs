@@ -43,6 +43,7 @@ fn backend(name: &str, kind: BackendKind, url: &str) -> Backend {
         api_key: None,
         max_parallel: None,
         vram_gb: None,
+        ram_gb: None,
         cloud: false,
         note: None,
         agent_url: None,

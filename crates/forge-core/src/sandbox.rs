@@ -780,34 +780,66 @@ pub struct Ran {
 
 /// Run Python code in the plan's container, with the code on stdin.
 pub async fn run_python(p: &Plan, code: &str) -> Result<Ran> {
+    exec(p, &["python", "-"], Some(code), &[], p.timeout).await
+}
+
+/// Run a shell command in the plan's container, in the task's folder.
+/// Every command of a task that has a container runs here, never on the
+/// PC: the container has no network and sees only the task's folder.
+/// `env` is passed in by name, so a key never shows in the command line.
+pub async fn run_shell(
+    p: &Plan,
+    command: &str,
+    env: &[(String, String)],
+    timeout: Duration,
+) -> Result<Ran> {
+    exec(p, &["sh", "-c", command], None, env, timeout).await
+}
+
+async fn exec(
+    p: &Plan,
+    argv: &[&str],
+    stdin: Option<&str>,
+    env: &[(String, String)],
+    timeout: Duration,
+) -> Result<Ran> {
     ensure_container(p).await?;
     touch(&p.data_dir, &p.container);
     // The task's folder in a shared container.
     if p.mode == Mode::Shared {
         std::fs::create_dir_all(&p.host_dir)?;
     }
-    let secs = p.timeout.as_secs().to_string();
-    let mut child = docker_cmd(&p.docker)
-        .args([
-            "exec",
-            "-i",
-            "-w",
-            &p.workdir,
-            &p.container,
-            "timeout",
-            "-s",
-            "KILL",
-            &secs,
-            "python",
-            "-",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+    let secs = timeout.as_secs().to_string();
+    let mut cmd = docker_cmd(&p.docker);
+    cmd.arg("exec");
+    if stdin.is_some() {
+        cmd.arg("-i");
+    }
+    for (k, v) in env {
+        cmd.arg("-e").arg(k).env(k, v);
+    }
+    cmd.args([
+        "-w",
+        &p.workdir,
+        &p.container,
+        "timeout",
+        "-s",
+        "KILL",
+        &secs,
+    ])
+    .args(argv)
+    .stdin(if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    let mut child = cmd
         .spawn()
         .with_context(|| format!("running {}", p.docker))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(code.as_bytes()).await?;
+    if let (Some(text), Some(mut input)) = (stdin, child.stdin.take()) {
+        input.write_all(text.as_bytes()).await?;
     }
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -820,9 +852,9 @@ pub async fn run_python(p: &Plan, code: &str) -> Result<Ran> {
         (o, e, status)
     };
     // A little longer than the limit inside, in case docker itself hangs.
-    let (o, e, status) = tokio::time::timeout(p.timeout + Duration::from_secs(15), read)
+    let (o, e, status) = tokio::time::timeout(timeout + Duration::from_secs(15), read)
         .await
-        .map_err(|_| anyhow!("the code ran over {} seconds and was stopped", secs))?;
+        .map_err(|_| anyhow!("it ran over {} seconds and was stopped", secs))?;
     let exit_code = status.ok().and_then(|s| s.code());
     touch(&p.data_dir, &p.container);
     Ok(Ran {

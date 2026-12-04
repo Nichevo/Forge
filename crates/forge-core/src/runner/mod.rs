@@ -279,6 +279,7 @@ enum LoopEnd {
 /// Model and tool errors are recorded on the run and returned in the
 /// report rather than as `Err`; `Err` means Forge itself could not proceed
 /// (for example, the database failed).
+#[allow(clippy::too_many_lines)] // the task run loop; split it when it next changes
 pub async fn run_task<H: RunHooks>(
     store: &mut Store,
     env: &Env,
@@ -487,9 +488,12 @@ pub async fn run_task<H: RunHooks>(
                 .contains(&"read_connection")
                 .then(|| crate::connections::brief(&toolbox.connections))
                 .flatten();
-            for brief in [environment(&names, no_sandbox.as_deref()), conn_brief]
-                .into_iter()
-                .flatten()
+            for brief in [
+                environment(&names, no_sandbox.as_deref(), toolbox.contain_all),
+                conn_brief,
+            ]
+            .into_iter()
+            .flatten()
             {
                 if let Some(sys) = m.iter_mut().find(|x| x.role == "system") {
                     sys.content.push_str("\n\n");

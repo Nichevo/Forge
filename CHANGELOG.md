@@ -4,6 +4,16 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.47.0
+
+- **Tasks with a container stay in it.** An epic's steps, and any task you give a container, now run every command inside that container (Linux, no internet, only the task's folder), whatever the model asks for: a `winget`, `uv` or `dir D:\` can no longer reach the PC. Other tasks send their `python`, `pip` and `uv` commands to the container too. If the container can't start, the command fails instead of running on the PC. Before, only Python code went to the container and commands always ran on the PC.
+- **Clearer approval cards for Python tools.** `uv run --python 3.12 …` is read as the command it runs, `uvx` and `uv tool run` say they download a tool, `python -m py_compile` is a read-only syntax check, and a command bound for the container says so.
+- **Honest model sizes.** The Models page sizes each model for the context Forge really gives it on this PC, and Gemma-style models with sliding-window attention are no longer counted several times too big (gemma4:31b said it needed 50 GB). A model bigger than the GPU but within the GPU and RAM together now says **uses RAM too** (slower, and a mixture-of-experts model such as 35b-a3b is marked as running well from RAM) instead of **too big**, which now means it can't run on this PC at all. A second PC's RAM can be given as `ram_gb` on its backend.
+- **Ollama starting up no longer stops a task.** When Ollama doesn't answer, a task waits and tries again instead of stopping with "lists no models"; it only asks you when there really are no models, in plain words.
+- **Keep or Remove in the Inbox.** Each model the scout tested shows under Needs you with its bench score against your models and what Forge suggests. A model left undecided for a week gets one reminder, and a new monthly look no longer loses models still waiting for your answer.
+- **Try a model by name.** Models › Bench has a box for any model `ollama pull` takes, including a Hugging Face GGUF such as `hf.co/unsloth/…:UD-Q4_K_XL`. It is tested on the next night run, or press Try now.
+- **Under the hood.** The six largest files left (the API, Forge noticed, the queue worker, the command line, the window's API and schedule plans) are split by topic, the queue's 260-line start loop is broken up, and a check stops new functions over 300 lines.
+
 ## 0.46.0
 
 - **Pause an epic, or send it back a step.** The epic page has **Pause the epic** (nothing new starts, running steps pause where they are, Resume carries on) and **Go back to a step**: that step and every one after it run again, told what to do differently, with the option to put the folder back as it was before that step.

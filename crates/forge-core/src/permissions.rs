@@ -326,6 +326,8 @@ pub enum Action {
     ReadFile(PathBuf),
     WriteFile(PathBuf),
     Run(String),
+    /// A command run inside the task's container, not on the PC.
+    Contained(String),
     Git(Vec<String>),
     WebSearch(String),
     WebFetch(String),
@@ -398,6 +400,7 @@ impl Action {
             Self::ReadFile(p) => format!("read {}", p.display()),
             Self::WriteFile(p) => format!("write {}", p.display()),
             Self::Run(c) => format!("run `{c}`"),
+            Self::Contained(c) => format!("run `{c}` in the task's container"),
             Self::Git(a) => format!("git {}", a.join(" ")),
             Self::WebSearch(q) => format!("search the web for \"{q}\""),
             Self::WebFetch(u) => format!("open {u}"),
@@ -502,7 +505,7 @@ impl Guard {
             if matches!(base.check(a), Decision::Ask(_)) && self.check(a) == Decision::Allow {
                 found = Some(match a {
                     Action::Run(c) => rules.command_in(c, &self.workspace)?,
-                    Action::Python(_) => crate::allow::Rule::InContainer,
+                    Action::Python(_) | Action::Contained(_) => crate::allow::Rule::InContainer,
                     _ => crate::allow::Rule::InFolder,
                 });
             }
@@ -628,6 +631,29 @@ impl Guard {
                 }
                 if p.shell == Mode::Allow
                     || prefix_allowed(&p.commands, command)
+                    || self
+                        .rules
+                        .as_ref()
+                        .and_then(|r| r.command_in(command, &self.workspace))
+                        .is_some()
+                {
+                    Decision::Allow
+                } else {
+                    Decision::Ask(ASK_FIRST.into())
+                }
+            }
+            // In the container: no network, only the task's folder. It
+            // goes ahead where Python in the container would.
+            Action::Contained(command) => {
+                if p.shell == Mode::Off {
+                    return Decision::Deny("running commands is off for this task".into());
+                }
+                if let Some(why) = destructive_reason(command) {
+                    return Decision::Ask(format!("destructive command: {why}"));
+                }
+                if p.shell == Mode::Allow
+                    || prefix_allowed(&p.commands, command)
+                    || self.rules.as_ref().is_some_and(|r| r.in_container)
                     || self
                         .rules
                         .as_ref()
