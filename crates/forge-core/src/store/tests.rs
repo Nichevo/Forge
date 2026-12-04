@@ -412,6 +412,8 @@ fn opening_a_new_database_from_many_threads_at_once_migrates_it_once() {
         }
         let store = Store::open(&path).unwrap();
         assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-        std::fs::remove_dir_all(&dir).unwrap();
+        // Windows keeps an open database's files locked.
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
