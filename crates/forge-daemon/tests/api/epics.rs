@@ -610,3 +610,49 @@ async fn two_minds_answer_then_merge_and_epics_lock_their_models() {
     assert_eq!(code, 200, "{v}");
     assert!(v["map"]["gaps"].as_array().unwrap().len() >= 4, "{v}");
 }
+
+#[tokio::test]
+async fn an_epic_can_be_paused_resumed_and_sent_back_a_step() {
+    let paths = temp_paths("epic-pause");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let md = "# Tidy the garden\n\n## Requirements\n- R1: The lawn is mown\n- R2: The beds are weeded\n\n## Milestone 1: Garden\n- [ ] Mow the lawn (covers R1) @you\n- [ ] Weed the beds (covers R2) @you\n";
+    let (code, r) = c
+        .post(
+            "/api/epics/import",
+            json!({"markdown": md, "project": "home"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let id = r["epic"]["id"].as_i64().unwrap();
+    let (code, r) = c.post(&format!("/api/epics/{id}/approve"), json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    let first = r["tasks"][0].as_i64().unwrap();
+
+    let (code, r) = c.post(&format!("/api/epics/{id}/pause"), json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    let (_, e) = c.get(&format!("/api/epics/{id}")).await;
+    assert_eq!(e["status"], "paused", "{e}");
+
+    let (code, r) = c
+        .post(
+            &format!("/api/epics/{id}/back"),
+            json!({"step": first, "why": "use the mulcher"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["again"].as_array().unwrap().len(), 2, "{r}");
+
+    let (code, r) = c.post(&format!("/api/epics/{id}/resume"), json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    let (_, e) = c.get(&format!("/api/epics/{id}")).await;
+    assert_ne!(e["status"], "paused", "{e}");
+    // Not paused any more, so resuming again is refused.
+    let (code, _) = c.post(&format!("/api/epics/{id}/resume"), json!({})).await;
+    assert_eq!(code, 400);
+}

@@ -840,6 +840,153 @@ pub fn stop(store: &Store, epic_id: i64) -> Result<usize> {
     Ok(n)
 }
 
+/// The setting that remembers what an epic was doing before you paused it.
+fn paused_from_key(epic_id: i64) -> String {
+    format!("epic_paused_from:{epic_id}")
+}
+
+/// Pause an epic: nothing new starts and its supervisor leaves it alone.
+/// Steps waiting their turn are paused; returns the steps running now, for
+/// the caller to pause (what they did so far is kept).
+pub fn pause(store: &Store, epic_id: i64) -> Result<Vec<i64>> {
+    let epic = store
+        .get_epic(epic_id)?
+        .ok_or_else(|| anyhow!("there is no epic {epic_id}"))?;
+    if epic.stage == "paused" {
+        return Ok(Vec::new());
+    }
+    if matches!(epic.stage.as_str(), "done" | "stopped") {
+        anyhow::bail!("the epic is {}, so there is nothing to pause", epic.stage);
+    }
+    let mut running = Vec::new();
+    let mut paused = 0;
+    for t in store.tasks_for_epic(epic_id)? {
+        if ACTIVE.contains(&t.status) {
+            running.push(t.id);
+        } else if matches!(
+            t.status,
+            TaskStatus::Queued | TaskStatus::HandedBack | TaskStatus::Ready | TaskStatus::Blocked
+        ) {
+            store.set_task_status(t.id, TaskStatus::Paused)?;
+            paused += 1;
+        }
+    }
+    store.set_setting(&paused_from_key(epic_id), &serde_json::json!(epic.stage))?;
+    store.set_epic_stage(epic_id, "paused")?;
+    store.add_epic_log(
+        epic_id,
+        "paused",
+        &format!(
+            "You paused the epic: {} step(s) held{}. Nothing starts until you resume it.",
+            paused,
+            if running.is_empty() {
+                String::new()
+            } else {
+                format!(", {} running step(s) paused where they were", running.len())
+            }
+        ),
+    )?;
+    Ok(running)
+}
+
+/// Carry a paused epic on: its paused steps go back in the queue (each
+/// still waits for the steps before it) and it does what it was doing.
+pub fn resume(store: &Store, epic_id: i64) -> Result<usize> {
+    let epic = store
+        .get_epic(epic_id)?
+        .ok_or_else(|| anyhow!("there is no epic {epic_id}"))?;
+    if epic.stage != "paused" {
+        anyhow::bail!("the epic is {}, not paused", epic.stage);
+    }
+    let mut n = 0;
+    for t in store.tasks_for_epic(epic_id)? {
+        if t.status == TaskStatus::Paused {
+            store.set_task_status(t.id, TaskStatus::Queued)?;
+            n += 1;
+        }
+    }
+    let was = store
+        .get_setting(&paused_from_key(epic_id))?
+        .and_then(|v| v.as_str().map(str::to_string))
+        .filter(|s| !s.is_empty() && s != "paused")
+        .unwrap_or_else(|| "running".into());
+    store.set_epic_stage(epic_id, &was)?;
+    store.add_epic_log(
+        epic_id,
+        "resumed",
+        &format!("You resumed the epic; {n} step(s) carry on."),
+    )?;
+    Ok(n)
+}
+
+/// Go back to a step: it and every step planned after it run again, in
+/// order, each told why. Steps must not be running (pause the epic first).
+/// Returns the steps that will run again, oldest first.
+pub fn redo_from(store: &Store, epic_id: i64, step_id: i64, why: &str) -> Result<Vec<i64>> {
+    let epic = store
+        .get_epic(epic_id)?
+        .ok_or_else(|| anyhow!("there is no epic {epic_id}"))?;
+    let tasks = store.tasks_for_epic(epic_id)?;
+    let steps: Vec<&Task> = planner::steps(&tasks)
+        .filter(|t| t.status != TaskStatus::Cancelled)
+        .collect();
+    let Some(at) = steps.iter().position(|t| t.id == step_id) else {
+        anyhow::bail!("task {step_id} is not a step of this epic");
+    };
+    let again: Vec<&Task> = steps[at..].to_vec();
+    if let Some(t) = again.iter().find(|t| ACTIVE.contains(&t.status)) {
+        anyhow::bail!(
+            "step #{} {} is running: pause the epic first, then go back",
+            t.id,
+            t.title
+        );
+    }
+    let why = why.trim();
+    let note = if why.is_empty() {
+        "You sent the epic back to an earlier step, so this step runs again. Check the folder as it is now \
+         and do the step again."
+            .to_string()
+    } else {
+        format!(
+            "You sent the epic back to an earlier step, so this step runs again: {why}. Check the folder as \
+             it is now and do the step again."
+        )
+    };
+    // While paused, the steps wait paused; otherwise they queue now.
+    let status = if epic.stage == "paused" {
+        TaskStatus::Paused
+    } else {
+        TaskStatus::Queued
+    };
+    for t in &again {
+        store.add_note(t.id, "you", "message", &note)?;
+        store.set_task_resume(t.id, None)?;
+        store.set_task_status(t.id, status)?;
+    }
+    if matches!(
+        epic.stage.as_str(),
+        "done" | "checking" | "stuck" | "stopped"
+    ) {
+        store.set_epic_stage(epic_id, "running")?;
+    }
+    store.add_epic_log(
+        epic_id,
+        "back",
+        &format!(
+            "You went back to step #{} {}: {} step(s) run again{}.",
+            again[0].id,
+            again[0].title,
+            again.len(),
+            if why.is_empty() {
+                String::new()
+            } else {
+                format!(" ({why})")
+            }
+        ),
+    )?;
+    Ok(again.iter().map(|t| t.id).collect())
+}
+
 /// What a re-plan changes: steps kept (done), dropped, and new; and, after
 /// you changed the goal, the requirements it adds, rewords and drops.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1206,5 +1353,43 @@ mod tests {
             TaskStatus::Queued
         );
         assert!(store.get_epic(epic.id).unwrap().unwrap().proposal.is_none());
+    }
+
+    #[test]
+    fn an_epic_pauses_resumes_and_goes_back_a_step() {
+        let store = Store::open_in_memory().unwrap();
+        let (epic, plan) =
+            start(&store, &[], "p", "Shopping", "", None, None, true, false).unwrap();
+        let Accepted::Started(steps) = accept(&store, &[], &plan, PLAN).unwrap() else {
+            panic!()
+        };
+        store.set_task_status(plan.id, TaskStatus::Done).unwrap();
+        store
+            .set_task_status(steps[0].id, TaskStatus::Running)
+            .unwrap();
+        // Pausing holds what waits and hands back what runs.
+        assert_eq!(pause(&store, epic.id).unwrap(), vec![steps[0].id]);
+        let status = |id| store.get_task(id).unwrap().unwrap().status;
+        assert_eq!(status(steps[1].id), TaskStatus::Paused);
+        assert_eq!(store.get_epic(epic.id).unwrap().unwrap().stage, "paused");
+        // Going back while a step runs is refused.
+        assert!(redo_from(&store, epic.id, steps[0].id, "").is_err());
+        store
+            .set_task_status(steps[0].id, TaskStatus::Done)
+            .unwrap();
+        // Back to the first step: both run again, held while paused.
+        let again = redo_from(&store, epic.id, steps[0].id, "use metric units").unwrap();
+        assert_eq!(again, vec![steps[0].id, steps[1].id]);
+        assert_eq!(status(steps[0].id), TaskStatus::Paused);
+        let notes = store.list_notes(steps[0].id).unwrap();
+        assert!(notes.iter().any(|n| n.body.contains("use metric units")));
+        // Resuming queues them and the epic runs again.
+        assert_eq!(resume(&store, epic.id).unwrap(), 2);
+        assert_eq!(status(steps[0].id), TaskStatus::Queued);
+        assert_eq!(store.get_epic(epic.id).unwrap().unwrap().stage, "running");
+        // The supervisor leaves a paused epic alone.
+        pause(&store, epic.id).unwrap();
+        supervise(&store, &[], epic.id).unwrap();
+        assert_eq!(status(steps[1].id), TaskStatus::Paused);
     }
 }

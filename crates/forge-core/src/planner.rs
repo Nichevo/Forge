@@ -996,7 +996,7 @@ fn create_tasks(
 pub struct Coverage {
     pub epic: Epic,
     /// `planning`, `review`, `running`, `waiting`, `checking`, `stuck`,
-    /// `done` or `failed`.
+    /// `done`, `paused` or `failed`.
     pub status: String,
     pub requirements: Vec<RequirementState>,
     pub tasks: Vec<Task>,
@@ -1046,7 +1046,7 @@ pub fn coverage(store: &Store, epic_id: i64) -> Result<Coverage> {
     };
     let needs_you = [TaskStatus::Waiting, TaskStatus::NeedsReview];
     let status = match epic.stage.as_str() {
-        "review" | "checking" | "stuck" | "done" | "stopped" => epic.stage.clone(),
+        "review" | "checking" | "stuck" | "done" | "stopped" | "paused" => epic.stage.clone(),
         "planning" if any(&[TaskStatus::Failed, TaskStatus::Cancelled]) => "failed".into(),
         "planning" if any(&needs_you) => "waiting".into(),
         "planning" => "planning".into(),

@@ -552,3 +552,48 @@ pub async fn epic_log(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
     rows.sort_by_key(|r| std::cmp::Reverse(r["step"]["at"].as_i64().unwrap_or(0)));
     Ok(Json(json!({"steps": rows, "folders": folders.len()})))
 }
+
+/// Put a step's folder back as it was before `tasks`' first recorded
+/// checkpoint, undoing that step and everything after it there. Recorded
+/// as your own change, so it can be undone in turn. `None` when the steps
+/// recorded nothing.
+pub(crate) async fn put_back_before(
+    shared: &Shared,
+    tasks: &[i64],
+    first: &Task,
+    label: &str,
+) -> Result<Option<String>, ApiError> {
+    let h = history_of(shared, first)?;
+    not_busy(shared, &h)?;
+    let steps = h.steps().await?;
+    let Some(step) = steps
+        .iter()
+        .find(|s| s.meta.task_id.is_some_and(|t| tasks.contains(&t)))
+    else {
+        return Ok(None);
+    };
+    let from = match &step.parent {
+        Some(p) => p.clone(),
+        None => return Ok(None),
+    };
+    let now = h.now().await?;
+    let patch = h.diff(&from, &now, None, true).await?;
+    if patch.trim().is_empty() {
+        return Ok(None);
+    }
+    h.unapply(&patch)
+        .await
+        .map_err(|e| ApiError(StatusCode::CONFLICT, format!("{e:#}")))?;
+    let title = format!("You put the folder back as it was before {label}");
+    h.record(
+        Kind::Revert,
+        &Meta {
+            task_id: Some(first.id),
+            title: title.clone(),
+            role: Some("you".into()),
+            ..Meta::default()
+        },
+    )
+    .await?;
+    Ok(Some(title))
+}

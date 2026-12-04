@@ -145,6 +145,7 @@ const EPIC_STATUS = {
   done: "Done. Every requirement was checked and met.",
   stuck: "Stuck: it needs you.",
   stopped: "Stopped. Nothing more of it starts.",
+  paused: "Paused by you. Nothing starts until you resume it; steps keep what they did.",
   failed: "The plan could not be written.",
 };
 
@@ -181,6 +182,7 @@ async function epic(id) {
       approvals.map(approvalCard),
       waiting.map((t) => homeWaiting(t, splitOpts))),
     goalCard(c),
+    epicControls(c),
     c.setup && e.proposal && e.proposal.kind !== "replan" && await epicSetup(c, byId, picks),
     e.proposal && (e.proposal.kind === "replan" ? replanReview(c) : planReview(c, picks)),
     c.status === "stuck" && replanBox,
@@ -209,6 +211,36 @@ async function epic(id) {
       h("summary", {}, "Re-plan or stop"), replanBox),
     c.status !== "planning" && tasksMdCard(id),
     epicRemoveCard(c));
+}
+
+// Pause or resume the epic, and go back to an earlier step.
+function epicControls(c) {
+  const e = c.epic;
+  const id = e.id;
+  if (["done", "stopped"].includes(e.stage) && !c.total) return "";
+  const paused = e.stage === "paused";
+  const steps = c.tasks.filter((t) => !["plan", "replan", "verify", "replaced"].includes(t.kind) && t.status !== "cancelled");
+  const started = steps.filter((t) => !["queued", "paused"].includes(t.status));
+  const running = steps.filter((t) => t.status === "running" || t.status === "checking").length;
+  const pick = h("select", { "data-keep": "epic-back-" + id }, started.map((t) => h("option", { value: t.id }, "#" + t.id + " " + t.title + " (" + (STATUS_WORDS[t.status] || t.status) + ")")));
+  const why = h("input", { "data-keep": "epic-back-why-" + id, placeholder: "What to do differently (optional), e.g. \"use the D: drive too\"" });
+  const undo = h("input", { type: "checkbox", style: "width:auto" });
+  const hasFolder = c.setup && c.setup.folder;
+  return h("div", { class: "card" },
+    h("div", { class: "row spread" },
+      h("h3", { style: "margin:0" }, paused ? "Paused" : "Pause or go back"),
+      paused
+        ? h("button", { class: "primary", onclick: act(() => api("POST", "/api/epics/" + id + "/resume", {}), (r) => "Resumed; " + r.resumed + " step(s) carry on") }, "Resume the epic")
+        : !["done", "stopped"].includes(e.stage) && h("button", { onclick: act(() => api("POST", "/api/epics/" + id + "/pause", {}), "Paused") }, "Pause the epic")),
+    h("p", { class: "muted small" }, paused
+      ? "Nothing starts until you resume. Answer questions, change the goal or go back a step meanwhile."
+      : "Pause holds every step that has not started" + (running ? " and pauses the " + running + " running now where " + (running === 1 ? "it is" : "they are") : "") + ". Nothing is lost; Resume carries on."),
+    started.length > 0 && h("div", {},
+      h("h4", {}, "Go back to a step"),
+      h("p", { class: "muted small" }, "That step and every step after it run again, in order, each told what you write here." + (running && !paused ? " Pause the epic first: steps are running." : "")),
+      h("div", { class: "row", style: "gap:8px;flex-wrap:wrap" }, pick, why),
+      hasFolder && h("label", { class: "row small", style: "gap:6px;margin:6px 0" }, undo, "Also put the folder back as it was before that step (undoes the files those steps changed; you can undo this in the code view)"),
+      h("button", { onclick: act(() => api("POST", "/api/epics/" + id + "/back", { step: Number(pick.value), why: why.value, undo_files: undo.checked }), (r) => r.again.length + " step(s) will run again" + (r.files ? "; the folder is back as it was" : "")) }, "Go back")));
 }
 
 // Archive (stop it and hide it from the list) or delete it for good.
@@ -293,7 +325,7 @@ function goalCard(c) {
 }
 
 function logPill(kind) {
-  return { done: "done", stuck: "failed", stopped: "cancelled", retry: "waiting", review: "attention", approved: "done", milestone: "done" }[kind] || "";
+  return { done: "done", stuck: "failed", stopped: "cancelled", retry: "waiting", review: "attention", approved: "done", milestone: "done", paused: "paused", resumed: "done", back: "waiting" }[kind] || "";
 }
 
 // One of the planner's questions: why it matters, the answer it planned on
