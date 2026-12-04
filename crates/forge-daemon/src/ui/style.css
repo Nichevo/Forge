@@ -913,3 +913,7 @@ tr.clickable { cursor: pointer; }
 .aside-bar .k2, .aside-key .k2 { background: #7b61c4; }
 .aside-bar .k3, .aside-key .k3 { background: #2f8a4c; }
 .aside-bar .k4, .aside-key .k4 { background: #8a8f98; }
+
+/* Words that changed inside a changed line. */
+.wdel { background: rgba(192, 57, 43, 0.28); border-radius: 3px; }
+.wadd { background: rgba(47, 138, 76, 0.32); border-radius: 3px; }

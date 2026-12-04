@@ -12,12 +12,87 @@ function splitDiff(diff) {
   return files;
 }
 
+// ---------- Word-level changes ----------
+
+// The words that changed between a removed line and the added line that
+// replaced it, tinted, so a one-word change is easy to see. Lines too long
+// or too different are left whole.
+function diffTokens(s) { return s.match(/\w+|\s+|[^\w\s]/g) || []; }
+function wordDiff(a, b) {
+  const x = diffTokens(a), y = diffTokens(b);
+  if (!x.length || !y.length || x.length * y.length > 160000) return null;
+  // Longest common subsequence of the tokens.
+  const n = x.length, m = y.length;
+  const t = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+    t[i][j] = x[i] === y[j] ? t[i + 1][j + 1] + 1 : Math.max(t[i + 1][j], t[i][j + 1]);
+  const same = (arr) => arr.filter((w) => /\S/.test(w)).length;
+  const common = [];
+  let i = 0, j = 0;
+  const keepA = new Array(n).fill(false), keepB = new Array(m).fill(false);
+  while (i < n && j < m) {
+    if (x[i] === y[j]) { keepA[i] = keepB[j] = true; common.push(x[i]); i++; j++; }
+    else if (t[i + 1][j] >= t[i][j + 1]) i++; else j++;
+  }
+  // Too little in common: the whole line changed.
+  if (same(common) < 0.3 * Math.max(same(x), same(y))) return null;
+  const parts = (toks, keep) => {
+    const out = [];
+    toks.forEach((w, k) => {
+      // Spaces between two changed words belong to the change.
+      const c = !keep[k] || (/^\s+$/.test(w) && k > 0 && k < toks.length - 1 && !keep[k - 1] && !keep[k + 1]);
+      const last = out[out.length - 1];
+      if (last && last.changed === c) last.text += w; else out.push({ text: w, changed: c });
+    });
+    // A bracket or two kept between two changes reads as part of them.
+    for (let k = 1; k < out.length - 1; k++) {
+      if (!out[k].changed && out[k - 1].changed && out[k + 1].changed && out[k].text.length <= 3 && !/\w/.test(out[k].text)) {
+        out[k - 1].text += out[k].text + out[k + 1].text;
+        out.splice(k, 2);
+        k--;
+      }
+    }
+    return out;
+  };
+  return [parts(x, keepA), parts(y, keepB)];
+}
+
+// The changed words as nodes: tinted spans and plain text.
+function wordNodes(parts, cls) {
+  return parts.map((p) => (p.changed ? h("span", { class: cls }, p.text) : document.createTextNode(p.text)));
+}
+
+// For a list of unified diff lines: which line pairs with which, as
+// { index: nodes } for the text after the +/- mark.
+function wordHighlights(lines) {
+  const out = {};
+  let k = 0;
+  while (k < lines.length) {
+    if (!lines[k] || lines[k][0] !== "-" || lines[k].startsWith("---")) { k++; continue; }
+    const dels = [], adds = [];
+    while (k < lines.length && lines[k] && lines[k][0] === "-" && !lines[k].startsWith("---")) dels.push(k++);
+    while (k < lines.length && lines[k] && lines[k][0] === "+" && !lines[k].startsWith("+++")) adds.push(k++);
+    for (let p = 0; p < Math.min(dels.length, adds.length); p++) {
+      const w = wordDiff(lines[dels[p]].slice(1), lines[adds[p]].slice(1));
+      if (w) { out[dels[p]] = wordNodes(w[0], "wdel"); out[adds[p]] = wordNodes(w[1], "wadd"); }
+    }
+  }
+  return out;
+}
+
+// A diff line's text, with its changed words tinted when it has a pair.
+function lineText(l, nodes, keepMark) {
+  if (!nodes) return keepMark ? (l || " ") : (l.slice(1) || " ");
+  return keepMark ? [l[0], ...nodes] : nodes;
+}
+
 // A file's diff. With a task, click a line to comment on it; the comments
 // go back to the task together as one correction.
 function diffLines(lines, file, taskId) {
   let oldN = 0, newN = 0;
   const pre = h("pre", { class: "diff" + (taskId ? " commentable" : "") });
-  for (const l of lines) {
+  const words = wordHighlights(lines);
+  for (const [k, l] of lines.entries()) {
     if (/^(index |new file|deleted file|similarity|rename |--- |\+\+\+ )/.test(l)) continue;
     const m = l.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
     let where = null;
@@ -26,7 +101,7 @@ function diffLines(lines, file, taskId) {
     else if (l.startsWith("-")) where = "old line " + oldN++;
     else if (l.startsWith("\\")) where = null;
     else { where = "line " + newN++; oldN++; }
-    const row = h("div", { class: l.startsWith("@@") ? "hunk" : l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : "" }, l || " ");
+    const row = h("div", { class: l.startsWith("@@") ? "hunk" : l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : "" }, lineText(l, words[k], true));
     pre.append(row);
     if (taskId && where) {
       row.title = "Comment on " + where;

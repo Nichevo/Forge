@@ -172,7 +172,8 @@ function whoCell(sha, byS, colour) {
 function inlineDiffTable(lines, who, byS, colour, undoHunk, taskId, file) {
   let o = 0, n = 0, hunk = -1;
   const rows = [];
-  for (const l of lines) {
+  const words = wordHighlights(lines);
+  for (const [k, l] of lines.entries()) {
     if (/^(diff --git|index |new file|deleted file|similarity|rename |old mode|new mode|--- |\+\+\+ |Binary)/.test(l)) continue;
     const m = l.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
     if (m) {
@@ -188,7 +189,7 @@ function inlineDiffTable(lines, who, byS, colour, undoHunk, taskId, file) {
     const row = h("tr", { class: kind, title: "Comment on " + where },
       kind === "del" ? h("td", { class: "cwho" }) : whoCell(who[newN], byS, colour),
       h("td", { class: "ln" }, String(oldN)), h("td", { class: "ln" }, String(newN)),
-      h("td", { class: "c" }, l || " "));
+      h("td", { class: "c" }, lineText(l, words[k], true)));
     row.addEventListener("click", () => lineCommentRow(row, taskId, file, where, l));
     rows.push(row);
     for (const c of (lineComments[taskId] || []).filter((c) => c.file === file && c.where === where)) rows.push(h("tr", {}, h("td", { colspan: 4 }, commentNote(taskId, c))));
@@ -240,11 +241,12 @@ function splitDiffTable(lines, who, byS, colour, undoHunk) {
     while (i < body.length && body[i][0] === "+") adds.push(body[i++]);
     for (let j = 0; j < Math.max(dels.length, adds.length); j++) {
       const dl = dels[j], ad = adds[j];
+      const w = dl !== undefined && ad !== undefined ? wordDiff(dl.slice(1), ad.slice(1)) : null;
       const nn = ad !== undefined ? n : null;
       rows.push(h("tr", {},
         nn !== null ? whoCell(who[nn], byS, colour) : h("td", { class: "cwho" }),
-        h("td", { class: "ln" }, dl !== undefined ? String(o++) : ""), h("td", { class: "c " + (dl !== undefined ? "sdel" : "sempty") }, dl !== undefined ? dl.slice(1) || " " : ""),
-        h("td", { class: "ln" }, ad !== undefined ? String(n++) : ""), h("td", { class: "c " + (ad !== undefined ? "sadd" : "sempty") }, ad !== undefined ? ad.slice(1) || " " : "")));
+        h("td", { class: "ln" }, dl !== undefined ? String(o++) : ""), h("td", { class: "c " + (dl !== undefined ? "sdel" : "sempty") }, dl !== undefined ? lineText(dl, w && wordNodes(w[0], "wdel"), false) : ""),
+        h("td", { class: "ln" }, ad !== undefined ? String(n++) : ""), h("td", { class: "c " + (ad !== undefined ? "sadd" : "sempty") }, ad !== undefined ? lineText(ad, w && wordNodes(w[1], "wadd"), false) : "")));
     }
   }
   return h("table", { class: "dt split" },
