@@ -24,3 +24,12 @@ test("lines with little in common are left whole", () => {
   assert.equal(wordDiff("import os", "def main(): pass"), null);
   assert.equal(wordDiff("", "x"), null);
 });
+
+test("file:line places are found in answers", () => {
+  const { fileLinePieces } = load(["fileLinePieces"]);
+  const places = (t) => Array.from(fileLinePieces(t)).filter((p) => typeof p !== "string").map((p) => `${p.file}@${p.line}`);
+  assert.deepEqual(places("See src/importer.py:42 and (app.rs:10:5)."), ["src/importer.py@42", "app.rs@10"]);
+  assert.deepEqual(places("At .\\src\\main.rs:7, it fails"), ["src/main.rs@7"]);
+  assert.deepEqual(places("At 10:30 we met; version 1.2:3 and http://x.io:80"), []);
+  assert.equal(Array.from(fileLinePieces("plain")).join(""), "plain");
+});

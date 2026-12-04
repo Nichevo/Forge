@@ -136,8 +136,10 @@ pub async fn overview(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
             json!({"step": s, "mine": own, "task_title": task_title})
         })
         .collect();
+    let reviewed = review_state(&shared, &h, id).await?;
     Ok(Json(json!({
         "available": true,
+        "reviewed": reviewed,
         "task": {"id": task.id, "title": task.title, "project": task.project, "branch": task.branch, "epic_id": task.epic_id},
         "folder": h.folder(),
         "folder_exists": h.folder_exists(),
@@ -177,7 +179,138 @@ pub async fn files(
     let from = point(&h, &r.from).await?;
     let to = point(&h, to_or_now(&r)).await?;
     let files = h.files(&from, &to).await?;
+    // Viewed ticks hold while the file is as it was when ticked.
+    let marks = load_marks(&shared, id)?;
+    let mut changed_since: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for sha in marks.viewed.values().collect::<BTreeSet<_>>() {
+        let since = h.files(sha, &to).await.unwrap_or_default();
+        changed_since.insert(sha.clone(), since.into_iter().map(|f| f.path).collect());
+    }
+    let files: Vec<_> = files
+        .into_iter()
+        .map(|f| {
+            let viewed = marks
+                .viewed
+                .get(&f.path)
+                .is_some_and(|sha| changed_since.get(sha).is_some_and(|c| !c.contains(&f.path)));
+            let mut v = json!(f);
+            v["viewed"] = json!(viewed);
+            v
+        })
+        .collect();
     Ok(Json(json!({"files": files})))
+}
+
+/// Your review of a task's folder: the folder as it was when you marked it
+/// reviewed, and the files you ticked as viewed (each with the folder as
+/// it was then). Kept in the settings as `reviewed:<task>`.
+#[derive(Debug, Default, serde::Serialize, Deserialize)]
+struct Marks {
+    #[serde(default)]
+    sha: Option<String>,
+    #[serde(default)]
+    at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default)]
+    viewed: BTreeMap<String, String>,
+}
+
+fn marks_key(id: i64) -> String {
+    format!("reviewed:{id}")
+}
+
+fn load_marks(shared: &Shared, id: i64) -> Result<Marks, ApiError> {
+    Ok(shared
+        .store()?
+        .get_setting(&marks_key(id))?
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default())
+}
+
+fn save_marks(shared: &Shared, id: i64, m: &Marks) -> Result<(), ApiError> {
+    shared.store()?.set_setting(&marks_key(id), &json!(m))?;
+    Ok(())
+}
+
+/// When you last marked the task reviewed, and what changed since.
+async fn review_state(
+    shared: &Shared,
+    h: &History,
+    id: i64,
+) -> Result<serde_json::Value, ApiError> {
+    let m = load_marks(shared, id)?;
+    let Some(sha) = m.sha else {
+        return Ok(serde_json::Value::Null);
+    };
+    let now = h.now().await?;
+    // The folder's history may have lost that point (cleaned up long after).
+    let Ok(files) = h.files(&sha, &now).await else {
+        return Ok(serde_json::Value::Null);
+    };
+    let added: u64 = files.iter().map(|f| f.added).sum();
+    let removed: u64 = files.iter().map(|f| f.removed).sum();
+    Ok(json!({"sha": sha, "at": m.at, "files": files.len(), "added": added, "removed": removed}))
+}
+
+#[derive(Deserialize)]
+pub struct Reviewed {
+    /// false takes the mark away.
+    #[serde(default = "yes")]
+    on: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Mark the task's folder reviewed as it is now: later, "Since your last
+/// review" shows only what changed after this. Clears the Viewed ticks.
+pub async fn reviewed(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<Reviewed>,
+) -> ApiResult {
+    let task = task_of(&shared, id)?;
+    let h = history_of(&shared, &task)?;
+    let m = if b.on {
+        Marks {
+            sha: Some(h.now().await?),
+            at: Some(chrono::Utc::now()),
+            viewed: BTreeMap::new(),
+        }
+    } else {
+        Marks::default()
+    };
+    save_marks(&shared, id, &m)?;
+    Ok(Json(
+        json!({"reviewed": review_state(&shared, &h, id).await?}),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct Viewed {
+    file: String,
+    #[serde(default = "yes")]
+    on: bool,
+}
+
+/// Tick (or untick) a file as viewed. The tick goes away by itself when
+/// the file changes again.
+pub async fn viewed(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<Viewed>,
+) -> ApiResult {
+    let task = task_of(&shared, id)?;
+    let h = history_of(&shared, &task)?;
+    history::safe_rel(&b.file).map_err(|e| bad(format!("{e:#}")))?;
+    let mut m = load_marks(&shared, id)?;
+    if b.on {
+        m.viewed.insert(b.file.clone(), h.now().await?);
+    } else {
+        m.viewed.remove(&b.file);
+    }
+    save_marks(&shared, id, &m)?;
+    Ok(Json(json!({"file": b.file, "viewed": b.on})))
 }
 
 /// One file's diff between two points, and which step last changed each

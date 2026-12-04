@@ -188,7 +188,9 @@ async function loadWalkthrough(r, into) {
 
 // A small Markdown reader for walkthroughs: headings, lists, code blocks,
 // pictures, **bold** and `code`.
-function markdown(text, runId) {
+// `taskId`: a file:line in the text (such as src/importer.py:42) opens
+// that task's code view at the line.
+function markdown(text, runId, taskId) {
   const out = h("div", { class: "md" });
   const lines = text.split("\n");
   let list = null;
@@ -196,7 +198,7 @@ function markdown(text, runId) {
   const flush = () => {
     if (para.length) {
       // Two spaces at the end of a line keep the line break.
-      out.append(h("p", {}, para.map((l, i) => [i ? h("br") : "", inline(l)])));
+      out.append(h("p", {}, para.map((l, i) => [i ? h("br") : "", inline(l, taskId)])));
     }
     para = [];
   };
@@ -215,13 +217,13 @@ function markdown(text, runId) {
     if (heading) {
       flush(); list = null;
       // The page's own title repeats the task's name, shown above already.
-      if (heading[1].length > 1) out.append(h("h3", {}, inline(heading[2])));
+      if (heading[1].length > 1) out.append(h("h3", {}, inline(heading[2], taskId)));
     }
     else if (img) { flush(); list = null; out.append(picture(runId, img[2], img[1])); }
     else if (item) {
       flush();
       if (!list) { list = h("ul", {}); out.append(list); }
-      list.append(h("li", {}, inline(item[1])));
+      list.append(h("li", {}, inline(item[1], taskId)));
     } else if (!line.trim()) { flush(); list = null; }
     else { list = null; para.push(line.trim()); }
   }
@@ -229,17 +231,50 @@ function markdown(text, runId) {
   return out;
 }
 
-function inline(text) {
+// A path with a line number, e.g. src/importer.py:42 or app.rs:10:5.
+const FILE_LINE = /(?:^|(?<=[\s([,"']))((?:[\w.-]+[/\\])*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]{0,7}):(\d{1,6})(?::\d+)?(?=$|[\s).,;:\]"'])/g;
+
+// Split text into plain text and file:line places.
+function fileLinePieces(text) {
+  const out = [];
+  let last = 0, m;
+  FILE_LINE.lastIndex = 0;
+  while ((m = FILE_LINE.exec(text))) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    out.push({ file: m[1].replace(/\\/g, "/").replace(/^\.\//, ""), line: +m[2], text: m[0] });
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+// A link that opens the task's code view at a file and line.
+function fileLineLink(taskId, p, asCode) {
+  const label = asCode ? h("code", {}, p.text) : p.text;
+  return h("a", { href: "#/code/" + taskId, class: "file-line", title: "Open " + p.file + " at line " + p.line + " in the code view",
+    onclick: () => { codeState.task = null; codeState.pickFile = p.file; codeState.pickLine = p.line; } }, label);
+}
+
+function inline(text, taskId) {
   const parts = [];
   const re = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  const plain = (t) => {
+    if (!taskId) return parts.push(t);
+    for (const p of fileLinePieces(t)) parts.push(typeof p === "string" ? p : fileLineLink(taskId, p, false));
+  };
   let last = 0, m;
   while ((m = re.exec(text))) {
-    if (m.index > last) parts.push(text.slice(last, m.index));
+    if (m.index > last) plain(text.slice(last, m.index));
     const tok = m[0];
-    parts.push(tok.startsWith("**") ? h("strong", {}, tok.slice(2, -2)) : h("code", {}, tok.slice(1, -1)));
+    if (tok.startsWith("**")) parts.push(h("strong", {}, tok.slice(2, -2)));
+    else {
+      const code = tok.slice(1, -1);
+      const one = taskId && fileLinePieces(code);
+      parts.push(one && one.length === 1 && typeof one[0] !== "string" ? fileLineLink(taskId, one[0], true) : h("code", {}, code));
+    }
     last = m.index + tok.length;
   }
-  if (last < text.length) parts.push(text.slice(last));
+  if (last < text.length) plain(text.slice(last));
   return parts;
 }
 

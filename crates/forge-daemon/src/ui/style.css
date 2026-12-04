@@ -917,3 +917,12 @@ tr.clickable { cursor: pointer; }
 /* Words that changed inside a changed line. */
 .wdel { background: rgba(192, 57, 43, 0.28); border-radius: 3px; }
 .wadd { background: rgba(47, 138, 76, 0.32); border-radius: 3px; }
+
+/* Review since last time: viewed ticks in the code view's file list. */
+.cfile .vtick { margin: 0 2px 0 0; }
+.cfile.viewed .cname { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--line); }
+.since-review .ct { color: var(--accent); }
+
+/* file:line in an answer, and the line it opens in the code view. */
+a.file-line { text-decoration: underline dotted; }
+.dt tr.target td.c { box-shadow: inset 3px 0 0 var(--accent); background: rgba(43, 89, 255, 0.10); }

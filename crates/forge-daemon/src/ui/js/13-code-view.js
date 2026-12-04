@@ -16,6 +16,11 @@ function stepWho(s) { return [s.model, s.role].filter(Boolean).join(" · ") || (
 // Where to compare from and to for the step picked in the rail.
 function codeRange(d) {
   if (codeState.sel === "all") return { from: "start", to: "now", label: "all changes" };
+  if (codeState.sel === "review") {
+    if (d.reviewed) return { from: d.reviewed.sha, to: "now", label: "changes since your last review" };
+    codeState.sel = "all";
+    return codeRange(d);
+  }
   const s = d.steps.find((x) => x.step.sha === codeState.sel);
   if (!s) { codeState.sel = "all"; return codeRange(d); }
   return { from: s.step.parent || s.step.sha, to: s.step.sha, label: "step “" + s.step.title + "”", step: s.step };
@@ -28,9 +33,13 @@ function codeLink(t, running) {
 }
 
 async function codeView(id) {
-  if (codeState.task !== id) Object.assign(codeState, { task: id, sel: codeState.pick || "all", file: null, onlyMine: false });
-  codeState.pick = null;
+  const fresh = codeState.task !== id;
+  if (fresh) Object.assign(codeState, { task: id, sel: codeState.pick || "all", file: codeState.pickFile || null, line: codeState.pickLine || null, onlyMine: false });
+  if (fresh && codeState.line) codeState.scrollOnce = true;
+  codeState.pick = null; codeState.pickFile = null; codeState.pickLine = null;
   const d = await api("GET", `/api/tasks/${id}/code`);
+  // Back after a review: start with what changed since.
+  if (fresh && codeState.sel === "all" && !codeState.file && d.reviewed && d.reviewed.files) codeState.sel = "review";
   const back = h("a", { href: "#/tasks/" + id }, "‹ Back to the task");
   if (!d.available) return h("div", {}, back, h("h1", {}, "Code view"), h("div", { class: "card muted" }, d.why));
   const colour = {};
@@ -62,7 +71,14 @@ async function codeView(id) {
             return api("POST", `/api/tasks/${id}/code/revert`, { from: st.parent, to: st.sha, label: "step " + shortSha(st.sha) });
           }, (x) => x.message) }, "Undo this step"))));
   };
+  const rv = d.reviewed;
   const rail = h("div", { class: "crail" },
+    rv && h("div", { class: "cstep since-review" + (codeState.sel === "review" ? " sel" : ""), title: "Only what changed after you marked it reviewed",
+      onclick: rv.files ? () => { codeState.sel = "review"; codeState.file = null; render(); } : null },
+      h("span", { class: "cdot", style: "background:var(--accent)" }),
+      h("div", { class: "grow" }, h("div", { class: "ct" }, rv.files ? "Since your last review" : "Nothing new since your review"),
+        h("div", { class: "muted small" }, (rv.files ? rv.files + " file" + (rv.files === 1 ? "" : "s") + " changed · " : "") + "reviewed " + ago(rv.at), " ",
+          rv.files ? [h("span", { class: "add-n" }, "+" + rv.added), " ", h("span", { class: "del-n" }, "−" + rv.removed)] : ""))),
     h("div", { class: "cstep" + (codeState.sel === "all" ? " sel" : ""), onclick: () => { codeState.sel = "all"; codeState.file = null; render(); } },
       h("span", { class: "cdot", style: "background:var(--text)" }),
       h("div", { class: "grow" }, h("div", { class: "ct" }, "All changes"), h("div", { class: "muted small" }, d.pending ? "since the start, including work not recorded yet" : "since the start"))),
@@ -71,15 +87,31 @@ async function codeView(id) {
 
   // Files in the range, as a tree by folder.
   const fl = await api("GET", `/api/tasks/${id}/code/files?from=${encodeURIComponent(r.from)}&to=${encodeURIComponent(r.to)}`);
+  // A file:line link from an answer: match the file by the end of its path.
+  let missing = null;
+  if (codeState.file && !fl.files.some((f) => f.path === codeState.file)) {
+    const want = codeState.file;
+    const hit = fl.files.find((f) => f.path.endsWith("/" + want) || want.endsWith("/" + f.path));
+    if (hit) codeState.file = hit.path;
+    else { missing = { file: want, line: codeState.line }; codeState.line = null; }
+  }
   if (!codeState.file || !fl.files.some((f) => f.path === codeState.file)) codeState.file = fl.files.length ? fl.files[0].path : null;
   let lastDir = null;
-  const tree = h("div", { class: "ctree" }, h("div", { class: "muted small", style: "margin:0 4px 6px" }, fl.files.length + " file" + (fl.files.length === 1 ? "" : "s") + " changed"),
+  const nViewed = fl.files.filter((f) => f.viewed).length;
+  const tick = (f) => {
+    const box = h("input", { type: "checkbox", class: "vtick", checked: f.viewed, title: f.viewed ? "Viewed. Untick to look again" : "Tick when you have looked at it; it unticks itself if the file changes again",
+      onclick: (e) => e.stopPropagation() });
+    box.addEventListener("change", act(() => api("POST", `/api/tasks/${id}/code/viewed`, { file: f.path, on: box.checked })));
+    return box;
+  };
+  const tree = h("div", { class: "ctree" }, h("div", { class: "muted small", style: "margin:0 4px 6px" }, fl.files.length + " file" + (fl.files.length === 1 ? "" : "s") + " changed" + (fl.files.length ? " · " + nViewed + " viewed" : "")),
     fl.files.map((f) => {
       const cut = f.path.lastIndexOf("/");
       const dir = cut < 0 ? "" : f.path.slice(0, cut + 1);
       const out = [];
       if (dir !== lastDir) { lastDir = dir; if (dir) out.push(h("div", { class: "cdir mono" }, dir)); }
-      out.push(h("div", { class: "cfile" + (f.path === codeState.file ? " sel" : ""), title: f.from ? "Renamed from " + f.from : f.path, onclick: () => { codeState.file = f.path; render(); } },
+      out.push(h("div", { class: "cfile" + (f.path === codeState.file ? " sel" : "") + (f.viewed ? " viewed" : ""), title: f.from ? "Renamed from " + f.from : f.path, onclick: () => { codeState.file = f.path; codeState.line = null; render(); } },
+        tick(f),
         h("span", { class: "pill " + f.status }, f.status === "changed" ? "M" : f.status),
         h("span", { class: "mono grow cname" }, f.path.slice(cut + 1)),
         h("span", { class: "add-n" }, "+" + f.added), h("span", { class: "del-n" }, "−" + f.removed)));
@@ -106,7 +138,7 @@ async function codeView(id) {
       h("div", { class: "row cfhead" },
         h("span", { class: "mono grow cname" }, file),
         h("button", { class: "small", onclick: () => copyPatch(id, r, file) }, "Copy file patch"),
-        d.folder_exists && h("button", { class: "small", onclick: act(() => api("POST", `/api/tasks/${id}/code/open`, { file, line: firstLine }), "Opened in VS Code") }, "Open at line " + firstLine),
+        d.folder_exists && h("button", { class: "small", onclick: act(() => api("POST", `/api/tasks/${id}/code/open`, { file, line: codeState.line || firstLine }), "Opened in VS Code") }, "Open at line " + (codeState.line || firstLine)),
         canChange && h("button", { class: "small danger", onclick: act(async () => {
           if (!confirm(`Undo every change to ${file} in ${r.label}?`)) throw new Error("Kept.");
           return api("POST", `/api/tasks/${id}/code/revert`, { from: r.from, to: r.to, file, label: r.label });
@@ -131,6 +163,11 @@ async function codeView(id) {
     if (rest.length) compare.append(h("optgroup", { label: "Other tasks" }, rest.map((t) => h("option", { value: t.id }, `Task ${t.id} · ${t.title.slice(0, 50)}`))));
   }).catch(() => {});
 
+  // Opened from a file:line link: bring the line into view, once.
+  if (codeState.scrollOnce) {
+    codeState.scrollOnce = false;
+    setTimeout(() => { const t = document.querySelector(".dt tr.target"); if (t) t.scrollIntoView({ block: "center" }); }, 60);
+  }
   return h("div", {},
     back,
     h("h1", {}, "Code view"),
@@ -144,10 +181,15 @@ async function codeView(id) {
       h("label", { class: "small row", title: r.to === "now" ? "Colour each line by the step that last changed it" : "Shown for All changes" },
         h("input", { type: "checkbox", checked: codeState.blame, onchange: (e) => { codeState.blame = e.target.checked; writeStore("forge-code-blame", e.target.checked ? "1" : "0"); render(); } }), "Who wrote this"),
       h("span", { class: "grow" }),
+      h("button", { class: "small primary", title: "Next time, start from what changed after now. Clears the Viewed ticks.",
+        onclick: act(() => api("POST", `/api/tasks/${id}/code/reviewed`, { on: true }), "Marked reviewed: next time you see only what changed after now") }, rv ? "Mark reviewed again" : "Mark reviewed"),
       h("button", { class: "small", onclick: () => copyPatch(id, r) }, "Copy patch"),
       d.folder_exists && h("button", { class: "small", onclick: act(() => api("POST", `/api/tasks/${id}/code/open`, {}), "Opened in VS Code") }, "Open in VS Code"),
       compare,
       h("button", { class: "small", onclick: () => render() }, "Refresh")),
+    missing && h("div", { class: "banner row spread", style: "margin-top:10px" },
+      h("span", {}, h("code", {}, missing.file + (missing.line ? ":" + missing.line : "")), " was not changed in " + r.label + "."),
+      d.folder_exists && h("button", { class: "small", onclick: act(() => api("POST", `/api/tasks/${id}/code/open`, { file: missing.file, line: missing.line || 1 }), "Opened in VS Code") }, "Open it in VS Code")),
     h("div", { id: "comment-bar-" + id }),
     h("div", { class: "card cview" }, rail, tree, pane));
 }
@@ -186,7 +228,7 @@ function inlineDiffTable(lines, who, byS, colour, undoHunk, taskId, file) {
     const oldN = kind === "add" ? "" : o++;
     const newN = kind === "del" ? "" : n++;
     const where = kind === "del" ? "old line " + oldN : "line " + newN;
-    const row = h("tr", { class: kind, title: "Comment on " + where },
+    const row = h("tr", { class: kind + (taskId && codeState.line && kind !== "del" && newN === codeState.line && file === codeState.file ? " target" : ""), title: "Comment on " + where },
       kind === "del" ? h("td", { class: "cwho" }) : whoCell(who[newN], byS, colour),
       h("td", { class: "ln" }, String(oldN)), h("td", { class: "ln" }, String(newN)),
       h("td", { class: "c" }, lineText(l, words[k], true)));
