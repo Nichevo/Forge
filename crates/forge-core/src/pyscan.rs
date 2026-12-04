@@ -494,6 +494,29 @@ fn read_code(scan: &mut Scan, code: &str, name: &str, ctx: &Ctx, main: bool) -> 
     modules
 }
 
+/// Folders the code adds to `sys.path`, as folders on this PC.
+fn path_dirs(code: &str, ctx: &Ctx, base: &Path) -> Vec<PathBuf> {
+    static P: OnceLock<Regex> = OnceLock::new();
+    re(
+        r#"sys\.path\.(?:insert\s*\(\s*\d+\s*,|append\s*\()\s*[rR]?['"]([^'"]+)['"]"#,
+        &P,
+    )
+    .captures_iter(code)
+    .filter_map(|c| {
+        let raw = c[1].replace('\\', "/");
+        let p = if ctx.contained && (raw == "/work" || raw.starts_with("/work/")) {
+            ctx.workspace
+                .join(raw.trim_start_matches("/work").trim_start_matches('/'))
+        } else if Path::new(&raw).is_absolute() {
+            PathBuf::from(&raw)
+        } else {
+            base.join(&raw)
+        };
+        p.starts_with(&ctx.workspace).then_some(p)
+    })
+    .collect()
+}
+
 struct Ctx {
     /// The task's folder on this PC.
     workspace: PathBuf,
@@ -520,7 +543,9 @@ pub fn scan_code(code: &str, workspace: &Path, contained: bool) -> Scan {
             .into_iter()
             .collect();
     } else {
-        follow_own(&mut scan, &modules, &[workspace.to_path_buf()], &ctx, code);
+        let mut dirs = vec![workspace.to_path_buf()];
+        dirs.extend(path_dirs(code, &ctx, workspace));
+        follow_own(&mut scan, &modules, &dirs, &ctx, code);
     }
     tidy(&mut scan);
     scan
@@ -546,6 +571,7 @@ pub fn scan_files(files: &[PathBuf], workspace: &Path, contained: bool) -> Optio
             scan.lines += before;
         }
         if let Some(d) = f.parent() {
+            dirs.extend(path_dirs(&code, &ctx, d));
             dirs.push(d.to_path_buf());
             if let Some(up) = d.parent().filter(|u| u.starts_with(workspace)) {
                 dirs.push(up.to_path_buf());
