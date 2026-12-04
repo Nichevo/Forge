@@ -840,6 +840,42 @@ pub fn stop(store: &Store, epic_id: i64) -> Result<usize> {
     Ok(n)
 }
 
+/// Folders and drives on this PC an epic's container may read, but never
+/// change: chosen at its setup, for work that has to look beyond its own
+/// folder (a disk scan of C: and D:, say).
+pub fn read_paths(store: &Store, epic_id: i64) -> Result<Vec<String>> {
+    Ok(store
+        .get_setting(&format!("epic_reads:{epic_id}"))?
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default())
+}
+
+/// Set the folders an epic's container may read. Each must be a folder
+/// that exists on this PC, given in full (`C:\`, `D:\Media`).
+pub fn set_read_paths(store: &Store, epic_id: i64, paths: &[String]) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for p in paths.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
+        // "D:" alone means the whole drive.
+        let p = if p.len() == 2 && p.ends_with(':') {
+            format!("{p}\\")
+        } else {
+            p.to_string()
+        };
+        let path = std::path::Path::new(&p);
+        if !path.is_absolute() {
+            anyhow::bail!("give the whole path of {p}, like C:\\ or D:\\Media");
+        }
+        if !path.is_dir() {
+            anyhow::bail!("{p} is not a folder on this PC");
+        }
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    store.set_setting(&format!("epic_reads:{epic_id}"), &serde_json::json!(out))?;
+    Ok(out)
+}
+
 /// The setting that remembers what an epic was doing before you paused it.
 fn paused_from_key(epic_id: i64) -> String {
     format!("epic_paused_from:{epic_id}")
@@ -1060,6 +1096,19 @@ pub fn diff(store: &Store, epic_id: i64) -> Result<Option<PlanDiff>> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn an_epic_may_read_folders_that_exist() {
+        let store = Store::open_in_memory().unwrap();
+        let here = std::env::temp_dir().display().to_string();
+        let got = set_read_paths(&store, 4, &[here.clone(), here.clone(), " ".into()]).unwrap();
+        assert_eq!(got, vec![here.clone()], "kept once, blanks dropped");
+        assert_eq!(read_paths(&store, 4).unwrap(), vec![here]);
+        assert!(set_read_paths(&store, 4, &["relative/folder".into()]).is_err());
+        assert!(set_read_paths(&store, 4, &["/no/such/folder/here".into()]).is_err());
+        assert!(read_paths(&store, 5).unwrap().is_empty());
+    }
+
     use super::*;
     use crate::planner::{accept, coverage, start, Accepted};
 

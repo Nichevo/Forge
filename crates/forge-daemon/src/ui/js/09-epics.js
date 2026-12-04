@@ -482,6 +482,12 @@ async function epicSetup(c, byId, picks) {
       " ", h("button", { class: "small", onclick: act(() => api("POST", "/api/epics/" + id + "/open", {}), (r) => "Opened " + r.folder) }, "Open folder"), " ", h("button", { class: "small", onclick: () => (location.hash = "#/codelog/" + id) }, "Commit log")]
     : [h("button", { class: "small", style: "margin-right:8px", onclick: () => (location.hash = "#/codelog/" + id) }, "Commit log"), h("span", { class: "muted" }, "No folder: each step works in a scratch folder only it sees, so later steps can't open earlier files. Steps can ask you for space, or pick a folder below.")];
   const note = s.git ? "Each step works on its own branch, in its own copy of the repo." : s.folder ? "Steps change files in this folder directly; later steps see what earlier ones wrote." : "";
+  // Turn a plain folder into a git repo: later steps then get a branch each.
+  const makeRepo = s.folder && !s.git && s.kind !== "scratch" && h("button", {
+    class: "small",
+    title: "Runs git init here and commits the folder as it is now. Nothing is changed or uploaded. From then on each step that starts works on its own branch, you see its changes as a diff, and you merge what you want to keep.",
+    onclick: act(() => api("POST", "/api/epics/" + id + "/git", {}), (r) => "Made it a git repo (first commit " + r.commit + ")"),
+  }, "Make this folder a git repo");
   const python = s.python === "off" ? "off for this epic"
     : s.container ? s.container + (s.python ? " (" + s.python + " profile)" : "") + ", started when a step needs it and stopped when idle"
     : s.git ? "a container per step, each on its own copy" : "a container per step";
@@ -538,8 +544,12 @@ async function epicSetup(c, byId, picks) {
   return h("div", { class: "card setup" },
     h("div", { class: "row spread" }, h("h3", {}, "Setup"), h("span", { class: "muted small" }, "Project " + (s.project || "?"))),
     h("div", { class: "row small", style: "gap:6px;flex-wrap:wrap" }, h("span", {}, "Folder:"), ...folder),
-    note && h("p", { class: "muted small" }, note),
-    h("div", { class: "row small", style: "gap:6px;flex-wrap:wrap;margin-top:4px" }, h("span", {}, "Python:"), h("span", {}, python)),
+    note && h("p", { class: "muted small" }, note, makeRepo ? " " : "", makeRepo || ""),
+    h("div", { class: "row small", style: "gap:6px;flex-wrap:wrap;margin-top:4px" }, h("span", {}, "Runs in:"),
+      runsInBadge(s.python === "off" ? "off" : "", true, s.containment),
+      h("span", {}, s.python === "off" ? "every step's commands run on this PC, in its folder, with your approvals" : python + ". Every command of every step runs there, not on this PC.")),
+    s.containment && whereItRuns(s.containment, "its steps"),
+    s.python !== "off" && epicReads(id, s.reads || []),
     change,
     await epicModels(c),
     h("p", { class: "muted small" }, "Freedom is what a step may do: its permission profile, from its role unless you pick another. It can be changed until the step starts."),
@@ -593,4 +603,16 @@ async function epicModels(c) {
       roles: locked.checked ? Object.fromEntries(rolePicks.filter((p) => p.sel.value).map((p) => [p.r, p.sel.value])) : {},
       local_only: local.checked, minds: minds.checked,
     }), "Saved the epic's models") }, "Save"));
+}
+
+// Folders and drives of this PC the epic's container may read, but never
+// change: for work that has to look beyond its own folder.
+function epicReads(id, reads) {
+  const box = h("textarea", { rows: 2, style: "width:100%", placeholder: "C:\\\nD:\\Media" }, reads.join("\n"));
+  const save = act(() => api("POST", "/api/epics/" + id + "/space", { reads: box.value.split("\n").map((x) => x.trim()).filter(Boolean) }),
+    (r) => (r.reads && r.reads.length ? "Its container can read " + r.reads.join(", ") : "Its container reads only its own folder") + "; running steps get it from their next command");
+  return h("details", { class: "space-change", open: reads.length ? "open" : null },
+    h("summary", {}, reads.length ? "Can also read: " + reads.join(", ") : "Let it read other folders or drives"),
+    h("p", { class: "muted small" }, "One folder or drive per line, like C:\\ or D:\\Media. They appear read-only inside the container under /read (C:\\ is /read/C), and steps are told where. Nothing there can be changed or deleted."),
+    box, h("button", { class: "small primary", onclick: save }, "Save"));
 }
