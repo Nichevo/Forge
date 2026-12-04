@@ -18,4 +18,6 @@ export function bundle(files = scriptFiles()) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   mkdirSync(join(here, "build"), { recursive: true });
   writeFileSync(join(here, "build", "app.js"), bundle());
+  // The diagram frame's own script, linted on its own.
+  writeFileSync(join(here, "build", "diagram.js"), readFileSync(join(jsDir, "..", "diagram.js"), "utf8"));
 }

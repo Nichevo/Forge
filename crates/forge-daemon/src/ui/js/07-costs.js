@@ -206,9 +206,10 @@ function markdown(text, runId, taskId) {
     const line = lines[i];
     if (line.startsWith("```")) {
       flush(); list = null;
+      const lang = line.slice(3).trim().toLowerCase();
       const code = [];
       while (++i < lines.length && !lines[i].startsWith("```")) code.push(lines[i]);
-      out.append(h("pre", {}, code.join("\n")));
+      out.append(lang === "mermaid" ? diagram(code.join("\n")) : h("pre", {}, code.join("\n")));
       continue;
     }
     const heading = line.match(/^(#{1,4})\s+(.*)/);
@@ -276,6 +277,57 @@ function inline(text, taskId) {
   }
   if (last < text.length) plain(text.slice(last));
   return parts;
+}
+
+// ---------- Diagrams ----------
+
+// A Mermaid diagram in an answer, drawn as a picture. Mermaid runs in a
+// hidden sandboxed frame (/diagram) that cannot reach the window or its
+// token; it hands back SVG text, shown here as an image so nothing in it
+// runs. Pictures are kept by their text, so a redraw of the page is
+// instant. The source is one click away.
+const diagrams = { frame: null, ready: false, queue: [], waiting: {}, done: {}, n: 0 };
+function diagramFrame() {
+  if (diagrams.frame) return;
+  const f = h("iframe", { src: "/diagram", sandbox: "allow-scripts", class: "diagram-frame", title: "Draws diagrams", "aria-hidden": "true", tabindex: "-1" });
+  diagrams.frame = f;
+  window.addEventListener("message", (e) => {
+    if (!f.contentWindow || e.source !== f.contentWindow) return;
+    const m = e.data || {};
+    if (m.ready) {
+      diagrams.ready = true;
+      for (const q of diagrams.queue.splice(0)) f.contentWindow.postMessage(q, "*");
+      return;
+    }
+    const w = diagrams.waiting[m.id];
+    if (!w) return;
+    delete diagrams.waiting[m.id];
+    diagrams.done[w.key] = m.svg ? { svg: m.svg } : { error: m.error || "it could not be drawn" };
+    for (const cb of w.then) cb(diagrams.done[w.key]);
+  });
+  document.body.append(f);
+}
+function drawDiagram(text, dark, then) {
+  const key = (dark ? "d:" : "l:") + text;
+  if (diagrams.done[key]) return then(diagrams.done[key]);
+  const same = Object.values(diagrams.waiting).find((w) => w.key === key);
+  if (same) return same.then.push(then);
+  diagramFrame();
+  const id = ++diagrams.n;
+  diagrams.waiting[id] = { key, then: [then] };
+  const msg = { id, text, dark };
+  if (diagrams.ready) diagrams.frame.contentWindow.postMessage(msg, "*");
+  else diagrams.queue.push(msg);
+}
+function diagram(text) {
+  const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const box = h("div", { class: "diagram" }, h("div", { class: "muted small" }, "Drawing the diagram…"));
+  const source = h("details", { class: "diagram-source" }, h("summary", { class: "small muted" }, "Diagram source"), h("pre", {}, text));
+  drawDiagram(text, !!dark, (r) => {
+    if (r.svg) box.replaceChildren(h("img", { alt: "Diagram", src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(r.svg) }));
+    else { box.replaceChildren(h("div", { class: "muted small" }, "This diagram could not be drawn (" + r.error + "). Its source is below.")); source.open = true; }
+  });
+  return h("div", {}, box, source);
 }
 
 function picture(runId, name, alt) {

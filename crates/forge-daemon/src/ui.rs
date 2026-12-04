@@ -36,6 +36,14 @@ const SCRIPT: &str = concat!(
 const STYLE: &str = include_str!("ui/style.css");
 const ICON: &str = include_str!("ui/icon.svg");
 const MANIFEST: &str = include_str!("ui/manifest.webmanifest");
+/// Mermaid (MIT, see ui/vendor/mermaid.LICENSE) and the page that runs it
+/// for diagrams in answers, in a sandboxed frame of its own.
+const DIAGRAM: &str = include_str!("ui/diagram.html");
+const DIAGRAM_JS: &str = include_str!("ui/diagram.js");
+const MERMAID: &str = include_str!("ui/vendor/mermaid.min.js");
+/// The diagram frame may use inline styles (Mermaid writes them) and may
+/// only be framed by the window itself. It has no network.
+const DIAGRAM_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; font-src data:; frame-ancestors 'self'";
 
 const CSP: &str = "default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'";
 
@@ -46,6 +54,21 @@ fn page(mime: &'static str, body: &'static str) -> Response {
             (header::CONTENT_SECURITY_POLICY, CSP),
             (header::X_FRAME_OPTIONS, "DENY"),
             (header::CACHE_CONTROL, "no-cache"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+fn diagram_page(mime: &'static str, body: &'static str) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CONTENT_SECURITY_POLICY, DIAGRAM_CSP),
+            (header::X_FRAME_OPTIONS, "SAMEORIGIN"),
+            // The same for a whole version of Forge.
+            (header::CACHE_CONTROL, "max-age=86400"),
             (header::REFERRER_POLICY, "no-referrer"),
         ],
         body,
@@ -68,6 +91,18 @@ pub fn router() -> Router<Arc<Shared>> {
             get(|| async { page("text/css; charset=utf-8", STYLE) }),
         )
         .route("/icon.svg", get(|| async { page("image/svg+xml", ICON) }))
+        .route(
+            "/diagram",
+            get(|| async { diagram_page("text/html; charset=utf-8", DIAGRAM) }),
+        )
+        .route(
+            "/diagram.js",
+            get(|| async { diagram_page("text/javascript; charset=utf-8", DIAGRAM_JS) }),
+        )
+        .route(
+            "/mermaid.min.js",
+            get(|| async { diagram_page("text/javascript; charset=utf-8", MERMAID) }),
+        )
         .route(
             "/manifest.webmanifest",
             get(|| async { page("application/manifest+json", MANIFEST) }),
