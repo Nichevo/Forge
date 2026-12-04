@@ -536,9 +536,15 @@ UPDATE epics SET stage = 'done'
                    AND t.status NOT IN ('done', 'cancelled'));
 "#;
 
+/// The window asks for tasks by status every few seconds.
+pub(super) const MIGRATION_27: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+CREATE INDEX IF NOT EXISTS idx_tasks_updated ON tasks(updated_at);
+"#;
+
 /// Every migration in order; the schema version is how many have run.
 /// Add a new one at the end.
-pub(super) const MIGRATIONS: [&str; 26] = [
+pub(super) const MIGRATIONS: [&str; 27] = [
     MIGRATION_1,
     MIGRATION_2,
     MIGRATION_3,
@@ -565,4 +571,5 @@ pub(super) const MIGRATIONS: [&str; 26] = [
     MIGRATION_24,
     MIGRATION_25,
     MIGRATION_26,
+    MIGRATION_27,
 ];

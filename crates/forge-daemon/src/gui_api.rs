@@ -950,7 +950,10 @@ pub(crate) fn queue_reasons(
     reasons: &std::collections::HashMap<i64, String>,
 ) -> std::collections::HashMap<i64, String> {
     use forge_core::store::TaskStatus;
-    let find = |id: i64| tasks.iter().find(|t| t.id == id);
+    // By id: a linear search per lookup made this quadratic in the queue.
+    let by_id: std::collections::HashMap<i64, &forge_core::store::Task> =
+        tasks.iter().map(|t| (t.id, t)).collect();
+    let find = |id: i64| by_id.get(&id).copied();
     let open = |id: &i64| {
         find(*id).is_some_and(|t| !matches!(t.status, TaskStatus::Done | TaskStatus::Cancelled))
     };

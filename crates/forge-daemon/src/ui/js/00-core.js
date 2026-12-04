@@ -149,18 +149,28 @@ async function start() {
   }
   route();
   clearInterval(refreshTimer);
-  refreshTimer = setInterval(async () => {
-    try {
-      await refreshStatus();
-      if (busyOnPage()) return;
-      if (view.name === "home" || view.name === "activity" || view.name === "board" || view.name === "system" || (view.name === "task" && isLive(view.arg))) render();
-      else if (view.name === "noticed" && noticedLooking) render();
-      else if (view.name === "epic" && (status.running || []).length) render();
-    } catch (e) {
-      if (e instanceof NeedToken) handleError(e);
-    }
-  }, 2000);
+  refreshTimer = setInterval(tick, 2000);
 }
+
+// Every 2 seconds while you can see the window; every 15 while it is
+// hidden or minimised, which still brings notifications in good time.
+const HIDDEN_POLL_MS = 15000;
+let lastPoll = 0;
+async function tick() {
+  if (document.hidden && Date.now() - lastPoll < HIDDEN_POLL_MS) return;
+  lastPoll = Date.now();
+  try {
+    await refreshStatus();
+    if (busyOnPage()) return;
+    if (view.name === "home" || view.name === "activity" || view.name === "board" || view.name === "system" || (view.name === "task" && isLive(view.arg))) render();
+    else if (view.name === "noticed" && noticedLooking) render();
+    else if (view.name === "epic" && (status.running || []).length) render();
+  } catch (e) {
+    if (e instanceof NeedToken) handleError(e);
+  }
+}
+// Back in view: catch up at once rather than at the next slow tick.
+document.addEventListener("visibilitychange", () => { if (!document.hidden && token && refreshTimer) tick(); });
 
 function isLive(id) {
   return status && status.running.some((r) => String(r.task_id) === String(id));
