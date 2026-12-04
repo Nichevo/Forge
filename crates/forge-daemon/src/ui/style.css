@@ -476,6 +476,17 @@ label.q-opt:hover { border-color: var(--accent); }
 .bad-text { color: var(--bad); }
 @media (max-width: 640px) { .read-row { grid-template-columns: minmax(0, 1fr) auto; } .read-how { grid-column: 1 / -1; grid-row: 2; } }
 .msg-links { display: flex; gap: 14px; margin-top: 4px; }
+.seen { margin-top: 6px; }
+.seen-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+.seen-line b { color: var(--text); font-weight: 600; }
+.seen-meter { flex: 0 1 120px; min-width: 60px; height: 6px; background: var(--track); border-radius: 3px; overflow: hidden; }
+.seen-meter i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+.source-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.source-chip { border: 1px solid var(--line); border-radius: 999px; padding: 1px 10px; font-size: 12.5px; background: var(--panel); color: var(--text); text-decoration: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source-chip b { color: var(--accent); font-weight: 600; }
+a.source-chip:hover { border-color: var(--accent); }
+.source-chip.flagged { border-color: var(--warn); }
+.source-chip[hidden] { display: none; }
 button.link { border: 0; background: none; color: var(--accent); padding: 0; font-size: 13px; cursor: pointer; }
 button.link:hover { text-decoration: underline; }
 .msg-stats { font-size: 12px; color: var(--muted); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }

@@ -692,6 +692,102 @@ async fn reading_files_has_settings_a_try_box_and_shows_how_files_were_read() {
     assert_eq!(read[2]["file"], "taxi-note.m4a");
 }
 
+/// A finished task that started with a brief, recalled folded steps and
+/// read a file and a web page, as the runner records them.
+fn task_with_a_brief(shared: &Shared) -> i64 {
+    let store = shared.store().unwrap();
+    let t = store
+        .add_task(&forge_core::store::NewTask {
+            project: "importer".into(),
+            title: "Skip files over 200 MB in the importer".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let run = store
+        .start_run(t.id, "main-pc", "qwen3-coder:30b", None)
+        .unwrap();
+    for (from, src) in [
+        (
+            "brief",
+            json!({"n": 1, "kind": "memory", "label": "The importer retries 3 times", "date": "2026-11-30",
+                         "flag": "memory holds a clash about this that is not settled yet"}),
+        ),
+        (
+            "brief",
+            json!({"n": 2, "kind": "task", "label": "#41 Add retries to the importer", "date": "2026-12-01",
+                         "detail": "Retries now stop after 3 tries.", "link": "#/tasks/41"}),
+        ),
+        (
+            "brief",
+            json!({"n": 3, "kind": "docs", "label": "Python › pathlib", "link": "#/library/docs/python"}),
+        ),
+        (
+            "brief",
+            json!({"n": 4, "kind": "git", "label": "src/importer.py", "detail": "a1b2c3d 2026-12-01 Add retries"}),
+        ),
+        ("used", json!({"kind": "file", "label": "src/importer.py"})),
+        ("used", json!({"kind": "step", "label": "retry limit"})),
+        (
+            "used",
+            json!({"kind": "web", "label": "https://docs.python.org/3/library/pathlib.html",
+                        "link": "https://docs.python.org/3/library/pathlib.html"}),
+        ),
+        (
+            "used",
+            json!({"kind": "web", "label": "javascript:alert(1)", "link": "javascript:alert(1)"}),
+        ),
+    ] {
+        store
+            .add_event(run, "source", &json!({"from": from, "source": src}))
+            .unwrap();
+    }
+    store
+        .add_event(
+            run,
+            "seen",
+            &json!({"read": 3100, "total": 41000, "folded": true, "recalled": 8, "brief": 4}),
+        )
+        .unwrap();
+    store
+        .finish_run(
+            run,
+            forge_core::store::RunStatus::Succeeded,
+            "The importer now skips files over 200 MB and logs them. I kept the retry limit at 3, as task #41 set it [2], \
+             and added a test for the size check. Memory says 3 retries [1] and the code agrees.",
+            None,
+            None,
+        )
+        .unwrap();
+    store
+        .set_task_status(t.id, forge_core::store::TaskStatus::Done)
+        .unwrap();
+    t.id
+}
+
+#[tokio::test]
+async fn an_answer_shows_its_brief_its_sources_and_what_the_model_saw() {
+    let paths = temp_paths("seen");
+    let (base, shared) = start(paths.clone()).await;
+    let c = local_client(base, &paths).await;
+    let id = task_with_a_brief(&shared);
+    let (code, r) = c.get(&format!("/api/tasks/{id}")).await;
+    assert_eq!(code, 200, "{r}");
+    let answer = r["conversation"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["kind"] == "answer")
+        .unwrap()
+        .clone();
+    let sources = answer["run"]["sources"].as_array().unwrap();
+    assert_eq!(sources.len(), 8);
+    assert_eq!(sources[0]["from"], "brief");
+    assert_eq!(sources[0]["n"], 1);
+    assert_eq!(sources[4]["from"], "used");
+    assert_eq!(answer["run"]["seen"]["read"], 3100);
+    assert_eq!(answer["run"]["seen"]["recalled"], 8);
+}
+
 /// Serves a window with sample data for screenshots: run with
 /// `FORGE_DEMO_SECS=600 cargo test --test window demo -- --ignored --nocapture`.
 #[tokio::test]
@@ -713,8 +809,9 @@ async fn demo_window_for_screenshots() {
             .unwrap();
     }
     let id = task_that_read_files(&shared);
+    let brief = task_with_a_brief(&shared);
     let token = read_local_token(&paths.data_dir).unwrap();
-    println!("DEMO {base}/#token={token} task {id}");
+    println!("DEMO {base}/#token={token} task {id} brief {brief}");
     let secs: u64 = std::env::var("FORGE_DEMO_SECS")
         .ok()
         .and_then(|v| v.parse().ok())
