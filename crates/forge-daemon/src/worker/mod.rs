@@ -1,0 +1,589 @@
+//! The queue worker and the scheduler.
+
+use forge_core::Locked;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{anyhow, Result};
+use chrono::Utc;
+use forge_core::backend::{Backend, BackendConfig, BackendKind};
+use forge_core::runner::{run_task, Answer, Outcome, RunHooks, RunOptions};
+use forge_core::store::{RunStatus, Task, TaskStatus};
+use serde_json::Value;
+use tokio::sync::oneshot;
+
+use crate::{AvailableUpdate, Missed, RunningTask, Shared, UpdateCheck};
+
+mod housekeeping;
+mod placing;
+mod room;
+mod updates;
+mod watch;
+pub(crate) use housekeeping::*;
+use placing::*;
+pub(crate) use room::*;
+pub(crate) use updates::*;
+pub(crate) use watch::*;
+
+/// How a running task reports back to the service.
+struct DaemonHooks {
+    shared: Arc<Shared>,
+    task_id: i64,
+    title: String,
+}
+
+impl RunHooks for DaemonHooks {
+    fn token(&mut self, text: &str) {
+        if let Some((t, _)) = self.shared.running.locked().get_mut(&self.task_id) {
+            t.live.push_str(text);
+            let len = t.live.chars().count();
+            if len > 4000 {
+                t.live = t.live.chars().skip(len - 4000).collect();
+            }
+        }
+    }
+
+    fn paused(&mut self, why: Option<&str>) {
+        if let Some((t, _)) = self.shared.running.locked().get_mut(&self.task_id) {
+            t.paused = why.map(str::to_string);
+            // Time spent stepping aside does not count towards the run time limit.
+            match why {
+                Some(_) => t.clock.pause(),
+                None => t.clock.resume(),
+            }
+        }
+    }
+
+    fn event(&mut self, kind: &str, data: &Value) {
+        if kind == "context" {
+            if let Some((t, _)) = self.shared.running.locked().get_mut(&self.task_id) {
+                t.context = data["used"].as_u64().zip(data["window"].as_u64());
+            }
+        }
+        if kind == "decision" {
+            if let Some((t, _)) = self.shared.running.locked().get_mut(&self.task_id) {
+                let action = data["action"].as_str().unwrap_or("").trim();
+                if !action.is_empty() {
+                    t.step = Some(forge_core::tools::truncate_middle(action, 160));
+                }
+            }
+        }
+        if kind == "tool-call" {
+            if let Some((t, _)) = self.shared.running.locked().get_mut(&self.task_id) {
+                t.steps += 1;
+                t.live.push_str(&format!(
+                    "\n[tool] {}\n",
+                    data["name"].as_str().unwrap_or("")
+                ));
+            }
+        }
+    }
+
+    fn approve(
+        &mut self,
+        id: i64,
+        action: &str,
+        reason: &str,
+        details: &forge_core::explain::Details,
+    ) -> impl std::future::Future<Output = Answer> + Send {
+        let (tx, rx) = oneshot::channel();
+        self.shared.approvals.locked().insert(id, tx);
+        let clock = self
+            .shared
+            .running
+            .locked()
+            .get(&self.task_id)
+            .map(|(t, _)| t.clock.clone());
+        let shared = self.shared.clone();
+        let hours = shared.env.config.daemon.approval_timeout_hours.max(1) as u64;
+        let title = format!("Approve? Task {}: {}", self.task_id, self.title);
+        let explained = details.lines();
+        let body = if explained.is_empty() {
+            format!("{action}\nWhy it asks: {reason}\nApproval #{id}")
+        } else {
+            format!("{action}\n{explained}\nAsking because {reason}\nApproval #{id}")
+        };
+        async move {
+            // Waiting for you does not count towards the run time limit.
+            if let Some(c) = &clock {
+                c.pause();
+            }
+            shared.notify(&title, &body, "question").await;
+            let answer = match tokio::time::timeout(Duration::from_secs(hours * 3600), rx).await {
+                Ok(Ok(a)) => a,
+                _ => Answer::Later,
+            };
+            shared.approvals.locked().remove(&id);
+            if let Some(c) = &clock {
+                c.resume();
+            }
+            answer
+        }
+    }
+}
+
+/// Start every queued task that has room, then wait to be woken.
+pub(crate) async fn run_queue(shared: Arc<Shared>) {
+    loop {
+        if let Err(e) = supervise_epics(&shared).await {
+            shared.error("epics", &e);
+        }
+        if let Err(e) = start_ready(&shared).await {
+            shared.error("queue", &e);
+        }
+        tokio::select! {
+            _ = shared.wake.notified() => {}
+            _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+        }
+    }
+}
+
+/// Keep each epic going (retries, re-plans, the final check) and send a
+/// notice for each milestone, plan to approve, finish or snag.
+async fn supervise_epics(shared: &Arc<Shared>) -> Result<()> {
+    let notices = {
+        let store = shared.store()?;
+        for e in store.list_epics()? {
+            if matches!(e.stage.as_str(), "planning" | "running" | "checking") {
+                forge_core::epics::supervise(&store, &shared.env.config.roles, e.id)?;
+            }
+        }
+        let mut seen = shared.epic_log_seen.locked();
+        let from = match *seen {
+            Some(id) => id,
+            // Nothing from before the service started.
+            None => store.epic_log_after(0)?.last().map(|l| l.0).unwrap_or(0),
+        };
+        let new = store.epic_log_after(from)?;
+        *seen = Some(new.last().map(|l| l.0).unwrap_or(from));
+        let mut out = Vec::new();
+        for (_, epic_id, kind, text) in new {
+            if matches!(kind.as_str(), "milestone" | "review" | "done" | "stuck") {
+                let goal = store.get_epic(epic_id)?.map(|e| e.goal).unwrap_or_default();
+                out.push((format!("Epic #{epic_id}: {goal}"), text, kind));
+            }
+        }
+        out
+    };
+    for (title, body, kind) in notices {
+        let tag = match kind.as_str() {
+            "done" => "white_check_mark",
+            "stuck" => "warning",
+            "review" => "question",
+            _ => "triangular_flag_on_post",
+        };
+        shared.notify(&title, &body, tag).await;
+    }
+    Ok(())
+}
+
+async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
+    // `&mut` so the store can be held across awaits in a spawned task.
+    let mut store = shared.store()?;
+    let mut candidates = store.tasks_with_status(TaskStatus::Queued)?;
+    candidates.extend(store.tasks_with_status(TaskStatus::HandedBack)?);
+    // Bumped tasks first, then project priority, taking turns.
+    let priority: std::collections::HashMap<String, i64> = store
+        .list_projects()?
+        .into_iter()
+        .map(|p| (p.name, p.priority))
+        .collect();
+    let last_start = shared.last_start.locked().clone();
+    let candidates = forge_core::queue::order(candidates, &priority, &last_start, Utc::now());
+    for task in candidates {
+        if shared.running.locked().contains_key(&task.id) {
+            continue;
+        }
+        try_start(shared, &mut store, task).await?;
+    }
+    Ok(())
+}
+
+/// Two minds: pick the best model and a partner far from it on the
+/// variety map, and make their two answers as child steps. True when it
+/// did (the task then waits for them).
+async fn split_minds(
+    shared: &Arc<Shared>,
+    store: &mut forge_core::store::Store,
+    task: &Task,
+) -> Result<bool> {
+    if !forge_core::minds::needs_split(store, task)? {
+        return Ok(false);
+    }
+    let role_backend = shared
+        .env
+        .role_for(task)
+        .ok()
+        .flatten()
+        .and_then(|r| r.backend);
+    let pinned = task.backend.as_deref().or(role_backend.as_deref());
+    let cfg = shared.env.config.pick(pinned)?.clone();
+    if cfg.kind == BackendKind::Human {
+        return Ok(false);
+    }
+    let backend = Backend::connect_with(&cfg, Some(&shared.env.secrets))?;
+    let Some(choice) = forge_core::router::pick_model(store, &shared.env, &backend, task).await?
+    else {
+        return Ok(false);
+    };
+    let mut candidates: Vec<String> = choice
+        .ranking
+        .iter()
+        .filter(|c| c.excluded.is_none())
+        .map(|c| c.model.clone())
+        .collect();
+    if candidates.is_empty() {
+        candidates = backend
+            .list_models()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| m.name)
+            .filter(|m| !m.to_ascii_lowercase().contains("embed"))
+            .collect();
+    }
+    let lock = forge_core::variety::lock_for(store, task)?;
+    candidates.retain(|m| lock.allows(m));
+    let skill = if choice.skill.is_empty() {
+        forge_core::reputation::skill_for(task.role.as_deref(), &task.kind, &task.title, &task.spec)
+            .to_string()
+    } else {
+        choice.skill.clone()
+    };
+    let (partner, why) = forge_core::variety::partner(store, &choice.model, &candidates, &skill)?;
+    forge_core::minds::split(store, task, &choice.model, partner.as_deref(), &why)?;
+    shared.wake.notify_one();
+    Ok(true)
+}
+
+/// The quiet hours set in the window, such as 18 to 23, if any.
+pub(crate) fn quiet_hours(store: &forge_core::store::Store) -> Option<(u32, u32)> {
+    match store.get_setting("quiet_hours").ok()?? {
+        serde_json::Value::String(s) => forge_core::schedule::parse_hours(&s),
+        _ => None,
+    }
+}
+
+fn start(
+    shared: &Arc<Shared>,
+    task: Task,
+    backend: Backend,
+    model: String,
+    why: Option<String>,
+) -> Result<()> {
+    shared
+        .last_start
+        .locked()
+        .insert(task.project.clone(), Utc::now());
+    if task.bump {
+        shared.store()?.set_task_bump(task.id, false)?;
+    }
+    let mut opts = RunOptions::new(&model);
+    opts.why_model = why;
+    let net_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    opts.net_bytes = Some(net_bytes.clone());
+    opts.step_aside = Some(shared.stepping_aside.clone());
+    if let Some(run) = task.resume_run {
+        opts.resume_from = Some((run, None));
+    }
+    let info = RunningTask {
+        task_id: task.id,
+        title: task.title.clone(),
+        backend: backend.name().to_string(),
+        model,
+        started_at: Utc::now(),
+        live: String::new(),
+        context: None,
+        step: None,
+        steps: 0,
+        net_bytes,
+        web_mb: 0.0,
+        clock: Arc::new(crate::RunClock::default()),
+        paused: None,
+    };
+    let clock = info.clock.clone();
+    let sh = shared.clone();
+    let task_id = task.id;
+    // Hold the lock while spawning so the job cannot finish before it is listed.
+    let mut running = shared.running.locked();
+    let minutes = sh.env.config.limits.max_task_minutes.max(1);
+    let handle = tokio::spawn(async move {
+        // A run that works too long is stopped, so a stuck model or a
+        // loop cannot hold the GPU for hours. Time spent waiting for an
+        // approval does not count.
+        let limit = Duration::from_secs(minutes * 60);
+        let watchdog = async {
+            loop {
+                let left = limit.saturating_sub(clock.active());
+                if left.is_zero() {
+                    break;
+                }
+                tokio::time::sleep(left.min(Duration::from_secs(15))).await;
+            }
+        };
+        // A bug that panics fails this task only, not the service.
+        let job = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(run_job(
+            sh.clone(),
+            task,
+            backend,
+            opts,
+        )));
+        let result = tokio::select! {
+            r = job => r.unwrap_or_else(|_| crashed(&sh, task_id)),
+            _ = watchdog => timed_out(&sh, task_id, minutes),
+        };
+        let info = sh.running.locked().remove(&task_id).map(|(t, _)| t);
+        if let Err(e) = result {
+            let mut p =
+                forge_core::problems::NewProblem::from_error("task", &e).task(task_id, None);
+            p.context = task_context(&sh, info.as_ref());
+            sh.problem(p);
+        }
+        sh.wake.notify_one();
+    });
+    running.insert(task_id, (info, handle.abort_handle()));
+    Ok(())
+}
+
+async fn run_job(
+    shared: Arc<Shared>,
+    task: Task,
+    backend: Backend,
+    opts: RunOptions,
+) -> Result<()> {
+    let mut store = shared.store()?;
+    store.set_task_resume(task.id, None)?;
+    let mut hooks = DaemonHooks {
+        shared: shared.clone(),
+        task_id: task.id,
+        title: task.title.clone(),
+    };
+    let report = match run_task(
+        &mut store,
+        &shared.env,
+        &backend,
+        task.id,
+        &opts,
+        &mut hooks,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            shared
+                .notify(
+                    &format!("Task {} could not run", task.id),
+                    &format!("{e:#}"),
+                    "warning",
+                )
+                .await;
+            return Err(e);
+        }
+    };
+    let title = &task.title;
+    // check_back_later: back in the queue for the time the task asked.
+    if report.outcome == Outcome::Done {
+        let asked = store
+            .list_events(report.run_id)?
+            .into_iter()
+            .rev()
+            .find(|e| e.kind == "check-back");
+        if let Some(e) = asked {
+            let at = e
+                .data
+                .get("at")
+                .and_then(Value::as_str)
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                .map(|t| t.with_timezone(&Utc));
+            if let Some(at) = at {
+                let note = e.data.get("note").and_then(Value::as_str).unwrap_or("");
+                store.set_not_before(task.id, Some(at))?;
+                store.set_task_status(task.id, TaskStatus::Queued)?;
+                store.add_note(
+                    task.id,
+                    "forge",
+                    "message",
+                    &format!(
+                        "Picked up again at {}, as this task asked: {note}",
+                        at.with_timezone(&chrono::Local).format("%H:%M")
+                    ),
+                )?;
+                shared.wake.notify_one();
+                return Ok(());
+            }
+        }
+    }
+    // A new model's overnight trial: one notice when the whole trial ends,
+    // not one per task.
+    let trial = task
+        .batch
+        .as_deref()
+        .filter(|b| b.starts_with("trial-"))
+        .map(str::to_string);
+    if let (Some(batch), Outcome::Done | Outcome::Failed(_)) = (&trial, &report.outcome) {
+        trial_finished(&shared, batch, task.model.as_deref().unwrap_or("the model")).await;
+        return Ok(());
+    }
+    match &report.outcome {
+        Outcome::Done => {
+            shared
+                .notify(
+                    &format!("Done: task {}", task.id),
+                    &format!("{title}\n{}", report.git.as_deref().unwrap_or("")),
+                    "white_check_mark",
+                )
+                .await
+        }
+        Outcome::Failed(e) => {
+            let info = shared
+                .running
+                .locked()
+                .get(&task.id)
+                .map(|(t, _)| t.clone());
+            let mut p = forge_core::problems::NewProblem::new(
+                forge_core::problems::Level::Error,
+                "task",
+                format!("Task {} failed: {}", task.id, first_line(e)),
+            )
+            .task(task.id, Some(report.run_id))
+            .detail(e.clone());
+            p.context = task_context(&shared, info.as_ref());
+            shared.problem(p);
+            shared
+                .notify(
+                    &format!("Failed: task {}", task.id),
+                    &format!("{title}\n{e}"),
+                    "x",
+                )
+                .await
+        }
+        Outcome::Waiting(why) => {
+            // Continue from this run once someone answers.
+            store.set_task_resume(task.id, Some(report.run_id))?;
+            shared
+                .notify(
+                    &format!("Waiting for you: task {}", task.id),
+                    &format!("{title}\n{why}"),
+                    "hourglass",
+                )
+                .await
+        }
+        Outcome::HandedBack(_) | Outcome::Split(_) => {}
+    }
+    Ok(())
+}
+
+fn first_line(s: &str) -> &str {
+    s.lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+}
+
+/// What a task was doing when it failed, and what the PC was doing.
+fn task_context(shared: &Shared, info: Option<&RunningTask>) -> Value {
+    serde_json::json!({
+        "title": info.map(|t| t.title.clone()),
+        "backend": info.map(|t| t.backend.clone()),
+        "model": info.map(|t| t.model.clone()),
+        "minutes": info.map(|t| t.clock.active().as_secs() / 60),
+        "pc": shared.pc_now(),
+    })
+}
+
+/// Record a task whose run hit a bug in Forge (a panic). The panic itself
+/// is in a crash file.
+fn crashed(shared: &Shared, task_id: i64) -> Result<()> {
+    let store = shared.store()?;
+    let why = "Forge hit a bug while running this task; the details are on the Problems page";
+    for run in store.list_runs(Some(task_id))? {
+        if run.status == RunStatus::Running {
+            store.finish_run(run.id, RunStatus::Failed, "", Some(why), None)?;
+            store.expire_approvals(Some(run.id))?;
+        }
+    }
+    store.set_task_status(task_id, TaskStatus::Failed)?;
+    store.add_note(task_id, "forge", "message", &format!("Stopped: {why}."))?;
+    Err(anyhow!(
+        "task {task_id} stopped: Forge hit a bug (see the crash record)"
+    ))
+}
+
+/// Record a run stopped for taking longer than `[limits] max_task_minutes`.
+fn timed_out(shared: &Shared, task_id: i64, minutes: u64) -> Result<()> {
+    let store = shared.store()?;
+    let why = format!(
+        "stopped after {minutes} minutes, the most a run may take ([limits] max_task_minutes)"
+    );
+    for run in store.list_runs(Some(task_id))? {
+        if run.status == RunStatus::Running {
+            store.finish_run(run.id, RunStatus::Failed, "", Some(&why), None)?;
+            store.expire_approvals(Some(run.id))?;
+        }
+    }
+    store.set_task_status(task_id, TaskStatus::Failed)?;
+    store.add_note(task_id, "forge", "message", &format!("Stopped: {why}."))?;
+    Err(anyhow!("task {task_id} {why}"))
+}
+
+/// Stop a running task now.
+pub(crate) fn stop_task(shared: &Shared, task_id: i64, why: &str) -> Result<()> {
+    end_run(shared, task_id, why, TaskStatus::Cancelled)?;
+    shared
+        .store()?
+        .add_note(task_id, "forge", "message", &format!("Stopped: {why}"))?;
+    Ok(())
+}
+
+/// Pause a running task: its run stops, and what it did so far is kept for
+/// when you resume it.
+pub(crate) fn pause_running(shared: &Shared, task_id: i64) -> Result<()> {
+    end_run(shared, task_id, "paused by you", TaskStatus::Paused)
+}
+
+fn end_run(shared: &Shared, task_id: i64, why: &str, then: TaskStatus) -> Result<()> {
+    let entry = shared.running.locked().remove(&task_id);
+    let Some((_, handle)) = entry else {
+        return Err(anyhow!("task {task_id} is not running"));
+    };
+    handle.abort();
+    let store = shared.store()?;
+    for run in store.list_runs(Some(task_id))? {
+        if run.status == RunStatus::Running {
+            store.finish_run(run.id, RunStatus::Cancelled, "", Some(why), None)?;
+            store.expire_approvals(Some(run.id))?;
+        }
+    }
+    store.set_task_status(task_id, then)?;
+    Ok(())
+}
+
+/// Put running tasks back in the queue (used when Forge stops to update).
+pub(crate) fn requeue_running(shared: &Shared, why: &str) -> Result<usize> {
+    let ids: Vec<i64> = shared.running.locked().keys().copied().collect();
+    for &id in &ids {
+        stop_task(shared, id, why)?;
+        let store = shared.store()?;
+        store.set_task_status(id, TaskStatus::Queued)?;
+        store.add_note(
+            id,
+            "forge",
+            "message",
+            "It will run again when Forge is back.",
+        )?;
+    }
+    Ok(ids.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn models_fit_with_room_for_context() {
+        assert!(fits(Some(10_000), Some(12_000)));
+        assert!(!fits(Some(10_000), Some(11_000)));
+        assert!(!fits(None, Some(30_000)));
+        assert!(!fits(Some(1_000), None));
+    }
+}
