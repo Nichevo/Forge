@@ -4,6 +4,13 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.47.1
+
+- **See where every task and epic runs.** Each task page, and each epic's Setup, has a **Runs in** badge (green: in a container, amber: only Python in a container, red: on this PC) and a **Where it runs** box: where commands run, the folder it can change, what else it can read, whether it reaches the internet, and what happens if Docker is off (commands stop; they never fall back to the PC). It says why when work runs on the PC, for example Python is off in its freedom.
+- **Let an epic read other folders or drives.** An epic's Setup has **Let it read other folders or drives**: list folders such as `C:\` or `D:\Photos`, one per line, and its steps' container can read them but never change them. Inside the container `C:\` is `/read/C`, and the steps are told those paths. Set the epic's Python to off instead when its steps must run programs on the PC itself.
+- **Make a folder a git repo.** An epic working in a plain folder has **Make this folder a git repo** in its Setup (and on a step's "Changes in your folder"). It runs `git init` and commits the folder as it is, changing and uploading nothing; steps that start after that each work on their own branch, so you review a diff and merge what you keep. It waits while a step is working in the folder.
+- **The tabs stay at the top.** List, Board, Epics, Activity and the other page tabs stay in place while you scroll down a long page.
+
 ## 0.47.0
 
 - **Tasks with a container stay in it.** An epic's steps, and any task you give a container, now run every command inside that container (Linux, no internet, only the task's folder), whatever the model asks for: a `winget`, `uv` or `dir D:\` can no longer reach the PC. Other tasks send their `python`, `pip` and `uv` commands to the container too. If the container can't start, the command fails instead of running on the PC. Before, only Python code went to the container and commands always ran on the PC.
