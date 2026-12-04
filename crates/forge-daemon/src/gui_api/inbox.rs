@@ -64,6 +64,61 @@ pub fn to_read(
         .collect())
 }
 
+/// How far back the Inbox's "Done" group looks.
+pub(super) const EARLIER_DAYS: i64 = 14;
+/// At most this many rows in "Done".
+pub(super) const EARLIER_MAX: usize = 40;
+
+/// Work that has ended, newest first, for the Inbox's folded "Done" group:
+/// so a project's or an epic's earlier tasks stay in view after you have
+/// read them, or when they never went to "To read" at all (an epic's
+/// steps). Steps a task was split into are left out; their parent says how
+/// it went. Each row says which epic it belongs to.
+pub fn earlier(
+    store: &forge_core::Store,
+    tasks: &[forge_core::store::Task],
+) -> anyhow::Result<Vec<Value>> {
+    use forge_core::store::TaskStatus;
+    let since = chrono::Utc::now() - chrono::Duration::days(EARLIER_DAYS);
+    let mut out: Vec<&forge_core::store::Task> = tasks
+        .iter()
+        .filter(|t| {
+            matches!(
+                t.status,
+                TaskStatus::Done
+                    | TaskStatus::Failed
+                    | TaskStatus::NeedsReview
+                    | TaskStatus::Cancelled
+            ) && t.parent_id.is_none()
+                && t.updated_at > since
+        })
+        .collect();
+    out.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
+    let mut goals = std::collections::HashMap::new();
+    let mut rows = Vec::new();
+    for t in out.into_iter().take(EARLIER_MAX) {
+        let epic = match t.epic_id {
+            Some(e) => {
+                let goal = goals
+                    .entry(e)
+                    .or_insert_with(|| store.get_epic(e).ok().flatten().map(|x| x.goal))
+                    .clone();
+                Some(json!({ "id": e, "goal": goal }))
+            }
+            None => None,
+        };
+        rows.push(json!({
+            "id": t.id,
+            "title": t.title,
+            "project": t.project,
+            "status": t.status,
+            "updated_at": t.updated_at,
+            "epic": epic,
+        }));
+    }
+    Ok(rows)
+}
+
 #[derive(Deserialize)]
 pub struct InboxRead {
     pub ids: Vec<i64>,

@@ -54,6 +54,7 @@ pub(super) async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         crate::gui_api::queue_reasons(&all, &reasons)
     };
     let to_read = crate::gui_api::to_read(&store, &all)?;
+    let earlier = crate::gui_api::earlier(&store, &all)?;
     let queued_tasks: Vec<Value> = queued_list
         .iter()
         .map(|t| {
@@ -120,6 +121,9 @@ pub(super) async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "task_projects": task_projects,
         "task_titles": task_titles,
         "to_read": to_read,
+        // Work that ended in the last two weeks, epic steps included, for
+        // the Inbox's folded "Done" group.
+        "earlier": earlier,
         "task_epics": task_epics,
         "backends": shared.env.config.backends.iter().map(|b| json!({"name": b.name, "cloud": b.cloud})).collect::<Vec<_>>(),
         "quiet_hours": match store.get_setting("quiet_hours")? {

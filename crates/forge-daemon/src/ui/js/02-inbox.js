@@ -168,6 +168,11 @@ async function modelOptions(autoLabel) {
 // allows, D refuses, R goes to the reply box, E files a result away, O
 // opens the task.
 let inboxSel = "";
+// Whether the Inbox's "Done" group is open; it starts folded.
+let doneShown = readStore("forge-inbox-done") === "1";
+function doneTag(st) {
+  return st === "done" ? ["Done", "ok"] : st === "failed" ? ["Failed", "risky"] : st === "cancelled" ? ["Cancelled", "plain"] : ["Check", "risky"];
+}
 let inboxIdx = 0;
 const inboxTask = new Map();
 async function home() {
@@ -185,6 +190,11 @@ async function home() {
   const projects = await loadProjects();
   const here = currentProject ? projectInfo(currentProject) : null;
   const queuedHere = (s.queued_tasks || []).filter((t) => !here || t.project === currentProject).sort((a, b) => (b.bump - a.bump) || (a.id - b.id));
+  // Work that has ended, epic steps included, folded away until you open it.
+  const unread = new Set(toRead.map((t) => t.id));
+  const earlierRows = (s.earlier || []).filter((t) => inProject(t.project) && !unread.has(t.id)).slice(0, currentProject ? 40 : 15)
+    .map((t) => ({ key: "d:" + t.id, tag: doneTag(t.status), title: "#" + t.id + " " + t.title,
+      sub: (t.epic ? "Epic #" + t.epic.id + " step · " : "") + "ended " + ago(t.updated_at), at: t.updated_at, project: t.project, t, done: true }));
 
   // Every row of the list, in order, with what the pane shows for it.
   const groups = [
@@ -204,6 +214,7 @@ async function home() {
       ...(s.paused || []).filter((t) => inProject(t.project)).map((t) => ({ key: "p:" + t.id, tag: ["Paused", "plain"], title: "#" + t.id + " " + t.title, sub: "Paused by you", at: t.updated_at, project: t.project, paused: t }))],
       queuedSummary(queuedHere, here)],
     ["Queued", queuedHere.slice(0, 8).map((t) => ({ key: "q:" + t.id, tag: ["Queued", "plain"], title: "#" + t.id + " " + t.title, sub: t.bump ? "starts next" : t.why || waitingReason(t) || "waiting for room", project: t.project, t }))],
+    ["Done", doneShown ? earlierRows : [], null, earlierRows.length],
   ];
   const items = [{ key: "new" }, ...groups.flatMap((g) => g[1])];
   let at = items.findIndex((i) => i.key === inboxSel);
@@ -222,7 +233,11 @@ async function home() {
     h("span", { class: "ib-r2" }, h("span", { class: "ib-tag " + it.tag[1] }, it.tag[0]), !currentProject && it.project ? projectTag(it.project) : "", it.sub));
   const list = h("div", { class: "ib-list", role: "list" },
     h("button", { type: "button", class: "ib-new" + (inboxSel === "new" ? " on" : ""), onclick: pick("new") }, h("span", {}, "+ New"), h("span", { class: "muted small" }, "Task, epic or schedule")),
-    groups.map(([name, rows, none]) => rows.length || none ? h("div", { class: "ib-group" },
+    groups.map(([name, rows, none, folded]) => folded !== undefined ? (folded ? h("div", { class: "ib-group" },
+      h("button", { type: "button", class: "ib-head ib-fold", "aria-expanded": doneShown ? "true" : "false", title: doneShown ? "Fold away" : "Show work that ended in the last two weeks",
+        onclick: () => { doneShown = !doneShown; writeStore("forge-inbox-done", doneShown ? "1" : ""); render(); } },
+        h("span", {}, (doneShown ? "▾ " : "▸ ") + name), h("span", {}, folded)),
+      rows.map(row)) : "") : rows.length || none ? h("div", { class: "ib-group" },
       h("div", { class: "ib-head" }, h("span", {}, name), name === "Forge noticed" && s.noticed.count > rows.length ? h("a", { href: "#/noticed" }, "all " + s.noticed.count) : h("span", {}, rows.length || "")),
       rows.length ? rows.map(row) : h("div", { class: "ib-none" }, none)) : ""));
   return h("div", {},
@@ -339,9 +354,10 @@ async function inboxPane(it, ctx) {
   return h("div", { class: "card" },
     h("div", { class: "row spread" }, h("h3", {}, "#" + t.id + " " + t.title), pill(t.status)),
     h("div", { class: "muted small", style: "margin-bottom:8px" }, [t.project, "finished " + ago(t.updated_at)].join(" · ")),
+    t.epic && h("div", { class: "small", style: "margin-bottom:8px" }, "A step of ", h("a", { href: "#/epics/" + t.epic.id }, "epic #" + t.epic.id + (t.epic.goal ? " " + t.epic.goal : ""))),
     chatView(d.data.task, conv, true),
     d.data.web_offer && allowWebBanner(t),
-    h("div", { class: "row", style: "margin-top:10px" },
+    it.done ? h("div", { class: "row", style: "margin-top:10px" }, open(t.id), t.epic && h("a", { class: "button", href: "#/epics/" + t.epic.id }, "Open epic")) : h("div", { class: "row", style: "margin-top:10px" },
       keyed(h("button", { onclick: act(() => markRead([t.id]), "Filed away") }, "File away"), "e"),
       h("button", { title: "Finished with it: it stops waiting for you and won't try again. Reply on its page to carry on.", onclick: act(() => api("POST", `/api/tasks/${t.id}/close`), "Closed") }, "Close"),
       open(t.id)));
