@@ -1447,19 +1447,6 @@ pub(crate) fn requeue_running(shared: &Shared, why: &str) -> Result<usize> {
     Ok(ids.len())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn models_fit_with_room_for_context() {
-        assert!(fits(Some(10_000), Some(12_000)));
-        assert!(!fits(Some(10_000), Some(11_000)));
-        assert!(!fits(None, Some(30_000)));
-        assert!(!fits(Some(1_000), None));
-    }
-}
-
 /// Why no model could be picked, in plain words, and whether waiting will fix it.
 enum NoModel {
     /// The model list could not be read: try again on the next pass.
@@ -1490,5 +1477,18 @@ async fn no_model_why(backend: &Backend, cfg: &BackendConfig) -> NoModel {
             "Forge couldn't pick a model for this task. Choose one in the Model menu above, then press Run."
                 .to_string(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn models_fit_with_room_for_context() {
+        assert!(fits(Some(10_000), Some(12_000)));
+        assert!(!fits(Some(10_000), Some(11_000)));
+        assert!(!fits(None, Some(30_000)));
+        assert!(!fits(Some(1_000), None));
     }
 }

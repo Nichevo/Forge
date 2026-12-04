@@ -416,27 +416,15 @@ async fn the_model_scout_keeps_only_what_you_say() {
         forge_core::scout::start_look(
             &store,
             vec![
-                forge_core::scout::Trial {
-                    model: "newmodel:8b".into(),
-                    gb: Some(5.0),
-                    why: "test".into(),
-                    state: "on the bench".into(),
-                    batch: None,
-                    passed: None,
-                    judged: None,
-                    note: String::new(),
-                    progress: None,
+                {
+                    let mut t = forge_core::scout::Trial::new("newmodel:8b", Some(5.0), "test");
+                    t.state = "on the bench".into();
+                    t
                 },
-                forge_core::scout::Trial {
-                    model: "later:7b".into(),
-                    gb: Some(4.0),
-                    why: "test".into(),
-                    state: "waiting".into(),
-                    batch: None,
-                    passed: None,
-                    judged: None,
-                    note: String::new(),
-                    progress: None,
+                {
+                    let mut t = forge_core::scout::Trial::new("later:7b", Some(4.0), "test");
+                    t.state = "waiting".into();
+                    t
                 },
             ],
             "Trying newmodel:8b",
@@ -475,6 +463,10 @@ async fn the_model_scout_keeps_only_what_you_say() {
         t.judged = Some(16);
     })
     .unwrap();
+    // A tried model shows in the Inbox with Forge's advice until you answer.
+    let (_, st) = c.get("/api/status").await;
+    assert_eq!(st["scout_decide"][0]["model"], "newmodel:8b", "{st}");
+    assert!(st["scout_decide"][0]["advice"].as_str().is_some(), "{st}");
     let (code, t) = c
         .post(
             "/api/scout/decide",
@@ -483,6 +475,26 @@ async fn the_model_scout_keeps_only_what_you_say() {
         .await;
     assert_eq!(code, 200, "{t}");
     assert_eq!(t["trial"]["state"], "kept");
+    let (_, st) = c.get("/api/status").await;
+    assert_eq!(
+        st["scout_decide"],
+        json!([]),
+        "answered: gone from the Inbox"
+    );
+
+    // A model you name waits for the night like the scout's own picks.
+    let (code, t) = c
+        .post(
+            "/api/scout/add",
+            json!({"model": "hf.co/unsloth/Big-GGUF:UD-IQ4_XS"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{t}");
+    assert_eq!(t["trial"]["state"], "waiting");
+    let (code, _) = c
+        .post("/api/scout/add", json!({"model": "not a name"}))
+        .await;
+    assert_eq!(code, 400);
     let (_, s) = c.get("/api/scout").await;
     assert!(
         s["verdicts"][0].as_str().unwrap().contains("10 of 16"),

@@ -64,7 +64,44 @@ pub struct Trial {
     /// While downloading: how far, 0 to 100.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<f64>,
+    /// When its bench round ended, so an undecided model can be mentioned
+    /// again after a while.
+    #[serde(default)]
+    pub tried_at: Option<DateTime<Utc>>,
+    /// You were reminded that it is still waiting for Keep or Remove.
+    #[serde(default)]
+    pub reminded: bool,
+    /// You added it by name, rather than the scout picking it.
+    #[serde(default)]
+    pub by_you: bool,
 }
+
+impl Trial {
+    /// A trial nobody picked yet: the scout's, or one you name.
+    pub fn new(model: &str, gb: Option<f64>, why: &str) -> Self {
+        Self {
+            model: model.to_string(),
+            gb,
+            why: why.to_string(),
+            state: "waiting".into(),
+            batch: None,
+            passed: None,
+            judged: None,
+            note: String::new(),
+            progress: None,
+            tried_at: None,
+            reminded: false,
+            by_you: false,
+        }
+    }
+    /// Its bench round is over and it waits for your Keep or Remove.
+    pub fn undecided(&self) -> bool {
+        matches!(self.state.as_str(), "tried" | "failed")
+    }
+}
+
+/// Days a tried model may wait for Keep or Remove before you are reminded.
+pub const REMIND_AFTER_DAYS: i64 = 7;
 
 /// The scout's settings and what it last did.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -350,8 +387,12 @@ pub fn start_look(store: &Store, trials: Vec<Trial>, note: &str) -> Result<State
     for t in &trials {
         s.seen.insert(base(&t.model));
     }
-    // Keep decided trials from earlier looks for the record; drop the rest.
-    s.trials.retain(|t| matches!(t.state.as_str(), "kept"));
+    // Keep decided trials from earlier looks for the record, and the ones
+    // still waiting for your answer or added by you; drop the rest.
+    s.trials
+        .retain(|t| t.state == "kept" || t.undecided() || (t.by_you && t.state == "waiting"));
+    s.trials
+        .retain(|t| !trials.iter().any(|n| n.model == t.model));
     s.trials.extend(trials);
     save(store, &s)?;
     Ok(s)
@@ -385,6 +426,82 @@ pub fn decide(store: &Store, model: &str, keep: bool) -> Result<Trial> {
     update(store, model, |t| {
         t.state = if keep { "kept" } else { "removed" }.into();
     })
+}
+
+/// Add a model to try by name, as `ollama pull` takes it: from Ollama's
+/// library (`qwen3:8b`) or a GGUF on Hugging Face
+/// (`hf.co/unsloth/Some-Model-GGUF:UD-Q4_K_XL`). It waits for the next
+/// night like the scout's own picks, or Try now.
+pub fn add_by_name(store: &Store, model: &str) -> Result<Trial> {
+    let model = model.trim();
+    let model = model
+        .strip_prefix("ollama pull ")
+        .or_else(|| model.strip_prefix("ollama run "))
+        .unwrap_or(model)
+        .trim();
+    let model = model
+        .strip_prefix("https://")
+        .unwrap_or(model)
+        .replace("huggingface.co/", "hf.co/");
+    if model.is_empty()
+        || model.contains(char::is_whitespace)
+        || !model
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-:/".contains(c))
+    {
+        bail!("give the model's name as Ollama pulls it, like qwen3:8b or hf.co/unsloth/Some-Model-GGUF:UD-Q4_K_XL");
+    }
+    let mut s = load(store)?;
+    if let Some(t) = s.trials.iter().find(|t| t.model == model) {
+        if !matches!(t.state.as_str(), "removed" | "skipped") {
+            bail!("{model} is on the list already ({})", t.state);
+        }
+    }
+    s.trials.retain(|t| t.model != model);
+    let mut t = Trial::new(&model, None, "you asked to try it");
+    t.by_you = true;
+    s.seen.insert(base(&model));
+    s.trials.push(t.clone());
+    save(store, &s)?;
+    Ok(t)
+}
+
+/// What Forge suggests for a tried model: keep it or not, and why, in
+/// plain words.
+pub fn advice(t: &Trial, to_beat: Option<(usize, usize)>) -> (bool, String) {
+    if t.state == "failed" {
+        return (
+            false,
+            format!("Remove: it didn't finish its test ({}).", t.note),
+        );
+    }
+    match (t.passed, t.judged, to_beat) {
+        (Some(p), Some(j), Some((bp, bj))) if j > 0 && bj > 0 => {
+            let a = p as f64 / j as f64;
+            let b = bp as f64 / bj as f64;
+            if a > b + 0.05 {
+                (
+                    true,
+                    "Keep: it did better on the bench than the models you use now.".into(),
+                )
+            } else if a + 0.05 < b {
+                (
+                    false,
+                    "Remove: it did worse on the bench than the models you use now.".into(),
+                )
+            } else if t.by_you {
+                (false, "About the same as your models: keep it only if you want it for something they can't do.".into())
+            } else {
+                (false, format!("About the same as your models: keep it only if you want it for what it was picked for ({}).", t.why))
+            }
+        }
+        (Some(_), Some(j), _) if j > 0 => (
+            false,
+            "No earlier bench round to compare with: keep it if its score looks good to you."
+                .into(),
+        ),
+        _ => (false, "Remove: it has no bench score.".into()),
+    }
 }
 
 /// Skip a model the scout has not downloaded yet: it is not tried.
@@ -496,18 +613,43 @@ mod tests {
 
     #[test]
     fn verdicts_compare_with_the_bench() {
-        let t = Trial {
-            model: "m".into(),
-            gb: None,
-            why: String::new(),
-            state: "tried".into(),
-            batch: None,
-            passed: Some(12),
-            judged: Some(16),
-            note: String::new(),
-            progress: None,
-        };
+        let mut t = Trial::new("m", None, "");
+        t.state = "tried".into();
+        t.passed = Some(12);
+        t.judged = Some(16);
         assert!(verdict(&t, Some((9, 16))).contains("better than"));
         assert!(verdict(&t, Some((12, 16))).contains("about the same"));
+        assert!(advice(&t, Some((9, 16))).0, "better: keep");
+        assert!(!advice(&t, Some((14, 16))).0, "worse: remove");
+        let (keep, why) = advice(&t, Some((12, 16)));
+        assert!(!keep && why.contains("About the same"));
+        t.state = "failed".into();
+        assert!(advice(&t, Some((9, 16))).1.starts_with("Remove"));
+    }
+
+    #[test]
+    fn models_are_added_by_name() {
+        let dir = std::env::temp_dir().join(format!("forge-scout-add-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("forge.db")).unwrap();
+        let t = add_by_name(
+            &store,
+            " ollama pull https://huggingface.co/unsloth/Big-GGUF:UD-Q4_K_XL ",
+        )
+        .unwrap();
+        assert_eq!(t.model, "hf.co/unsloth/Big-GGUF:UD-Q4_K_XL");
+        assert!(t.by_you && t.state == "waiting");
+        assert!(
+            add_by_name(&store, "hf.co/unsloth/Big-GGUF:UD-Q4_K_XL").is_err(),
+            "only once"
+        );
+        assert!(add_by_name(&store, "two words").is_err());
+        assert!(add_by_name(&store, "").is_err());
+        // A new look keeps what you added.
+        start_look(&store, vec![Trial::new("other:7b", None, "gap")], "look").unwrap();
+        let s = load(&store).unwrap();
+        assert_eq!(s.trials.len(), 2);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

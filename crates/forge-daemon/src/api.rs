@@ -343,6 +343,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/scout/decide", post(crate::scout_api::decide))
         .route("/api/scout/try", post(crate::scout_api::try_now))
         .route("/api/scout/skip", post(crate::scout_api::skip))
+        .route("/api/scout/add", post(crate::scout_api::add))
         .route("/api/variety/twins", get(crate::variety_api::twins))
         .route(
             "/api/reading",
@@ -596,6 +597,8 @@ async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
                 v
             })
             .collect::<Vec<_>>(),
+        // Models the scout tried, waiting for Keep or Remove.
+        "scout_decide": crate::scout_api::to_decide(&store)?,
         // Epic plans waiting for your answers and OK.
         "epic_reviews": store
             .list_epics()?
