@@ -179,7 +179,7 @@ const GROUPS: &[(&[&str], &[&str])] = &[
         ],
     ),
     (
-        &["screenshot_page", "use_browser"],
+        &["screenshot_page", "use_browser", "use_specialist"],
         &[
             "html",
             "web page",

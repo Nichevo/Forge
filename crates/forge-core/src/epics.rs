@@ -351,6 +351,7 @@ fn replan_task(
         }
     }
     spec.push_str(&planner::roles_list(&all_roles(custom_roles)));
+    spec.push_str(&planner::specialists_note(store));
     let planner_task = epic
         .planner_task
         .and_then(|id| store.get_task(id).ok().flatten());

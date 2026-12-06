@@ -26,12 +26,18 @@ pub(crate) fn set_up(shared: &Shared) -> impl Fn(&str) -> bool {
         .and_then(|s| forge_core::connections::load(&s).ok())
         .is_some_and(|c| !c.is_empty());
     let images = !cfg.images.url.trim().is_empty();
+    let specialists = shared
+        .store()
+        .ok()
+        .and_then(|s| forge_core::modelcards::specialists(&s).ok())
+        .is_some_and(|l| !l.is_empty());
     move |tool: &str| match tool {
         "search_docs" | "read_doc" => docs,
         "delegate" => delegates,
         "use_browser" | "screenshot_page" => browser,
         "read_connection" | "change_connection" => connections,
         "generate_image" => images,
+        "use_specialist" => specialists,
         _ => true,
     }
 }

@@ -161,6 +161,7 @@ pub(super) const WHY_TOOLS: &[(&str, bool)] = &[
     ("run_script", false),
     ("http_request", false),
     ("use_browser", false),
+    ("use_specialist", false),
     ("delegate", false),
 ];
 
@@ -327,6 +328,9 @@ impl Toolbox {
                         "items":{"type":"object"}},
                     "screenshot":{"type":"boolean","description":"Also save a screenshot of the page at the end."}},"required":["url"]}),
             ));
+        }
+        if let Some(s) = self.specialist_spec() {
+            out.push(s);
         }
         if p.image != Mode::Off && self.images.is_some() {
             let names = self

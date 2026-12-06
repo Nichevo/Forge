@@ -227,6 +227,14 @@ pub async fn browse(
     if steps.len() > MAX_STEPS {
         bail!("at most {MAX_STEPS} steps in one go");
     }
+    let (mut child, port) = launch(browser, profile_dir).await?;
+    let result = drive(port, url, steps, screenshot).await;
+    let _ = child.kill().await;
+    result
+}
+
+/// Start the browser with DevTools on a free port.
+async fn launch(browser: &Path, profile_dir: &Path) -> Result<(tokio::process::Child, u16)> {
     std::fs::create_dir_all(profile_dir)?;
     let mut args = base_args(profile_dir);
     args.push("--remote-debugging-port=0".into());
@@ -255,12 +263,19 @@ pub async fn browse(
     })
     .await
     .context("the browser took too long to start")??;
-    let result = drive(port, url, steps, screenshot).await;
-    let _ = child.kill().await;
-    result
+    Ok((child, port))
 }
 
 async fn drive(port: u16, url: &str, steps: &[Step], screenshot: bool) -> Result<Browsed> {
+    let mut page = connect(port).await?;
+    page.call("Page.enable", json!({})).await?;
+    page.call("Page.navigate", json!({"url": url})).await?;
+    page.settle().await;
+    drive_steps(page, url, steps, screenshot).await
+}
+
+/// Connect to the page the browser opened.
+async fn connect(port: u16) -> Result<Cdp> {
     let targets: Value = reqwest::Client::new()
         .get(format!("http://127.0.0.1:{port}/json/list"))
         .timeout(Duration::from_secs(10))
@@ -277,11 +292,15 @@ async fn drive(port: u16, url: &str, steps: &[Step], screenshot: bool) -> Result
     let (ws, _) = tokio_tungstenite::connect_async(ws_url.as_str())
         .await
         .context("connecting to the browser")?;
-    let mut page = Cdp { ws, next: 0 };
-    page.call("Page.enable", json!({})).await?;
-    page.call("Page.navigate", json!({"url": url})).await?;
-    page.settle().await;
+    Ok(Cdp { ws, next: 0 })
+}
 
+async fn drive_steps(
+    mut page: Cdp,
+    url: &str,
+    steps: &[Step],
+    screenshot: bool,
+) -> Result<Browsed> {
     let mut log = Vec::new();
     for step in steps {
         let what = step.describe();
@@ -485,6 +504,213 @@ impl Cdp {
             bail!("a step needs one of click, type, select, press or wait");
         }
         Ok(())
+    }
+}
+
+// ---------- a page driven by looking at it ----------
+
+/// The size of the page a visual driver sees, in pixels.
+pub const VISUAL_W: u32 = 1280;
+pub const VISUAL_H: u32 = 800;
+
+/// A browser page driven by screen position, for a model that looks at
+/// screenshots and says where to click (MolmoWeb and the like).
+pub struct Visual {
+    child: tokio::process::Child,
+    page: Cdp,
+}
+
+/// Modifier bit for DevTools key events.
+fn modifier_bit(k: &str) -> Option<u32> {
+    match k.to_ascii_lowercase().as_str() {
+        "alt" => Some(1),
+        "control" | "ctrl" => Some(2),
+        "meta" | "cmd" | "command" => Some(4),
+        "shift" => Some(8),
+        _ => None,
+    }
+}
+
+/// A key's DevTools name, Windows code and the text it types.
+fn key_of(k: &str) -> Result<(String, u32, String)> {
+    let named = match k.to_ascii_lowercase().as_str() {
+        "enter" | "return" => Some(("Enter", 13, "\r")),
+        "tab" => Some(("Tab", 9, "")),
+        "escape" | "esc" => Some(("Escape", 27, "")),
+        "backspace" => Some(("Backspace", 8, "")),
+        "delete" => Some(("Delete", 46, "")),
+        "space" | " " => Some((" ", 32, " ")),
+        "arrowdown" | "down" => Some(("ArrowDown", 40, "")),
+        "arrowup" | "up" => Some(("ArrowUp", 38, "")),
+        "arrowleft" | "left" => Some(("ArrowLeft", 37, "")),
+        "arrowright" | "right" => Some(("ArrowRight", 39, "")),
+        "pagedown" => Some(("PageDown", 34, "")),
+        "pageup" => Some(("PageUp", 33, "")),
+        "home" => Some(("Home", 36, "")),
+        "end" => Some(("End", 35, "")),
+        _ => None,
+    };
+    if let Some((n, c, t)) = named {
+        return Ok((n.to_string(), c, t.to_string()));
+    }
+    let mut chars = k.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => {
+            let up = c.to_ascii_uppercase();
+            let code = if up.is_ascii_alphanumeric() {
+                up as u32
+            } else {
+                0
+            };
+            Ok((c.to_string(), code, c.to_string()))
+        }
+        _ => bail!("Forge can't press \"{k}\""),
+    }
+}
+
+impl Visual {
+    /// Open `url` in a fresh browser at the visual size.
+    pub async fn open(browser: &Path, profile_dir: &Path, url: &str) -> Result<Self> {
+        let (child, port) = launch(browser, profile_dir).await?;
+        let mut page = connect(port).await?;
+        page.call("Page.enable", json!({})).await?;
+        page.call(
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width": VISUAL_W, "height": VISUAL_H, "deviceScaleFactor": 1, "mobile": false}),
+        )
+        .await?;
+        let mut v = Self { child, page };
+        v.goto(url).await?;
+        Ok(v)
+    }
+
+    pub async fn goto(&mut self, url: &str) -> Result<()> {
+        self.page.call("Page.navigate", json!({"url": url})).await?;
+        self.page.settle().await;
+        Ok(())
+    }
+
+    pub async fn back(&mut self) -> Result<()> {
+        self.page.eval("history.back(); true").await?;
+        self.page.settle().await;
+        Ok(())
+    }
+
+    /// The page as a PNG.
+    pub async fn screenshot(&mut self) -> Result<Vec<u8>> {
+        let r = self
+            .page
+            .call("Page.captureScreenshot", json!({"format": "png"}))
+            .await?;
+        use base64::Engine;
+        r["data"]
+            .as_str()
+            .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
+            .context("the browser sent no screenshot")
+    }
+
+    /// Where the page is and its title.
+    pub async fn place(&mut self) -> (String, String) {
+        let v = self
+            .page
+            .eval("JSON.stringify({url: location.href, title: document.title})")
+            .await
+            .ok()
+            .and_then(|v| {
+                v.as_str()
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            })
+            .unwrap_or_default();
+        (
+            v["url"].as_str().unwrap_or("").to_string(),
+            v["title"].as_str().unwrap_or("").to_string(),
+        )
+    }
+
+    /// The page's text, for the final report.
+    pub async fn text(&mut self) -> String {
+        self.page
+            .eval(&format!(
+                "(document.body ? document.body.innerText : '').slice(0, {TEXT_CHARS})"
+            ))
+            .await
+            .ok()
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or_default()
+    }
+
+    /// Click at (x, y) in page pixels: `left`, `right`, with `count` clicks.
+    pub async fn click(&mut self, x: f64, y: f64, button: &str, count: u32) -> Result<()> {
+        let x = x.clamp(0.0, VISUAL_W as f64 - 1.0);
+        let y = y.clamp(0.0, VISUAL_H as f64 - 1.0);
+        self.page
+            .call(
+                "Input.dispatchMouseEvent",
+                json!({"type": "mouseMoved", "x": x, "y": y}),
+            )
+            .await?;
+        for n in 1..=count.max(1) {
+            for kind in ["mousePressed", "mouseReleased"] {
+                self.page
+                    .call(
+                        "Input.dispatchMouseEvent",
+                        json!({"type": kind, "x": x, "y": y, "button": button, "clickCount": n}),
+                    )
+                    .await?;
+            }
+        }
+        self.page.settle().await;
+        Ok(())
+    }
+
+    /// Type text where the focus is.
+    pub async fn type_text(&mut self, text: &str) -> Result<()> {
+        self.page
+            .call("Input.insertText", json!({"text": text}))
+            .await?;
+        Ok(())
+    }
+
+    /// Press keys together, e.g. ["Control", "a"] or ["Enter"].
+    pub async fn keys(&mut self, keys: &[String]) -> Result<()> {
+        let mods: u32 = keys.iter().filter_map(|k| modifier_bit(k)).sum();
+        let plain: Vec<&String> = keys.iter().filter(|k| modifier_bit(k).is_none()).collect();
+        if plain.is_empty() {
+            bail!("press needs a key besides Control, Alt, Shift or Meta");
+        }
+        for k in plain {
+            let (key, code, text) = key_of(k)?;
+            // With Control, Alt or Meta held, a letter is a shortcut, not text.
+            let text = if mods & 7 != 0 { String::new() } else { text };
+            for kind in ["keyDown", "keyUp"] {
+                self.page
+                    .call(
+                        "Input.dispatchKeyEvent",
+                        json!({"type": kind, "key": key, "windowsVirtualKeyCode": code, "modifiers": mods,
+                               "text": if kind == "keyDown" { text.as_str() } else { "" }}),
+                    )
+                    .await?;
+            }
+        }
+        self.page.settle().await;
+        Ok(())
+    }
+
+    /// Scroll the page: positive goes up, negative goes down.
+    pub async fn scroll(&mut self, pixels: f64) -> Result<()> {
+        let (x, y) = (VISUAL_W as f64 / 2.0, VISUAL_H as f64 / 2.0);
+        self.page
+            .call(
+                "Input.dispatchMouseEvent",
+                json!({"type": "mouseWheel", "x": x, "y": y, "deltaX": 0, "deltaY": -pixels}),
+            )
+            .await?;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        Ok(())
+    }
+
+    pub async fn close(mut self) {
+        let _ = self.child.kill().await;
     }
 }
 
