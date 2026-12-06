@@ -1023,3 +1023,12 @@ details.chips-more[open] > summary { display: none; }
 .pace-proj { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 4; opacity: .7; }
 .pace-out { fill: var(--bad); }
 .spark rect { fill: var(--pc, var(--accent)); }
+
+/* ⓘ buttons (infoTip) */
+details.info { display: inline-block; position: relative; vertical-align: middle; margin-left: 6px; text-transform: none; letter-spacing: normal; font-weight: normal; }
+details.info > summary { list-style: none; width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--muted); color: var(--muted); font: italic 600 12px/15px Georgia, serif; text-align: center; user-select: none; }
+details.info > summary::-webkit-details-marker { display: none; }
+details.info[open] > summary, details.info > summary:hover { border-color: var(--accent); color: var(--accent); }
+details.info > .info-panel { position: absolute; z-index: 30; top: 24px; left: -10px; width: min(460px, 80vw); padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.18); font-size: 13px; line-height: 1.45; color: var(--text); white-space: normal; }
+details.info > .info-panel p { margin: 0 0 8px; }
+details.info > .info-panel p:last-child { margin-bottom: 0; }

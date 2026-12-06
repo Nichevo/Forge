@@ -547,6 +547,29 @@ function profileText(p) {
   const n = (x) => String(Number(x.toFixed(2)));
   return [p.temperature != null && "temperature " + n(p.temperature), p.top_p != null && "top_p " + n(p.top_p), p.top_k != null && "top_k " + p.top_k, p.min_p != null && "min_p " + n(p.min_p)].filter(Boolean).join(", ");
 }
+const P = (...x) => h("p", {}, ...x);
+function samplingInfo() {
+  return infoTip("sampling", "What the sampling settings mean",
+    P(h("b", {}, "Sampling"), " is how adventurous the model is when it picks each next word. The same model can be careful or creative depending on it."),
+    P(h("b", {}, "Its own defaults:"), " Forge sends nothing, so the values built into the model's Ollama file apply. Usually sensible, but not always what its makers recommend for agent work."),
+    P(h("b", {}, "Its family's settings:"), " the values the model's makers publish (Qwen, Gemma, Mistral and so on), shown under each model's name. Only offered for families Forge knows."),
+    P(h("b", {}, "Steady (temperature 0.2):"), " plays it safe. Fewer odd choices and more repeatable answers, but less inventive and sometimes more likely to get stuck repeating itself."),
+    P(h("b", {}, "The numbers:"), " ", h("b", {}, "temperature"), " is how much randomness (0 always takes the likeliest word, 1 is lively). ", h("b", {}, "top_p"), " and ", h("b", {}, "top_k"), " limit the choice to the likeliest words (the top share, or the top so many). ", h("b", {}, "min_p"), " drops words far less likely than the best one."));
+}
+function thinkingInfo() {
+  return infoTip("thinking", "What keeping thinking means",
+    P("Models that think (like Qwen 3 or DeepSeek R1) write private reasoning before each answer or tool call."),
+    P(h("b", {}, "Off (the usual):"), " that reasoning is thrown away after each step, so on the next step the model only sees what it did, not why. Saves room in its context window."),
+    P(h("b", {}, "Keep:"), " the reasoning is sent back with its earlier steps within the same task, so it can build on its own plan between tool calls. It uses more of the window, and some models do better with it, some worse."),
+    P("Models that don't think show \"doesn't think\"."));
+}
+function tuningInfo() {
+  return infoTip("tuning", "How this card works",
+    P("Each row says how Forge asks that model for every task: its ", h("b", {}, "sampling"), " and, for thinking models, whether its ", h("b", {}, "thinking"), " is kept between steps. The ⓘ on each column explains the choices."),
+    P(h("b", {}, "Try on the bench"), " runs the whole bench once for each way of asking, with only that model, and keeps the way that passes the most tasks. A tie keeps what it has. It runs at night while you're away, or as soon as the PC is free if you tick ", h("b", {}, "now"), ". A thinking model gets about 4 rounds, so it takes a while."),
+    P(h("b", {}, "Changing a setting yourself"), " marks it ", h("b", {}, "Set by you"), ": trials then only report what won and never change it. ", h("b", {}, "Let the bench decide"), " hands it back."),
+    P(h("b", {}, "Why"), " says where the current setting came from: not tried yet, a trial's result with each option's score, or you."));
+}
 async function tuningSection() {
   const r = await api("GET", "/api/tuning");
   const open = (r.trials || []).find((t) => !t.finished_at);
@@ -568,7 +591,7 @@ async function tuningSection() {
         h("label", { class: "row muted", style: "gap:4px" }, now, "now")]));
   };
   return h("div", { class: "card tuning" },
-    h("h2", { style: "margin:0" }, "How each model is asked"),
+    h("h2", { style: "margin:0" }, "How each model is asked", tuningInfo()),
     h("p", { class: "muted small" }, "Sampling settings, and for models that think, whether their thinking goes back with their earlier turns within a task. A trial runs the bench once per way of asking (" + r.active + " tasks × " + r.repeats + " runs each), and the way that passes the most tasks wins. A tie keeps what it has; a setting you choose here is never changed by a trial."),
     open && h("div", { class: "row small", style: "gap:10px;margin-bottom:8px" },
       h("span", {}, "Trial for " + open.model + ": " + open.variants.filter((v) => v.batch).length + " of " + open.variants.length + " rounds started" + (open.now ? "" : " (they run at night)") + " · " + open.variants.map((v) => v.tuning.sampling + (v.tuning.keep_thinking ? "+thinking" : "")).join(", ")),
@@ -576,7 +599,7 @@ async function tuningSection() {
     last.map((t) => h("div", { class: "muted small" }, t.result + " (" + ago(t.finished_at) + ")")),
     r.models.length ? h("details", { "data-keep": "tuning-models" }, h("summary", {}, r.models.length + " models"),
       h("div", { class: "table-wrap" }, h("table", { class: "small" },
-        h("tr", {}, h("th", {}, "Model"), h("th", {}, "Sampling"), h("th", {}, "Thinking"), h("th", {}, "Why"), h("th", {}, "")),
+        h("tr", {}, h("th", {}, "Model"), h("th", {}, "Sampling", samplingInfo()), h("th", {}, "Thinking", thinkingInfo()), h("th", {}, "Why"), h("th", {}, "")),
         r.models.map(row)))) : empty("No models yet."));
 }
 
