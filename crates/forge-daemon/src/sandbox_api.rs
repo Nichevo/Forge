@@ -101,10 +101,12 @@ pub async fn check_now(
                 format!("no running Forge container {name}"),
             )
         })?;
+    // The name Docker gave, not the one in the address.
+    let found = c.name.clone();
     let check = containercheck::run(
         &cfg.docker,
         &shared.paths.data_dir,
-        &name,
+        &found,
         containercheck::Expect::default(),
         true,
     )
@@ -118,7 +120,7 @@ pub async fn check_now(
             forge_core::problems::NewProblem::new(
                 forge_core::problems::Level::Warning,
                 "container",
-                format!("The container check for {name} failed, so its commands ask first"),
+                format!("The container check for {found} failed, so its commands ask first"),
             )
             .detail(check.failures()),
         );

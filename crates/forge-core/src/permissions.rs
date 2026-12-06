@@ -1457,10 +1457,7 @@ mod tests {
         g.set_epic(Some(7));
         g.set_container(&data, "forge-epic-7");
         // Never checked: asks, and says why.
-        match g.check(&test) {
-            Decision::Ask(why) => assert!(why.contains("not been checked"), "{why}"),
-            d => panic!("{d:?}"),
-        }
+        assert!(matches!(g.check(&test), Decision::Ask(why) if why.contains("not been checked")));
         let check = |passed: bool, full: bool| Check {
             container: "forge-epic-7".into(),
             at: chrono::Utc::now(),
@@ -1477,10 +1474,7 @@ mod tests {
         assert_eq!(g.check(&test), Decision::Allow);
         // A failed quick check since: asks again, naming what failed.
         save(&data, &check(false, false)).unwrap();
-        match g.check(&test) {
-            Decision::Ask(why) => assert!(why.contains("No network"), "{why}"),
-            d => panic!("{d:?}"),
-        }
+        assert!(matches!(g.check(&test), Decision::Ask(why) if why.contains("No network")));
         let _ = std::fs::remove_dir_all(&data);
     }
 
