@@ -468,14 +468,14 @@ async function benchSection() {
     return [h("tr", { class: "clickable", onclick: () => { benchOpen = open ? null : key; render(); } },
       h("td", {}, new Date(o.started_at).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })),
       h("td", {}, o.label + (o.model ? " · " + o.model : "")),
-      h("td", { class: "num" }, r.done ? r.passed + " / " + r.judged : "running " + r.round.outcomes.filter((x) => x.settled).length + " / " + r.total),
-      h("td", { class: "muted small" }, "Forge " + o.version)),
+      h("td", { class: "num" }, r.done ? r.passed + " / " + r.judged + (r.repeats > 1 ? " (all " + r.repeats + " runs: " + r.passed_every + ")" : "") : "running " + r.round.outcomes.filter((x) => x.settled).length + " / " + r.total),
+      h("td", { class: "muted small" }, "Forge " + o.version + (r.version ? " · bench " + r.version + (r.version !== b.version ? " (older bench)" : "") : ""))),
       open && h("tr", {}, h("td", { colspan: 4 }, h("div", { class: "table-wrap" }, h("table", { class: "small" },
         o.outcomes.map((x) => {
           const t = b.tasks.find((y) => y.task.key === x.key);
           return h("tr", {},
             h("td", {}, x.passed === true ? "✓" : x.passed === false ? "✗" : x.settled ? "–" : "…"),
-            h("td", {}, h("a", { href: "#/tasks/" + x.task_id }, t ? t.task.title : x.key)),
+            h("td", {}, h("a", { href: "#/tasks/" + x.task_id }, (t ? t.task.title : x.key) + (o.repeats > 1 ? " · run " + (x.attempt + 1) : ""))),
             h("td", { class: "muted" }, x.model || ""),
             h("td", { class: "num" }, x.seconds ? Math.round(x.seconds) + " s" : ""),
             h("td", { class: "muted" }, x.detail));
@@ -486,7 +486,9 @@ async function benchSection() {
       h("h2", { style: "margin:0" }, "Bench"),
       h("span", { class: "row small" },
         h("label", { class: "row", style: "gap:6px" }, nightly, "Run each night (" + b.hours + " h) while you are away"))),
-    h("p", { class: "muted small" }, "Your fixed test set: " + active + " tasks, each with its own pass check, run the same way every night. Bench tasks never ask you, split or use the cloud, so a task that stops to ask counts as a fail. Add your own with Add to bench on a finished task."),
+    h("p", { class: "muted small" }, "Your fixed test set: " + active + " tasks, each with its own pass check. Bench tasks never ask you, split or use the cloud, so a task that stops to ask counts as a fail. A task counts as passed when it passes in most of its runs."),
+    benchControls(b),
+    benchCandidates(b),
     h("div", { class: "bench-top" },
       h("div", {},
         last ? [h("div", { class: "bench-big" }, last.passed + " / " + last.judged + " passed"),
@@ -504,15 +506,47 @@ async function benchSection() {
     h("details", {}, h("summary", {}, "Bench tasks (" + active + " of " + b.tasks.length + " on)"),
       h("div", { class: "table-wrap" }, h("table", { class: "small" },
         b.tasks.map((t) => {
-          const on = h("input", { type: "checkbox", checked: t.task.active, "aria-label": "On the bench" });
+          const on = h("input", { type: "checkbox", checked: t.task.active, disabled: b.settings.locked || null, "aria-label": "On the bench" });
           on.addEventListener("change", act(() => api("POST", "/api/bench/tasks/" + encodeURIComponent(t.task.key), { active: on.checked })));
           return h("tr", {},
             h("td", {}, on),
-            h("td", {}, h("b", {}, t.task.title), h("div", { class: "muted" }, t.task.spec.length > 160 ? t.task.spec.slice(0, 160) + "…" : t.task.spec)),
+            h("td", {}, h("b", {}, t.task.title), t.task.joining && h("span", { class: "pill" }, "joins next version"), h("div", { class: "muted" }, t.task.spec.length > 160 ? t.task.spec.slice(0, 160) + "…" : t.task.spec)),
             h("td", {}, t.task.skill),
             h("td", { class: "muted" }, t.checks.join("; ")),
-            h("td", {}, !t.task.built_in && h("button", { class: "small", onclick: act(() => api("DELETE", "/api/bench/tasks/" + encodeURIComponent(t.task.key)), "Removed from the bench") }, "Remove")));
+            h("td", {}, !t.task.built_in && !b.settings.locked && h("button", { class: "small", onclick: act(() => api("DELETE", "/api/bench/tasks/" + encodeURIComponent(t.task.key)), "Removed from the bench") }, "Remove")));
         })))));
+}
+
+// The lock, the bench version and how often each task runs.
+function benchControls(b) {
+  const st = b.settings;
+  const num = (v, key, label) => {
+    const box = h("input", { type: "number", min: "1", max: "5", value: String(v), style: "width:56px", "aria-label": label });
+    box.addEventListener("change", act(() => api("POST", "/api/bench", { [key]: Number(box.value) }), "Saved"));
+    return box;
+  };
+  return h("div", { class: "row small", style: "gap:14px;flex-wrap:wrap;margin:6px 0 10px" },
+    h("span", {}, "Bench version " + b.version + " · ",
+      st.locked ? "locked, so rounds stay comparable " : "unlocked: changes make a new version ",
+      h("button", { class: "small", onclick: act(() => api("POST", "/api/bench/lock", { locked: !st.locked }), st.locked ? "Unlocked: change the tasks, then lock it again" : "Locked") }, st.locked ? "Unlock" : "Lock")),
+    b.joining > 0 && h("span", {}, b.joining + " task" + (b.joining === 1 ? "" : "s") + " from your work waiting to join ",
+      h("button", { class: "small primary", onclick: act(() => api("POST", "/api/bench/new-version", {}), (r) => r.joined + " joined: bench version " + r.version) }, "Start a new bench version")),
+    h("label", { class: "row", style: "gap:6px" }, "Runs of each task:", num(st.repeats, "repeats", "Runs of each task"), "(model trials and rounds you start)"),
+    h("label", { class: "row", style: "gap:6px" }, "each night:", num(st.nightly_repeats, "nightly_repeats", "Runs of each task each night")));
+}
+
+// Your own finished work that would make good bench tasks.
+function benchCandidates(b) {
+  const c = b.candidates || [];
+  if (!c.length) return "";
+  return h("details", { "data-keep": "bench-candidates" },
+    h("summary", {}, c.length + " of your recent tasks would make good bench tasks"),
+    h("p", { class: "muted small" }, "Each one goes on the bench as the same ask, scored by your review model (7 or more passes)." + (b.settings.locked ? " The bench is locked, so they wait to join its next version." : "")),
+    h("div", { class: "table-wrap" }, h("table", { class: "small" },
+      c.map((x) => h("tr", {},
+        h("td", {}, h("a", { href: "#/tasks/" + x.task_id }, "#" + x.task_id + " " + x.title)),
+        h("td", { class: "muted" }, x.why + " · " + ago(x.finished_at)),
+        h("td", {}, h("button", { class: "small", onclick: act(() => api("POST", "/api/tasks/" + x.task_id + "/bench", {}), "Added to the bench") }, "Add to bench")))))));
 }
 
 // ---------- Model scout ----------
