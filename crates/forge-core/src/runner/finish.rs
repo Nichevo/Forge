@@ -171,6 +171,32 @@ pub(super) fn answer_after_question(notes: &[Note], question: &str) -> Option<St
     (!answers.is_empty()).then(|| format!("The person answered: {}", answers.join("\n")))
 }
 
+/// What a model that handed back is told when the task runs again
+/// without a reply from you.
+pub(super) const RUN_AGAIN_AFTER_HAND_BACK: &str = "You handed this back earlier, and the person ran it again without \
+a reply. Look again at what is in front of you now (something may have changed) and try once more, another way if \
+you can. If you still cannot go on, call hand_back again and say exactly what is missing.";
+
+/// Your reply to the model's last hand-back, as the answer to it.
+pub(super) fn reply_after_hand_back(notes: &[Note]) -> Option<String> {
+    let at = notes.iter().rposition(|n| n.kind == "hand-back")?;
+    let replies: Vec<&str> = notes[at + 1..]
+        .iter()
+        .filter(|n| {
+            n.author == "you" && matches!(n.kind.as_str(), "answer" | "message" | "correction")
+        })
+        .map(|n| n.body.trim())
+        .filter(|b| !b.is_empty())
+        .collect();
+    (!replies.is_empty()).then(|| {
+        format!(
+            "You handed this back earlier. The person replied:\n{}\nGo on with that now. If something you need is \
+still missing, call hand_back again and say exactly what.",
+            replies.join("\n")
+        )
+    })
+}
+
 /// Record a task done by you (a task on the `human` backend).
 pub fn complete_by_human(
     store: &mut Store,

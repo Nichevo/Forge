@@ -742,6 +742,9 @@ pub async fn run_task<H: RunHooks>(
         .max()
         .unwrap_or(0);
     let end: LoopEnd = 'run: loop {
+        // Calls carried over from the run before (a question, an approval
+        // or a hand-back you have since replied to) are answered first.
+        let carried_over = !pending.is_empty();
         let calls: Vec<ToolCall> = if !pending.is_empty() {
             std::mem::take(&mut pending)
         } else {
@@ -1225,6 +1228,18 @@ pub async fn run_task<H: RunHooks>(
                             &json!({"goal": goal, "reason": reason}),
                         )?;
                         break 'run LoopEnd::MakeEpic(goal, reason);
+                    }
+                    // Handed back on the run before: your reply (or Run
+                    // pressed again) answers it, so the model carries on
+                    // instead of handing back again before it reads it.
+                    Ok(Plan::HandBack(..)) if carried_over => {
+                        let told = reply_after_hand_back(&notes);
+                        store.add_event(
+                            run_id,
+                            "note",
+                            &json!({"hand_back_answered": told.is_some()}),
+                        )?;
+                        told.unwrap_or_else(|| RUN_AGAIN_AFTER_HAND_BACK.to_string())
                     }
                     Ok(Plan::HandBack(reason, kind)) => {
                         store.add_event(
