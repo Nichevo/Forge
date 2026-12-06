@@ -981,3 +981,10 @@ a.trail-node:hover { border-color: var(--accent); }
 .trail-node.bad { border-left: 3px solid var(--bad); }
 .trail-node.now { border-left: 3px solid var(--accent); }
 .trail-arrow { color: var(--muted); }
+/* "Details" and other show/hide links, as <details> so a redraw keeps them open. */
+details.msg-more > summary, details.chips-more > summary { list-style: none; cursor: pointer; display: inline; }
+details.msg-more > summary::-webkit-details-marker, details.chips-more > summary::-webkit-details-marker { display: none; }
+details.msg-more[open] > summary { font-weight: 600; }
+details.chips-more { display: inline; }
+details.chips-more[open] { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+details.chips-more[open] > summary { display: none; }

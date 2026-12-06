@@ -98,7 +98,7 @@ function planFromText(text) {
 function planView(p, epicId) {
   const { plan } = p;
   const qs = plan.questions || [], reqs = plan.requirements || [], steps = plan.tasks || [], ms = plan.milestones || [];
-  const raw = h("pre", { class: "mono small plan-json", hidden: true }, p.json);
+  const raw = h("pre", { class: "mono small plan-json" }, p.json);
   return h("div", { class: "plan-view" },
     p.before && markdown(p.before),
     qs.length > 0 && h("div", {},
@@ -120,8 +120,7 @@ function planView(p, epicId) {
         st.milestone && ms[st.milestone - 1] ? h("span", { class: "muted" }, " · " + ms[st.milestone - 1]) : "",
         (st.covers || []).length > 0 && h("span", { class: "muted" }, " · covers " + st.covers.join(", ")))))),
     p.after && markdown(p.after),
-    h("button", { class: "link small", onclick: (e) => { raw.hidden = !raw.hidden; e.currentTarget.textContent = raw.hidden ? "Show the JSON" : "Hide the JSON"; } }, "Show the JSON"),
-    raw);
+    h("details", { class: "msg-more small" }, h("summary", { class: "link" }, "Show the JSON"), raw));
 }
 
 function chatView(t, conv, clamp, live) {
@@ -154,13 +153,13 @@ function chatView(t, conv, clamp, live) {
     } }, folded ? "Show full answer" : "Show less"));
     if (m.run) {
       const r = m.run;
-      const stats = h("div", { class: "msg-stats", hidden: true },
+      const stats = h("div", { class: "msg-stats" },
         h("div", {}, h("b", {}, r.model), r.backend ? " on " + r.backend : "", r.total_ms ? " · took " + secs(r.total_ms) : "", r.tokens_per_second ? " · " + r.tokens_per_second.toFixed(0) + " tokens/s" : ""),
         r.cost ? costLine(r.cost, cur) : null,
         r.why && h("div", {}, h("b", {}, "Why this model: "), r.why),
         h("a", { href: "#/tasks/" + t.id, class: "small" }, "Run " + r.run_id + " in full"));
-      links.append(h("button", { class: "link", onclick: (e) => { stats.hidden = !stats.hidden; e.currentTarget.textContent = stats.hidden ? "Details" : "Hide details"; } }, "Details"));
-      el.append(links, stats);
+      // A real <details>, so it stays open when the page redraws.
+      el.append(links, h("details", { class: "msg-more" }, h("summary", { class: "link" }, "Details"), stats));
     } else if (long) el.append(links);
     if (m.who === "you" && ["correction", "message", "answer"].includes(m.kind))
       el.append(h("button", { class: "link small", title: "Every task in this project, or in all projects, follows it from now on", onclick: (e) => ruleEditor(e.target, m.body, t.project) }, "Save as rule"));
@@ -299,11 +298,11 @@ function seenLine(r) {
   const all = brief.concat(used);
   const first = all.slice(0, 8).map(chip);
   const rest = all.slice(8).map(chip);
-  const more = rest.length ? h("button", { class: "link small", onclick: (e) => { rest.forEach((c) => { c.hidden = false; }); e.currentTarget.remove(); } }, "+" + rest.length + " more") : null;
-  rest.forEach((c) => { c.hidden = true; });
+  // In a <details>, so "more" stays open when the page redraws.
   return h("div", { class: "seen" },
     bits.length ? h("div", { class: "seen-line muted small" }, bits) : null,
-    all.length ? h("div", { class: "source-chips" }, first, rest, more) : null);
+    all.length ? h("div", { class: "source-chips" }, first,
+      rest.length ? h("details", { class: "chips-more" }, h("summary", { class: "link small" }, "+" + rest.length + " more"), rest) : null) : null);
 }
 
 function readStep(read) {
