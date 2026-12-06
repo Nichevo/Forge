@@ -1032,3 +1032,13 @@ details.info[open] > summary, details.info > summary:hover { border-color: var(-
 details.info > .info-panel { position: absolute; z-index: 30; top: 24px; left: -10px; width: min(460px, 80vw); padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.18); font-size: 13px; line-height: 1.45; color: var(--text); white-space: normal; }
 details.info > .info-panel p { margin: 0 0 8px; }
 details.info > .info-panel p:last-child { margin-bottom: 0; }
+
+/* Model line-up */
+.lineup-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: 6px; }
+.lineup-col h4 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 6px; }
+.lineup-chip { display: block; width: 100%; text-align: left; padding: 8px 10px; margin-bottom: 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); cursor: pointer; font: inherit; }
+.lineup-chip b { display: block; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lineup-chip span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lineup-chip.sel, .lineup-chip:hover { border-color: var(--accent); }
+.lineup-detail { margin-top: 10px; border-left: 4px solid var(--accent); }
+.lineup-detail textarea { width: 100%; margin: 8px 0; }

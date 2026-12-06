@@ -27,6 +27,7 @@ const SCRIPT: &str = concat!(
     include_str!("ui/js/06-review.js"),
     include_str!("ui/js/07-costs.js"),
     include_str!("ui/js/08-scores.js"),
+    include_str!("ui/js/08b-lineup.js"),
     include_str!("ui/js/09-epics.js"),
     include_str!("ui/js/10-this-pc.js"),
     include_str!("ui/js/11-library.js"),

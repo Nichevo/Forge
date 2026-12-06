@@ -293,6 +293,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/models/remove", post(models_api::remove))
         .route("/api/models/trial", post(models_api::trial))
         .route("/api/models/avoid", post(models_api::set_avoid))
+        .route("/api/lineup", get(crate::lineup_api::page))
+        .route("/api/lineup/place", post(crate::lineup_api::place))
+        .route("/api/lineup/turn", post(crate::lineup_api::turn))
+        .route("/api/lineup/snooze", post(crate::lineup_api::snooze))
         .route("/api/hold", post(gui_api::set_hold))
         .route("/api/notify", post(gui_api::set_notify))
         .route(

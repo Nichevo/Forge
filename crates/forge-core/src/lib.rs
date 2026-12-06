@@ -31,6 +31,7 @@ pub mod history;
 pub mod images;
 pub mod judge;
 pub mod lean;
+pub mod lineup;
 pub mod lookback;
 pub mod mcp_client;
 pub mod memory;

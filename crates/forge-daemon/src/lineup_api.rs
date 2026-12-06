@@ -1,0 +1,146 @@
+//! The model line-up (see `forge_core::lineup`): where each model stands,
+//! your moves, turns for other models, and the promote and move-out cards.
+
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::{Extension, Json};
+use forge_core::lineup::{self, Card, Group};
+use forge_core::store::{Device, Store};
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::api::{require_local, ApiError, ApiResult};
+use crate::Shared;
+
+fn bad(e: anyhow::Error) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, format!("{e:#}"))
+}
+
+/// Installed chat models, by name, once each.
+fn installed(store: &Store) -> anyhow::Result<Vec<forge_core::store::ModelRecord>> {
+    let mut list = store.list_models(None)?;
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    list.dedup_by(|a, b| a.name == b.name);
+    Ok(list)
+}
+
+/// The line-up, the turns and the cards.
+pub async fn page(State(shared): State<Arc<Shared>>) -> ApiResult {
+    let store = shared.store()?;
+    let models = installed(&store)?;
+    let l = lineup::load(&store)?;
+    Ok(Json(json!({
+        "models": lineup::all(&store, &models)?,
+        "turns": l.turns,
+        "max_turn_share": lineup::MAX_TURN_SHARE,
+        "skills": forge_core::reputation::SKILLS,
+        "cards": fresh_cards(&store)?,
+    })))
+}
+
+/// The cards, worked out at most once a minute: they read the bench, the
+/// scorecards and the variety map.
+type CardCache = Mutex<Option<(Instant, Vec<Card>)>>;
+static CARDS: OnceLock<CardCache> = OnceLock::new();
+
+fn fresh_cards(store: &Store) -> anyhow::Result<Vec<Card>> {
+    let cell = CARDS.get_or_init(|| Mutex::new(None));
+    if let Some((at, cards)) = cell.lock().ok().and_then(|c| c.clone()) {
+        if at.elapsed() < Duration::from_secs(60) {
+            return Ok(cards);
+        }
+    }
+    let cards = lineup::cards(store, &installed(store)?)?;
+    if let Ok(mut c) = cell.lock() {
+        *c = Some((Instant::now(), cards.clone()));
+    }
+    Ok(cards)
+}
+
+/// After a move, the cards are worked out again.
+fn forget_cards() {
+    if let Some(cell) = CARDS.get() {
+        if let Ok(mut c) = cell.lock() {
+            *c = None;
+        }
+    }
+}
+
+/// For the Inbox.
+pub(crate) fn to_decide(store: &Store) -> anyhow::Result<Vec<Card>> {
+    fresh_cards(store)
+}
+
+#[derive(Deserialize)]
+pub struct PlaceBody {
+    pub model: String,
+    /// Empty: back to where Forge would put it.
+    #[serde(default)]
+    pub group: Option<Group>,
+    #[serde(default)]
+    pub promoted_for: Vec<String>,
+    #[serde(default)]
+    pub note: String,
+}
+
+/// Move a model in the line-up.
+pub async fn place(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Json(b): Json<PlaceBody>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    match b.group {
+        Some(g) => lineup::place(&store, &b.model, g, b.promoted_for, &b.note).map_err(bad)?,
+        None => lineup::unplace(&store, &b.model).map_err(bad)?,
+    };
+    forget_cards();
+    let models = installed(&store)?;
+    let st = lineup::all(&store, &models)?
+        .into_iter()
+        .find(|s| s.model == b.model);
+    Ok(Json(json!({"standing": st})))
+}
+
+#[derive(Deserialize)]
+pub struct TurnBody {
+    /// A kind of work and the share for it…
+    #[serde(default)]
+    pub skill: Option<String>,
+    #[serde(default)]
+    pub share: f64,
+    /// …or a model switched on or off for turns.
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub on: bool,
+}
+
+/// Give other models a turn.
+pub async fn turn(State(shared): State<Arc<Shared>>, Json(b): Json<TurnBody>) -> ApiResult {
+    let store = shared.store()?;
+    let l = match (b.skill, b.model) {
+        (Some(s), _) => lineup::set_turn(&store, &s, b.share).map_err(bad)?,
+        (None, Some(m)) => lineup::set_takes_turns(&store, &m, b.on).map_err(bad)?,
+        (None, None) => return Err(bad(anyhow::anyhow!("give a kind of work or a model"))),
+    };
+    Ok(Json(
+        json!({"turns": l.turns, "turn_models": l.turn_models}),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct SnoozeBody {
+    pub key: String,
+}
+
+/// "Not now" on a card.
+pub async fn snooze(State(shared): State<Arc<Shared>>, Json(b): Json<SnoozeBody>) -> ApiResult {
+    lineup::snooze(&shared.store()?, &b.key)?;
+    forget_cards();
+    Ok(Json(json!({"ok": true})))
+}

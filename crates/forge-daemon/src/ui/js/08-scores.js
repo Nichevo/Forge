@@ -280,8 +280,17 @@ async function readingSettings() {
 const SKILL_TEXT = { coding: "Coding", reasoning: "Planning and reasoning", writing: "Writing", research: "Research", vision: "Pictures", general: "Everything else" };
 
 // What Forge picks for each kind of work, and the runners-up.
-function bestFor(r) {
+function bestFor(r, lu) {
   const pcs = Object.entries(r.choice || {});
+  const turns = (lu && lu.turns) || {};
+  const turnBox = (skill) => {
+    const now = turns[skill] || 0;
+    const opts = [0, 0.1, 0.2, 0.3, 0.5].map((v) => [String(v), v ? Math.round(v * 100) + "%" : "Off"]);
+    const pick = select(opts, String(now), { "aria-label": "Share of " + skill + " work for other models", style: "width:auto" });
+    pick.addEventListener("change", act(() => api("POST", "/api/lineup/turn", { skill, share: Number(pick.value) }),
+      Number(pick.value) ? Math.round(Number(pick.value) * 100) + "% of this work goes to models you switch on below" : "Turns off for this kind of work"));
+    return pick;
+  };
   if (!pcs.length) return null;
   return h("div", {},
     h("h2", {}, "Best model for each kind of work"),
@@ -289,13 +298,15 @@ function bestFor(r) {
     pcs.map(([pc, picks]) => h("div", { class: "card" },
       pcs.length > 1 && h("h3", { style: "margin-top:0" }, pc),
       h("div", { class: "table-wrap" }, h("table", {},
-        h("tr", {}, h("th", {}, "Kind of work"), h("th", {}, "Forge picks"), h("th", {}, "Why"), h("th", {}, "Next best")),
+        h("tr", {}, h("th", {}, "Kind of work"), h("th", {}, "Forge picks"), h("th", {}, "Why"), h("th", {}, "Next best"),
+          h("th", { title: "A share of your own low-risk tasks of this kind (never epic steps) goes to the models you switched on with Give it a turn" }, "Others' turn")),
         picks.map((p) => h("tr", {},
           h("td", {}, SKILL_TEXT[p.skill] || p.skill),
           h("td", {}, p.model ? h("strong", {}, p.model) : h("span", { class: "muted" }, "none")),
           h("td", { class: "small" }, p.why),
           h("td", { class: "small muted" }, p.ranking.filter((c) => c.model !== p.model).slice(0, 2)
-            .map((c) => c.model + " " + Math.round(100 * c.value) + "%").join(", ")))))))));
+            .map((c) => c.model + " " + Math.round(100 * c.value) + "%").join(", ")),
+          h("td", {}, turnBox(p.skill)))))))));
 }
 
 const AVOID_BY = { you: "you added it", reputation: "Forge: known weak", results: "Forge: poor results here" };
@@ -352,19 +363,26 @@ const FIT_TIP = {
 // asks every model server.
 function installedSection() {
   const box = h("div", {}, h("h2", {}, "Installed models"), h("div", { class: "muted small" }, "Asking each PC what it has…"));
-  api("GET", "/api/models/installed").then((r) => {
+  Promise.all([api("GET", "/api/models/installed"), api("GET", "/api/lineup").catch(() => null)]).then(([r, lu]) => {
     box.replaceChildren(h("h2", {}, "Installed models"),
       h("p", { class: "muted small" }, "What each PC has, whether it fits that PC's GPU, and how it has done. ",
         r.settings.trials ? `New models are tried on a few of your past tasks between ${r.settings.trial_hours.replace("-", ":00 and ")}:00, when the PC is free. ` : "Overnight trials are off. ",
         "Nothing is removed unless you press Remove."),
-      ...r.backends.map((b) => backendModels(b, r.pulls.filter((p) => p.backend === b.backend))),
-      bestFor(r), avoidCard(r));
+      ...r.backends.map((b) => backendModels(b, r.pulls.filter((p) => p.backend === b.backend), lu)),
+      bestFor(r, lu), avoidCard(r));
     if (r.pulls.some((p) => !p.done)) setTimeout(() => { if (view.name === "models") render(); }, 2000);
   }).catch((e) => { if (e instanceof NeedToken) throw e; box.replaceChildren(h("h2", {}, "Installed models"), h("div", { class: "card bad small" }, e.message)); });
   return box;
 }
 
-function backendModels(b, pulls) {
+function backendModels(b, pulls, lu) {
+  const turnsOn = new Set(((lu && lu.models) || []).filter((m) => m.takes_turns).map((m) => m.model));
+  const turnSwitch = (model) => {
+    const box = h("input", { type: "checkbox", checked: turnsOn.has(model), "aria-label": "Give " + model + " a turn" });
+    box.addEventListener("change", act(() => api("POST", "/api/lineup/turn", { model, on: box.checked }),
+      box.checked ? model + " gets a turn at the kinds of work you set a share for" : model + " no longer takes turns"));
+    return h("label", { class: "row small muted", style: "gap:4px", title: "Let this model take a share of your low-risk tasks, set per kind of work under Best model for each kind of work" }, box, "Give it a turn");
+  };
   const name = h("input", { placeholder: "model name, e.g. qwen3:30b", "data-keep": "pull-" + b.backend, style: "width:240px" });
   const ref = (m) => ({ backend: b.backend, model: m });
   return h("div", { class: "card" },
@@ -398,6 +416,7 @@ function backendModels(b, pulls) {
         h("td", { class: "small" }, m.leads.join(", ") || h("span", { class: "muted" }, "–")),
         h("td", { class: "num" }, m.tokens_per_second ? m.tokens_per_second.toFixed(1) : "–"),
         h("td", {}, b.manages && h("div", { class: "row", style: "justify-content:flex-end" },
+          turnSwitch(m.name),
           h("button", { class: "small", title: "Run a few of your past tasks with this model now", onclick: act(() => api("POST", "/api/models/trial", ref(m.name)), (r) => "Queued " + r.queued + " past tasks") }, "Try"),
           h("button", { class: "small danger", disabled: m.loaded ? "" : null, title: m.in_use ? "The default, a role's model, or pinned to a waiting task" : "Delete it from " + b.backend, onclick: act(async () => {
             const warn = m.in_use ? " It is the default, a role's model, or pinned to a waiting task." : "";

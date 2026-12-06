@@ -410,6 +410,7 @@ async function models() {
   scores.sort((a, b) => a.key.localeCompare(b.key) || b.score - a.score);
   return h("div", {},
     h("h1", {}, "Models"),
+    await lineupSection(),
     await benchSection(),
     await tuningSection(),
     await scoutSection(),
@@ -470,7 +471,10 @@ async function benchSection() {
       h("td", {}, new Date(o.started_at).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })),
       h("td", {}, o.label + (o.model ? " · " + o.model : "")),
       h("td", { class: "num" }, r.done ? r.passed + " / " + r.judged + (r.repeats > 1 ? " (all " + r.repeats + " runs: " + r.passed_every + ")" : "") : "running " + r.round.outcomes.filter((x) => x.settled).length + " / " + r.total),
-      h("td", { class: "muted small" }, "Forge " + o.version + (r.version ? " · bench " + r.version + (r.version !== b.version ? " (older bench)" : "") : ""))),
+      h("td", { class: "muted small" }, "Forge " + o.version + (r.version ? " · bench " + r.version + (r.version !== b.version ? " (older bench)" : "") : ""),
+        // A round on one model: promote it straight from its result.
+        r.done && o.model && !o.tuning && h("span", { onclick: (e) => e.stopPropagation(), style: "margin-left:8px" },
+          promotePicker(o.model, Object.keys(SKILL_TEXT), "general", "Promote for")))),
       open && h("tr", {}, h("td", { colspan: 4 }, h("div", { class: "table-wrap" }, h("table", { class: "small" },
         o.outcomes.map((x) => {
           const t = b.tasks.find((y) => y.task.key === x.key);

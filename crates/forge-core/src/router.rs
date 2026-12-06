@@ -382,6 +382,8 @@ async fn route(
         crate::reputation::skill_for(task.role.as_deref(), &task.kind, &task.title, &task.spec);
     let all_scores = store.scorecards(None)?;
     let busy = store.running_on(backend.name())? > 0;
+    let lineup = crate::lineup::load(store)?;
+    let trial = crate::lineup::on_trial(store)?;
     let mut need = Need {
         key: skill.to_string(),
         tools: profile.any_tools(),
@@ -391,10 +393,14 @@ async fn route(
             .filter(|(_, n)| *n >= 2)
             .map(|(m, _)| m)
             .collect(),
-        never: crate::reputation::avoided(
-            &crate::reputation::load_avoid(store)?,
-            &models,
-            &all_scores,
+        never: crate::lineup::never(
+            &lineup,
+            &crate::reputation::avoided(
+                &crate::reputation::load_avoid(store)?,
+                &models,
+                &all_scores,
+            ),
+            &trial,
         ),
         busy,
         context: env.config.models.context,
@@ -425,7 +431,7 @@ async fn route(
     } else {
         1.0
     };
-    Ok(rank(
+    let mut choice = rank(
         &env.config.router,
         backend.name(),
         &models,
@@ -434,7 +440,11 @@ async fn route(
         vram_mb(backend),
         &need,
         roll,
-    ))
+    );
+    if let Some(c) = choice.as_mut() {
+        crate::lineup::steer(&lineup, c, Some(task), random_unit());
+    }
+    Ok(choice)
 }
 
 /// The router's pick for one skill on one backend.
@@ -464,7 +474,12 @@ pub fn by_skill(
         .filter(|m| installed.contains(&m.name))
         .collect();
     let all = store.scorecards(None)?;
-    let never = crate::reputation::avoided(&crate::reputation::load_avoid(store)?, &models, &all);
+    let lineup = crate::lineup::load(store)?;
+    let never = crate::lineup::never(
+        &lineup,
+        &crate::reputation::avoided(&crate::reputation::load_avoid(store)?, &models, &all),
+        &crate::lineup::on_trial(store)?,
+    );
     let mut out = Vec::new();
     for skill in crate::reputation::SKILLS {
         let scores = crate::reputation::scores_for_skill(&all, skill);
@@ -474,7 +489,11 @@ pub fn by_skill(
             context,
             ..Default::default()
         };
-        let pick = rank(cfg, backend, &models, &scores, loaded, vram_mb, &need, 1.0);
+        let mut pick = rank(cfg, backend, &models, &scores, loaded, vram_mb, &need, 1.0);
+        if let Some(c) = pick.as_mut() {
+            // Promotions show; turns are by chance, so not here.
+            crate::lineup::steer(&lineup, c, None, 1.0);
+        }
         out.push(match pick {
             Some(c) => SkillPick {
                 skill: skill.into(),

@@ -351,6 +351,21 @@ impl Store {
             .collect())
     }
 
+    /// When each model last started a run, for the line-up's "not picked
+    /// for 30 days".
+    pub fn last_run_by_model(&self) -> Result<std::collections::HashMap<String, DateTime<Utc>>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT model, MAX(started_at) FROM runs GROUP BY model")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let (model, at) = row?;
+            out.insert(model, parse_time(&at)?);
+        }
+        Ok(out)
+    }
+
     pub fn scorecards(&self, key: Option<&str>) -> Result<Vec<Score>> {
         let mut stmt = self.conn.prepare(
             "SELECT COALESCE(backend, ''), model, COALESCE(skill, role, kind) AS k,
