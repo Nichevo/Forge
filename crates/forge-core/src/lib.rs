@@ -16,6 +16,7 @@ pub mod clarify;
 pub mod cloud;
 pub mod config;
 pub mod connections;
+pub mod containercheck;
 pub mod containment;
 pub mod costs;
 pub mod docs;

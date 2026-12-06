@@ -548,7 +548,7 @@ pub struct ContainerInfo {
     pub idle_minutes: Option<u64>,
 }
 
-fn docker_cmd(bin: &str) -> Command {
+pub(crate) fn docker_cmd(bin: &str) -> Command {
     let mut cmd = Command::new(bin);
     cmd.kill_on_drop(true).stdin(Stdio::null());
     #[cfg(windows)]
@@ -574,6 +574,11 @@ async fn docker(bin: &str, args: &[&str], within: Duration) -> Result<String> {
         );
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// [`docker`], for the container check.
+pub(crate) async fn docker_out(bin: &str, args: &[&str], within: Duration) -> Result<String> {
+    docker(bin, args, within).await
 }
 
 pub async fn status(bin: &str) -> DockerStatus {
@@ -878,6 +883,16 @@ impl std::error::Error for ContainerDown {}
 /// starting Docker if needed. Returns a note for each read-only folder
 /// left out because Docker could not see it.
 pub async fn ensure_container(p: &Plan) -> Result<Vec<String>> {
+    let (notes, made) = start_container(p).await?;
+    // A full check when none passed this week on this Forge, a quick
+    // one when the container was just made. A failure is kept, and
+    // commands in it ask again until a check passes.
+    let _ = crate::containercheck::after_start(p, made).await;
+    Ok(notes)
+}
+
+/// Start the container; true when it was made just now.
+async fn start_container(p: &Plan) -> Result<(Vec<String>, bool)> {
     ensure_docker(&p.docker).await?;
     std::fs::create_dir_all(&p.host_dir)
         .with_context(|| format!("making {}", p.host_dir.display()))?;
@@ -913,14 +928,14 @@ pub async fn ensure_container(p: &Plan) -> Result<Vec<String>> {
         Err(e) => Err(e),
     };
     match state.as_deref() {
-        Ok("true") => return Ok(Vec::new()),
+        Ok("true") => return Ok((Vec::new(), false)),
         Ok(_) => {
             // Stopped: start it again, or make it afresh if that fails.
             if docker(&p.docker, &["start", &p.container], Duration::from_secs(60))
                 .await
                 .is_ok()
             {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), false));
             }
             let _ = docker(
                 &p.docker,
@@ -968,7 +983,7 @@ pub async fn ensure_container(p: &Plan) -> Result<Vec<String>> {
         }
     }
     note_skipped(&p.data_dir, &p.container, &skipped);
-    Ok(skipped
+    let notes = skipped
         .iter()
         .map(|h| {
             format!(
@@ -976,7 +991,8 @@ pub async fn ensure_container(p: &Plan) -> Result<Vec<String>> {
                 read_target(h)
             )
         })
-        .collect())
+        .collect();
+    Ok((notes, true))
 }
 
 /// What a piece of code did.

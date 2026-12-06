@@ -470,6 +470,9 @@ pub struct Guard {
     rules: Option<crate::allow::CommandRules>,
     /// The epic whose container this task's commands run in, if any.
     epic: Option<i64>,
+    /// Forge's data folder and the task's container: your rules let
+    /// commands there through only while its container check holds.
+    container: Option<(PathBuf, String)>,
 }
 
 impl Guard {
@@ -489,6 +492,30 @@ impl Guard {
             ignore,
             rules: None,
             epic: None,
+            container: None,
+        }
+    }
+
+    /// The task's container, whose check decides whether your rules may
+    /// let its commands through.
+    pub fn set_container(&mut self, data_dir: &Path, container: &str) {
+        self.container = Some((data_dir.to_path_buf(), container.to_string()));
+    }
+
+    /// Why the container can't be trusted yet, or None.
+    fn container_doubt(&self) -> Option<String> {
+        let (dir, name) = self.container.as_ref()?;
+        crate::containercheck::why_not_trusted(dir, name)
+    }
+
+    /// A command your rules would let through in the container: through
+    /// while its check holds, otherwise asked with the reason.
+    fn by_rule_in_container(&self) -> Decision {
+        match self.container_doubt() {
+            None => Decision::Allow,
+            Some(why) => Decision::Ask(format!(
+                "your rules let commands in the container go ahead, but {why}"
+            )),
         }
     }
 
@@ -674,8 +701,6 @@ impl Guard {
                 }
                 if p.shell == Mode::Allow
                     || prefix_allowed(&p.commands, command)
-                    || self.rules.as_ref().is_some_and(|r| r.in_container)
-                    || self.epic_free(command)
                     || self
                         .rules
                         .as_ref()
@@ -683,6 +708,10 @@ impl Guard {
                         .is_some()
                 {
                     Decision::Allow
+                } else if self.rules.as_ref().is_some_and(|r| r.in_container)
+                    || self.epic_free(command)
+                {
+                    self.by_rule_in_container()
                 } else {
                     Decision::Ask(ASK_FIRST.into())
                 }
@@ -719,7 +748,7 @@ impl Guard {
             Action::GenerateImage(_) => gate(p.image, "image generation"),
             Action::Python(_) => match gate(p.python, "Python") {
                 Decision::Ask(_) if self.rules.as_ref().is_some_and(|r| r.in_container) => {
-                    Decision::Allow
+                    self.by_rule_in_container()
                 }
                 d => d,
             },
@@ -1415,6 +1444,44 @@ mod tests {
             g.check(&Action::Run("python script.py".into())),
             Decision::Ask(_)
         ));
+    }
+
+    #[test]
+    fn container_commands_go_ahead_only_while_its_check_holds() {
+        use crate::containercheck::{save, Check, Item};
+        let data = std::env::temp_dir().join(format!("forge-guard-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let test = Action::Contained("cd /work && python tests/test_tool.py".into());
+        let mut g = Guard::new(profile("coder"), &ws());
+        g.set_rules(crate::allow::CommandRules::default());
+        g.set_epic(Some(7));
+        g.set_container(&data, "forge-epic-7");
+        // Never checked: asks, and says why.
+        match g.check(&test) {
+            Decision::Ask(why) => assert!(why.contains("not been checked"), "{why}"),
+            d => panic!("{d:?}"),
+        }
+        let check = |passed: bool, full: bool| Check {
+            container: "forge-epic-7".into(),
+            at: chrono::Utc::now(),
+            full,
+            passed,
+            version: env!("CARGO_PKG_VERSION").into(),
+            items: vec![Item {
+                name: "No network".into(),
+                ok: passed,
+                detail: String::new(),
+            }],
+        };
+        save(&data, &check(true, true)).unwrap();
+        assert_eq!(g.check(&test), Decision::Allow);
+        // A failed quick check since: asks again, naming what failed.
+        save(&data, &check(false, false)).unwrap();
+        match g.check(&test) {
+            Decision::Ask(why) => assert!(why.contains("No network"), "{why}"),
+            d => panic!("{d:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]

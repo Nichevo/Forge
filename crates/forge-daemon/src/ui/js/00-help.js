@@ -174,6 +174,12 @@ const HELP = {
   "Last ten minutes": [
     "Live readings of CPU, RAM, VRAM, network and free disk, refreshed every few seconds, with what each running task holds."
   ],
+  // This PC › Containers
+  "Containers running now": [
+    "Each container Forge runs, what it is for, and its **Check**: proof that it is as locked down as Forge meant.",
+    "A **full check** reads Docker's real settings (no network, every capability dropped, read-only system, no new privileges, process and memory caps, only the task's folder mounted and other folders read-only, no Docker socket) and runs escape probes inside (reach the internet, write to the system or a read-only folder, see Docker or the PC's processes). It runs the first time, after each Forge update, weekly, and when you press **Check now**. A **quick check** of the settings runs each time a container is made.",
+    "Your rules that let commands in a container go ahead without asking only work while its last full check passed and is fresh. Otherwise those commands ask, with the reason, and a failed check shows on the Problems page.",
+  ],
 };
 
 // Paragraphs with **bold** and `code` parts.

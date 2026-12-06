@@ -241,6 +241,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
             "/api/sandbox/containers/:name/stop",
             post(sandbox_api::stop),
         )
+        .route(
+            "/api/sandbox/containers/:name/check",
+            post(sandbox_api::check_now),
+        )
         .route("/api/sandbox/profiles", post(sandbox_api::save_profile))
         .route(
             "/api/sandbox/profiles/:name",

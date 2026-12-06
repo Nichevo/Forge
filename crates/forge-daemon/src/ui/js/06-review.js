@@ -325,6 +325,23 @@ function whereItRuns(c, who) {
         : "not needed"));
 }
 
+// The container check's badge: passed (commands go ahead by your rules),
+// failed (they ask, with what failed) or not checked yet.
+function checkBadge(c) {
+  const k = c.check || {};
+  const last = k.quick && !k.quick.passed ? k.quick : k.full;
+  if (!last) return h("span", {}, pill("queued"), h("span", { class: "muted small" }, " not checked yet"));
+  const when = last.at ? " · " + ago(last.at) : "";
+  if (k.trusted) {
+    return h("span", { title: last.items.map((i) => "✓ " + i.name).join("\n") }, pill("done"), h("span", { class: "muted small" }, " passed" + when));
+  }
+  const failed = last.items.filter((i) => !i.ok);
+  return h("div", {},
+    pill(failed.length ? "failed" : "queued"), h("span", { class: "muted small" }, failed.length ? " failed" + when : " " + (k.why_not || "not trusted yet")),
+    failed.length ? h("ul", { class: "small", style: "margin:4px 0 0 16px;padding:0" },
+      failed.map((i) => h("li", {}, i.name + (i.detail ? ": " + i.detail : "")))) : null);
+}
+
 async function containers() {
   const r = await api("GET", "/api/sandbox");
   sandboxCache = r;
@@ -350,16 +367,20 @@ async function containers() {
       h("div", { class: "row small", style: "margin-top:10px" },
         h("span", { class: "muted" }, "Stop the shared container after"), idle, h("span", { class: "muted" }, "minutes unused"),
         h("button", { class: "small", onclick: act(() => api("POST", "/api/sandbox/enabled", { enabled: r.enabled, idle_minutes: Number(idle.value) }), "Saved") }, "Save"))),
-    h("h2", {}, "Running now"),
+    h("h2", {}, "Containers running now"),
     r.containers.length ? h("div", { class: "table-wrap" }, h("table", {},
-      h("tr", {}, h("th", {}, "Container"), h("th", {}, "For"), h("th", {}, "State"), h("th", { class: "num" }, "CPU"), h("th", {}, "Memory"), h("th", {}, "")),
+      h("tr", {}, h("th", {}, "Container"), h("th", {}, "For"), h("th", {}, "State"), h("th", {}, "Check"), h("th", { class: "num" }, "CPU"), h("th", {}, "Memory"), h("th", {}, "")),
       r.containers.map((c) => h("tr", {},
         h("td", {}, c.name, h("div", { class: "muted small" }, c.profile)),
         h("td", {}, c.kind === "shared" ? "Every ordinary task" : h("a", { href: "#/tasks/" + c.task_id }, "Task #" + c.task_id)),
         h("td", {}, pill(c.running ? "running" : "stopped"), h("div", { class: "muted small" }, c.status + (c.idle_minutes !== null && c.idle_minutes !== undefined ? " · used " + c.idle_minutes + " min ago" : ""))),
+        h("td", {}, checkBadge(c)),
         h("td", { class: "num" }, c.cpu_percent !== null && c.cpu_percent !== undefined ? c.cpu_percent.toFixed(1) + "%" : "–"),
         h("td", { class: "small" }, c.memory || "–"),
-        h("td", {}, c.running && h("button", { class: "small", onclick: act(() => api("POST", "/api/sandbox/containers/" + encodeURIComponent(c.name) + "/stop", {}), "Stopped") }, c.kind === "shared" ? "Stop" : "Remove"))))))
+        h("td", {}, c.running && h("div", { class: "row" },
+          h("button", { class: "small", onclick: act(() => api("POST", "/api/sandbox/containers/" + encodeURIComponent(c.name) + "/check", {}),
+            (x) => x.check && x.check.trusted ? "Check passed" : "Check failed: see the row") }, "Check now"),
+          h("button", { class: "small", onclick: act(() => api("POST", "/api/sandbox/containers/" + encodeURIComponent(c.name) + "/stop", {}), "Stopped") }, c.kind === "shared" ? "Stop" : "Remove")))))))
       : empty(d.running ? "None. The shared container starts when a task first runs Python." : "None."),
     h("h2", {}, "Container profiles"),
     h("p", { class: "muted small" }, "What a container has installed. Pick one for a task on Home or on the task's page. Forge builds each image the first time it is used, or when you press Build."),
