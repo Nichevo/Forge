@@ -38,6 +38,7 @@ pub use prompt::*;
 mod calls;
 pub use calls::*;
 mod finish;
+mod repeats;
 pub use finish::*;
 mod window;
 pub use window::*;
@@ -729,6 +730,7 @@ pub async fn run_task<H: RunHooks>(
     let mut outcome_nudged = false;
     let mut check_back: Option<(chrono::DateTime<chrono::Utc>, String)> = None;
     let mut tool_errors: std::collections::HashMap<String, usize> = Default::default();
+    let mut repeats = repeats::Repeats::default();
     let mut gaps_noted: std::collections::HashSet<String> = Default::default();
     // Tokens in use after the last turn, to shorten older steps in time.
     let mut last_used = 0u64;
@@ -1703,6 +1705,19 @@ pub async fn run_task<H: RunHooks>(
                     }
                 }
             }
+            // The same call with the same result, again and again: stuck.
+            let mut result = result;
+            let same = repeats.note(&call.name, &call.arguments, &result);
+            let stuck = same >= repeats::STOP_AT;
+            if same == repeats::NUDGE_AT {
+                store.add_event(
+                    run_id,
+                    "nudge",
+                    &json!({"why": "the same call again", "tool": call.name}),
+                )?;
+                result.push_str("\n\n");
+                result.push_str(repeats::NUDGE);
+            }
             let mut msg = ChatMessage::tool_result(&call, result);
             if !images.is_empty() {
                 store.add_event(run_id, "image", &json!({"files": images}))?;
@@ -1716,6 +1731,14 @@ pub async fn run_task<H: RunHooks>(
             // help, so stop here and say what to do.
             if let Some(why) = toolbox.container_down.take() {
                 break 'run LoopEnd::Waiting(container_down_ask(&why));
+            }
+            if stuck {
+                break 'run LoopEnd::HandBack(format!(
+                    "it made the same {} call {} times and got the same result each time, so it stopped \
+                     instead of going round in circles",
+                    call.name,
+                    repeats::STOP_AT
+                ));
             }
         }
     };

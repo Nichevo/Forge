@@ -1259,3 +1259,46 @@ async fn your_reply_to_a_hand_back_reaches_the_model() {
         .iter()
         .any(|e| e.kind == "note" && e.data["hand_back_answered"] == true));
 }
+
+#[tokio::test]
+async fn the_same_call_over_and_over_is_stopped() {
+    let same = || {
+        (
+            "application/x-ndjson",
+            tool_chunk("list_dir", serde_json::json!({"path":"."})),
+        )
+    };
+    let (url, seen) = scripted_server(vec![same(), same(), same(), same(), same()]).await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("same-call");
+    let mut store = Store::open_in_memory().unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: "Look around".into(),
+            profile: Some("read-only".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(&report.outcome, Outcome::Waiting(w) if w.contains("same list_dir call 5 times")),
+        "{report:?}"
+    );
+    // Told on the third time, before it was stopped.
+    assert!(seen.lock().unwrap()[3].contains("third time you made this exact call"));
+    let events = store.list_events(report.run_id).unwrap();
+    assert!(events
+        .iter()
+        .any(|e| e.kind == "nudge" && e.data["why"] == "the same call again"));
+}
