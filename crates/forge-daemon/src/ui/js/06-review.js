@@ -330,14 +330,15 @@ function whereItRuns(c, who) {
 function checkBadge(c) {
   const k = c.check || {};
   const last = k.quick && !k.quick.passed ? k.quick : k.full;
-  if (!last) return h("span", {}, pill("queued"), h("span", { class: "muted small" }, " not checked yet"));
-  const when = last.at ? " · " + ago(last.at) : "";
+  const badge = (cls, word) => h("span", { class: "pill " + cls }, word);
+  if (!last) return h("span", {}, badge("queued", "not checked"), h("span", { class: "muted small" }, " asks until checked"));
+  const when = last.at ? " " + ago(last.at) : "";
   if (k.trusted) {
-    return h("span", { title: last.items.map((i) => "✓ " + i.name).join("\n") }, pill("done"), h("span", { class: "muted small" }, " passed" + when));
+    return h("span", { title: last.items.map((i) => "✓ " + i.name).join("\n") }, badge("done", "passed"), h("span", { class: "muted small" }, when));
   }
   const failed = last.items.filter((i) => !i.ok);
   return h("div", {},
-    pill(failed.length ? "failed" : "queued"), h("span", { class: "muted small" }, failed.length ? " failed" + when : " " + (k.why_not || "not trusted yet")),
+    badge(failed.length ? "failed" : "queued", failed.length ? "failed" : "due again"), h("span", { class: "muted small" }, failed.length ? when + " · asks first" : " " + (k.why_not || "not trusted yet")),
     failed.length ? h("ul", { class: "small", style: "margin:4px 0 0 16px;padding:0" },
       failed.map((i) => h("li", {}, i.name + (i.detail ? ": " + i.detail : "")))) : null);
 }

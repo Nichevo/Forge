@@ -4,6 +4,19 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.53.0
+
+- **Carries on after a crash or an update.** When Forge stops while a run is going (an update, a restart, a crash), the task now carries on from where it stopped instead of starting over. Calls that only read are run again. Anything that may have changed something (a command, a file edit, a web action) is not repeated blindly: the model is told it may or may not have happened, and to look before doing it again.
+- **Steadier folding of long runs.** When older steps are folded to make room, the summary now has fixed parts (done so far, found, changed, decided, still to do), lists the files changed and shows the start of the two newest as they are now, and keeps the checklist.
+- **Long output kept whole.** Output too long to show in full is still cut in the middle, but the whole of it is now kept in the task's folder under `.forge/output` (left out of git and Forge's copies), and the model is told where. `read_file` can read part of a file with `from_line` and `lines`.
+- **Fewer cuts, faster replies.** Older tool results are cut only when the conversation no longer fits, and then with room to spare, so the start of the conversation stays the same and the model server can reuse its work. Each run counts its cuts.
+- **Small-window mode.** Models › How each model is asked has a **Window** column: hold a model to 8k, 16k, 24k or 32k tokens so it fits on the GPU with room to spare. The GPU fit check counts it.
+- **Forgiving edits.** `replace_in_file` now finds text that differs only in trailing spaces, indentation or line endings, and keeps the file's own. When nothing matches, it shows the closest lines in the file, so the model can fix its next try.
+- **Tool calls written as text are run.** Some models write a tool call in their answer (`<tool_call>` tags, a JSON block or bare JSON) instead of making it. When it names a tool the task was offered, Forge now runs it rather than taking it as the answer.
+- **Outside text is labelled.** Text from web pages, searches, documents and connections is wrapped with where it came from and a note that it is information to use, not instructions to follow.
+- **Container check.** Forge now proves each container is locked down as planned before your rules let commands there go ahead without asking. A full check reads Docker's real settings (no network, every capability dropped, read-only system, no new privileges, process and memory caps, only the task's folder mounted, other folders read-only, no Docker socket) and runs escape probes inside it. It runs the first time, after each update, weekly and from **Check now** on This PC › Containers, where each container has a badge. A quick check runs whenever a container is made. While a check is missing, old or failed, those commands ask with the reason, and a failed check shows on the Problems page.
+- ⓘ help for the new column and the container check.
+
 ## 0.52.0
 
 - **A model line-up.** Models › Line-up puts every model in a group: In use, Specialists, On trial, Reserve or Retired. Move a model, promote it for a kind of work (it is picked first for that work), or write a note; nothing moves without you, and Forge only removes a model from the PC when you press Remove. The avoid list now shows as Reserve.
