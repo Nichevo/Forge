@@ -55,11 +55,17 @@ const HOTKEY_KEY: u32 = b'F' as u32;
 const MENU_OPEN: usize = 1;
 const MENU_HOLD: usize = 2;
 const MENU_QUIT: usize = 3;
+const MENU_STOP_BENCH: usize = 4;
+const MENU_SKIP_BENCH: usize = 5;
 
 /// What the icon asks the poller to do.
 enum Command {
     Open(String),
     Hold(bool),
+    /// Stop the running bench round (its batch).
+    StopBench(String),
+    /// No bench round or model trial tonight.
+    SkipBench,
     Quit,
 }
 
@@ -70,6 +76,8 @@ struct State {
     running: usize,
     on_hold: bool,
     stepping_aside: Option<String>,
+    /// The bench round running now, if any.
+    bench: Option<String>,
     /// Notifications not shown yet: (title, body, kind, link).
     news: VecDeque<(String, String, String, String)>,
     /// Where the last notification leads.
@@ -344,6 +352,7 @@ fn windows_state() -> &'static str {
 
 fn show_menu(hwnd: HWND) {
     let on_hold = STATE.locked().as_ref().is_some_and(|s| s.on_hold);
+    let bench = STATE.locked().as_ref().and_then(|s| s.bench.clone());
     // SAFETY: the menu and its strings live until TrackPopupMenu returns,
     // and the menu is destroyed after.
     let chosen = unsafe {
@@ -351,6 +360,8 @@ fn show_menu(hwnd: HWND) {
         let open = wide("Open Forge");
         let hold = wide("Hold new tasks");
         let quit = wide("Close this icon");
+        let stop_bench = wide("Stop the bench round");
+        let skip_bench = wide("Skip tonight's bench");
         AppendMenuW(menu, MF_STRING, MENU_OPEN, open.as_ptr());
         AppendMenuW(
             menu,
@@ -358,6 +369,10 @@ fn show_menu(hwnd: HWND) {
             MENU_HOLD,
             hold.as_ptr(),
         );
+        if bench.is_some() {
+            AppendMenuW(menu, MF_STRING, MENU_STOP_BENCH, stop_bench.as_ptr());
+        }
+        AppendMenuW(menu, MF_STRING, MENU_SKIP_BENCH, skip_bench.as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(menu, MF_STRING, MENU_QUIT, quit.as_ptr());
         let mut pt = POINT { x: 0, y: 0 };
@@ -379,6 +394,12 @@ fn show_menu(hwnd: HWND) {
     match chosen {
         MENU_OPEN => send(Command::Open("/".into())),
         MENU_HOLD => send(Command::Hold(!on_hold)),
+        MENU_STOP_BENCH => {
+            if let Some(b) = bench {
+                send(Command::StopBench(b));
+            }
+        }
+        MENU_SKIP_BENCH => send(Command::SkipBench),
         MENU_QUIT => {
             remove_icon(hwnd);
             // SAFETY: ends this thread's message loop.
@@ -489,6 +510,7 @@ async fn poll(paths: Paths, cfg: ForgeConfig, mut rx: mpsc::UnboundedReceiver<Co
                             s.running = v["running"].as_u64().unwrap_or(0) as usize;
                             s.on_hold = v["on_hold"].as_bool().unwrap_or(false);
                             s.stepping_aside = v["stepping_aside"].as_str().map(String::from);
+                            s.bench = v["bench_batch"].as_str().map(String::from);
                             for n in v["notices"].as_array().into_iter().flatten() {
                                 let text = |k: &str| n[k].as_str().unwrap_or_default().to_string();
                                 s.news.push_back((text("title"), text("body"), text("kind"), text("link")));
@@ -524,6 +546,27 @@ async fn poll(paths: Paths, cfg: ForgeConfig, mut rx: mpsc::UnboundedReceiver<Co
                     if let Err(e) = desktop::open_window_at(&paths, &cfg, &page).await {
                         eprintln!("opening the window: {e:#}");
                     }
+                }
+                Some(Command::StopBench(batch)) => {
+                    let token = crate::read_local_token(&paths.data_dir).unwrap_or_default();
+                    let _ = http
+                        .post(format!("{base}/api/bench/stop"))
+                        .bearer_auth(token)
+                        .json(&serde_json::json!({"batch": batch}))
+                        .timeout(Duration::from_secs(5))
+                        .send()
+                        .await;
+                    tick.reset_immediately();
+                }
+                Some(Command::SkipBench) => {
+                    let token = crate::read_local_token(&paths.data_dir).unwrap_or_default();
+                    let _ = http
+                        .post(format!("{base}/api/bench/skip"))
+                        .bearer_auth(token)
+                        .json(&serde_json::json!({"on": true}))
+                        .timeout(Duration::from_secs(5))
+                        .send()
+                        .await;
                 }
                 Some(Command::Hold(on)) => {
                     let token = crate::read_local_token(&paths.data_dir).unwrap_or_default();

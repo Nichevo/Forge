@@ -205,12 +205,34 @@ impl Round {
 pub struct Settings {
     /// Run a round every night while the PC is idle.
     pub nightly: bool,
+    /// "Skip tonight": no nightly round, and no model trial, before this.
+    #[serde(default)]
+    pub skip_until: Option<DateTime<Utc>>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { nightly: true }
+        Self {
+            nightly: true,
+            skip_until: None,
+        }
     }
+}
+
+impl Settings {
+    /// You said to skip tonight's bench.
+    pub fn skipping(&self) -> bool {
+        self.skip_until.is_some_and(|t| t > Utc::now())
+    }
+}
+
+/// Skip tonight: no nightly round or model trial for the next 20 hours,
+/// so pressing it in the evening or in the small hours both skip one night.
+pub fn skip_tonight(store: &Store) -> Result<Settings> {
+    let mut s = settings(store)?;
+    s.skip_until = Some(Utc::now() + Duration::hours(20));
+    save_settings(store, &s)?;
+    Ok(s)
 }
 
 pub fn settings(store: &Store) -> Result<Settings> {
@@ -731,7 +753,8 @@ pub fn settle(store: &Store) -> Result<Vec<Round>> {
 
 /// Is a nightly round due? Once a day, not while one is running.
 pub fn nightly_due(store: &Store) -> Result<bool> {
-    if !settings(store)?.nightly {
+    let s = settings(store)?;
+    if !s.nightly || s.skipping() {
         return Ok(false);
     }
     let all = rounds(store)?;
@@ -1009,6 +1032,28 @@ pub fn built_in() -> Vec<BenchTask> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn skip_tonight_holds_the_nightly_round() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(nightly_due(&store).unwrap());
+        let s = skip_tonight(&store).unwrap();
+        assert!(s.skipping());
+        assert!(!nightly_due(&store).unwrap());
+        let mut s = settings(&store).unwrap();
+        s.skip_until = Some(Utc::now() - Duration::minutes(1));
+        save_settings(&store, &s).unwrap();
+        assert!(
+            nightly_due(&store).unwrap(),
+            "over once the time has passed"
+        );
+        // Settings saved before 0.49.1 still load.
+        store
+            .set_setting(SETTINGS_KEY, &serde_json::json!({"nightly": false}))
+            .unwrap();
+        assert!(!settings(&store).unwrap().nightly);
+    }
+
     use super::*;
 
     #[test]

@@ -353,6 +353,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/bench/run", post(crate::bench_api::run_now))
         .route("/api/bench/lean", post(crate::bench_api::save_lean))
         .route("/api/bench/stop", post(crate::bench_api::stop))
+        .route("/api/bench/skip", post(crate::bench_api::skip))
         .route("/api/bench/tasks", post(crate::bench_api::put_task))
         .route(
             "/api/bench/tasks/:key",

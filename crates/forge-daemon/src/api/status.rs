@@ -92,6 +92,8 @@ pub(super) async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
             .collect::<Vec<_>>(),
         // Models the scout tried, waiting for Keep or Remove.
         "scout_decide": crate::scout_api::to_decide(&store)?,
+        // The bench and model trials at night, for the Background line.
+        "background": crate::bench_api::background(&shared)?,
         // Epic plans waiting for your answers and OK.
         "epic_reviews": store
             .list_epics()?

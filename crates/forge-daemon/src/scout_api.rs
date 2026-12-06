@@ -70,7 +70,7 @@ fn ollama_models_dir() -> std::path::PathBuf {
 
 /// In plain words, what the waiting trials wait for before Forge downloads
 /// them on its own.
-fn waiting_for(shared: &Shared) -> anyhow::Result<String> {
+pub(crate) fn waiting_for(shared: &Shared) -> anyhow::Result<String> {
     let models = &shared.env.config.models;
     let (a, b) = models.hours();
     let hour = |h: u32| match h {
@@ -80,6 +80,9 @@ fn waiting_for(shared: &Shared) -> anyhow::Result<String> {
         h => format!("{} PM", h - 12),
     };
     let mut why = Vec::new();
+    if forge_core::bench::settings(&shared.store()?)?.skipping() {
+        why.push("tomorrow night, since you skipped tonight".to_string());
+    }
     if !models.in_trial_hours(chrono::Local::now().hour()) {
         why.push(format!("the trial hours ({} to {})", hour(a), hour(b)));
     }
@@ -389,6 +392,14 @@ async fn tick(shared: &Arc<Shared>) -> anyhow::Result<()> {
             .find(|r| Some(&r.batch) == t.batch.as_ref());
         match round {
             Some(r) if !r.done() => return Ok(()),
+            // Stopped before any task could be judged: nothing to go on.
+            Some(r) if r.judged() == 0 => {
+                scout::update(&store, &t.model, |t| {
+                    t.state = "failed".into();
+                    t.note = "its bench round was stopped before any result".into();
+                    t.tried_at = Some(chrono::Utc::now());
+                })?;
+            }
             Some(r) => {
                 scout::update(&store, &t.model, |t| {
                     t.state = "tried".into();
@@ -416,7 +427,8 @@ async fn tick(shared: &Arc<Shared>) -> anyhow::Result<()> {
         .in_trial_hours(chrono::Local::now().hour());
     let away = forge_core::resources::idle_seconds().is_none_or(|s| s >= IDLE_FOR);
     let bench_running = forge_core::bench::rounds(&store)?.iter().any(|r| !r.done());
-    if !night || !away || busy(shared) || bench_running {
+    let skipped = forge_core::bench::settings(&store)?.skipping();
+    if !night || !away || busy(shared) || bench_running || skipped {
         return Ok(());
     }
     let s = scout::load(&store)?;
