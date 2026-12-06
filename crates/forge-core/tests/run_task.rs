@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use forge_core::backend::{Backend, BackendConfig, BackendKind};
+use forge_core::chat::{ChatMessage, ToolCall};
 use forge_core::ollama::OllamaClient;
 use forge_core::runner::{run_task, Answer, Env, Outcome, RunHooks, RunOptions, Unattended};
 use forge_core::store::{NewTask, RunStatus, Store, TaskStatus};
@@ -1378,4 +1379,74 @@ async fn thinking_and_sampling_follow_the_models_tuning() {
             "keep={keep}"
         );
     }
+}
+
+#[tokio::test]
+async fn after_forge_stops_midway_changes_are_not_redone_blindly() {
+    let (url, seen) = scripted_server(vec![(
+        "application/x-ndjson",
+        final_chunk("Checked: the notes file was not written, so I wrote it."),
+    )])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("stopped-midway");
+    let mut store = Store::open_in_memory().unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "notes".into(),
+            title: "Write notes.txt".into(),
+            profile: Some("coder".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    // A run that was going when Forge stopped: its last turn asked to write
+    // a file and to read one, with no results yet.
+    let old = store.start_run(task.id, "local", "m", None).unwrap();
+    let write = ToolCall {
+        id: "w1".into(),
+        name: "write_file".into(),
+        arguments: serde_json::json!({"path": "notes.txt", "content": "x"}),
+    };
+    let read = ToolCall {
+        id: "r1".into(),
+        name: "list_dir".into(),
+        arguments: serde_json::json!({"path": "."}),
+    };
+    for m in [
+        ChatMessage::system("You are a helper."),
+        ChatMessage::user("Write notes.txt"),
+        ChatMessage::assistant("", vec![write, read]),
+    ] {
+        store
+            .add_event(old, "message", &serde_json::to_value(&m).unwrap())
+            .unwrap();
+    }
+    store.cancel_stale_runs().unwrap();
+    assert!(store.stopped_midway(old).unwrap());
+
+    let mut opts = RunOptions::new("m");
+    opts.resume_from = Some((old, None));
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &opts,
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let ws = std::path::PathBuf::from(report.workspace.unwrap());
+    assert!(!ws.join("notes.txt").exists(), "the write was not redone");
+    let req = seen.lock().unwrap()[0].clone();
+    assert!(req.contains("may or may not have happened"), "{req}");
+    // The read-only call ran again: its result is a real listing.
+    let events = store.list_events(report.run_id).unwrap();
+    assert_eq!(
+        events.iter().filter(|e| e.kind == "decision").count(),
+        1,
+        "only list_dir ran"
+    );
 }

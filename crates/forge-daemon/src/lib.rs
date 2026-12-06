@@ -602,18 +602,33 @@ pub fn prepare(shared: &Shared) -> Result<()> {
     if let Some(list) = store.get_setting(forge_core::aside::NEVER_KEY)? {
         *shared.never_aside_list.locked() = serde_json::from_value(list).unwrap_or_default();
     }
+    // Each task's run that was going when Forge stopped.
+    let mut stopped: std::collections::HashMap<i64, i64> = Default::default();
     for run in store.list_runs(None)? {
         if run.status == forge_core::store::RunStatus::Running {
             store.expire_approvals(Some(run.id))?;
+            let e = stopped.entry(run.task_id).or_insert(run.id);
+            *e = (*e).max(run.id);
         }
     }
     store.cancel_stale_runs()?;
     for t in store.tasks_with_status(forge_core::store::TaskStatus::Running)? {
+        // Carry on from where it was, when its steps were kept; the run
+        // is told its last calls may or may not have happened.
+        let from = stopped
+            .get(&t.id)
+            .copied()
+            .filter(|r| store.messages_until(*r, None).is_ok_and(|m| m.len() > 2));
+        store.set_task_resume(t.id, from)?;
         store.add_note(
             t.id,
             "forge",
             "message",
-            "Forge restarted while this task was running; it will run again.",
+            if from.is_some() {
+                "Forge restarted while this task was running; it carries on from where it stopped."
+            } else {
+                "Forge restarted while this task was running; it will run again."
+            },
         )?;
         store.set_task_status(t.id, forge_core::store::TaskStatus::Queued)?;
     }

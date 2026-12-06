@@ -770,6 +770,26 @@ pub async fn run_task<H: RunHooks>(
     // Tool calls left without results by an earlier run (a question or an
     // approval that was waiting) are handled first.
     let mut pending: Vec<ToolCall> = unanswered_calls(&messages);
+    // Forge stopped while the run before was going (an update, a restart,
+    // a crash): calls that change things may already have happened, so
+    // they are not run again blindly, and the model is told.
+    if let Some((from, _)) = opts.resume_from {
+        if store.stopped_midway(from)? {
+            let (redo, answered) = after_stop(std::mem::take(&mut pending));
+            for m in answered {
+                store.add_event(run_id, "message", &serde_json::to_value(&m)?)?;
+                messages.push(m);
+            }
+            pending = redo;
+            if pending.is_empty() {
+                let m = ChatMessage::user(CARRY_ON_AFTER_STOP);
+                store.add_event(run_id, "message", &serde_json::to_value(&m)?)?;
+                messages.push(m);
+            }
+            store.add_event(run_id, "note", &json!({"carried_on_after_stop": from}))?;
+            hooks.event("resumed", &json!({"after_stop": from}));
+        }
+    }
 
     // Messages you send while it works are passed on at its next step.
     let mut last_note = store
