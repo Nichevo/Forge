@@ -1,0 +1,143 @@
+//! Model tuning (see `forge_core::tuning`): how each model is asked, its
+//! trials on the bench, and the part of the bench loop that runs them.
+
+use std::sync::Arc;
+
+use axum::extract::State;
+use axum::Json;
+use chrono::Timelike;
+use forge_core::tuning::{self, Sampling};
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::api::ApiResult;
+use crate::variety_api::{busy, IDLE_FOR};
+use crate::Shared;
+
+/// Every installed model with how it is asked, plus the trials.
+pub async fn page(State(shared): State<Arc<Shared>>) -> ApiResult {
+    let store = shared.store()?;
+    let set = tuning::all(&store)?;
+    let mut models: Vec<serde_json::Value> = store
+        .list_models(None)?
+        .into_iter()
+        .filter(|m| !m.capabilities.iter().any(|c| c == "embedding"))
+        .map(|m| {
+            let t = set.get(&m.name).cloned().unwrap_or_default();
+            json!({
+                "model": m.name,
+                "backend": m.backend,
+                "family": tuning::family(&m.name),
+                "family_profile": tuning::family_profile(&m.name),
+                "thinks": m.capabilities.iter().any(|c| c == "thinking"),
+                "tuning": t,
+                "describe": t.describe(),
+            })
+        })
+        .collect();
+    models.sort_by(|a, b| a["model"].as_str().cmp(&b["model"].as_str()));
+    Ok(Json(json!({
+        "models": models,
+        "trials": tuning::trials(&store)?,
+        "repeats": forge_core::bench::settings(&store)?.repeats,
+        "active": forge_core::bench::tasks(&store)?.iter().filter(|t| t.active).count(),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct TrialBody {
+    pub model: String,
+    /// Run its rounds as soon as the PC is free, not only at night.
+    #[serde(default)]
+    pub now: bool,
+}
+
+/// Queue a tuning trial for a model.
+pub async fn trial(State(shared): State<Arc<Shared>>, Json(b): Json<TrialBody>) -> ApiResult {
+    let store = shared.store()?;
+    let rec = store
+        .list_models(None)?
+        .into_iter()
+        .find(|m| m.name == b.model);
+    let thinks = rec
+        .as_ref()
+        .is_some_and(|m| m.capabilities.iter().any(|c| c == "thinking"));
+    let t = tuning::queue(
+        &store,
+        &b.model,
+        rec.as_ref().map(|m| m.backend.as_str()),
+        thinks,
+        b.now,
+    )?;
+    shared.wake.notify_one();
+    Ok(Json(json!({"trial": t})))
+}
+
+/// Stop the running trial.
+pub async fn stop(State(shared): State<Arc<Shared>>) -> ApiResult {
+    tuning::stop(&shared.store()?)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+pub struct SetBody {
+    pub model: String,
+    /// Empty: back to the usual, open to trials again.
+    #[serde(default)]
+    pub sampling: Option<Sampling>,
+    #[serde(default)]
+    pub keep_thinking: bool,
+}
+
+/// Set a model's tuning by hand, or reset it.
+pub async fn set(State(shared): State<Arc<Shared>>, Json(b): Json<SetBody>) -> ApiResult {
+    let store = shared.store()?;
+    match b.sampling {
+        Some(s) => {
+            let t = tuning::set_by_hand(&store, &b.model, s, b.keep_thinking)?;
+            Ok(Json(json!({"tuning": t})))
+        }
+        None => {
+            tuning::reset(&store, &b.model)?;
+            Ok(Json(json!({"tuning": tuning::Tuning::default()})))
+        }
+    }
+}
+
+/// The bench loop's tuning part: say how a finished trial went, and start
+/// a trial's next round. True when a trial holds the bench, so the nightly
+/// round waits.
+pub(crate) async fn tick(shared: &Arc<Shared>) -> anyhow::Result<bool> {
+    let store = shared.store()?;
+    if let Some(said) = tuning::finish(&store)? {
+        shared
+            .notify(
+                "Tuning trial finished",
+                &format!("{said} See Models › Bench."),
+                "control_knobs",
+            )
+            .await;
+    }
+    let Some(now) = tuning::wants_round(&store)? else {
+        // A trial whose last round still runs holds the bench too.
+        return Ok(tuning::open_trial(&store)?.is_some());
+    };
+    if busy(shared) {
+        return Ok(true);
+    }
+    if !now {
+        let night = shared
+            .env
+            .config
+            .models
+            .in_trial_hours(chrono::Local::now().hour());
+        let away = forge_core::resources::idle_seconds().is_none_or(|s| s >= IDLE_FOR);
+        if !(night && away) {
+            return Ok(true);
+        }
+    }
+    if tuning::next_round(&store, &shared.paths.data_dir)?.is_some() {
+        shared.wake.notify_one();
+    }
+    Ok(true)
+}

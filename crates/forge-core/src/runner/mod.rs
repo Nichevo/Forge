@@ -709,9 +709,19 @@ pub async fn run_task<H: RunHooks>(
             .iter()
             .find(|m| m.name == opts.model)
             .is_some_and(|m| m.capabilities.iter().any(|c| c == "thinking"));
+    // How this model is asked: its sampling and whether its thinking is
+    // kept between turns. A bench round of a tuning trial asks its way.
+    let tuning = match crate::bench::tuning_for(store, &task)? {
+        Some(t) => t,
+        None => crate::tuning::get(store, &opts.model)?,
+    };
+    let sampling = tuning.profile(&opts.model);
     let mut chat_opts = ChatOptions {
         num_ctx,
-        temperature: opts.temperature,
+        temperature: opts.temperature.or(sampling.temperature),
+        top_p: sampling.top_p,
+        top_k: sampling.top_k,
+        min_p: sampling.min_p,
         keep_alive: (on_ollama && backend.config().is_local()).then(|| KEEP_LOADED.to_string()),
         think: (thinks && (planning || task.handbacks > 0)).then_some(true),
         ..Default::default()
@@ -971,7 +981,12 @@ pub async fn run_task<H: RunHooks>(
                 )?;
             }
             let mut msg = ChatMessage::assistant(reply.content.clone(), reply.tool_calls.clone());
-            msg.raw = reply.raw.clone();
+            // A thinking model's thinking goes back with its turn only when
+            // its tuning keeps it; other raw parts (Claude's) always do.
+            msg.raw = reply
+                .raw
+                .clone()
+                .filter(|raw| tuning.keep_thinking || raw.get("thinking").is_none());
             store.add_event(run_id, "message", &serde_json::to_value(&msg)?)?;
             messages.push(msg);
             if reply.tool_calls.is_empty() {

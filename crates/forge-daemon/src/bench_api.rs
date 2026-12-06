@@ -265,6 +265,10 @@ async fn tick(shared: &Arc<Shared>) -> anyhow::Result<()> {
             )
             .await;
     }
+    // A tuning trial holds the bench until its rounds are done.
+    if crate::tuning_api::tick(shared).await? {
+        return Ok(());
+    }
     let due = bench::nightly_due(&shared.store()?)?;
     if !due || busy(shared) {
         return Ok(());

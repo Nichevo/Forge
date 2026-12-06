@@ -1302,3 +1302,70 @@ async fn the_same_call_over_and_over_is_stopped() {
         .iter()
         .any(|e| e.kind == "nudge" && e.data["why"] == "the same call again"));
 }
+
+/// A tool call with thinking before it, as a thinking model sends it.
+fn thinking_tool_chunk(thinking: &str, name: &str, args: serde_json::Value) -> String {
+    format!(
+        "{}\n{}",
+        serde_json::json!({"message":{"role":"assistant","content":"","thinking":thinking},"done":false}),
+        tool_chunk(name, args)
+    )
+}
+
+#[tokio::test]
+async fn thinking_and_sampling_follow_the_models_tuning() {
+    for keep in [false, true] {
+        let (url, seen) = scripted_server(vec![
+            (
+                "application/x-ndjson",
+                thinking_tool_chunk(
+                    "the plan: write it, then answer",
+                    "write_file",
+                    serde_json::json!({"path":"a.txt","content":"x"}),
+                ),
+            ),
+            ("application/x-ndjson", final_chunk("Wrote a.txt")),
+        ])
+        .await;
+        let client = backend("local", BackendKind::Ollama, &url);
+        let mut env = Env::ephemeral();
+        env.data_dir = temp_dir(&format!("tuning-{keep}"));
+        let mut store = Store::open_in_memory().unwrap();
+        forge_core::tuning::set_by_hand(
+            &store,
+            "qwen3:8b",
+            forge_core::tuning::Sampling::Family,
+            keep,
+        )
+        .unwrap();
+        let task = store
+            .add_task(&NewTask {
+                project: "notes".into(),
+                title: "Write a.txt".into(),
+                profile: Some("coder".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let report = run_task(
+            &mut store,
+            &env,
+            &client,
+            task.id,
+            &RunOptions::new("qwen3:8b"),
+            &mut Unattended(|_: &str| {}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+        let requests = seen.lock().unwrap().clone();
+        // The family's sampling is sent with every request.
+        assert!(requests[0].contains("\"top_k\":20"), "{}", requests[0]);
+        assert!(requests[0].contains("\"temperature\":0.6"));
+        // The thinking goes back with the model's turn only when kept.
+        assert_eq!(
+            requests[1].contains("the plan: write it"),
+            keep,
+            "keep={keep}"
+        );
+    }
+}

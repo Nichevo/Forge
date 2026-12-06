@@ -195,6 +195,10 @@ pub struct Round {
     /// rounds of the same version compare fairly.
     #[serde(default)]
     pub bench_version: String,
+    /// A tuning trial's variant: every task of the round is asked this
+    /// way instead of the model's usual tuning (see tuning.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tuning: Option<crate::tuning::Tuning>,
 }
 
 fn one() -> u32 {
@@ -594,6 +598,18 @@ pub fn start_round(
     model: Option<&str>,
     backend: Option<&str>,
 ) -> Result<Round> {
+    start_round_with(store, data_dir, label, model, backend, None)
+}
+
+/// [`start_round`], with every task asked one way (a tuning trial).
+pub fn start_round_with(
+    store: &Store,
+    data_dir: &Path,
+    label: &str,
+    model: Option<&str>,
+    backend: Option<&str>,
+    tuning: Option<crate::tuning::Tuning>,
+) -> Result<Round> {
     if let Some(r) = rounds(store)?.into_iter().find(|r| !r.done()) {
         bail!(
             "a bench round is still running ({}); wait for it to finish",
@@ -605,11 +621,19 @@ pub fn start_round(
         bail!("the bench has no active tasks: turn some on first");
     }
     store.ensure_project(PROJECT)?;
-    let batch = format!(
+    let mut batch = format!(
         "{BATCH_PREFIX}{}-{}",
         slug(label),
         Utc::now().format("%Y%m%d%H%M%S")
     );
+    // Two rounds in the same second (a tuning trial's next variant) get
+    // their own names.
+    let taken = rounds(store)?;
+    let mut n = 1;
+    while taken.iter().any(|r| r.batch == batch) {
+        n += 1;
+        batch = format!("{}-{n}", batch.trim_end_matches(&format!("-{}", n - 1)));
+    }
     let s = settings(store)?;
     let repeats = if label == "nightly" {
         s.nightly_repeats
@@ -662,6 +686,7 @@ pub fn start_round(
         }
     }
     let round = Round {
+        tuning,
         repeats,
         bench_version: version_of(&list),
         batch,
@@ -676,6 +701,18 @@ pub fn start_round(
     all.push(round.clone());
     save_rounds(store, &all)?;
     Ok(round)
+}
+
+/// The tuning a bench task's round asks for, if it is part of a tuning
+/// trial.
+pub fn tuning_for(store: &Store, task: &Task) -> Result<Option<crate::tuning::Tuning>> {
+    let Some(batch) = task.batch.as_deref().filter(|_| is_bench(task)) else {
+        return Ok(None);
+    };
+    Ok(rounds(store)?
+        .into_iter()
+        .find(|r| r.batch == batch)
+        .and_then(|r| r.tuning))
 }
 
 /// Stop a round: tasks still to run are cancelled, and it ends with what
@@ -1300,6 +1337,7 @@ mod tests {
             batch: "b".into(),
             label: "manual".into(),
             model: None,
+            tuning: None,
             version: String::new(),
             started_at: Utc::now(),
             finished_at: Some(Utc::now()),

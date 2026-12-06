@@ -368,6 +368,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
             post(crate::bench_api::new_version),
         )
         .route("/api/bench/lean", post(crate::bench_api::save_lean))
+        .route("/api/tuning", get(crate::tuning_api::page))
+        .route("/api/tuning/trial", post(crate::tuning_api::trial))
+        .route("/api/tuning/stop", post(crate::tuning_api::stop))
+        .route("/api/tuning/set", post(crate::tuning_api::set))
         .route("/api/bench/stop", post(crate::bench_api::stop))
         .route("/api/bench/skip", post(crate::bench_api::skip))
         .route("/api/health-report", get(crate::health_api::page))

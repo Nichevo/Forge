@@ -411,6 +411,7 @@ async function models() {
   return h("div", {},
     h("h1", {}, "Models"),
     await benchSection(),
+    await tuningSection(),
     await scoutSection(),
     await varietySection(),
     await qualitySection(),
@@ -533,6 +534,50 @@ function benchControls(b) {
       h("button", { class: "small primary", onclick: act(() => api("POST", "/api/bench/new-version", {}), (r) => r.joined + " joined: bench version " + r.version) }, "Start a new bench version")),
     h("label", { class: "row", style: "gap:6px" }, "Runs of each task:", num(st.repeats, "repeats", "Runs of each task"), "(model trials and rounds you start)"),
     h("label", { class: "row", style: "gap:6px" }, "each night:", num(st.nightly_repeats, "nightly_repeats", "Runs of each task each night")));
+}
+
+// ---------- Tuning ----------
+// How each model is asked: its sampling and whether its thinking is kept
+// within a task, decided per model by a trial on the bench (tuning.rs).
+
+const SAMPLING_WORDS = { own: "Its own defaults", family: "Its family's settings", steady: "Steady (temperature 0.2)" };
+function profileText(p) {
+  if (!p) return "";
+  // f32 values arrive as 0.15000000596…: show two places at most.
+  const n = (x) => String(Number(x.toFixed(2)));
+  return [p.temperature != null && "temperature " + n(p.temperature), p.top_p != null && "top_p " + n(p.top_p), p.top_k != null && "top_k " + p.top_k, p.min_p != null && "min_p " + n(p.min_p)].filter(Boolean).join(", ");
+}
+async function tuningSection() {
+  const r = await api("GET", "/api/tuning");
+  const open = (r.trials || []).find((t) => !t.finished_at);
+  const last = (r.trials || []).filter((t) => t.finished_at).slice(0, 3);
+  const row = (m) => {
+    const t = m.tuning;
+    const pick = select(Object.entries(SAMPLING_WORDS).filter(([k]) => k !== "family" || m.family_profile), t.sampling, { "aria-label": "Sampling for " + m.model, style: "width:auto" });
+    const keep = h("input", { type: "checkbox", checked: t.keep_thinking, disabled: !m.thinks || null, "aria-label": "Keep thinking for " + m.model });
+    const save = () => api("POST", "/api/tuning/set", { model: m.model, sampling: pick.value, keep_thinking: keep.checked });
+    pick.addEventListener("change", act(save, "Saved: trials will leave it as you set it"));
+    keep.addEventListener("change", act(save, "Saved: trials will leave it as you set it"));
+    const now = h("input", { type: "checkbox", "aria-label": "Start now" });
+    return h("tr", {},
+      h("td", {}, h("b", {}, m.model), h("div", { class: "muted" }, m.family + (m.family_profile ? " · family settings: " + profileText(m.family_profile) : ""))),
+      h("td", {}, pick),
+      h("td", {}, m.thinks ? h("label", { class: "row", style: "gap:6px" }, keep, "keep") : h("span", { class: "muted" }, "doesn't think")),
+      h("td", { class: "muted" }, t.by_hand ? "Set by you " : t.why || "Not tried yet", t.by_hand && h("button", { class: "small", onclick: act(() => api("POST", "/api/tuning/set", { model: m.model }), "Back to the usual: trials may change it again") }, "Let the bench decide")),
+      h("td", {}, !open && [h("button", { class: "small", onclick: act(() => api("POST", "/api/tuning/trial", { model: m.model, now: now.checked }), (x) => "Trial queued: " + x.trial.variants.length + " bench rounds" + (now.checked ? ", starting when the PC is free" : ", tonight")) }, "Try on the bench"),
+        h("label", { class: "row muted", style: "gap:4px" }, now, "now")]));
+  };
+  return h("div", { class: "card tuning" },
+    h("h2", { style: "margin:0" }, "How each model is asked"),
+    h("p", { class: "muted small" }, "Sampling settings, and for models that think, whether their thinking goes back with their earlier turns within a task. A trial runs the bench once per way of asking (" + r.active + " tasks × " + r.repeats + " runs each), and the way that passes the most tasks wins. A tie keeps what it has; a setting you choose here is never changed by a trial."),
+    open && h("div", { class: "row small", style: "gap:10px;margin-bottom:8px" },
+      h("span", {}, "Trial for " + open.model + ": " + open.variants.filter((v) => v.batch).length + " of " + open.variants.length + " rounds started" + (open.now ? "" : " (they run at night)") + " · " + open.variants.map((v) => v.tuning.sampling + (v.tuning.keep_thinking ? "+thinking" : "")).join(", ")),
+      h("button", { class: "small danger", onclick: act(() => api("POST", "/api/tuning/stop", {}), "Trial stopped") }, "Stop trial")),
+    last.map((t) => h("div", { class: "muted small" }, t.result + " (" + ago(t.finished_at) + ")")),
+    r.models.length ? h("details", { "data-keep": "tuning-models" }, h("summary", {}, r.models.length + " models"),
+      h("div", { class: "table-wrap" }, h("table", { class: "small" },
+        h("tr", {}, h("th", {}, "Model"), h("th", {}, "Sampling"), h("th", {}, "Thinking"), h("th", {}, "Why"), h("th", {}, "")),
+        r.models.map(row)))) : empty("No models yet."));
 }
 
 // Your own finished work that would make good bench tasks.

@@ -78,6 +78,7 @@ pub mod store;
 pub mod tasks_md;
 pub mod tools;
 pub mod transcribe;
+pub mod tuning;
 pub mod update;
 pub mod usage;
 pub mod variety;
