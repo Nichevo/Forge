@@ -31,6 +31,7 @@ mod web;
 pub use web::*;
 mod files;
 use files::*;
+mod edit;
 mod specialist;
 #[cfg(test)]
 mod tests;
