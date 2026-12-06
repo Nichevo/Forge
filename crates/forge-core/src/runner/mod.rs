@@ -39,6 +39,7 @@ mod calls;
 pub use calls::*;
 mod finish;
 mod repeats;
+mod textcalls;
 pub use finish::*;
 mod window;
 pub use window::*;
@@ -985,10 +986,25 @@ pub async fn run_task<H: RunHooks>(
                         .await;
                 }
             }
-            let reply = match result {
+            let mut reply = match result {
                 Ok(r) => r,
                 Err(e) => break LoopEnd::Failed(format!("{e:#}")),
             };
+            // A call written into the answer as text is run as a call.
+            if reply.tool_calls.is_empty() && !specs.is_empty() {
+                let offered: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+                let (calls, rest) = textcalls::rescue(&reply.content, &offered);
+                if !calls.is_empty() {
+                    store.add_event(
+                        run_id,
+                        "note",
+                        &json!({"text_tool_calls": calls.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()}),
+                    )?;
+                    reply.tool_calls = calls;
+                    reply.content = rest;
+                    reply.raw = None;
+                }
+            }
             stats.add(&reply.stats);
             got_stats = true;
             // How full the context window is, for the live view.
