@@ -472,8 +472,8 @@ impl Store {
             |r| r.get(0),
         )?;
         self.conn.execute(
-            "INSERT INTO runs (task_id, attempt, model, num_ctx, status, started_at, backend)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO runs (task_id, attempt, model, num_ctx, status, started_at, backend, forge_version)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 task_id,
                 attempt,
@@ -481,7 +481,8 @@ impl Store {
                 num_ctx,
                 RunStatus::Running.as_str(),
                 now(),
-                backend
+                backend,
+                env!("CARGO_PKG_VERSION")
             ],
         )?;
         Ok(self.conn.last_insert_rowid())

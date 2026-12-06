@@ -548,9 +548,36 @@ pub(super) const MIGRATION_28: &str = r#"
 UPDATE models SET kv_per_token = NULL;
 "#;
 
+/// Schema 29 (0.50): the Forge version each run ran on, for the health
+/// report release to release; notifications kept with what you said about
+/// them; and how often each page of the window is opened.
+pub(super) const MIGRATION_29: &str = r#"
+ALTER TABLE runs ADD COLUMN forge_version TEXT;
+CREATE TABLE notices (
+    id            INTEGER PRIMARY KEY,
+    at            TEXT NOT NULL,
+    title         TEXT NOT NULL,
+    body          TEXT NOT NULL,
+    kind          TEXT NOT NULL,
+    topic         TEXT NOT NULL,
+    link          TEXT NOT NULL,
+    popped        INTEGER NOT NULL DEFAULT 1,
+    feedback      TEXT,
+    feedback_note TEXT,
+    feedback_at   TEXT
+);
+CREATE INDEX idx_notices_topic ON notices(topic);
+CREATE TABLE page_use (
+    page   TEXT NOT NULL,
+    day    TEXT NOT NULL,
+    count  INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (page, day)
+);
+"#;
+
 /// Every migration in order; the schema version is how many have run.
 /// Add a new one at the end.
-pub(super) const MIGRATIONS: [&str; 28] = [
+pub(super) const MIGRATIONS: [&str; 29] = [
     MIGRATION_1,
     MIGRATION_2,
     MIGRATION_3,
@@ -579,4 +606,5 @@ pub(super) const MIGRATIONS: [&str; 28] = [
     MIGRATION_26,
     MIGRATION_27,
     MIGRATION_28,
+    MIGRATION_29,
 ];

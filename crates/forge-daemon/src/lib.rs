@@ -21,12 +21,14 @@ pub(crate) mod docs_api;
 mod feedback_api;
 mod grading_api;
 mod gui_api;
+mod health_api;
 pub mod mcp;
 mod memory_api;
 mod metrics;
 mod mockups_api;
 mod models_api;
 mod noticed_api;
+mod notices_api;
 mod pairing;
 mod plan_api;
 mod projects_api;
@@ -238,9 +240,60 @@ pub struct Notice {
     pub body: String,
     /// done, failed, question, waiting, info.
     pub kind: String,
+    /// What it is about (see `notice_topic`), so one sort can be quieted.
+    pub topic: String,
     /// Where in the window it leads, e.g. `#/tasks/12`.
     pub link: String,
+    /// It pops up; false: kept in the history only.
+    pub pops: bool,
 }
+
+/// What a notification is about, finer than its kind, from its title.
+pub(crate) fn notice_topic(title: &str, tags: &str) -> String {
+    let t = title.to_lowercase();
+    let topic = if t.starts_with("approve?") {
+        "approval"
+    } else if t.starts_with("waiting for you") {
+        "task-waiting"
+    } else if t.starts_with("done: task") {
+        "task-done"
+    } else if t.starts_with("failed: task") || t.contains("could not run") {
+        "task-failed"
+    } else if t.starts_with("for you: task") {
+        "your-step"
+    } else if t.starts_with("epic #") {
+        match tags {
+            "white_check_mark" => "epic-done",
+            "warning" => "epic-stuck",
+            "question" => "epic-review",
+            _ => "epic-milestone",
+        }
+    } else if t.starts_with("bench round") {
+        "bench"
+    } else if t.starts_with("model scout") {
+        "scout"
+    } else if t.starts_with("tried ") {
+        "model-trial"
+    } else if t.contains("morning report") {
+        "report"
+    } else if t.contains("memory") {
+        "memory"
+    } else if t.contains("is available") {
+        "update"
+    } else if tags == "test" {
+        "test"
+    } else {
+        return notice_kind(tags).to_string();
+    };
+    topic.to_string()
+}
+
+/// Sorts of notification that stay in the history without popping up:
+/// progress you can see in the window when you look.
+const QUIET_BY_DEFAULT: &[&str] = &["bench", "epic-milestone", "memory"];
+
+/// Sorts you asked not to pop up (Settings key), from "Didn't need this".
+pub(crate) const QUIET_TOPICS_KEY: &str = "notices_quiet_topics";
 
 /// Notifications kept for the tray and the window.
 const NOTICES_KEPT: usize = 100;
@@ -384,20 +437,51 @@ impl Shared {
         }
     }
 
-    pub(crate) fn add_notice(&self, title: &str, body: &str, tags: &str) {
+    /// The sorts of notification you asked not to pop up.
+    pub(crate) fn quiet_topics(&self) -> Vec<String> {
+        self.store()
+            .ok()
+            .and_then(|s| s.get_setting(QUIET_TOPICS_KEY).ok().flatten())
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default()
+    }
+
+    /// Keep a notification: in the history, and (if it pops) for the tray
+    /// and the window. `pops: None` decides by its sort.
+    pub(crate) fn add_notice_as(&self, title: &str, body: &str, tags: &str, pops: Option<bool>) {
+        let topic = notice_topic(title, tags);
+        let kind = notice_kind(tags);
+        let pops = kind == "test"
+            || (pops.unwrap_or(!QUIET_BY_DEFAULT.contains(&topic.as_str()))
+                && !self.quiet_topics().contains(&topic));
+        let body = self.env.secrets.redact(body);
+        let link = notice_link(title);
+        let stored = self
+            .store()
+            .and_then(|s| s.add_notice(title, &body, kind, &topic, &link, pops))
+            .ok();
         let mut list = self.notices.locked();
-        let id = list.back().map_or(1, |n| n.id + 1);
+        let id = stored
+            .map(|i| i as u64)
+            .filter(|i| list.back().is_none_or(|n| *i > n.id))
+            .unwrap_or_else(|| list.back().map_or(1, |n| n.id + 1));
         list.push_back(Notice {
             id,
             at: chrono::Utc::now(),
             title: title.to_string(),
-            body: self.env.secrets.redact(body),
-            kind: notice_kind(tags).into(),
-            link: notice_link(title),
+            body,
+            kind: kind.into(),
+            topic,
+            link,
+            pops,
         });
         while list.len() > NOTICES_KEPT {
             list.pop_front();
         }
+    }
+
+    pub(crate) fn add_notice(&self, title: &str, body: &str, tags: &str) {
+        self.add_notice_as(title, body, tags, None);
     }
 
     /// True if the tray icon has asked for notifications in the last 30
@@ -416,7 +500,16 @@ impl Shared {
     /// through ntfy if it is set up. Failures are ignored: a notification is
     /// a convenience, not part of the work.
     pub(crate) async fn notify(&self, title: &str, body: &str, tags: &str) {
-        self.add_notice(title, body, tags);
+        self.notify_as(title, body, tags, None).await;
+    }
+
+    /// `notify`, saying whether it pops up (`None`: by its sort). One that
+    /// doesn't pop up is kept in the history and not sent to your phone.
+    pub(crate) async fn notify_as(&self, title: &str, body: &str, tags: &str, pops: Option<bool>) {
+        self.add_notice_as(title, body, tags, pops);
+        if !self.notices.locked().back().is_some_and(|n| n.pops) {
+            return;
+        }
         let Some(url) = self.env.config.daemon.ntfy_url.as_deref() else {
             return;
         };
@@ -631,6 +724,26 @@ pub async fn serve(paths: Paths) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notifications_are_sorted_by_what_they_are_about() {
+        assert_eq!(
+            notice_topic("Approve? Task 4: Fix it", "question"),
+            "approval"
+        );
+        assert_eq!(
+            notice_topic("Done: task 12", "white_check_mark"),
+            "task-done"
+        );
+        assert_eq!(
+            notice_topic("Epic #3: Disk check", "triangular_flag_on_post"),
+            "epic-milestone"
+        );
+        assert_eq!(notice_topic("Epic #3: Disk check", "warning"), "epic-stuck");
+        assert_eq!(notice_topic("Bench round finished", "bar_chart"), "bench");
+        assert_eq!(notice_topic("Something else", "x"), "failed");
+        assert!(QUIET_BY_DEFAULT.contains(&"bench"));
+    }
 
     #[test]
     fn only_local_and_tailscale_addresses_are_allowed() {

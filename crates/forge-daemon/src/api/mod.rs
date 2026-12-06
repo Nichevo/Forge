@@ -277,6 +277,12 @@ pub fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/tasks/:id/changes/pr", post(review_api::pull_request))
         .route("/api/notices", get(gui_api::notices))
+        .route("/api/notices/history", get(crate::notices_api::history))
+        .route("/api/notices/quiet", post(crate::notices_api::quiet))
+        .route(
+            "/api/notices/:id/feedback",
+            post(crate::notices_api::feedback),
+        )
         .route("/api/models/installed", get(models_api::installed))
         .route("/api/models/pull", post(models_api::pull))
         .route("/api/models/remove", post(models_api::remove))
@@ -354,6 +360,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/bench/lean", post(crate::bench_api::save_lean))
         .route("/api/bench/stop", post(crate::bench_api::stop))
         .route("/api/bench/skip", post(crate::bench_api::skip))
+        .route("/api/health-report", get(crate::health_api::page))
+        .route("/api/use", post(crate::health_api::count_page))
         .route("/api/bench/tasks", post(crate::bench_api::put_task))
         .route(
             "/api/bench/tasks/:key",

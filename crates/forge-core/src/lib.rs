@@ -24,6 +24,7 @@ pub mod explain;
 pub mod feedback;
 pub mod forgeignore;
 pub mod grading;
+pub mod health;
 pub mod history;
 pub mod images;
 pub mod lean;

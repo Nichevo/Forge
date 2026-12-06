@@ -98,6 +98,9 @@ fn tools() -> Value {
         {"name": "forge_status",
          "description": "What Forge is doing now on each PC, what is queued, and the local models it has.",
          "inputSchema": {"type": "object", "properties": {}}},
+        {"name": "forge_health",
+         "description": "Forge's health report: how its runs went this week against last week and release against release (checked pass rate, hand-backs, waits, failed tool calls, notifications), which tools get used and why others don't. Read it before suggesting changes to Forge.",
+         "inputSchema": {"type": "object", "properties": {}}},
         {"name": "forge_stop",
          "description": "Stop a running Forge task.",
          "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}}
@@ -364,6 +367,10 @@ async fn call(d: &Daemon, cwd: &str, params: &Value) -> Result<String> {
                 })
                 .collect::<Vec<_>>()
                 .join("\n"))
+        }
+        "forge_health" => {
+            let r = d.get("/api/health-report").await?;
+            Ok(r["markdown"].as_str().unwrap_or("").to_string())
         }
         "forge_status" => {
             let a = d.get("/api/activity").await?;

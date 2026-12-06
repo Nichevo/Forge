@@ -257,6 +257,63 @@ async function checkNotices() {
   }
 }
 
+// The sort of notification in plain words (the service says the same).
+const NOTICE_TOPICS = { approval: "Approvals", "task-waiting": "Tasks waiting for you", "task-done": "Tasks done", "task-failed": "Tasks that failed", "your-step": "Steps for you",
+  "epic-done": "Epics done", "epic-stuck": "Epics stuck", "epic-review": "Epic plans to approve", "epic-milestone": "Epic milestones", bench: "Bench rounds", scout: "Model scout",
+  "model-trial": "Model trials", report: "Morning report", memory: "Memory tidying", update: "Forge updates" };
+function noticeTopicWords(t) { return NOTICE_TOPICS[t] || t; }
+
+// The bell: every notification Forge sent, newest first, so one that
+// vanished can be found again, each with "Didn't need this" and "Unclear"
+// so Forge learns which ones help.
+async function openBell() {
+  if (document.getElementById("bell-box")) return;
+  writeStore("forge-bell-seen", String(status.latest_notice || 0));
+  drawSidebar();
+  const box = h("div", { id: "bell-box", role: "dialog", "aria-label": "Notification history" });
+  const close = () => { box.remove(); document.removeEventListener("keydown", esc); };
+  const esc = (e) => { if (e.key === "Escape") close(); };
+  document.addEventListener("keydown", esc);
+  const draw = async () => {
+    const r = await api("GET", "/api/notices/history?limit=150");
+    const say = (n, feedback, note) => act(async () => {
+      const x = await api("POST", "/api/notices/" + n.id + "/feedback", { feedback, note });
+      await draw();
+      return x;
+    }, feedback === "not_needed" ? "Noted: not needed" : feedback === "unclear" ? "Noted: unclear" : "Taken back")();
+    const offer = r.offer && h("div", { class: "banner aside" },
+      h("p", { style: "margin:0 0 6px" }, "You marked " + r.offer.count + " \u201c" + r.offer.words + "\u201d notifications as not needed. Stop popping these up? They stay here in the history."),
+      h("div", { class: "row" },
+        h("button", { class: "small primary", onclick: act(async () => { await api("POST", "/api/notices/quiet", { topic: r.offer.topic, quiet: true }); await draw(); }, r.offer.words + " no longer pop up") }, "Stop popping them up"),
+        h("button", { class: "small", onclick: act(async () => { await api("POST", "/api/notices/quiet", { topic: r.offer.topic, quiet: false, dismiss: true }); await draw(); }, "Kept as they are") }, "Keep them")));
+    const quiet = r.quiet.length ? h("p", { class: "muted small" }, "Not popping up: ", r.quiet.map((q, i) => [i ? ", " : "", q.words, " (",
+      h("button", { class: "link small", onclick: act(async () => { await api("POST", "/api/notices/quiet", { topic: q.topic, quiet: false }); await draw(); }, q.words + " pop up again") }, "pop up again"), ")"])) : null;
+    const rows = r.notices.map((n) => {
+      const unclearNote = h("input", { type: "text", class: "small", placeholder: "What was unclear? (optional)", hidden: true });
+      const mark = n.feedback === "not_needed" ? "Didn't need this" : n.feedback === "unclear" ? "Unclear" + (n.feedback_note ? ": " + n.feedback_note : "") : null;
+      return h("div", { class: "bell-row" + (n.popped ? "" : " quiet") },
+        h("div", { class: "row spread" }, h("b", {}, n.link ? h("a", { href: n.link, onclick: close }, n.title) : n.title), h("span", { class: "muted small" }, ago(n.at))),
+        n.body && h("div", { class: "small bell-body" }, n.body),
+        h("div", { class: "row small muted" }, n.topic_words, n.popped ? "" : " · history only",
+          mark ? [" · ", h("b", {}, mark), " ", h("button", { class: "link small", onclick: () => say(n, null) }, "Undo")]
+            : [h("button", { class: "link small", title: "Forge learns from it; after three of one sort it offers to stop popping that sort up", onclick: () => say(n, "not_needed") }, "Didn't need this"),
+              h("button", { class: "link small", title: "Say what was unclear, so it can be worded better", onclick: (e) => {
+                if (unclearNote.hidden) { unclearNote.hidden = false; unclearNote.focus(); e.currentTarget.textContent = "Send"; } else say(n, "unclear", unclearNote.value);
+              } }, "Unclear"), unclearNote]));
+    });
+    box.replaceChildren(
+      h("div", { class: "row spread" }, h("h2", { style: "margin:0" }, "Notifications"), h("button", { class: "small", onclick: close }, "Close")),
+      h("p", { class: "muted small" }, "Everything Forge told you, newest first. Tell it which ones you didn't need or found unclear: it uses that to pop up less and word them better."),
+      offer, quiet,
+      rows.length ? rows : h("p", { class: "muted" }, "No notifications yet."));
+  };
+  document.body.append(box);
+  await draw().catch(handleError);
+}
+document.addEventListener("click", (e) => {
+  if (e.target.closest && e.target.closest("#bell")) openBell();
+});
+
 async function trySettings() {
   const r = await api("GET", "/api/try");
   const on = h("input", { type: "checkbox", checked: r.enabled ? "checked" : null });
@@ -343,6 +400,11 @@ function drawSidebar() {
   const tasksLink = document.querySelector('#nav a[data-view="tasks"]');
   if (tasksLink) tasksLink.replaceChildren("Tasks", working ? h("span", { class: "count quiet", title: working + " running" }, working + " running") : "");
   document.title = waiting ? `(${waiting}) Forge` : "Forge";
+  const bell = document.getElementById("bell");
+  if (bell) {
+    const unseen = (status.latest_notice || 0) > Number(readStore("forge-bell-seen") || 0);
+    bell.replaceChildren(h("span", {}, "Notifications"), unseen ? h("span", { class: "count quiet", title: "New since you last looked" }, "new") : "");
+  }
 }
 
 // ---------- pages and their tabs ----------
@@ -354,7 +416,7 @@ const PAGE_GROUPS = [
   { nav: "tasks", tabs: [["tasks", "#/tasks", "List"], ["board", "#/board", "Board"], ["epics", "#/epics", "Epics"], ["activity", "#/activity", "Activity"]] },
   { nav: "schedules", tabs: [] },
   { nav: "library", tabs: [["memory", "#/memory", "Memory"], ["docs", "#/docs", "Docs"], ["mockups", "#/mockups", "Mockups"], ["playbooks", "#/playbooks", "Playbooks"]] },
-  { nav: "system", tabs: [["system", "#/system", "Live use"], ["models", "#/models", "Models"], ["containers", "#/containers", "Containers"]] },
+  { nav: "system", tabs: [["system", "#/system", "Live use"], ["models", "#/models", "Models"], ["health", "#/health", "Health"], ["containers", "#/containers", "Containers"]] },
   { nav: "settings", tabs: [["settings", "#/settings", "General"], ["updates", "#/updates", "Updates"], ["connections", "#/connections", "Connections"], ["lookback", "#/lookback", "Look back"], ["problems", "#/problems", "Problems"]] },
 ];
 // Detail pages and the tab they belong under.
@@ -379,7 +441,7 @@ const JUMP_PAGES = [
   ["Tasks", "#/tasks", "Tasks"], ["Board", "#/board", "Tasks: where work runs"], ["Epics", "#/epics", "Tasks"], ["Activity", "#/activity", "Tasks"],
   ["Schedules", "#/schedules", "Day, week and list"], ["Quiet hours", "#/schedules", "Schedules"],
   ["Memory", "#/memory", "Library"], ["Docs", "#/docs", "Library"], ["Mockups", "#/mockups", "Library"], ["Playbooks", "#/playbooks", "Library"],
-  ["This PC", "#/system", "Live use"], ["Models", "#/models", "This PC"], ["Containers", "#/containers", "This PC"],
+  ["This PC", "#/system", "Live use"], ["Models", "#/models", "This PC"], ["Health", "#/health", "This PC: how Forge is doing, tool use"], ["Containers", "#/containers", "This PC"],
   ["Settings", "#/settings", "General"], ["Updates", "#/updates", "Settings"], ["Check for updates", "#/updates", "Settings"], ["Connections", "#/connections", "Settings"], ["Look back", "#/lookback", "Settings"], ["Problems", "#/problems", "Settings"],
   ["Morning report", "#/report", "Inbox"], ["New project", "#/projects/new", "Projects"], ["Quick capture", "#/capture", "Press N"],
 ];
@@ -437,6 +499,8 @@ function route() {
   view = { name: parts[1] && detail[name] ? detail[name] : name, arg: parts[1] || null };
   if (view.arg) view.arg = decodeURIComponent(view.arg);
   if (view.name === "task" && status) markRead([Number(view.arg)]).catch(() => {});
+  // Which pages get opened, for Health › Tool and feature use.
+  if (token) api("POST", "/api/use", { page: view.name }).catch(() => {});
   const section = pageGroup(view.name).nav;
   for (const a of document.querySelectorAll("#nav a[data-view]")) {
     a.classList.toggle("active", a.dataset.view === section);
@@ -448,7 +512,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { home, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, system, problems, settings, updates: updatesPage, schedules, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
+  const views = { home, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, health, system, problems, settings, updates: updatesPage, schedules, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
   const fn = views[view.name] || home;
   try {
     let node = await fn(view.arg, fresh);

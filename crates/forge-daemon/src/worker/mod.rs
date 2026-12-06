@@ -97,12 +97,32 @@ impl RunHooks for DaemonHooks {
         let shared = self.shared.clone();
         let hours = shared.env.config.daemon.approval_timeout_hours.max(1) as u64;
         let title = format!("Approve? Task {}: {}", self.task_id, self.title);
-        let explained = details.lines();
-        let body = if explained.is_empty() {
-            format!("{action}\nWhy it asks: {reason}\nApproval #{id}")
+        // The plain ask first: a notification shows only its first lines,
+        // so the raw command goes last.
+        let headline = details.headline.trim();
+        let what = details.what.trim();
+        let mut body = String::new();
+        if !headline.is_empty() {
+            body.push_str(&format!("Wants to {headline}.\n"));
+        }
+        if !what.is_empty() {
+            body.push_str(&format!("{what}\n"));
+        }
+        let why = if details.why.trim().is_empty() {
+            reason
         } else {
-            format!("{action}\n{explained}\nAsking because {reason}\nApproval #{id}")
+            details.why.trim()
         };
+        body.push_str(&format!("Why: {why}\n"));
+        if headline.is_empty() && what.is_empty() {
+            body.push_str(&format!("{action}\n"));
+        } else {
+            body.push_str(&format!(
+                "Command: {}\n",
+                forge_core::tools::truncate_middle(action, 160)
+            ));
+        }
+        body.push_str(&format!("Approval #{id}"));
         let task_id = self.task_id;
         async move {
             // Waiting for you does not count towards the run time limit,
@@ -516,11 +536,21 @@ async fn run_job(
     }
     match &report.outcome {
         Outcome::Done => {
+            // Your own tasks pop up when done; an epic's steps and
+            // scheduled runs go to the history (the epic and the schedule
+            // say when they are done).
+            let background = task.epic_id.is_some()
+                || store
+                    .schedule_run_for_task(task.id)
+                    .ok()
+                    .flatten()
+                    .is_some();
             shared
-                .notify(
+                .notify_as(
                     &format!("Done: task {}", task.id),
                     &format!("{title}\n{}", report.git.as_deref().unwrap_or("")),
                     "white_check_mark",
+                    Some(!background),
                 )
                 .await
         }
