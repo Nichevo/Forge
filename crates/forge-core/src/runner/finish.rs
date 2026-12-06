@@ -26,12 +26,12 @@ pub(super) fn settle_task(
         Outcome::Waiting(why) => {
             store.set_task_status(task.id, TaskStatus::Waiting)?;
             if !why.starts_with("asked:") && !why.starts_with("wants to ") {
-                store.add_note(task.id, "forge", "hand-back", &why)?;
+                note_hand_back(store, task.id, &why)?;
             }
             Outcome::Waiting(why)
         }
         Outcome::HandedBack(why) => {
-            store.add_note(task.id, "forge", "hand-back", &why)?;
+            note_hand_back(store, task.id, &why)?;
             let n = store.add_handback(task.id)?;
             let cloud_cfg = &env.config.cloud;
             let escalate = (cloud_cfg.escalate_after_handbacks > 0
@@ -173,6 +173,45 @@ pub(super) fn answer_after_question(notes: &[Note], question: &str) -> Option<St
 
 /// What a model that handed back is told when the task runs again
 /// without a reply from you.
+/// Note a hand-back, unless the last thing on the task is the very same
+/// one: pressing Run again on a stuck task shows one card, not a pile.
+pub(super) fn note_hand_back(store: &Store, task_id: i64, why: &str) -> Result<()> {
+    let notes = store.list_notes(task_id)?;
+    let same = notes
+        .iter()
+        .rev()
+        .find(|n| n.kind != crate::feedback::LAST_TRY_NOTE)
+        .is_some_and(|n| n.kind == "hand-back" && n.body == why);
+    if !same {
+        store.add_note(task_id, "forge", "hand-back", why)?;
+    }
+    Ok(())
+}
+
+/// What a stopped run says when its container would not start: plain
+/// steps for you, not the model's guesses.
+pub(super) fn container_down_ask(why: &str) -> String {
+    let mut s = String::from("its container would not start, so it stopped. ");
+    let lower = why.to_lowercase();
+    if lower.contains("bind source path does not exist") || lower.contains("invalid mount") {
+        s.push_str(
+            "Docker can't see one of the folders or drives it was given to read. Remove it in the epic's \
+             Setup (Can also read), or restart Docker Desktop, then press Run.",
+        );
+    } else if lower.contains("docker")
+        && (lower.contains("not running") || lower.contains("daemon"))
+    {
+        s.push_str("Docker isn't running. Start Docker Desktop, then press Run.");
+    } else {
+        s.push_str("Restart Docker Desktop, then press Run.");
+    }
+    s.push_str(&format!(
+        " (Docker said: {})",
+        crate::tools::truncate_middle(why.trim(), 300)
+    ));
+    s
+}
+
 pub(super) const RUN_AGAIN_AFTER_HAND_BACK: &str = "You handed this back earlier, and the person ran it again without \
 a reply. Look again at what is in front of you now (something may have changed) and try once more, another way if \
 you can. If you still cannot go on, call hand_back again and say exactly what is missing.";

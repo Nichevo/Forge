@@ -484,6 +484,19 @@ pub async fn run_task<H: RunHooks>(
                 &prompts,
             );
             let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+            // Folders Docker could not see last time are not promised.
+            let seen_reads: Vec<(std::path::PathBuf, String)> = toolbox
+                .sandbox
+                .as_ref()
+                .map(|p| {
+                    let skipped = crate::sandbox::skipped_reads(&p.data_dir, &p.container);
+                    p.reads
+                        .iter()
+                        .filter(|(h, _)| !skipped.contains(&h.display().to_string()))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
             let conn_brief = names
                 .contains(&"read_connection")
                 .then(|| crate::connections::brief(&toolbox.connections))
@@ -493,7 +506,7 @@ pub async fn run_task<H: RunHooks>(
                     &names,
                     no_sandbox.as_deref(),
                     toolbox.contain_all,
-                    toolbox.sandbox.as_ref().map_or(&[][..], |p| &p.reads[..]),
+                    &seen_reads,
                 ),
                 conn_brief,
             ]
@@ -1670,6 +1683,11 @@ pub async fn run_task<H: RunHooks>(
             }
             store.add_event(run_id, "message", &serde_json::to_value(&msg)?)?;
             messages.push(msg);
+            // The container would not start: nothing the model tries will
+            // help, so stop here and say what to do.
+            if let Some(why) = toolbox.container_down.take() {
+                break 'run LoopEnd::Waiting(container_down_ask(&why));
+            }
         }
     };
 

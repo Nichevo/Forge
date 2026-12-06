@@ -230,6 +230,9 @@ pub struct Toolbox {
     /// Each connection read or change, `(name, what, result)`, for the
     /// runner to log.
     pub connection_log: Arc<std::sync::Mutex<Vec<ConnectionUse>>>,
+    /// Why the task's container would not start, once it failed: the
+    /// runner stops and asks you, rather than let the model flail.
+    pub container_down: Option<String>,
 }
 
 /// One connection read or change: its name, what was asked, and the text
@@ -291,6 +294,7 @@ impl Toolbox {
             readings: Arc::default(),
             connections: Vec::new(),
             connection_log: Arc::default(),
+            container_down: None,
         })
     }
 
@@ -357,11 +361,16 @@ impl Toolbox {
         let result = self.execute_inner(call).await;
         let mut out = match result {
             Ok(o) => o,
-            Err(e) => ToolOutput {
-                text: format!("Error: {e:#}"),
-                from_web: false,
-                images: Vec::new(),
-            },
+            Err(e) => {
+                if let Some(down) = e.downcast_ref::<crate::sandbox::ContainerDown>() {
+                    self.container_down = Some(down.0.clone());
+                }
+                ToolOutput {
+                    text: format!("Error: {e:#}"),
+                    from_web: false,
+                    images: Vec::new(),
+                }
+            }
         };
         if out.from_web {
             self.guard.taint();

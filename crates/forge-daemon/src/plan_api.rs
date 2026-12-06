@@ -279,6 +279,11 @@ pub async fn get_epic(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
         "python": python,
         "container": container,
         "reads": forge_core::epics::read_paths(&shared.store()?, id)?,
+        // Read folders Docker could not see when the container was made.
+        "reads_skipped": container
+            .as_deref()
+            .map(|c| forge_core::sandbox::skipped_reads(&shared.env.data_dir, c))
+            .unwrap_or_default(),
         "containment": containment,
         // Whether its container commands go ahead without asking, for
         // this epic and for all of them (Settings).

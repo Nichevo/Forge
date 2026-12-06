@@ -252,3 +252,40 @@ fn repeated_hand_backs_go_to_the_cloud_within_the_caps() {
     assert_eq!(t.backend, None);
     assert_eq!(t.status, TaskStatus::Waiting);
 }
+
+#[test]
+fn the_same_hand_back_twice_is_one_note() {
+    let store = Store::open_in_memory().unwrap();
+    let t = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: "t".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let count = |s: &Store| {
+        s.list_notes(t.id)
+            .unwrap()
+            .iter()
+            .filter(|n| n.kind == "hand-back")
+            .count()
+    };
+    finish::note_hand_back(&store, t.id, "G: is missing").unwrap();
+    finish::note_hand_back(&store, t.id, "G: is missing").unwrap();
+    assert_eq!(count(&store), 1);
+    store
+        .add_note(t.id, "you", "answer", "Leave G: out")
+        .unwrap();
+    finish::note_hand_back(&store, t.id, "G: is missing").unwrap();
+    assert_eq!(count(&store), 2, "a reply in between keeps both");
+}
+
+#[test]
+fn a_container_that_will_not_start_says_what_to_do() {
+    let ask = container_down_ask(
+        "docker: invalid mount config: bind source path does not exist: /run/desktop/mnt/host/g",
+    );
+    assert!(ask.contains("Remove it in the epic's Setup"), "{ask}");
+    let ask = container_down_ask("Docker is not running");
+    assert!(ask.contains("Start Docker Desktop"), "{ask}");
+}

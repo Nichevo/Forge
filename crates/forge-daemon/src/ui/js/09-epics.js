@@ -552,7 +552,7 @@ async function epicSetup(c, byId, picks) {
       h("span", {}, s.python === "off" ? "every step's commands run on this PC, in its folder, with your approvals" : python + ". Every command of every step runs there, not on this PC.")),
     s.containment && whereItRuns(s.containment, "its steps"),
     s.python !== "off" && epicCommandsSwitch(id, s),
-    s.python !== "off" && epicReads(id, s.reads || []),
+    s.python !== "off" && epicReads(id, s.reads || [], s.reads_skipped || []),
     change,
     await epicModels(c),
     h("p", { class: "muted small" }, "Freedom is what a step may do: its permission profile, from its role unless you pick another. It can be changed until the step starts."),
@@ -622,12 +622,15 @@ async function epicModels(c) {
 
 // Folders and drives of this PC the epic's container may read, but never
 // change: for work that has to look beyond its own folder.
-function epicReads(id, reads) {
+function epicReads(id, reads, skipped) {
   const box = h("textarea", { rows: 2, style: "width:100%", placeholder: "C:\\\nD:\\Media" }, reads.join("\n"));
   const save = act(() => api("POST", "/api/epics/" + id + "/space", { reads: box.value.split("\n").map((x) => x.trim()).filter(Boolean) }),
     (r) => (r.reads && r.reads.length ? "Its container can read " + r.reads.join(", ") : "Its container reads only its own folder") + "; running steps get it from their next command");
   return h("details", { class: "space-change", open: reads.length ? "open" : null },
     h("summary", {}, reads.length ? "Can also read: " + reads.join(", ") : "Let it read other folders or drives"),
+    skipped.length && h("p", { class: "warn-text small" }, "Left out last time: " + skipped.join(", ") +
+      ". Docker can't see " + (skipped.length > 1 ? "them" : "it") + " (a drive Docker Desktop doesn't share, or a cloud or network drive), so steps ran without " +
+      (skipped.length > 1 ? "them" : "it") + ". Remove " + (skipped.length > 1 ? "them" : "it") + " here, or restart Docker Desktop and run a step again."),
     h("p", { class: "muted small" }, "One folder or drive per line, like C:\\ or D:\\Media. They appear read-only inside the container under /read (C:\\ is /read/C), and steps are told where. Nothing there can be changed or deleted."),
     box, h("button", { class: "small primary", onclick: save }, "Save"));
 }
