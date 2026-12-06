@@ -53,10 +53,22 @@ pub struct McpServerConfig {
     /// Turn it off without removing it.
     #[serde(default)]
     pub disabled: bool,
+    /// Seconds it has to start and list its tools (30 when left out). Raise
+    /// it for a server that is slow to start, such as one `npx` downloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_seconds: Option<u64>,
 }
 
-/// How long a server has to start and list its tools.
+/// How long a server has to start and list its tools, unless it says.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
+
+impl McpServerConfig {
+    fn start_timeout(&self) -> Duration {
+        self.start_seconds
+            .map(|s| Duration::from_secs(s.clamp(5, 600)))
+            .unwrap_or(START_TIMEOUT)
+    }
+}
 /// How long one tool call may take.
 const CALL_TIMEOUT: Duration = Duration::from_secs(300);
 /// The longest line read from a server (a guard against runaway output).
@@ -168,7 +180,7 @@ impl McpServer {
             stdout: Mutex::new(BufReader::new(stdout)),
             next_id: AtomicI64::new(1),
         };
-        tokio::time::timeout(START_TIMEOUT, async {
+        tokio::time::timeout(cfg.start_timeout(), async {
             server
                 .request(
                     "initialize",
@@ -236,7 +248,7 @@ impl McpServer {
 
     /// The server's tools, as the model sees them.
     pub async fn tools(&self, cfg: &McpServerConfig) -> Result<Vec<McpTool>> {
-        let r = tokio::time::timeout(START_TIMEOUT, self.request("tools/list", json!({})))
+        let r = tokio::time::timeout(cfg.start_timeout(), self.request("tools/list", json!({})))
             .await
             .map_err(|_| anyhow!("MCP server {} did not list its tools in time", self.name))??;
         let mut out = Vec::new();
@@ -438,6 +450,9 @@ for line in sys.stdin:
             args: vec![script.to_string_lossy().into_owned()],
             tools: vec!["echo".into(), "delete_all".into()],
             read_only: vec!["echo".into()],
+            // A loaded Windows test machine can take over 30 seconds to
+            // start Python while the other tests run.
+            start_seconds: Some(180),
             ..Default::default()
         })
     }

@@ -618,6 +618,7 @@ read_only = ["read_file", "list_directory", "search_files"]   # run without aski
 # tools = ["read_file", "list_directory"]   # offer only these
 # env = { API_KEY = "{{secret:notes-key}}" }
 # trusted = true    # its output is not treated like web text
+# start_seconds = 120   # time to start and list its tools (30 by default)
 # disabled = true
 
 [[profiles]]

@@ -35,6 +35,9 @@ jobs:
     name: build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     strategy:
+      # One platform failing leaves the other to finish, so "Re-run failed
+      # jobs" redoes only the one that failed.
+      fail-fast: false
       matrix:
         include:
           - os: windows-latest
