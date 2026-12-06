@@ -60,17 +60,43 @@ pub struct RunBody {
     /// Pin every task to this model; empty: the router chooses.
     #[serde(default)]
     pub model: Option<String>,
+    /// The backend that serves it (an SGLang or vLLM server, say). Empty:
+    /// the one the model is installed on, else the default.
+    #[serde(default)]
+    pub backend: Option<String>,
 }
 
 /// Run the bench now.
 pub async fn run_now(State(shared): State<Arc<Shared>>, Json(b): Json<RunBody>) -> ApiResult {
     let model = b.model.filter(|m| !m.trim().is_empty());
+    let store = shared.store()?;
+    let mut backend = b.backend.filter(|s| !s.trim().is_empty());
+    if let Some(name) = &backend {
+        if shared.env.config.find(name).is_none() {
+            return Err(crate::api::ApiError(
+                axum::http::StatusCode::BAD_REQUEST,
+                format!("there is no backend called {name}; pick one from the list"),
+            ));
+        }
+    } else if let Some(m) = &model {
+        // A model only one non-default backend has goes to that backend.
+        let on: Vec<String> = store
+            .list_models(None)?
+            .into_iter()
+            .filter(|r| &r.name == m)
+            .map(|r| r.backend)
+            .collect();
+        let default = shared.env.config.default_backend.as_deref();
+        if !on.is_empty() && !on.iter().any(|b| Some(b.as_str()) == default) {
+            backend = on.into_iter().next();
+        }
+    }
     let r = bench::start_round(
-        &shared.store()?,
+        &store,
         &shared.paths.data_dir,
         if model.is_some() { "model" } else { "manual" },
         model.as_deref(),
-        None,
+        backend.as_deref(),
     )?;
     shared.wake.notify_one();
     Ok(Json(json!({"round": r})))

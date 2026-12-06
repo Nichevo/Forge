@@ -575,11 +575,24 @@ impl Backend {
         }
     }
 
-    /// What the backend says about a model, where it can (Ollama).
+    /// What the backend says about a model, where it can: Ollama, and
+    /// OpenAI-compatible servers that report their context window (vLLM,
+    /// SGLang). Those are assumed to take tools.
     pub async fn model_facts(&self, model: &str) -> Result<Option<crate::ollama::ModelFacts>> {
         match &self.client {
             Client::Ollama(c) => Ok(Some(c.show(model).await?)),
-            Client::OpenAi(_) | Client::Anthropic(_) | Client::Human => Ok(None),
+            Client::OpenAi(c) => Ok(c
+                .list_models()
+                .await?
+                .into_iter()
+                .find(|m| m.id == model)
+                .and_then(|m| m.max_model_len)
+                .map(|len| crate::ollama::ModelFacts {
+                    context_length: Some(len),
+                    capabilities: vec!["completion".into(), "tools".into()],
+                    ..Default::default()
+                })),
+            Client::Anthropic(_) | Client::Human => Ok(None),
         }
     }
 
