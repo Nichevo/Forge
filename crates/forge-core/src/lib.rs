@@ -18,6 +18,7 @@ pub mod connections;
 pub mod containment;
 pub mod costs;
 pub mod docs;
+pub mod epic_budget;
 pub mod epics;
 pub mod everyday;
 pub mod explain;

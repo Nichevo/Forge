@@ -279,6 +279,54 @@ async fn supervise_epics(shared: &Arc<Shared>) -> Result<()> {
         };
         shared.notify(&title, &body, tag).await;
     }
+    check_budgets(shared).await
+}
+
+/// Once a minute, hold each running epic to its budget: a card at 80%, a
+/// pause at 100%.
+async fn check_budgets(shared: &Arc<Shared>) -> Result<()> {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    {
+        let mut last = LAST.locked();
+        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+            return Ok(());
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    use forge_core::epic_budget::{self, Event};
+    let mut events = Vec::new();
+    {
+        let store = shared.store()?;
+        for e in store.list_epics()? {
+            if !matches!(e.stage.as_str(), "planning" | "running" | "checking") {
+                continue;
+            }
+            if let Some(ev) = epic_budget::check(&store, &shared.env.config, e.id)? {
+                events.push((e.id, e.goal.clone(), ev));
+            }
+        }
+    }
+    for (id, goal, ev) in events {
+        match ev {
+            Event::Warn { share, by } => {
+                let body = format!(
+                    "It has used {:.0}% of its {by} budget. In the Inbox: raise the budget, pause the epic, or carry on.",
+                    share * 100.0
+                );
+                shared
+                    .notify(&format!("Epic #{id}: {goal}"), &body, "moneybag")
+                    .await;
+            }
+            // The epic log's "stuck" line sends the notice.
+            Event::Paused { running, .. } => {
+                for t in running {
+                    if pause_running(shared, t).is_ok() {
+                        shared.set_waiting_reason(t, None);
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }
 

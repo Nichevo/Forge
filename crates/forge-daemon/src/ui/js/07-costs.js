@@ -38,7 +38,7 @@ function costLine(c, cur) {
 
 let costDays = 30;
 async function costSection() {
-  const r = await api("GET", "/api/costs?days=" + costDays);
+  const [r, sp] = await Promise.all([api("GET", "/api/costs?days=" + costDays), api("GET", "/api/spend")]);
   const cur = r.settings.currency;
   const compare = r.settings.compare.filter((m) => !r.unpriced.includes(m));
   const row = (m, isTotal) => h("tr", { class: isTotal ? "total" : "" },
@@ -55,6 +55,7 @@ async function costSection() {
   const best = Object.entries(r.saved).sort((a, b) => b[1] - a[1])[0];
   return h("div", {},
     h("div", { class: "row spread" }, h("h2", {}, "Cost and speed"), pick),
+    sp.backend ? spendPace(sp) : "",
     h("p", { class: "muted small" },
       "Local runs cost the electricity the GPU drew (" + money(r.settings.electricity_per_kwh, cur) + " per kWh, set in Settings). ",
       "The last columns are what the same tokens would cost on cloud models at list prices. Costs are in " + cur + "."),
@@ -70,6 +71,44 @@ async function costSection() {
       costCharts(r, compare, cur),
       r.models.some((m) => !m.cloud && m.runs > m.measured) && h("p", { class: "muted small" }, "* Some runs had no power reading (another PC, or no NVIDIA driver), so they count as free."),
       r.unpriced.length > 0 && h("p", { class: "muted small" }, "No price known for " + r.unpriced.join(", ") + "; add one under [cloud] prices in forge.toml.")));
+}
+
+// Cloud spend this month against its cap: a ruler (V3) and a pace chart
+// (V4) with the even-pace line, a dashed projection and the run-out day.
+function spendPace(sp) {
+  const cap = sp.summary.monthly_cap_usd, spent = sp.summary.month_usd;
+  if (!cap) return "";
+  const start = new Date(sp.month_start).getTime(), end = new Date(sp.month_end).getTime(), now = Date.now();
+  const span = end - start, elapsed = Math.max(now - start, 3600e3);
+  const projected = spent * span / elapsed;
+  const runsOut = spent > 0 && projected > cap ? new Date(start + elapsed * cap / spent) : null;
+  const W = 600, H = 150, P = 6;
+  const x = (t) => P + (W - 2 * P) * (t - start) / span;
+  const top = Math.max(cap, projected) * 1.1;
+  const y = (v) => H - P - (H - 2 * P) * v / top;
+  let acc = 0;
+  const pts = [[start, 0]];
+  for (const [day, usd] of sp.days || []) {
+    acc += usd;
+    pts.push([Math.min(new Date(day + "T23:59:59Z").getTime(), now), acc]);
+  }
+  pts.push([now, spent]);
+  const line = pts.map(([t, v]) => x(t).toFixed(1) + "," + y(v).toFixed(1)).join(" ");
+  const label = (words) => h("span", { class: "small muted" }, words);
+  return h("div", { class: "card" },
+    h("h3", {}, "Cloud spend this month"),
+    budgetRuler("Cap", spent / cap, "$" + spent.toFixed(2) + " of $" + cap.toFixed(0)),
+    svgEl("svg", { class: "pace", viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "Cloud spend this month against an even pace to the cap" },
+      svgEl("line", { x1: x(start), y1: y(cap), x2: x(end), y2: y(cap), class: "pace-cap" }),
+      svgEl("line", { x1: x(start), y1: y(0), x2: x(end), y2: y(cap), class: "pace-even" }),
+      svgEl("polyline", { points: line, class: "pace-used" }),
+      svgEl("line", { x1: x(now), y1: y(spent), x2: x(end), y2: y(projected), class: "pace-proj" }),
+      runsOut && svgEl("circle", { cx: x(runsOut.getTime()), cy: y(cap), r: 4, class: "pace-out" })),
+    h("div", { class: "row", style: "gap:14px;flex-wrap:wrap" },
+      label("Solid: spent so far"), label("Thin: an even pace to the cap"), label("Dashed: where this pace ends the month ($" + projected.toFixed(2) + ")"),
+      h("span", { class: "small " + (runsOut ? "warn-text" : "muted") }, runsOut
+        ? "At this pace the cap is reached about " + runsOut.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }) + ", and cloud help stops until next month."
+        : "At this pace the month ends under the cap.")));
 }
 
 // Your Claude Code and Codex sessions on this PC, read from their logs,

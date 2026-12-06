@@ -261,10 +261,12 @@ pub async fn get_epic(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
     };
     let diff = forge_core::epics::diff(&store, id)?;
     let rules = forge_core::allow::CommandRules::load(&store);
+    let budget = forge_core::epic_budget::standing(&store, &shared.env.config, id)?;
     drop(store);
     let mut out = json!(coverage);
     out["log"] = json!(log);
     out["diff"] = json!(diff);
+    out["budget"] = json!(budget);
     out["max_rounds"] = json!(forge_core::epics::MAX_ROUNDS);
     out["outline"] = json!(forge_core::steps::outline(
         &coverage.tasks,
@@ -981,8 +983,15 @@ pub async fn escalate(
 pub async fn spend(State(shared): State<Arc<Shared>>) -> ApiResult {
     let store = shared.store()?;
     let cfg = &shared.env.config.cloud;
+    let now = Utc::now();
+    let month = forge_core::cloud::month_start(now);
+    let next = forge_core::cloud::month_start(month + Duration::days(32));
     Ok(Json(json!({
         "summary": forge_core::cloud::summary(&store, cfg)?,
+        // For the pace chart: spend each day this month, and the month's span.
+        "days": store.spend_by_day(month)?,
+        "month_start": month,
+        "month_end": next,
         "backend": cfg.backend,
         "model": cfg.model,
         "escalate_after_handbacks": cfg.escalate_after_handbacks,
@@ -1383,6 +1392,50 @@ pub async fn set_epic_commands(
     r.set_epic_asks(id, b.ask);
     r.save(&store)?;
     Ok(Json(json!({"epic": id, "commands_free": r.epic_free(id)})))
+}
+
+#[derive(Deserialize)]
+pub struct EpicBudget {
+    #[serde(default)]
+    gpu_hours: Option<f64>,
+    #[serde(default)]
+    tokens: Option<u64>,
+    #[serde(default)]
+    cost: Option<f64>,
+}
+
+/// Set an epic's budget (empty for none). A paused-for-budget epic whose
+/// new budget has room again resumes.
+pub async fn set_epic_budget(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<EpicBudget>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let Some(epic) = store.get_epic(id)? else {
+        return Err(ApiError(StatusCode::NOT_FOUND, format!("no epic {id}")));
+    };
+    let was = forge_core::epic_budget::load(&store, id)?;
+    forge_core::epic_budget::set(&store, id, b.gpu_hours, b.tokens, b.cost)?;
+    let st = forge_core::epic_budget::standing(&store, &shared.env.config, id)?;
+    let mut resumed = false;
+    if was.paused && epic.stage == "paused" && st.share.is_none_or(|x| x < 1.0) {
+        forge_core::epics::resume(&store, id)
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+        resumed = true;
+        shared.wake.notify_one();
+    }
+    Ok(Json(json!({"epic": id, "budget": st, "resumed": resumed})))
+}
+
+/// Carry on past the budget: no pause for it, and a paused epic resumes.
+pub async fn carry_on_budget(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let store = shared.store()?;
+    forge_core::epic_budget::carry_on(&store, id)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    shared.wake.notify_one();
+    let st = forge_core::epic_budget::standing(&store, &shared.env.config, id)?;
+    Ok(Json(json!({"epic": id, "budget": st})))
 }
 
 /// Carry a paused epic on.

@@ -1006,3 +1006,20 @@ details.chips-more[open] > summary { display: none; }
 .bell-row.quiet { opacity: .8; }
 .bell-row .row { gap: 10px; }
 .bell-body { white-space: pre-wrap; max-height: 6.5em; overflow: hidden; }
+
+/* Budget ruler (epic budgets, cloud cap): marks at 80% and 100%. */
+.ruler-row { display: grid; grid-template-columns: 80px minmax(0, 1fr) auto; gap: 10px; align-items: center; margin: 6px 0; }
+.ruler { position: relative; height: 10px; background: var(--panel-2); border-radius: 5px; }
+.ruler-fill { height: 100%; border-radius: 5px; background: var(--accent); }
+.ruler-fill.near { background: var(--warn); }
+.ruler-fill.over { background: var(--bad); }
+.ruler-mark { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--muted); opacity: .6; }
+.ruler-mark.end { background: var(--text); opacity: .8; }
+@media (max-width: 600px) { .ruler-row { grid-template-columns: minmax(0, 1fr); gap: 2px; } }
+.pace { width: 100%; height: auto; max-height: 170px; margin: 6px 0; }
+.pace-cap { stroke: var(--bad); stroke-width: 1; opacity: .5; }
+.pace-even { stroke: var(--muted); stroke-width: 1; }
+.pace-used { fill: none; stroke: var(--accent); stroke-width: 2.5; }
+.pace-proj { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 4; opacity: .7; }
+.pace-out { fill: var(--bad); }
+.spark rect { fill: var(--pc, var(--accent)); }

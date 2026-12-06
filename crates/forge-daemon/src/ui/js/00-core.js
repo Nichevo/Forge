@@ -259,7 +259,7 @@ async function checkNotices() {
 
 // The sort of notification in plain words (the service says the same).
 const NOTICE_TOPICS = { approval: "Approvals", "task-waiting": "Tasks waiting for you", "task-done": "Tasks done", "task-failed": "Tasks that failed", "your-step": "Steps for you",
-  "epic-done": "Epics done", "epic-stuck": "Epics stuck", "epic-review": "Epic plans to approve", "epic-milestone": "Epic milestones", bench: "Bench rounds", scout: "Model scout",
+  "epic-done": "Epics done", "epic-stuck": "Epics stuck", "epic-review": "Epic plans to approve", "epic-milestone": "Epic milestones", "epic-budget": "Epic budgets", bench: "Bench rounds", scout: "Model scout",
   "model-trial": "Model trials", report: "Morning report", memory: "Memory tidying", update: "Forge updates" };
 function noticeTopicWords(t) { return NOTICE_TOPICS[t] || t; }
 

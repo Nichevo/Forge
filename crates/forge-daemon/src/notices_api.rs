@@ -30,6 +30,7 @@ pub(crate) fn topic_words(topic: &str) -> String {
         "epic-stuck" => "Epics stuck",
         "epic-review" => "Epic plans to approve",
         "epic-milestone" => "Epic milestones",
+        "epic-budget" => "Epic budgets",
         "bench" => "Bench rounds",
         "scout" => "Model scout",
         "model-trial" => "Model trials",

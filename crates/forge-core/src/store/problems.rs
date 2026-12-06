@@ -196,6 +196,16 @@ impl Store {
         )?)
     }
 
+    /// US dollars spent on cloud models each UTC day since `since`, oldest
+    /// first; days with no spend are left out.
+    pub fn spend_by_day(&self, since: DateTime<Utc>) -> Result<Vec<(String, f64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT substr(at, 1, 10) AS day, SUM(usd) FROM spend WHERE at >= ?1 GROUP BY day ORDER BY day",
+        )?;
+        let rows = stmt.query_map(params![since.to_rfc3339()], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// US dollars a task has spent on cloud models.
     pub fn spend_for_task(&self, task_id: i64) -> Result<f64> {
         Ok(self.conn.query_row(

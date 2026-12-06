@@ -266,6 +266,7 @@ pub(crate) fn notice_topic(title: &str, tags: &str) -> String {
             "white_check_mark" => "epic-done",
             "warning" => "epic-stuck",
             "question" => "epic-review",
+            "moneybag" => "epic-budget",
             _ => "epic-milestone",
         }
     } else if t.starts_with("bench round") {
