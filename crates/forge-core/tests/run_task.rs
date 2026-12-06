@@ -177,13 +177,20 @@ async fn unreachable_ollama_gives_a_clear_error() {
 async fn openai_compatible_backend_runs_and_records_where() {
     let body = [
         "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Where am I?\"}}]}\n\n",
         "data: {\"choices\":[{\"delta\":{\"content\":\"From \"}}]}\n\n",
         "data: {\"choices\":[{\"delta\":{\"content\":\"the 2080\"}}]}\n\n",
         "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":4}}\n\n",
         "data: [DONE]\n\n",
     ]
     .concat();
-    let url = fake_server("200 OK", "text/event-stream", body).await;
+    // The server says its window first (SGLang and vLLM send max_model_len).
+    let models = r#"{"data":[{"id":"llama","max_model_len":32768}]}"#.to_string();
+    let (url, seen) = scripted_server(vec![
+        ("application/json", models),
+        ("text/event-stream", body),
+    ])
+    .await;
     let office = backend("office-pc", BackendKind::OpenAi, &format!("{url}/v1"));
 
     let mut store = Store::open_in_memory().unwrap();
@@ -215,6 +222,9 @@ async fn openai_compatible_backend_runs_and_records_where() {
     assert_eq!(run.backend.as_deref(), Some("office-pc"));
     assert_eq!(run.completion_tokens, Some(4));
     assert_eq!(run.prompt_tokens, Some(9));
+    // The run keeps to the server's window, and thinking stays out of the answer.
+    assert_eq!(run.num_ctx, Some(32768));
+    assert_eq!(seen.lock().unwrap().len(), 2);
 }
 
 /// Serve a sequence of HTTP responses, one per connection, and record the

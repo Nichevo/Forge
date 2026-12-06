@@ -222,6 +222,8 @@ pub(super) async fn set_up_tools(
             }
         }
     }
+    // Specialists from the line-up the task may hand a job to.
+    toolbox.specialists = crate::specialist::helpers(store, &env.config, &env.secrets, &opts.model);
     toolbox.vision = store
         .list_models(Some(backend.name()))?
         .iter()

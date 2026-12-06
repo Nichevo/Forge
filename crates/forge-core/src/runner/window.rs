@@ -6,6 +6,20 @@ use super::*;
 /// older ones are folded into a summary.
 pub(super) const KEEP_RECENT: usize = 6;
 
+/// The window an OpenAI-compatible server of your own runs a model with,
+/// when it says (SGLang and vLLM do). Hosted APIs are left alone: their
+/// windows are far bigger than anything a task sends.
+pub(super) async fn server_window(backend: &Backend, model: &str) -> Option<u32> {
+    let cfg = backend.config();
+    if cfg.kind != crate::backend::BackendKind::OpenAi || cfg.cloud {
+        return None;
+    }
+    let facts = backend.model_facts(model).await.ok()??;
+    facts
+        .context_length
+        .map(|n| n.min(u64::from(u32::MAX)) as u32)
+}
+
 /// The older messages to fold into a summary: everything after the system
 /// prompt and the task, up to the last few, starting the kept part at a
 /// model turn so tool results stay with their calls.

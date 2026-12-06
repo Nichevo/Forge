@@ -1,0 +1,688 @@
+//! The model line-up: where each model stands, and the way in and out.
+//!
+//! Every installed model is in one group:
+//! - **In use**: the router may pick it. A model *promoted* for some kinds
+//!   of work is picked first for them while it fits and is not avoided.
+//! - **Specialist**: never the main model; other models call it with
+//!   `use_specialist` for what it is good at (driving a browser, reading
+//!   pictures…).
+//! - **On trial**: the scout is trying it on the bench. Only the bench
+//!   uses it.
+//! - **Reserve**: kept on the PC but not used by Forge. The avoid list
+//!   lands here too.
+//! - **Retired**: like Reserve, and offered for removal from the PC.
+//!   Forge never deletes a model unless you press Remove.
+//!
+//! A model you have not moved is In use, unless the avoid list or a scout
+//! trial says otherwise. Forge only *suggests* moves (promote and move-out
+//! cards); every move is yours. "Give other models a turn" sends a share
+//! of low-risk work of one kind to the models you switched on for it.
+//!
+//! Kept as settings, so it needs no database change.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use anyhow::{bail, Result};
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::reputation::Avoided;
+use crate::store::{ModelRecord, Score, Store, Task};
+
+const KEY: &str = "model_lineup";
+/// Most share of one kind of work that goes to other models.
+pub const MAX_TURN_SHARE: f64 = 0.5;
+/// A model not picked this long gets a move-out card.
+pub const UNUSED_DAYS: i64 = 30;
+/// "Not now" on a card hides it this long.
+const SNOOZE_DAYS: i64 = 30;
+/// Most cards shown at once.
+const MAX_CARDS: usize = 3;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Group {
+    #[default]
+    InUse,
+    Specialist,
+    OnTrial,
+    Reserve,
+    Retired,
+}
+
+impl Group {
+    pub fn label(self) -> &'static str {
+        match self {
+            Group::InUse => "In use",
+            Group::Specialist => "Specialist",
+            Group::OnTrial => "On trial",
+            Group::Reserve => "Reserve",
+            Group::Retired => "Retired",
+        }
+    }
+    /// Whether the router may pick it for ordinary work.
+    pub fn routable(self) -> bool {
+        self == Group::InUse
+    }
+}
+
+/// A move you made.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Placed {
+    pub group: Group,
+    /// In use: the kinds of work it is promoted for (picked first).
+    #[serde(default)]
+    pub promoted_for: Vec<String>,
+    /// Your note on why.
+    #[serde(default)]
+    pub note: String,
+    pub at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lineup {
+    /// Models you moved.
+    pub placed: BTreeMap<String, Placed>,
+    /// Share of each kind of work given to other models (0 to 0.5).
+    pub turns: BTreeMap<String, f64>,
+    /// Models switched on to take turns.
+    pub turn_models: BTreeSet<String>,
+    /// Cards you said "not now" to, until when.
+    pub snoozed: BTreeMap<String, DateTime<Utc>>,
+}
+
+pub fn load(store: &Store) -> Result<Lineup> {
+    Ok(store
+        .get_setting(KEY)?
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default())
+}
+
+pub fn save(store: &Store, l: &Lineup) -> Result<()> {
+    store.set_setting(KEY, &serde_json::to_value(l)?)
+}
+
+/// Where one model stands and why.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Standing {
+    pub model: String,
+    pub group: Group,
+    pub promoted_for: Vec<String>,
+    /// Why it is in that group, in a sentence.
+    pub why: String,
+    pub note: String,
+    /// You moved it (rather than the default).
+    pub by_you: bool,
+    pub takes_turns: bool,
+}
+
+/// Models the scout is trying now.
+pub fn on_trial(store: &Store) -> Result<Vec<String>> {
+    Ok(crate::scout::load(store)?
+        .trials
+        .into_iter()
+        .filter(|t| matches!(t.state.as_str(), "waiting" | "downloading" | "on the bench"))
+        .map(|t| t.model)
+        .collect())
+}
+
+/// Where `model` stands.
+pub fn standing(l: &Lineup, model: &str, avoided: &[Avoided], trial: &[String]) -> Standing {
+    let mut s = Standing {
+        model: model.to_string(),
+        group: Group::InUse,
+        promoted_for: Vec::new(),
+        why: "Installed; Forge may pick it when it is the best fit.".into(),
+        note: String::new(),
+        by_you: false,
+        takes_turns: l.turn_models.contains(model),
+    };
+    if let Some(p) = l.placed.get(model) {
+        s.group = p.group;
+        s.promoted_for = p.promoted_for.clone();
+        s.note = p.note.clone();
+        s.by_you = true;
+        s.why = match p.group {
+            Group::InUse if !p.promoted_for.is_empty() => {
+                format!("You promoted it for {}.", p.promoted_for.join(", "))
+            }
+            Group::InUse => "You put it in use.".into(),
+            Group::Specialist => "You made it a specialist: other models call on it.".into(),
+            Group::OnTrial => "You put it on trial: only the bench uses it.".into(),
+            Group::Reserve => "You put it in reserve: kept on the PC, not used.".into(),
+            Group::Retired => "You retired it: not used, and can be removed from the PC.".into(),
+        };
+        return s;
+    }
+    if trial.iter().any(|t| t == model) {
+        s.group = Group::OnTrial;
+        s.why = "The model scout is trying it on the bench.".into();
+    } else if let Some(a) = avoided
+        .iter()
+        .find(|a| crate::reputation::names(&a.model, model))
+    {
+        s.group = Group::Reserve;
+        s.why = format!("On the avoid list: {}.", a.reason);
+    }
+    s
+}
+
+/// Models the router must not pick for ordinary work, with why: the
+/// avoid list plus specialists, models on trial, in reserve or retired.
+/// A model you put In use overrides the avoid list.
+pub fn never(l: &Lineup, avoided: &[Avoided], trial: &[String]) -> Vec<Avoided> {
+    let mut out: Vec<Avoided> = avoided
+        .iter()
+        .filter(|a| {
+            !l.placed
+                .iter()
+                .any(|(m, p)| p.group == Group::InUse && crate::reputation::names(&a.model, m))
+        })
+        .cloned()
+        .collect();
+    for (m, p) in &l.placed {
+        if !p.group.routable() {
+            out.push(Avoided {
+                model: m.clone(),
+                reason: format!("in the line-up as {}", p.group.label().to_lowercase()),
+                by: "you".into(),
+            });
+        }
+    }
+    for m in trial {
+        if !l.placed.contains_key(m) {
+            out.push(Avoided {
+                model: m.clone(),
+                reason: "on trial: only the bench uses it".into(),
+                by: "scout".into(),
+            });
+        }
+    }
+    out
+}
+
+/// The model promoted for a kind of work, newest promotion first.
+pub fn promoted(l: &Lineup, skill: &str) -> Option<String> {
+    l.placed
+        .iter()
+        .filter(|(_, p)| p.group == Group::InUse && p.promoted_for.iter().any(|s| s == skill))
+        .max_by_key(|(_, p)| p.at)
+        .map(|(m, _)| m.clone())
+}
+
+/// Move a model. Promoting needs at least one kind of work.
+pub fn place(
+    store: &Store,
+    model: &str,
+    group: Group,
+    promoted_for: Vec<String>,
+    note: &str,
+) -> Result<Lineup> {
+    let model = model.trim();
+    if model.is_empty() {
+        bail!("say which model to move");
+    }
+    for s in &promoted_for {
+        if !crate::reputation::SKILLS.contains(&s.as_str()) {
+            bail!(
+                "'{s}' is not a kind of work Forge knows; use one of {}",
+                crate::reputation::SKILLS.join(", ")
+            );
+        }
+    }
+    let mut l = load(store)?;
+    l.placed.insert(
+        model.to_string(),
+        Placed {
+            group,
+            promoted_for: if group == Group::InUse {
+                promoted_for
+            } else {
+                Vec::new()
+            },
+            note: note.trim().to_string(),
+            at: Utc::now(),
+        },
+    );
+    // Cards about this model are settled by the move.
+    l.snoozed.retain(|k, _| !k.ends_with(&format!(":{model}")));
+    save(store, &l)?;
+    Ok(l)
+}
+
+/// Back to where Forge would put it on its own.
+pub fn unplace(store: &Store, model: &str) -> Result<Lineup> {
+    let mut l = load(store)?;
+    l.placed.remove(model);
+    save(store, &l)?;
+    Ok(l)
+}
+
+/// Set the share of one kind of work other models get (0 turns it off).
+pub fn set_turn(store: &Store, skill: &str, share: f64) -> Result<Lineup> {
+    if !crate::reputation::SKILLS.contains(&skill) {
+        bail!("'{skill}' is not a kind of work Forge knows");
+    }
+    let mut l = load(store)?;
+    let share = share.clamp(0.0, MAX_TURN_SHARE);
+    if share <= 0.0 {
+        l.turns.remove(skill);
+    } else {
+        l.turns.insert(skill.to_string(), share);
+    }
+    save(store, &l)?;
+    Ok(l)
+}
+
+/// Switch a model's turns on or off.
+pub fn set_takes_turns(store: &Store, model: &str, on: bool) -> Result<Lineup> {
+    let mut l = load(store)?;
+    if on {
+        l.turn_models.insert(model.to_string());
+    } else {
+        l.turn_models.remove(model);
+    }
+    save(store, &l)?;
+    Ok(l)
+}
+
+/// Whether a task is low-risk enough to give another model a turn: your
+/// own single task, not an epic step, a split part, a bench task or one
+/// whose work merges by itself (the builder profile).
+pub fn may_take_turn(task: &Task) -> bool {
+    task.epic_id.is_none()
+        && task.parent_id.is_none()
+        && !crate::bench::is_bench(task)
+        && task.profile.as_deref() != Some("builder")
+}
+
+/// The model that gets a turn, if this one goes to another model: among
+/// the usable ones switched on for turns, the one with the fewest runs of
+/// this kind. `roll` is a number in [0, 1).
+pub fn turn_for(
+    l: &Lineup,
+    skill: &str,
+    usable: &[(String, i64)],
+    best: &str,
+    roll: f64,
+) -> Option<String> {
+    let share = l.turns.get(skill).copied().unwrap_or(0.0);
+    if roll >= share {
+        return None;
+    }
+    usable
+        .iter()
+        .filter(|(m, _)| m != best && l.turn_models.contains(m))
+        .min_by_key(|(_, runs)| *runs)
+        .map(|(m, _)| m.clone())
+}
+
+/// Apply the line-up to the router's choice: a model promoted for this kind
+/// of work is picked when it is usable, and a share of low-risk work goes
+/// to the models switched on for turns. A run that is already trying a
+/// model to learn (on the bench) is left alone.
+pub fn steer(l: &Lineup, c: &mut crate::router::Choice, task: Option<&Task>, roll: f64) {
+    if c.trying || c.skill.is_empty() {
+        return;
+    }
+    let usable: Vec<(String, i64)> = c
+        .ranking
+        .iter()
+        .filter(|x| x.excluded.is_none())
+        .map(|x| (x.model.clone(), x.runs))
+        .collect();
+    if let Some(p) = promoted(l, &c.skill) {
+        if p == c.model {
+            c.why = format!("promoted for {} in the line-up; {}", c.skill, c.why);
+        } else if usable.iter().any(|(m, _)| *m == p) {
+            c.why = format!(
+                "promoted for {} in the line-up (the router would have picked {})",
+                c.skill, c.model
+            );
+            c.model = p;
+        }
+    }
+    if task.is_some_and(may_take_turn) {
+        if let Some(t) = turn_for(l, &c.skill, &usable, &c.model, roll) {
+            let share = l.turns.get(&c.skill).copied().unwrap_or(0.0);
+            c.why = format!(
+                "giving {t} a turn at {} ({:.0}% of this work goes to models you switched on; {} would have been picked)",
+                c.skill,
+                share * 100.0,
+                c.model
+            );
+            c.model = t;
+            c.trying = true;
+        }
+    }
+}
+
+/// A move Forge suggests. Every move needs your yes.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Card {
+    /// `promote:<model>` or `out:<model>`, for "not now".
+    pub key: String,
+    pub model: String,
+    /// "promote" or "move-out".
+    pub kind: String,
+    pub title: String,
+    pub why: String,
+    /// The kind of work to promote it for, or the group to move it to.
+    pub suggest: String,
+}
+
+/// A bench round's share of tasks passed.
+fn rate(r: &crate::bench::Round) -> Option<f64> {
+    (r.done() && r.judged() > 0).then(|| r.passed() as f64 / r.judged() as f64)
+}
+
+/// The kind of work a model does best by its scorecards, if any.
+fn best_skill(scores: &[Score], model: &str) -> Option<String> {
+    scores
+        .iter()
+        .filter(|s| s.model == model && s.runs >= crate::router::MIN_RUNS)
+        .max_by(|a, b| {
+            a.estimate(0.5)
+                .partial_cmp(&b.estimate(0.5))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map(|s| crate::reputation::skill_of_key(&s.key).to_string())
+}
+
+/// Cards for moves worth making:
+/// - promote: a model whose last two bench rounds on its own both beat
+///   the latest round of your usual line-up;
+/// - move out: a promoted model whose two latest rounds fell behind, a
+///   model In use that has not been picked for 30 days although it has been
+///   on the PC that long, or one with a near twin that does better.
+pub fn cards(store: &Store, installed: &[ModelRecord]) -> Result<Vec<Card>> {
+    let l = load(store)?;
+    let now = Utc::now();
+    let snoozed = |k: &str| l.snoozed.get(k).is_some_and(|until| *until > now);
+    let scores = store.scorecards(None)?;
+    let avoided =
+        crate::reputation::avoided(&crate::reputation::load_avoid(store)?, installed, &scores);
+    let trial = on_trial(store)?;
+    let rounds = crate::bench::rounds(store)?;
+    let usual: Option<f64> = rounds.iter().filter(|r| r.model.is_none()).find_map(rate);
+    let last_runs = store.last_run_by_model()?;
+    let names: Vec<String> = installed.iter().map(|m| m.name.clone()).collect();
+    let mut out = Vec::new();
+    for m in installed {
+        if m.capabilities.iter().any(|c| c == "embedding") {
+            continue;
+        }
+        let st = standing(&l, &m.name, &avoided, &trial);
+        let own: Vec<f64> = rounds
+            .iter()
+            .filter(|r| r.model.as_deref() == Some(&m.name) && r.tuning.is_none())
+            .filter_map(rate)
+            .take(2)
+            .collect();
+        let promote_key = format!("promote:{}", m.name);
+        let out_key = format!("out:{}", m.name);
+        if let Some(u) = usual {
+            let beat = own.len() == 2 && own.iter().all(|r| *r > u);
+            let behind = own.len() == 2 && own.iter().all(|r| *r < u);
+            if beat
+                && st.promoted_for.is_empty()
+                && st.group != Group::Retired
+                && !snoozed(&promote_key)
+            {
+                let skill = best_skill(&scores, &m.name).unwrap_or_else(|| "general".into());
+                out.push(Card {
+                    key: promote_key,
+                    model: m.name.clone(),
+                    kind: "promote".into(),
+                    title: format!("Promote {}?", m.name),
+                    why: format!(
+                        "On its own it passed {:.0}% and {:.0}% of the bench in its last two rounds, against {:.0}% for your usual line-up.",
+                        own[0] * 100.0,
+                        own[1] * 100.0,
+                        u * 100.0
+                    ),
+                    suggest: skill,
+                });
+                continue;
+            }
+            if behind && !st.promoted_for.is_empty() && !snoozed(&out_key) {
+                out.push(Card {
+                    key: out_key,
+                    model: m.name.clone(),
+                    kind: "move-out".into(),
+                    title: format!("Move {} to Reserve?", m.name),
+                    why: format!(
+                        "It is promoted for {}, but its last two bench rounds ({:.0}% and {:.0}%) fell behind your usual line-up ({:.0}%).",
+                        st.promoted_for.join(", "),
+                        own[0] * 100.0,
+                        own[1] * 100.0,
+                        u * 100.0
+                    ),
+                    suggest: "reserve".into(),
+                });
+                continue;
+            }
+        }
+        if st.group != Group::InUse || snoozed(&out_key) {
+            continue;
+        }
+        let cutoff = now - Duration::days(UNUSED_DAYS);
+        let unused = m.first_seen < cutoff && last_runs.get(&m.name).is_none_or(|at| *at < cutoff);
+        if unused {
+            out.push(Card {
+                key: out_key,
+                model: m.name.clone(),
+                kind: "move-out".into(),
+                title: format!("Move {} to Reserve?", m.name),
+                why: format!(
+                    "Forge hasn't picked it for {UNUSED_DAYS} days. In Reserve it stays on the PC but out of the way; nothing is deleted."
+                ),
+                suggest: "reserve".into(),
+            });
+            continue;
+        }
+        let value = |name: &str| {
+            let mine: Vec<&Score> = scores.iter().filter(|s| s.model == name).collect();
+            let runs: i64 = mine.iter().map(|s| s.runs).sum();
+            let done: i64 = mine.iter().map(|s| s.done).sum();
+            (runs >= 6).then(|| done as f64 / runs as f64)
+        };
+        if let Some(mine) = value(&m.name) {
+            let twins = crate::variety::twins_of(store, &m.name, &names)?;
+            if let Some((t, v)) = twins
+                .iter()
+                .filter_map(|t| value(t).map(|v| (t, v)))
+                .find(|(_, v)| *v > mine + 0.1)
+            {
+                out.push(Card {
+                    key: out_key,
+                    model: m.name.clone(),
+                    kind: "move-out".into(),
+                    title: format!("Move {} to Reserve?", m.name),
+                    why: format!(
+                        "{t} answers much like it (a near twin on the variety map) and finishes more of its work ({:.0}% against {:.0}%).",
+                        v * 100.0,
+                        mine * 100.0
+                    ),
+                    suggest: "reserve".into(),
+                });
+            }
+        }
+    }
+    out.truncate(MAX_CARDS);
+    Ok(out)
+}
+
+/// "Not now" on a card.
+pub fn snooze(store: &Store, key: &str) -> Result<()> {
+    let mut l = load(store)?;
+    l.snoozed
+        .insert(key.to_string(), Utc::now() + Duration::days(SNOOZE_DAYS));
+    save(store, &l)
+}
+
+/// The whole line-up for the Models page.
+pub fn all(store: &Store, installed: &[ModelRecord]) -> Result<Vec<Standing>> {
+    let l = load(store)?;
+    let scores = store.scorecards(None)?;
+    let avoided =
+        crate::reputation::avoided(&crate::reputation::load_avoid(store)?, installed, &scores);
+    let trial = on_trial(store)?;
+    let mut seen: HashMap<&str, ()> = HashMap::new();
+    let mut out = Vec::new();
+    for m in installed {
+        if m.capabilities.iter().any(|c| c == "embedding") || seen.insert(&m.name, ()).is_some() {
+            continue;
+        }
+        out.push(standing(&l, &m.name, &avoided, &trial));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn avoided(m: &str) -> Avoided {
+        Avoided {
+            model: m.into(),
+            reason: "too small".into(),
+            by: "reputation".into(),
+        }
+    }
+
+    #[test]
+    fn a_model_stands_where_you_put_it_else_where_forge_would() {
+        let store = Store::open_in_memory().unwrap();
+        let l = load(&store).unwrap();
+        let avoid = [avoided("tiny:1b")];
+        assert_eq!(standing(&l, "qwen3:8b", &avoid, &[]).group, Group::InUse);
+        assert_eq!(standing(&l, "tiny:1b", &avoid, &[]).group, Group::Reserve);
+        assert_eq!(
+            standing(&l, "new:9b", &avoid, &["new:9b".into()]).group,
+            Group::OnTrial
+        );
+
+        // Your moves win, and an avoided model you put In use is allowed.
+        place(
+            &store,
+            "tiny:1b",
+            Group::InUse,
+            vec![],
+            "it's fine for sums",
+        )
+        .unwrap();
+        place(&store, "molmoweb2:4b", Group::Specialist, vec![], "").unwrap();
+        place(&store, "qwen3:8b", Group::InUse, vec!["coding".into()], "").unwrap();
+        assert!(place(&store, "x", Group::InUse, vec!["juggling".into()], "").is_err());
+        let l = load(&store).unwrap();
+        assert_eq!(standing(&l, "tiny:1b", &avoid, &[]).group, Group::InUse);
+        let never = never(&l, &avoid, &["new:9b".into()]);
+        let names: Vec<&str> = never.iter().map(|a| a.model.as_str()).collect();
+        assert!(!names.contains(&"tiny:1b"), "{names:?}");
+        assert!(names.contains(&"molmoweb2:4b"));
+        assert!(names.contains(&"new:9b"));
+        assert_eq!(promoted(&l, "coding").as_deref(), Some("qwen3:8b"));
+        assert_eq!(promoted(&l, "writing"), None);
+
+        unplace(&store, "tiny:1b").unwrap();
+        let l = load(&store).unwrap();
+        assert_eq!(standing(&l, "tiny:1b", &avoid, &[]).group, Group::Reserve);
+    }
+
+    #[test]
+    fn other_models_get_a_turn_only_when_switched_on() {
+        let store = Store::open_in_memory().unwrap();
+        set_turn(&store, "coding", 0.9).unwrap();
+        let l = load(&store).unwrap();
+        assert_eq!(l.turns["coding"], MAX_TURN_SHARE);
+        let usable = vec![("best".to_string(), 50), ("b".into(), 9), ("c".into(), 2)];
+        // Nobody switched on: no turn.
+        assert_eq!(turn_for(&l, "coding", &usable, "best", 0.1), None);
+        set_takes_turns(&store, "b", true).unwrap();
+        set_takes_turns(&store, "c", true).unwrap();
+        let l = load(&store).unwrap();
+        // The one with the fewest runs gets it, within the share.
+        assert_eq!(
+            turn_for(&l, "coding", &usable, "best", 0.1).as_deref(),
+            Some("c")
+        );
+        assert_eq!(turn_for(&l, "coding", &usable, "best", 0.6), None);
+        assert_eq!(turn_for(&l, "writing", &usable, "best", 0.1), None);
+    }
+
+    fn choice(model: &str) -> crate::router::Choice {
+        let cand = |m: &str, runs| crate::router::Candidate {
+            model: m.into(),
+            size_mb: None,
+            loaded: false,
+            runs,
+            done: runs,
+            value: 0.5,
+            prior: 0.5,
+            basis: String::new(),
+            tokens_per_second: None,
+            excluded: None,
+        };
+        crate::router::Choice {
+            model: model.into(),
+            why: "best for coding".into(),
+            skill: "coding".into(),
+            trying: false,
+            ranking: vec![cand("best", 20), cand("promo", 4), cand("fresh", 1)],
+        }
+    }
+
+    #[test]
+    fn promotions_and_turns_steer_the_router() {
+        let store = Store::open_in_memory().unwrap();
+        let task = store
+            .add_task(&crate::store::NewTask {
+                project: "p".into(),
+                title: "Fix the bug".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut c = choice("best");
+        steer(&load(&store).unwrap(), &mut c, Some(&task), 0.0);
+        assert_eq!(c.model, "best");
+
+        place(&store, "promo", Group::InUse, vec!["coding".into()], "").unwrap();
+        let mut c = choice("best");
+        steer(&load(&store).unwrap(), &mut c, Some(&task), 0.9);
+        assert_eq!(c.model, "promo");
+        assert!(c.why.contains("promoted for coding"), "{}", c.why);
+
+        set_turn(&store, "coding", 0.3).unwrap();
+        set_takes_turns(&store, "fresh", true).unwrap();
+        let l = load(&store).unwrap();
+        let mut c = choice("best");
+        steer(&l, &mut c, Some(&task), 0.1);
+        assert_eq!(c.model, "fresh");
+        assert!(c.why.contains("giving fresh a turn"), "{}", c.why);
+        // Not on the Models page's table, which passes no task.
+        let mut c = choice("best");
+        steer(&l, &mut c, None, 0.1);
+        assert_eq!(c.model, "promo");
+    }
+
+    #[test]
+    fn only_low_risk_tasks_take_turns() {
+        let store = Store::open_in_memory().unwrap();
+        let t = store
+            .add_task(&crate::store::NewTask {
+                project: "p".into(),
+                title: "Write a poem".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(may_take_turn(&t));
+        let mut step = t.clone();
+        step.epic_id = Some(1);
+        assert!(!may_take_turn(&step));
+        let mut merges = t;
+        merges.profile = Some("builder".into());
+        assert!(!may_take_turn(&merges));
+    }
+}

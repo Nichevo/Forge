@@ -41,6 +41,7 @@ impl Toolbox {
             }
             "screenshot_page" => self.tool_screenshot(call).await,
             "use_browser" => self.tool_browser(call).await,
+            "use_specialist" => self.tool_specialist(call).await,
             "generate_image" => self.tool_image(call).await,
             "recall" => self.tool_recall(call).await,
             "remember" => self.tool_remember(call).await,

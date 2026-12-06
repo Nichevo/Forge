@@ -27,12 +27,21 @@ const HELP = {
     "A review model scores answers out of 10 on four points: correct, complete, followed instructions, and clear. Here are the model trials and bake-offs, and a table of each model's average score, time, cost and score per cent.",
     "Scores are only as good as the judge. Each review model is first tested on three bad answers and skipped if it scores them too kindly, and a failed check caps an answer at 4.",
   ],
+  "Line-up": [
+    "Which models Forge uses. **In use**: Forge may pick it. **Specialists**: other models hand it one job (a hard web page, a picture). **On trial**: the scout is testing it; only the bench uses it. **Reserve**: kept on the PC, not used. **Retired**: not used and ready to remove.",
+    "Click a model to move it, **Promote** it for a kind of work (picked first for that work while it fits), or add a note. Forge suggests moves in the Inbox but never moves a model itself, and never deletes one unless you press Remove under Installed models.",
+    "The **model card** says what a model is good for and not, its special skill and limits, and what each line is based on. Lines you write win over Forge's. **Votes** are your picks between Two minds answers: better / worse / same.",
+  ],
+  "Model card": [
+    "What Forge knows about this model in plain words, filled in from its details, its scores, its bench rounds and your votes; open **Based on** to see the evidence. Write your own lines and they replace Forge's. **As a specialist** says what it does for other models when it is in Specialists: browser, vision or general.",
+  ],
   "Installed models": [
     "Every model on each PC: its size, whether it fits that GPU's memory (\"uses RAM too\" means part runs from slower system RAM), how many runs it has done and what it is best at.",
     "**Try** runs a few sample tasks on it; **Remove** deletes it from the PC.",
   ],
   "Best model for each kind of work": [
     "When a task names no model, Forge picks the one with the best results for that kind of work (coding, writing, research…) that fits the PC. Runners-up are listed below each, and are tried now and then on the bench so Forge keeps learning.",
+    "**Others' turn** sends a share of the low-risk work of that kind (up to half) to the models you ticked **Give it a turn** under Installed models, so Forge learns how they do on your real work. Epic steps, sub-steps, bench tasks and builder work always get the best pick.",
   ],
   "How each model has done": [
     "Every finished run counted by model and kind of work. A run counts as good when it finished, passed its check and its review; your 👍 and 👎 count too. **Score** is the share of good runs.",
@@ -51,6 +60,7 @@ const HELP = {
   ],
   "Two minds": [
     "Two different models answer the same task, then a merge step keeps the best of both and settles where they disagree. It takes about twice as long; use it for answers you want checked.",
+    "When both answers are in, **Which answer was better?** records your vote for the line-up and the model cards.",
   ],
   // Settings
   "Scoring answers": [

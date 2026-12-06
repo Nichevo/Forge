@@ -4,6 +4,17 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.52.0
+
+- **A model line-up.** Models › Line-up puts every model in a group: In use, Specialists, On trial, Reserve or Retired. Move a model, promote it for a kind of work (it is picked first for that work), or write a note; nothing moves without you, and Forge only removes a model from the PC when you press Remove. The avoid list now shows as Reserve.
+- **Promote and move-out cards.** The Inbox suggests promoting a model that beat the current pick in its last two bench rounds, and moving out one that fell behind, went unused for 30 days, or has a near twin that does better. Each has Not now. Bench rounds on one model and scout results have Promote buttons, and the scout's Keep card can put the model straight into Reserve.
+- **Give other models a turn.** A share (up to half) of the low-risk work of each kind can go to the models you tick, so Forge keeps learning about them. Never epic steps, sub-steps, bench tasks or builder work.
+- **Model cards.** Each model has a card: good for, not for, special skill, how to use it and its limits, filled from its details, scores, bench rounds and votes, with what each line rests on. Your own lines win.
+- **Arena votes.** On a Two minds task, say which of the two answers was better. Votes show on the line-up and the model cards.
+- **Specialists and use_specialist.** A model in Specialists does one job for other models: drive a web page by looking at it (browser), look at a picture (vision), or answer a question (general). Tasks get `use_specialist` when one is on hand, and the planner is told who is. MolmoWeb served by vLLM works as the browser specialist: Forge shows it screenshots and does the clicks and typing it asks for, on the site it was given.
+- **SGLang and vLLM backends.** Forge reads each model's window from the server and folds older steps before it fills, counts thinking for timing without putting it in the answer, sends pictures, and can turn thinking off through the server's chat template. **Run bench now** can pick the backend a model runs on.
+- ⓘ help for the new cards.
+
 ## 0.51.0
 
 - **Done means checked.** Every task with a folder now gets a check, not only git ones: Forge guesses the usual one (including `pytest`, or `unittest` when pytest is missing, for plain Python tests) and runs it in the task's container when its commands run there. A guessed check that passes now counts. When the check passes in a git task, Forge runs it again on a fresh copy of the branch (your saved changes and new files, nothing git ignores), so work that only passed thanks to leftovers is handed back with the reason. You can turn the fresh-copy run off in Settings, under the feedback loop. Planned epic steps can name the files they must leave behind; a missing or empty one hands the step back.

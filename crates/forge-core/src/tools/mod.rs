@@ -31,6 +31,7 @@ mod web;
 pub use web::*;
 mod files;
 use files::*;
+mod specialist;
 #[cfg(test)]
 mod tests;
 
@@ -152,6 +153,8 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
 
 /// Everything tools need to run for one task.
 pub struct Toolbox {
+    /// Models in the Specialist group this task may call (see specialist.rs).
+    pub specialists: Vec<crate::specialist::Helper>,
     pub guard: Guard,
     secrets: Arc<Secrets>,
     search: SearchConfig,
@@ -295,6 +298,7 @@ impl Toolbox {
             connections: Vec::new(),
             connection_log: Arc::default(),
             container_down: None,
+            specialists: Vec::new(),
         })
     }
 

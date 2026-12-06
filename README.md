@@ -225,6 +225,24 @@ The bench is a fixed set of tasks, each with its own pass check, run the same wa
 - **How each model is asked.** Each model's sampling (its own defaults, its family's published settings, or steady) and, for thinking models, whether its thinking goes back with its earlier turns within a task. **Try on the bench** runs one round per way of asking and keeps the one that passes most; a setting you choose by hand stays.
 - Checks are text the answer must (or must not) contain, files the task must write with what they must contain, a command that must pass in the task's folder, or a review score.
 
+### Line-up: which models Forge uses
+
+**Models › Line-up** puts every installed model in one group. **In use**: Forge may pick it. **Specialists**: never the main model; other models hand it one job with `use_specialist`. **On trial**: the scout is trying it, so only the bench uses it. **Reserve**: kept on the PC, not used (the avoid list lands here). **Retired**: not used, and ready to remove; Forge never deletes a model unless you press Remove under Installed models. A model you haven't moved is In use.
+
+- Click a model to move it, **Promote** it for a kind of work (it is then picked first for that work while it fits and isn't avoided), or write a note. **Let Forge decide** puts it back where Forge would.
+- Each model has a **model card**: good for, not for, special skill, how to use it and its limits, filled in from its details, scores, bench rounds and your votes, with what each line is based on. Write your own lines and they win over Forge's.
+- Forge suggests moves in the Inbox and never moves a model itself. A **promote card** comes when a model beat the current pick in the last two bench rounds of its own. A **move-out card** comes when a promoted model fell behind two rounds, a model went unused for 30 days, or a near twin does the same work better. Each card has **Not now** (30 days).
+- Bench rounds on one model and scout results have **Promote** buttons too.
+- **Give other models a turn**: under **Best model for each kind of work**, the **Others' turn** column sends up to half of the low-risk work of that kind to the models you ticked **Give it a turn** under Installed models, so Forge keeps learning about them. Epic steps, sub-steps, bench tasks and builder tasks never take turns.
+- **Arena votes**: when two models answered a task (Two minds), say which answer was better. Votes show on the line-up and on each model card.
+
+### Specialists
+
+A model in the Specialists group does one job for other models. Its card's kind says which: **browser** (looks at a web page and clicks and types like a person, for sites the usual tools can't manage), **vision** (looks at a picture in the task's folder) or **general** (answers a question). Tasks get a `use_specialist` tool when one is on hand, and the planner is told which are.
+
+- **MolmoWeb** (Ai2's visual web agent) is the first browser specialist. Serve it with vLLM, add that server as an `openai` backend, and put the model in Specialists. Forge opens the page in its own browser (signed in to nothing), shows the model a screenshot, does the click, typing, key or scroll it asks for, and repeats, up to 15 steps (30 at most), then returns its answer, the actions and the last page. Other vision models work too, with a prompt that explains the same actions.
+- A browser specialist stays on the site it was given; going to another site stops it, so the task asks again (and is checked again) for that address. Opening a page and clicking on it ask for your OK the same way `use_browser` does.
+
 ### Model scout: new models that fill your gaps
 
 New open models arrive in Ollama's library every week. Once a month the **model scout** reads the newest models with tools there, and picks up to two that fit your GPU and best fill the gaps on the variety map (a coding model first when coding is a gap). That night, while you are away, it downloads each one and runs the bench on it alone (a model waiting for its trial takes the night from the nightly round), so you can compare it with how your models do now. **Models › Model scout** shows what it found and why, and each result as, for example, "13 of 16 on the bench, better than your models now (11 of 16)", with **Keep** and **Remove**. Remove deletes the model from the PC again. Nothing stays unless you press Keep.
@@ -454,6 +472,8 @@ forge backends --example > "$env:APPDATA\Forge\data\forge.toml"
 ```
 
 Then pick a backend per command with `--backend office-pc`, or pin a task to one with `forge task add ... --on office-pc`. Each run records which backend did the work. A cloud backend's key is a secret reference (`api_key = "secret:cloud"`); plain keys are refused.
+
+SGLang and vLLM servers are `openai` backends too. Forge reads the window each model runs with from the server (`max_model_len`) and folds older steps before it fills; thinking sent apart from the answer counts for speed but stays out of the answer; pictures go along with a message; and a task asked not to think tells the server's chat template so. To try such a model on the bench, type its name next to **Run bench now** and pick the backend beside it (Forge picks the backend the model is on when there is only one).
 
 ### Roles and playbooks
 

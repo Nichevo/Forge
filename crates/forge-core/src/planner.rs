@@ -595,6 +595,7 @@ pub fn start(
         task_spec.push_str(spec.trim());
     }
     task_spec.push_str(&roles_list(&roles));
+    task_spec.push_str(&specialists_note(store));
     let task = store.add_task(&NewTask {
         project: project.into(),
         title: format!("Plan: {goal}"),
@@ -612,6 +613,16 @@ pub fn start(
         .get_epic(epic_id)?
         .ok_or_else(|| anyhow!("epic {epic_id} vanished"))?;
     Ok((epic, task))
+}
+
+/// The specialists steps can call, for the planner: so a step that needs
+/// a hard website or a picture read can say so.
+pub(crate) fn specialists_note(store: &Store) -> String {
+    let note = crate::modelcards::on_hand_note(store);
+    if note.is_empty() {
+        return note;
+    }
+    format!("\n\n{note}. A step that needs one can say so in its details; steps call them with use_specialist.")
 }
 
 pub(crate) fn roles_list(roles: &[Role]) -> String {

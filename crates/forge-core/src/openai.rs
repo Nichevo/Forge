@@ -27,6 +27,10 @@ pub struct OpenAiModel {
     pub id: String,
     #[serde(default)]
     pub owned_by: Option<String>,
+    /// The context window the server runs the model with. vLLM and
+    /// SGLang send it; hosted APIs usually don't.
+    #[serde(default)]
+    pub max_model_len: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -52,6 +56,10 @@ struct ChatRequest<'a> {
     top_p: Option<f32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<WireTool<'a>>,
+    /// Thinking off for models served by vLLM or SGLang (their chat
+    /// template reads `enable_thinking`). Only sent when asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_template_kwargs: Option<serde_json::Value>,
 }
 
 #[derive(Serialize)]
@@ -65,7 +73,8 @@ struct WireTool<'a> {
 #[derive(Debug, Serialize)]
 struct WireMessage {
     role: String,
-    content: Option<String>,
+    /// Text, or text and pictures as a list of parts.
+    content: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tool_calls: Vec<WireToolCall>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -87,12 +96,38 @@ struct WireFunction {
     arguments: String,
 }
 
+/// A message's content: plain text, or text and its pictures as parts,
+/// each picture inline as a data URL. A picture that cannot be read is
+/// left out with a note, so the model knows it is missing.
+fn content_of(m: &ChatMessage) -> serde_json::Value {
+    if m.images.is_empty() {
+        return serde_json::Value::String(m.content.clone());
+    }
+    let mut parts = vec![serde_json::json!({"type": "text", "text": m.content})];
+    for path in &m.images {
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                let mime = if bytes.starts_with(b"\x89PNG") {
+                    "image/png"
+                } else {
+                    "image/jpeg"
+                };
+                parts.push(serde_json::json!({"type": "image_url", "image_url": {
+                    "url": format!("data:{mime};base64,{}", crate::chat::base64(&bytes))}}));
+            }
+            Err(e) => parts.push(serde_json::json!({"type": "text",
+                "text": format!("(the picture {path} could not be read: {e})")})),
+        }
+    }
+    serde_json::Value::Array(parts)
+}
+
 impl From<&ChatMessage> for WireMessage {
     fn from(m: &ChatMessage) -> Self {
         let has_calls = !m.tool_calls.is_empty();
         Self {
             role: m.role.clone(),
-            content: (!(has_calls && m.content.is_empty())).then(|| m.content.clone()),
+            content: (!(has_calls && m.content.is_empty())).then(|| content_of(m)),
             tool_calls: m
                 .tool_calls
                 .iter()
@@ -114,6 +149,12 @@ impl From<&ChatMessage> for WireMessage {
 struct Delta {
     #[serde(default)]
     content: Option<String>,
+    /// Thinking, sent apart from the answer by servers with a reasoning
+    /// parser (SGLang, vLLM: `reasoning_content`; Ollama: `reasoning`).
+    #[serde(default)]
+    reasoning_content: Option<String>,
+    #[serde(default)]
+    reasoning: Option<String>,
     #[serde(default)]
     tool_calls: Vec<DeltaToolCall>,
 }
@@ -171,6 +212,9 @@ struct StreamChunk {
 pub enum SseLine {
     /// Text to append to the reply.
     Text(String),
+    /// Thinking before the reply. Not part of the answer, but the model is
+    /// writing, so it counts for timing.
+    Thinking(String),
     /// Part of a tool call. Arguments arrive in pieces that are joined by `index`.
     Tool {
         index: usize,
@@ -203,6 +247,11 @@ pub fn parse_sse_line(line: &str) -> Result<Vec<SseLine>> {
     }
     let mut out = Vec::new();
     for c in chunk.choices {
+        if let Some(t) = c.delta.reasoning_content.or(c.delta.reasoning) {
+            if !t.is_empty() {
+                out.push(SseLine::Thinking(t));
+            }
+        }
         if let Some(t) = c.delta.content {
             if !t.is_empty() {
                 out.push(SseLine::Text(t));
@@ -340,6 +389,8 @@ impl OpenAiClient {
                     function: t,
                 })
                 .collect(),
+            chat_template_kwargs: (options.think == Some(false))
+                .then(|| serde_json::json!({"enable_thinking": false})),
         };
         let resp = self
             .request(reqwest::Method::POST, "/chat/completions")
@@ -368,6 +419,10 @@ impl OpenAiClient {
                         pieces += 1;
                         on_token(&t);
                         content.push_str(&t);
+                    }
+                    SseLine::Thinking(_) => {
+                        first_token.get_or_insert_with(Instant::now);
+                        pieces += 1;
                     }
                     SseLine::Tool {
                         index,
@@ -482,6 +537,50 @@ mod tests {
             }]
         );
         assert!(parse_sse_line(r#"data: {"error":{"message":"bad model"}}"#).is_err());
+    }
+
+    #[test]
+    fn thinking_is_kept_apart_from_the_answer() {
+        let line =
+            r#"data: {"choices":[{"delta":{"reasoning_content":"Let me see","content":""}}]}"#;
+        assert_eq!(
+            parse_sse_line(line).unwrap(),
+            vec![SseLine::Thinking("Let me see".into())]
+        );
+        let line = r#"data: {"choices":[{"delta":{"reasoning":"Hmm"}}]}"#;
+        assert_eq!(
+            parse_sse_line(line).unwrap(),
+            vec![SseLine::Thinking("Hmm".into())]
+        );
+    }
+
+    #[test]
+    fn reads_the_servers_context_window() {
+        let m: ModelsResponse = serde_json::from_str(
+            r#"{"data":[{"id":"qwen3-next-80b-paged","owned_by":"sglang","max_model_len":32768},{"id":"gpt-x"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(m.data[0].max_model_len, Some(32768));
+        assert_eq!(m.data[1].max_model_len, None);
+    }
+
+    #[test]
+    fn pictures_go_as_parts() {
+        let dir = std::env::temp_dir().join(format!("forge-oai-pic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("a.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        let mut m = ChatMessage::user("What is this?");
+        m.images = vec![png.to_string_lossy().into_owned()];
+        let v = serde_json::to_value(WireMessage::from(&m)).unwrap();
+        assert_eq!(v["content"][0]["text"], "What is this?");
+        assert!(v["content"][1]["image_url"]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
+        let v = serde_json::to_value(WireMessage::from(&ChatMessage::user("hi"))).unwrap();
+        assert_eq!(v["content"], "hi");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

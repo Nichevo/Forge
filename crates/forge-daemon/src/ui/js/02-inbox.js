@@ -206,6 +206,8 @@ async function home() {
         sub: planWaitWords(e), project: e.project, epicReview: e })),
       ...(currentProject ? [] : s.scout_decide || []).map((m) => ({ key: "m:" + m.model, tag: ["Keep?", "q"], title: m.model,
         sub: "Tested: " + m.advice, at: m.tried_at, scoutModel: m })),
+      ...(currentProject ? [] : s.lineup_decide || []).map((c) => ({ key: "l:" + c.key, tag: [c.kind === "promote" ? "Promote?" : "Move out?", "q"], title: c.model,
+        sub: c.why, lineupCard: c })),
       ...(currentProject ? [] : s.budget_decide || []).map((d) => ({ key: "b:" + d.epic, tag: ["Budget", "risky"], title: "Epic #" + d.epic + " " + d.goal,
         sub: d.paused ? "Paused: its " + d.standing.by + " budget is used up" : Math.round(d.standing.share * 100) + "% of its " + d.standing.by + " budget used", budget: d })),
     ], "Nothing needs you right now."],
@@ -335,6 +337,7 @@ async function inboxPane(it, ctx) {
   if (it.f) return noticedCard(it.f);
   if (it.scoutModel) return scoutDecideCard(it.scoutModel);
   if (it.budget) return budgetDecideCard(it.budget);
+  if (it.lineupCard) return lineupDecideCard(it.lineupCard, (await api("GET", "/api/lineup")).skills);
   if (it.key.startsWith("s:")) return suggestedCards([it.t])[0];
   if (it.r) {
     const r = it.r;
@@ -597,11 +600,21 @@ function scoutDecideCard(m) {
   keepBtn.onclick = decide(true);
   const removeBtn = keyed(h("button", { class: m.keep ? "danger" : "danger primary" }, "Remove"), "d");
   removeBtn.onclick = decide(false);
+  // Keep it, and say where it goes in the line-up.
+  const keepAs = (group, extra, done) => act(async () => {
+    await api("POST", "/api/scout/decide", { model: m.model, keep: true });
+    return api("POST", "/api/lineup/place", Object.assign({ model: m.model, group }, extra));
+  }, done);
+  const reserveBtn = h("button", { title: "Keep it on the PC, but Forge doesn't use it" }, "Reserve");
+  reserveBtn.onclick = keepAs("reserve", {}, m.model + " kept in reserve");
+  const skill = select(Object.entries(SKILL_TEXT), "general", { "aria-label": "Kind of work", style: "width:auto" });
+  const promoteBtn = h("button", { title: "Keep it and have Forge pick it first for this kind of work" }, "Promote for");
+  promoteBtn.onclick = (ev) => keepAs("in_use", { promoted_for: [skill.value] }, m.model + " promoted for " + (SKILL_TEXT[skill.value] || skill.value))(ev);
   return h("div", { class: "card" },
     h("div", { class: "row spread" }, h("h3", {}, m.model), m.gb ? h("span", { class: "muted small" }, m.gb + " GB on the disk") : ""),
     h("p", { class: "small muted" }, m.by_you ? "You asked Forge to try this model." : "The model scout picked it: " + m.why + "."),
     h("p", {}, h("b", {}, "Result: "), m.result),
     h("p", {}, h("b", {}, "Forge suggests: "), m.advice),
-    h("p", { class: "muted small" }, "Keep leaves it in your model list for tasks to use. Remove deletes it from the PC. Nothing happens until you choose."),
-    h("div", { class: "row" }, keepBtn, removeBtn, h("a", { href: "#/models", class: "button" }, "See the bench")));
+    h("p", { class: "muted small" }, "Keep leaves it in your model list for tasks to use. Promote also has Forge pick it first for one kind of work. Reserve keeps it on the PC but unused. Remove deletes it from the PC. Nothing happens until you choose."),
+    h("div", { class: "row", style: "flex-wrap:wrap" }, keepBtn, h("span", { class: "row", style: "gap:4px" }, skill, promoteBtn), reserveBtn, removeBtn, h("a", { href: "#/models", class: "button" }, "See the bench")));
 }

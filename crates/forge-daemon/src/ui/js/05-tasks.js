@@ -681,7 +681,18 @@ function mindsCard(t, minds) {
         h("div", { class: "row spread" },
           h("a", { href: "#/tasks/" + m.id }, h("strong", {}, "Mind " + (i + 1) + ": " + (m.model || "picking a model"))),
           h("span", { class: "row" }, m.score !== null && m.score !== undefined && h("span", { class: "small" }, m.score.toFixed(1) + " / 10"), pill(m.status))),
-        m.answer ? h("pre", { class: "mind-answer" }, m.answer) : h("div", { class: "muted small" }, m.status === "done" ? "No answer recorded." : "Not answered yet."))))));
+        m.answer ? h("pre", { class: "mind-answer" }, m.answer) : h("div", { class: "muted small" }, m.status === "done" ? "No answer recorded." : "Not answered yet.")))),
+      arenaVote(t, minds)));
+}
+
+// Arena vote: which of the two answers was better. It counts on the
+// models' cards and in promote suggestions.
+function arenaVote(t, minds) {
+  const [a, b] = minds;
+  if (minds.length !== 2 || a.status !== "done" || b.status !== "done" || !a.model || !b.model || a.model === b.model) return "";
+  const vote = (better, label) => h("button", { class: "small", onclick: act(() => api("POST", "/api/lineup/vote", { task_id: t.id, a: a.model, b: b.model, better }), "Vote saved: it counts on the models' cards") }, label);
+  return h("div", { class: "row", style: "gap:8px;margin-top:10px;flex-wrap:wrap" },
+    h("span", { class: "small" }, "Which answer was better?"), vote("a", "Mind 1"), vote("b", "Mind 2"), vote("same", "About the same"));
 }
 
 // Split a step that is too big into smaller ones yourself: one per line.

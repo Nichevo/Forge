@@ -255,6 +255,10 @@ pub fn needs_setup(tool: &str) -> Option<(&'static str, &'static str)> {
         "use_browser" | "screenshot_page" => ("a browser for Forge to drive", "#/settings"),
         "read_connection" | "change_connection" => ("a connection in Connections", "#/connections"),
         "generate_image" => ("ComfyUI or cloud pictures under [images]", "#/settings"),
+        "use_specialist" => (
+            "a model in the Specialist group of Models › Line-up",
+            "#/models",
+        ),
         _ => return None,
     })
 }
@@ -300,6 +304,7 @@ pub const KNOWN_TOOLS: &[&str] = &[
     "update_checklist",
     "update_schedule",
     "use_browser",
+    "use_specialist",
     "web_fetch",
     "web_search",
     "write_file",

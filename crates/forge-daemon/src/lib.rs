@@ -22,6 +22,7 @@ mod feedback_api;
 mod grading_api;
 mod gui_api;
 mod health_api;
+mod lineup_api;
 pub mod mcp;
 mod memory_api;
 mod metrics;
