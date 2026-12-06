@@ -1220,7 +1220,36 @@ pub async fn run_task<H: RunHooks>(
                             told
                         } else {
                             store.add_note(task.id, &opts.model, "question", &q)?;
-                            let data = json!({"question": q, "asked": asked});
+                            // What it wrote with the question, and the files it
+                            // refers to, so you can judge what it asks about.
+                            let said = messages
+                                .iter()
+                                .rev()
+                                .find(|m| m.role == "assistant")
+                                .map(|m| {
+                                    crate::variety::strip_thinking(&m.content)
+                                        .trim()
+                                        .to_string()
+                                })
+                                .filter(|t| !t.is_empty() && t.trim() != q.trim())
+                                .map(|t| crate::tools::truncate_middle(&t, 6_000))
+                                .unwrap_or_default();
+                            let named: Vec<String> = call.arguments["show"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|v| v.as_str().map(String::from))
+                                .collect();
+                            let shown =
+                                crate::question::shown_files(&ws_path, &named, &[&said, &q]);
+                            let mut asked_v = serde_json::to_value(&asked)?;
+                            if !said.is_empty() {
+                                asked_v["said"] = json!(said);
+                            }
+                            if !shown.is_empty() {
+                                asked_v["shown"] = json!(shown);
+                            }
+                            let data = json!({"question": q, "asked": asked_v});
                             store.add_event(run_id, "question", &data)?;
                             hooks.event("question", &data);
                             break 'run LoopEnd::Waiting(format!("asked: {q}"));
