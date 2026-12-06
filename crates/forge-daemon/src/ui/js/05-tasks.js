@@ -98,7 +98,7 @@ function planFromText(text) {
 function planView(p, epicId) {
   const { plan } = p;
   const qs = plan.questions || [], reqs = plan.requirements || [], steps = plan.tasks || [], ms = plan.milestones || [];
-  const raw = h("pre", { class: "mono small plan-json", hidden: true }, p.json);
+  const raw = h("pre", { class: "mono small plan-json" }, p.json);
   return h("div", { class: "plan-view" },
     p.before && markdown(p.before),
     qs.length > 0 && h("div", {},
@@ -120,8 +120,7 @@ function planView(p, epicId) {
         st.milestone && ms[st.milestone - 1] ? h("span", { class: "muted" }, " · " + ms[st.milestone - 1]) : "",
         (st.covers || []).length > 0 && h("span", { class: "muted" }, " · covers " + st.covers.join(", ")))))),
     p.after && markdown(p.after),
-    h("button", { class: "link small", onclick: (e) => { raw.hidden = !raw.hidden; e.currentTarget.textContent = raw.hidden ? "Show the JSON" : "Hide the JSON"; } }, "Show the JSON"),
-    raw);
+    h("details", { class: "msg-more small" }, h("summary", { class: "link" }, "Show the JSON"), raw));
 }
 
 function chatView(t, conv, clamp, live) {
@@ -132,7 +131,7 @@ function chatView(t, conv, clamp, live) {
   const openCard = openAsk >= 0 && hasChoices(conv[openAsk].asked);
   const items = conv.map((m, i) => {
     if (m.who === "ask" && hasChoices(m.asked) && !clamp)
-      return h("div", { class: "event msg ask" }, h("div", { class: "who" }, "Forge asks you" + (m.at ? " · " + ago(m.at) : "")), questionCard(t, m, i === openAsk));
+      return h("div", { class: "event msg ask" }, h("div", { class: "who" }, "Forge asks you" + (m.at ? " · " + ago(m.at) : "")), askContext(t, m.asked), questionCard(t, m, i === openAsk));
     if (m.who === "forge") return h("div", { class: "msg-note muted small" }, m.body);
     if (m.who === "working") return h("div", { class: "msg model working" }, h("div", { class: "who" }, "Writing now" + (m.run ? " · " + m.run.model : "")), h("div", { class: "bubble" }, live !== undefined ? liveReply(live) : h("span", { class: "muted" }, "On it…")));
     const who = { you: "You", model: "Forge", ask: "Forge asks you", error: "What went wrong" }[m.who] || m.author || "Forge";
@@ -143,6 +142,7 @@ function chatView(t, conv, clamp, live) {
     const bubble = h("div", { class: "bubble" }, asPlan ? planView(asPlan, t.epic_id) : m.who === "model" ? markdown(m.body, null, t.workspace ? t.id : null) : m.body);
     const el = h("div", { class: "event msg " + m.who + (folded ? " clamp" : "") },
       h("div", { class: "who" }, who + (m.at ? " · " + ago(m.at) : "")),
+      m.who === "ask" && !clamp ? askContext(t, m.asked) : null,
       m.run && m.run.read && m.run.read.length ? readStep(m.run.read) : null, bubble,
       m.who === "model" && m.run ? seenLine(m.run) : null);
     const links = h("div", { class: "msg-links" });
@@ -153,19 +153,33 @@ function chatView(t, conv, clamp, live) {
     } }, folded ? "Show full answer" : "Show less"));
     if (m.run) {
       const r = m.run;
-      const stats = h("div", { class: "msg-stats", hidden: true },
+      const stats = h("div", { class: "msg-stats" },
         h("div", {}, h("b", {}, r.model), r.backend ? " on " + r.backend : "", r.total_ms ? " · took " + secs(r.total_ms) : "", r.tokens_per_second ? " · " + r.tokens_per_second.toFixed(0) + " tokens/s" : ""),
         r.cost ? costLine(r.cost, cur) : null,
         r.why && h("div", {}, h("b", {}, "Why this model: "), r.why),
         h("a", { href: "#/tasks/" + t.id, class: "small" }, "Run " + r.run_id + " in full"));
-      links.append(h("button", { class: "link", onclick: (e) => { stats.hidden = !stats.hidden; e.currentTarget.textContent = stats.hidden ? "Details" : "Hide details"; } }, "Details"));
-      el.append(links, stats);
+      // A real <details>, so it stays open when the page redraws.
+      el.append(links, h("details", { class: "msg-more" }, h("summary", { class: "link" }, "Details"), stats));
     } else if (long) el.append(links);
     if (m.who === "you" && ["correction", "message", "answer"].includes(m.kind))
       el.append(h("button", { class: "link small", title: "Every task in this project, or in all projects, follows it from now on", onclick: (e) => ruleEditor(e.target, m.body, t.project) }, "Save as rule"));
     return el;
   });
   return h("div", { class: "chat" }, items, openCard && !clamp ? null : replyBox(t));
+}
+
+// What the model wrote with its question, and the files it refers to (a
+// report it wants you to judge, say), so you can answer without digging.
+function askContext(t, a) {
+  if (!a || (!a.said && !(a.shown || []).length)) return null;
+  return h("div", { class: "ask-context" },
+    a.said && h("details", { class: "ask-said", open: a.said.length < 600 ? "open" : null },
+      h("summary", {}, "What it wrote with the question"), markdown(a.said, null, t.workspace ? t.id : null)),
+    (a.shown || []).map((f) => h("details", { class: "ask-file", open: (a.shown.length === 1) || null },
+      h("summary", {}, f.path + (f.size ? " · " + (f.size < 1024 ? f.size + " bytes" : Math.round(f.size / 1024) + " KB") : "")),
+      f.preview ? (/\.(md|markdown)$/i.test(f.path) ? markdown(f.preview) : h("pre", { class: "small" }, f.preview)) : h("p", { class: "muted small" }, "Not text, so no preview."),
+      f.more && h("p", { class: "muted small" }, "That's the start of it."),
+      t.workspace && fileLineLink(t.id, { file: f.path, line: 1, text: "Open in the code view" }))));
 }
 
 // True if a question came with answers to pick from, or several questions.
@@ -284,11 +298,11 @@ function seenLine(r) {
   const all = brief.concat(used);
   const first = all.slice(0, 8).map(chip);
   const rest = all.slice(8).map(chip);
-  const more = rest.length ? h("button", { class: "link small", onclick: (e) => { rest.forEach((c) => { c.hidden = false; }); e.currentTarget.remove(); } }, "+" + rest.length + " more") : null;
-  rest.forEach((c) => { c.hidden = true; });
+  // In a <details>, so "more" stays open when the page redraws.
   return h("div", { class: "seen" },
     bits.length ? h("div", { class: "seen-line muted small" }, bits) : null,
-    all.length ? h("div", { class: "source-chips" }, first, rest, more) : null);
+    all.length ? h("div", { class: "source-chips" }, first,
+      rest.length ? h("details", { class: "chips-more" }, h("summary", { class: "link small" }, "+" + rest.length + " more"), rest) : null) : null);
 }
 
 function readStep(read) {
@@ -621,7 +635,7 @@ function homeWaiting(t, opts) {
     pill(t.proposal ? "split" : t.status));
   if (t.proposal) return h("div", { class: "card attention" }, head, proposalCard(t, t.proposal, opts));
   if (t.waiting && t.waiting.kind === "question") {
-    if (hasChoices(t.asked)) return h("div", { class: "card attention" }, head, questionCard(t, { asked: t.asked, at: "home" }, true));
+    if (hasChoices(t.asked)) return h("div", { class: "card attention" }, head, askContext(t, t.asked), questionCard(t, { asked: t.asked, at: "home" }, true));
     const box = h("input", { type: "text", "data-keep": "home-answer-" + t.id, placeholder: "Your answer", "aria-label": "Your answer to #" + t.id });
     const send = act(async () => {
       if (!box.value.trim()) throw new Error("Write your answer first.");
@@ -632,6 +646,7 @@ function homeWaiting(t, opts) {
     box.addEventListener("keydown", (e) => { if (e.key === "Enter") send(e); });
     return h("div", { class: "card attention" }, head,
       h("div", { style: "margin:4px 0 8px" }, t.waiting.why.replace(/^It asked you: /, "")),
+      askContext(t, t.asked),
       h("div", { class: "row" }, h("div", { class: "grow" }, box), h("button", { class: "primary", onclick: send }, "Answer"),
         h("button", { title: "It goes with a sensible assumption and says what it assumed", onclick: act(() => api("POST", `/api/tasks/${t.id}/queue`), "Carrying on") }, "Carry on without")));
   }

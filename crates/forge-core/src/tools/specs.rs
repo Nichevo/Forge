@@ -131,9 +131,11 @@ pub fn ask_human_spec() -> ToolSpec {
          and say that reason in recommended_why; if they carry on without answering you go with it. \
          Questions of taste or preference (which they like, would rather, enjoy) have no recommended \
          answer. Leave options out only when the answer is something only they know (a name, a file, \
-         a password).",
+         a password). If they need to see something to answer (a report you wrote, a file you made), \
+         name it in show: Forge puts it on the question card.",
         json!({"type":"object","properties":{
             "intro":{"type":"string","description":"Optional: one short line on what these questions decide."},
+            "show":{"type":"array","maxItems":3,"items":{"type":"string"},"description":"Optional: files in your folder the person should see to answer, by path."},
             "questions":{"type":"array","maxItems":3,"items":{"type":"object","properties":{
                 "question":{"type":"string","description":"One short, specific question."},
                 "why":{"type":"string","description":"Why the answer matters, in a few words."},

@@ -683,6 +683,76 @@ pub async fn build(bin: &str, p: &SandboxProfile) -> Result<String> {
     Ok(format!("Built {image}."))
 }
 
+fn skipped_marker(data_dir: &Path, container: &str) -> PathBuf {
+    data_dir
+        .join("sandbox")
+        .join(format!(".{container}.skipped"))
+}
+
+/// Read-only folders left out the last time a container was made, because
+/// Docker could not see them (a drive Docker Desktop does not share, a
+/// cloud or network drive, a folder that is gone).
+pub fn skipped_reads(data_dir: &Path, container: &str) -> Vec<String> {
+    std::fs::read_to_string(skipped_marker(data_dir, container))
+        .map(|t| {
+            t.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn note_skipped(data_dir: &Path, container: &str, skipped: &[String]) {
+    let path = skipped_marker(data_dir, container);
+    if skipped.is_empty() {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, skipped.join("\n"));
+}
+
+/// The read-only folder a failed `docker run` complains about, if any:
+/// Docker says `bind source path does not exist: /run/desktop/mnt/host/g`
+/// (Docker Desktop's name for `G:\`) or names the folder itself.
+pub fn unseen_read(error: &str, reads: &[(PathBuf, String)]) -> Option<usize> {
+    let lower = error.to_lowercase();
+    let at = lower
+        .find("bind source path does not exist")
+        .or_else(|| lower.find("invalid mount config"))?;
+    let named = lower[at..]
+        .split_once(':')
+        .map(|(_, rest)| rest.trim())
+        .unwrap_or("");
+    let named = named
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(['.', ',', '"', '\'']);
+    let as_docker = |host: &Path| -> String {
+        let h = host.to_string_lossy().replace('\\', "/").to_lowercase();
+        let h = h.trim_end_matches('/');
+        match h.split_once(':') {
+            Some((drive, rest)) if drive.len() == 1 => {
+                format!("/run/desktop/mnt/host/{drive}{rest}")
+            }
+            _ => h.to_string(),
+        }
+    };
+    let same = |host: &Path| {
+        let d = as_docker(host);
+        let h = host.to_string_lossy().to_lowercase();
+        let h = h.trim_end_matches(['\\', '/']);
+        !named.is_empty()
+            && (named.trim_end_matches('/') == d || named.trim_end_matches(['\\', '/']) == h)
+    };
+    reads.iter().position(|(host, _)| same(host))
+}
+
 fn used_marker(data_dir: &Path, container: &str) -> PathBuf {
     data_dir.join("sandbox").join(format!(".{container}.used"))
 }
@@ -711,6 +781,12 @@ pub fn idle_minutes(data_dir: &Path, container: &str) -> Option<u64> {
 /// down: no network, no capabilities, a read-only system, capped CPU,
 /// memory and processes, and only the one folder.
 pub fn run_args(p: &Plan) -> Vec<String> {
+    run_args_with(p, &p.reads)
+}
+
+/// `run_args` with only some of the plan's read-only folders (the ones
+/// Docker can see); the label still names all of them.
+fn run_args_with(p: &Plan, reads: &[(PathBuf, String)]) -> Vec<String> {
     let mut mount = format!(
         "type=bind,source={},target=/work",
         p.mount.to_string_lossy()
@@ -754,7 +830,7 @@ pub fn run_args(p: &Plan) -> Vec<String> {
         "--mount".into(),
         mount,
     ];
-    for (host, target) in &p.reads {
+    for (host, target) in reads {
         args.push("--mount".into());
         args.push(format!(
             "type=bind,source={},target={target},readonly",
@@ -784,9 +860,24 @@ pub fn run_args(p: &Plan) -> Vec<String> {
     args
 }
 
+/// A container that would not start: the task cannot go on until you
+/// fix it (start Docker, change the epic's Setup), so the run stops and
+/// says so rather than letting the model try again and again.
+#[derive(Debug)]
+pub struct ContainerDown(pub String);
+
+impl std::fmt::Display for ContainerDown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the container would not start: {}", self.0)
+    }
+}
+
+impl std::error::Error for ContainerDown {}
+
 /// Make sure the plan's container is running, building its image and
-/// starting Docker if needed.
-pub async fn ensure_container(p: &Plan) -> Result<()> {
+/// starting Docker if needed. Returns a note for each read-only folder
+/// left out because Docker could not see it.
+pub async fn ensure_container(p: &Plan) -> Result<Vec<String>> {
     ensure_docker(&p.docker).await?;
     std::fs::create_dir_all(&p.host_dir)
         .with_context(|| format!("making {}", p.host_dir.display()))?;
@@ -822,14 +913,14 @@ pub async fn ensure_container(p: &Plan) -> Result<()> {
         Err(e) => Err(e),
     };
     match state.as_deref() {
-        Ok("true") => return Ok(()),
+        Ok("true") => return Ok(Vec::new()),
         Ok(_) => {
             // Stopped: start it again, or make it afresh if that fails.
             if docker(&p.docker, &["start", &p.container], Duration::from_secs(60))
                 .await
                 .is_ok()
             {
-                return Ok(());
+                return Ok(Vec::new());
             }
             let _ = docker(
                 &p.docker,
@@ -843,10 +934,49 @@ pub async fn ensure_container(p: &Plan) -> Result<()> {
     if !image_exists(&p.docker, &p.image).await {
         build(&p.docker, &p.profile).await?;
     }
-    let args = run_args(p);
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    docker(&p.docker, &args, Duration::from_secs(120)).await?;
-    Ok(())
+    // Folders that are not there are left out before Docker is asked;
+    // ones Docker itself can't see are left out when it says so.
+    let mut reads: Vec<(PathBuf, String)> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+    for r in &p.reads {
+        if r.0.exists() {
+            reads.push(r.clone());
+        } else {
+            skipped.push(r.0.display().to_string());
+        }
+    }
+    loop {
+        let args = run_args_with(p, &reads);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        match docker(&p.docker, &args, Duration::from_secs(120)).await {
+            Ok(_) => break,
+            Err(e) => {
+                let text = format!("{e:#}");
+                let Some(i) = unseen_read(&text, &reads) else {
+                    return Err(e);
+                };
+                let (host, _) = reads.remove(i);
+                skipped.push(host.display().to_string());
+                // The half-made container is in the way of the next try.
+                let _ = docker(
+                    &p.docker,
+                    &["rm", "-f", &p.container],
+                    Duration::from_secs(60),
+                )
+                .await;
+            }
+        }
+    }
+    note_skipped(&p.data_dir, &p.container, &skipped);
+    Ok(skipped
+        .iter()
+        .map(|h| {
+            format!(
+                "{h} could not be shared with the container (Docker can't see it), so {} is not there.",
+                read_target(h)
+            )
+        })
+        .collect())
 }
 
 /// What a piece of code did.
@@ -883,7 +1013,9 @@ async fn exec(
     env: &[(String, String)],
     timeout: Duration,
 ) -> Result<Ran> {
-    ensure_container(p).await?;
+    let left_out = ensure_container(p)
+        .await
+        .map_err(|e| anyhow::Error::new(ContainerDown(format!("{e:#}"))))?;
     touch(&p.data_dir, &p.container);
     // The task's folder in a shared container.
     if p.mode == Mode::Shared {
@@ -937,12 +1069,17 @@ async fn exec(
         .map_err(|_| anyhow!("it ran over {} seconds and was stopped", secs))?;
     let exit_code = status.ok().and_then(|s| s.code());
     touch(&p.data_dir, &p.container);
+    let mut stderr = String::from_utf8_lossy(&e).into_owned();
+    // Said once, when the container is made without a folder.
+    if !left_out.is_empty() {
+        stderr = format!("[Forge] {}\n{stderr}", left_out.join("\n[Forge] "));
+    }
     Ok(Ran {
         // `timeout -s KILL` ends with 137.
         timed_out: exit_code == Some(137),
         exit_code,
         stdout: String::from_utf8_lossy(&o).into_owned(),
-        stderr: String::from_utf8_lossy(&e).into_owned(),
+        stderr,
     })
 }
 
@@ -1191,6 +1328,34 @@ mod tests {
             "{args}"
         );
         assert!(args.contains("forge.reads=C:\\=/read/C"), "{args}");
+    }
+
+    #[test]
+    fn a_drive_docker_cannot_see_is_found_in_its_error() {
+        let reads = vec![
+            (PathBuf::from("C:\\"), read_target("C:\\")),
+            (PathBuf::from("G:\\"), read_target("G:\\")),
+        ];
+        let err = "docker: Error response from daemon: invalid mount config for type \"bind\": \
+                   bind source path does not exist: /run/desktop/mnt/host/g.";
+        assert_eq!(unseen_read(err, &reads), Some(1));
+        let err = "bind source path does not exist: /run/desktop/mnt/host/c";
+        assert_eq!(unseen_read(err, &reads), Some(0));
+        assert_eq!(unseen_read("no space left on device", &reads), None);
+        let reads = vec![(PathBuf::from("/srv/media"), read_target("/srv/media"))];
+        let err = "bind source path does not exist: /srv/media";
+        assert_eq!(unseen_read(err, &reads), Some(0));
+    }
+
+    #[test]
+    fn left_out_folders_are_remembered_per_container() {
+        let dir = std::env::temp_dir().join(format!("forge-skip-{}", std::process::id()));
+        note_skipped(&dir, "forge-epic-3", &["G:\\".to_string()]);
+        assert_eq!(skipped_reads(&dir, "forge-epic-3"), vec!["G:\\"]);
+        assert!(skipped_reads(&dir, "forge-epic-4").is_empty());
+        note_skipped(&dir, "forge-epic-3", &[]);
+        assert!(skipped_reads(&dir, "forge-epic-3").is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

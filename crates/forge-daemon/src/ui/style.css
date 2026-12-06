@@ -444,6 +444,11 @@ a.button.on { background: var(--accent); color: var(--accent-text); border-color
 .msg.model .bubble { background: var(--panel-2); }
 .msg.ask .bubble { background: #b7791f1c; border: 1px solid #b7791f55; white-space: pre-wrap; }
 .qcard { background: var(--panel); border: 1px solid #b7791f55; border-left: 4px solid var(--warn); border-radius: 12px; padding: 12px 16px; max-width: 820px; }
+.ask-context { max-width: 820px; margin: 0 0 8px; }
+.ask-context details { background: var(--panel); border: 1px solid var(--line, #8883); border-radius: 10px; padding: 6px 12px; margin-bottom: 6px; }
+.ask-context summary { cursor: pointer; font-size: 0.9em; color: var(--muted); }
+.ask-context pre { max-height: 360px; overflow: auto; white-space: pre-wrap; }
+.ask-context .md { max-height: 420px; overflow: auto; }
 .qcard:not(.open) { background: #b7791f0d; }
 .q-intro { margin: 0 0 10px; }
 .q-item + .q-item { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 12px; }
@@ -976,3 +981,10 @@ a.trail-node:hover { border-color: var(--accent); }
 .trail-node.bad { border-left: 3px solid var(--bad); }
 .trail-node.now { border-left: 3px solid var(--accent); }
 .trail-arrow { color: var(--muted); }
+/* "Details" and other show/hide links, as <details> so a redraw keeps them open. */
+details.msg-more > summary, details.chips-more > summary { list-style: none; cursor: pointer; display: inline; }
+details.msg-more > summary::-webkit-details-marker, details.chips-more > summary::-webkit-details-marker { display: none; }
+details.msg-more[open] > summary { font-weight: 600; }
+details.chips-more { display: inline; }
+details.chips-more[open] { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+details.chips-more[open] > summary { display: none; }

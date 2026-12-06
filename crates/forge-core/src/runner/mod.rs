@@ -38,6 +38,7 @@ pub use prompt::*;
 mod calls;
 pub use calls::*;
 mod finish;
+mod repeats;
 pub use finish::*;
 mod window;
 pub use window::*;
@@ -484,6 +485,19 @@ pub async fn run_task<H: RunHooks>(
                 &prompts,
             );
             let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+            // Folders Docker could not see last time are not promised.
+            let seen_reads: Vec<(std::path::PathBuf, String)> = toolbox
+                .sandbox
+                .as_ref()
+                .map(|p| {
+                    let skipped = crate::sandbox::skipped_reads(&p.data_dir, &p.container);
+                    p.reads
+                        .iter()
+                        .filter(|(h, _)| !skipped.contains(&h.display().to_string()))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
             let conn_brief = names
                 .contains(&"read_connection")
                 .then(|| crate::connections::brief(&toolbox.connections))
@@ -493,7 +507,7 @@ pub async fn run_task<H: RunHooks>(
                     &names,
                     no_sandbox.as_deref(),
                     toolbox.contain_all,
-                    toolbox.sandbox.as_ref().map_or(&[][..], |p| &p.reads[..]),
+                    &seen_reads,
                 ),
                 conn_brief,
             ]
@@ -716,6 +730,7 @@ pub async fn run_task<H: RunHooks>(
     let mut outcome_nudged = false;
     let mut check_back: Option<(chrono::DateTime<chrono::Utc>, String)> = None;
     let mut tool_errors: std::collections::HashMap<String, usize> = Default::default();
+    let mut repeats = repeats::Repeats::default();
     let mut gaps_noted: std::collections::HashSet<String> = Default::default();
     // Tokens in use after the last turn, to shorten older steps in time.
     let mut last_used = 0u64;
@@ -742,6 +757,9 @@ pub async fn run_task<H: RunHooks>(
         .max()
         .unwrap_or(0);
     let end: LoopEnd = 'run: loop {
+        // Calls carried over from the run before (a question, an approval
+        // or a hand-back you have since replied to) are answered first.
+        let carried_over = !pending.is_empty();
         let calls: Vec<ToolCall> = if !pending.is_empty() {
             std::mem::take(&mut pending)
         } else {
@@ -1204,7 +1222,36 @@ pub async fn run_task<H: RunHooks>(
                             told
                         } else {
                             store.add_note(task.id, &opts.model, "question", &q)?;
-                            let data = json!({"question": q, "asked": asked});
+                            // What it wrote with the question, and the files it
+                            // refers to, so you can judge what it asks about.
+                            let said = messages
+                                .iter()
+                                .rev()
+                                .find(|m| m.role == "assistant")
+                                .map(|m| {
+                                    crate::variety::strip_thinking(&m.content)
+                                        .trim()
+                                        .to_string()
+                                })
+                                .filter(|t| !t.is_empty() && t.trim() != q.trim())
+                                .map(|t| crate::tools::truncate_middle(&t, 6_000))
+                                .unwrap_or_default();
+                            let named: Vec<String> = call.arguments["show"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|v| v.as_str().map(String::from))
+                                .collect();
+                            let shown =
+                                crate::question::shown_files(&ws_path, &named, &[&said, &q]);
+                            let mut asked_v = serde_json::to_value(&asked)?;
+                            if !said.is_empty() {
+                                asked_v["said"] = json!(said);
+                            }
+                            if !shown.is_empty() {
+                                asked_v["shown"] = json!(shown);
+                            }
+                            let data = json!({"question": q, "asked": asked_v});
                             store.add_event(run_id, "question", &data)?;
                             hooks.event("question", &data);
                             break 'run LoopEnd::Waiting(format!("asked: {q}"));
@@ -1225,6 +1272,18 @@ pub async fn run_task<H: RunHooks>(
                             &json!({"goal": goal, "reason": reason}),
                         )?;
                         break 'run LoopEnd::MakeEpic(goal, reason);
+                    }
+                    // Handed back on the run before: your reply (or Run
+                    // pressed again) answers it, so the model carries on
+                    // instead of handing back again before it reads it.
+                    Ok(Plan::HandBack(..)) if carried_over => {
+                        let told = reply_after_hand_back(&notes);
+                        store.add_event(
+                            run_id,
+                            "note",
+                            &json!({"hand_back_answered": told.is_some()}),
+                        )?;
+                        told.unwrap_or_else(|| RUN_AGAIN_AFTER_HAND_BACK.to_string())
                     }
                     Ok(Plan::HandBack(reason, kind)) => {
                         store.add_event(
@@ -1646,6 +1705,19 @@ pub async fn run_task<H: RunHooks>(
                     }
                 }
             }
+            // The same call with the same result, again and again: stuck.
+            let mut result = result;
+            let same = repeats.note(&call.name, &call.arguments, &result);
+            let stuck = same >= repeats::STOP_AT;
+            if same == repeats::NUDGE_AT {
+                store.add_event(
+                    run_id,
+                    "nudge",
+                    &json!({"why": "the same call again", "tool": call.name}),
+                )?;
+                result.push_str("\n\n");
+                result.push_str(repeats::NUDGE);
+            }
             let mut msg = ChatMessage::tool_result(&call, result);
             if !images.is_empty() {
                 store.add_event(run_id, "image", &json!({"files": images}))?;
@@ -1655,6 +1727,19 @@ pub async fn run_task<H: RunHooks>(
             }
             store.add_event(run_id, "message", &serde_json::to_value(&msg)?)?;
             messages.push(msg);
+            // The container would not start: nothing the model tries will
+            // help, so stop here and say what to do.
+            if let Some(why) = toolbox.container_down.take() {
+                break 'run LoopEnd::Waiting(container_down_ask(&why));
+            }
+            if stuck {
+                break 'run LoopEnd::HandBack(format!(
+                    "it made the same {} call {} times and got the same result each time, so it stopped \
+                     instead of going round in circles",
+                    call.name,
+                    repeats::STOP_AT
+                ));
+            }
         }
     };
 

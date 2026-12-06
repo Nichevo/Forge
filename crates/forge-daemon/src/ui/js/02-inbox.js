@@ -255,8 +255,31 @@ async function home() {
     h("div", { class: "ib-keys muted small" }, "Keys: ", h("kbd", {}, "J"), " ", h("kbd", {}, "K"), " move · ", h("kbd", {}, "A"), " allow · ", h("kbd", {}, "D"), " refuse · ", h("kbd", {}, "R"), " reply · ", h("kbd", {}, "E"), " file away · ", h("kbd", {}, "O"), " open · ", h("kbd", {}, "N"), " quick capture · ", h("kbd", {}, "Ctrl K"), " jump"));
 }
 
+// One Background line: the bench round or model trial running at night,
+// what a waiting trial waits for, and a quick way to stop or skip it.
+function backgroundLine(b) {
+  if (!b) return null;
+  const r = b.round;
+  const what = r ? (r.label === "scout" ? "Trying " + (r.model || "a new model") + " on the bench" : "Bench round" + (r.model ? " on " + r.model : "")) + ": " + r.done + " of " + r.total + " done."
+    : b.downloading ? "Downloading " + b.downloading.model + " for its trial" + (b.downloading.progress != null ? " (" + b.downloading.progress + "%)" : "") + "."
+    : b.trials_waiting && b.trials_waiting.length ? "Waiting to try " + b.trials_waiting.join(" and ") + ". " + (b.waiting_for || "")
+    : b.skip_until ? "Bench and model trials skipped tonight."
+    : null;
+  if (!what) return null;
+  return h("div", { class: "banner aside row spread" },
+    h("span", {}, h("b", {}, "Background: "), what),
+    h("div", { class: "row" },
+      r && h("button", { class: "small", title: "Stop this round now; what has finished is kept", onclick: act(() => api("POST", "/api/bench/stop", { batch: r.batch }), "Bench round stopped") }, "Stop"),
+      b.skip_until ? h("button", { class: "small", onclick: act(() => api("POST", "/api/bench/skip", { on: false }), "Tonight's bench is back on") }, "Don't skip")
+        : h("button", { class: "small", title: "No bench round or model trial for the next 20 hours", onclick: act(() => api("POST", "/api/bench/skip", { on: true }), "Skipping tonight's bench") }, "Skip tonight"),
+      b.nightly && h("button", { class: "small", title: "No bench round each night; model trials still run, and you can run the bench yourself in Models › Bench",
+        onclick: act(() => api("POST", "/api/bench", { nightly: false }), "Nightly bench off. Turn it back on in Models › Bench") }, "Nightly off"),
+      h("a", { href: "#/models" }, "Bench")));
+}
+
 function homeBanners(s) {
   return [
+    backgroundLine(s.background),
     s.on_hold && h("div", { class: "banner aside row spread" },
       h("span", {}, "New tasks are on hold. Running tasks carry on; queued ones wait until you resume."),
       h("button", { class: "small primary", onclick: act(() => api("POST", "/api/hold", { on_hold: false }), "Resumed") }, "Resume")),

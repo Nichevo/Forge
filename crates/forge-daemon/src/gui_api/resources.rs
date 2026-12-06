@@ -158,5 +158,12 @@ pub async fn notices(
         "on_hold": *shared.on_hold.locked(),
         "running": shared.running.locked().len(),
         "stepping_aside": *shared.stepping_aside.locked(),
+        // The bench round now running, for the tray's Stop.
+        "bench_batch": shared
+            .store()
+            .ok()
+            .and_then(|st| forge_core::bench::rounds(&st).ok())
+            .and_then(|r| r.into_iter().find(|r| !r.done()))
+            .map(|r| r.batch),
     })))
 }

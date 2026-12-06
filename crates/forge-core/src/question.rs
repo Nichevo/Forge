@@ -366,3 +366,114 @@ mod tests {
         assert_eq!(a.questions[0].options.len(), MAX_OPTIONS);
     }
 }
+
+/// Files a question refers to, for its card: the ones the model named in
+/// `show`, then any file in the task's folder named in what it wrote with
+/// the question. Each with the start of its text, at most three. Only
+/// files inside the task's folder are shown.
+pub fn shown_files(ws: &std::path::Path, named: &[String], texts: &[&str]) -> Vec<Value> {
+    const MOST: usize = 3;
+    const PREVIEW: usize = 4_000;
+    let Ok(root) = ws.canonicalize() else {
+        return Vec::new();
+    };
+    let mut candidates: Vec<String> = named.to_vec();
+    for text in texts {
+        for word in text.split(|c: char| c.is_whitespace() || "`'\"()[]<>,;".contains(c)) {
+            let w = word.trim_end_matches(['.', ':', '!', '?']);
+            let ext = std::path::Path::new(w)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("");
+            if (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+                candidates.push(w.to_string());
+            }
+        }
+    }
+    let mut out: Vec<Value> = Vec::new();
+    let mut seen: Vec<std::path::PathBuf> = Vec::new();
+    for c in candidates {
+        if out.len() >= MOST {
+            break;
+        }
+        let c = c.trim();
+        // The container's name for the task's folder.
+        let c = c
+            .strip_prefix("/work/")
+            .or_else(|| c.strip_prefix("./"))
+            .unwrap_or(c);
+        if c.is_empty() {
+            continue;
+        }
+        let p = std::path::Path::new(c);
+        let full = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            root.join(p)
+        };
+        let Ok(full) = full.canonicalize() else {
+            continue;
+        };
+        if !full.starts_with(&root) || !full.is_file() || seen.contains(&full) {
+            continue;
+        }
+        let size = full.metadata().map(|m| m.len()).unwrap_or(0);
+        let bytes = std::fs::read(&full).unwrap_or_default();
+        let head = &bytes[..bytes.len().min(PREVIEW * 4)];
+        let text = String::from_utf8_lossy(head);
+        let binary = head.contains(&0);
+        let preview: String = if binary {
+            String::new()
+        } else {
+            text.chars().take(PREVIEW).collect()
+        };
+        let rel = full
+            .strip_prefix(&root)
+            .unwrap_or(&full)
+            .to_string_lossy()
+            .replace('\\', "/");
+        out.push(serde_json::json!({
+            "path": rel,
+            "size": size,
+            "preview": preview,
+            "more": !binary && (bytes.len() > head.len() || text.chars().count() > PREVIEW),
+        }));
+        seen.push(full);
+    }
+    out
+}
+
+#[cfg(test)]
+mod shown_tests {
+    use super::*;
+
+    #[test]
+    fn a_report_named_with_the_question_is_shown() {
+        let dir = std::env::temp_dir().join(format!("forge-shown-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("disk_check")).unwrap();
+        std::fs::write(
+            dir.join("disk_check/example_report.md"),
+            "# Report\nC: 40 GB free",
+        )
+        .unwrap();
+        std::fs::write(dir.join("notes.txt"), "hello").unwrap();
+        let said =
+            "I wrote the report to `/work/disk_check/example_report.md`. Does it look right?";
+        let got = shown_files(&dir, &[], &[said]);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0]["path"], "disk_check/example_report.md");
+        assert!(got[0]["preview"].as_str().unwrap().contains("40 GB free"));
+        // Named in show, and not twice.
+        let got = shown_files(&dir, &["notes.txt".into()], &[said, "see notes.txt"]);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0]["path"], "notes.txt");
+        // Nothing outside the task's folder.
+        let got = shown_files(
+            &dir,
+            &["../../etc/passwd".into(), "/etc/hostname".into()],
+            &[],
+        );
+        assert!(got.is_empty(), "{got:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

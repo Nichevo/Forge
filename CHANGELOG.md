@@ -4,6 +4,16 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.49.1
+
+- **Your reply to a hand-back reaches the model.** When a task handed work back and you replied, the next run replayed the old hand-back first and stopped again within a second, so the model never saw your reply. Now your reply is what the model reads, and pressing Run without a reply tells it to look again and try another way. The same hand-back twice in a row shows as one card.
+- **An epic's container starts even when a drive can't be shared.** A folder or drive in **Let it read other folders or drives** that Docker can't see (a drive Docker Desktop doesn't share, a cloud or network drive, a folder that is gone) is left out, and the container starts without it. The steps are told it is missing, and the epic's Setup says what was left out. If the container still won't start, the step stops at once with what to do (restart Docker Desktop, or change the Setup, then Run), instead of letting the model try again and again with an empty answer.
+- **New models get tried, and the bench is easy to stop.** The nightly bench round used to fill every night, so a model the scout picked waited for ever. A model waiting for its trial now takes the night (it is scored against the last nightly round, and the nightly round runs the night after), and the Inbox asks you to Keep or Remove it when it is done. The Inbox has one **Background** line for the round or trial running, or what a waiting trial waits for, with **Stop**, **Skip tonight** and **Nightly off**. The tray menu has **Stop the bench round** and **Skip tonight's bench** too.
+- **Question cards show what they are about.** When a model asks you something, its card now shows what it wrote with the question, and up to three files from the task's folder that it names (a report it wants you to judge, say) with their start and a link to the code view. Models can name them in a new `show` field of `ask_human`.
+- **Details stays open.** **Details** under an answer or under **What went wrong** no longer closes when the page refreshes, and nor do **Show the JSON** and **+N more** sources.
+- **Merge goes back where the task began.** Forge notes the branch a task started from. If your copy has since moved to another branch, **Merge** moves the task's branch on there without touching yours when it can, and otherwise asks you to switch first, rather than merging into whatever is checked out. With **Full** git freedom, Forge pushes the branch it merged into, by name, instead of a bare `git push`.
+- **A loop guard.** A model that makes the same tool call and gets the same result a third time is told it is going round in circles; the fifth time, the run is handed back to you.
+
 ## 0.49.0
 
 - **A task waiting for you no longer holds up the queue.** A task that stops to ask a question or for an approval gives up its place, so the next one starts; when you answer, it carries on as soon as a place is free (it says so while it waits). Its model's VRAM counts as free meanwhile. Before, one waiting task could hold every other task back.

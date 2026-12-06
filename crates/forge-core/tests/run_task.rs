@@ -1192,3 +1192,113 @@ async fn lean_tools_hide_what_a_step_does_not_need_but_keep_it_one_call_away() {
     assert!(tools(2).contains(&"calculate".to_string()));
     assert!(requests[2].contains("42"));
 }
+
+#[tokio::test]
+async fn your_reply_to_a_hand_back_reaches_the_model() {
+    let (url, seen) = scripted_server(vec![
+        (
+            "application/x-ndjson",
+            tool_chunk(
+                "hand_back",
+                serde_json::json!({"reason":"G: is missing","kind":"needs_you"}),
+            ),
+        ),
+        (
+            "application/x-ndjson",
+            final_chunk("Done, with G left out."),
+        ),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("hand-back-reply");
+    let mut store = Store::open_in_memory().unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: "Look at the drives".into(),
+            profile: Some("read-only".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let first = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(first.outcome, Outcome::Waiting(_)), "{first:?}");
+
+    store
+        .add_note(task.id, "you", "answer", "Leave G: out")
+        .unwrap();
+    let mut opts = RunOptions::new("m");
+    opts.resume_from = Some((first.run_id, None));
+    let second = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &opts,
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(second.outcome, Outcome::Done, "{second:?}");
+    let asked = seen.lock().unwrap();
+    assert!(
+        asked.last().unwrap().contains("Leave G: out"),
+        "the reply was sent to the model"
+    );
+    let events = store.list_events(second.run_id).unwrap();
+    assert!(events
+        .iter()
+        .any(|e| e.kind == "note" && e.data["hand_back_answered"] == true));
+}
+
+#[tokio::test]
+async fn the_same_call_over_and_over_is_stopped() {
+    let same = || {
+        (
+            "application/x-ndjson",
+            tool_chunk("list_dir", serde_json::json!({"path":"."})),
+        )
+    };
+    let (url, seen) = scripted_server(vec![same(), same(), same(), same(), same()]).await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("same-call");
+    let mut store = Store::open_in_memory().unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: "Look around".into(),
+            profile: Some("read-only".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(&report.outcome, Outcome::Waiting(w) if w.contains("same list_dir call 5 times")),
+        "{report:?}"
+    );
+    // Told on the third time, before it was stopped.
+    assert!(seen.lock().unwrap()[3].contains("third time you made this exact call"));
+    let events = store.list_events(report.run_id).unwrap();
+    assert!(events
+        .iter()
+        .any(|e| e.kind == "nudge" && e.data["why"] == "the same call again"));
+}

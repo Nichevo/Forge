@@ -76,6 +76,63 @@ pub struct StopBody {
     pub batch: String,
 }
 
+#[derive(Deserialize)]
+pub struct SkipBody {
+    pub on: bool,
+}
+
+/// Skip tonight's bench and model trial, or take that back.
+pub async fn skip(State(shared): State<Arc<Shared>>, Json(b): Json<SkipBody>) -> ApiResult {
+    let store = shared.store()?;
+    let s = if b.on {
+        bench::skip_tonight(&store)?
+    } else {
+        let mut s = bench::settings(&store)?;
+        s.skip_until = None;
+        bench::save_settings(&store, &s)?;
+        s
+    };
+    Ok(Json(json!({"settings": s})))
+}
+
+/// What runs in the background at night, for the one Background line on
+/// the Inbox: the bench round now running (with Stop), a model trial
+/// waiting and what for, and the switches (Skip tonight, nightly off).
+pub(crate) fn background(shared: &Shared) -> anyhow::Result<serde_json::Value> {
+    let store = shared.store()?;
+    let settings = bench::settings(&store)?;
+    let round = bench::rounds(&store)?.into_iter().find(|r| !r.done());
+    let scout = forge_core::scout::load(&store)?;
+    let waiting: Vec<String> = scout
+        .trials
+        .iter()
+        .filter(|t| t.state == "waiting")
+        .map(|t| t.model.clone())
+        .collect();
+    let downloading = scout
+        .trials
+        .iter()
+        .find(|t| t.state == "downloading")
+        .map(|t| json!({"model": t.model, "progress": t.progress}));
+    let waiting_for = if waiting.is_empty() || round.is_some() || downloading.is_some() {
+        None
+    } else {
+        crate::scout_api::waiting_for(shared).ok()
+    };
+    Ok(json!({
+        "round": round.map(|r| json!({
+            "batch": r.batch, "label": r.label, "model": r.model,
+            "done": r.outcomes.iter().filter(|o| o.settled).count(),
+            "total": r.outcomes.len(), "started_at": r.started_at,
+        })),
+        "downloading": downloading,
+        "trials_waiting": waiting,
+        "waiting_for": waiting_for,
+        "nightly": settings.nightly,
+        "skip_until": settings.skip_until.filter(|_| settings.skipping()),
+    }))
+}
+
 pub async fn stop(State(shared): State<Arc<Shared>>, Json(b): Json<StopBody>) -> ApiResult {
     bench::stop_round(&shared.store()?, &b.batch)?;
     Ok(Json(json!({"stopped": true})))
@@ -83,9 +140,13 @@ pub async fn stop(State(shared): State<Arc<Shared>>, Json(b): Json<StopBody>) ->
 
 pub async fn save_settings(
     State(shared): State<Arc<Shared>>,
-    Json(s): Json<bench::Settings>,
+    Json(mut s): Json<bench::Settings>,
 ) -> ApiResult {
     let store = shared.store()?;
+    // The nightly switch leaves "Skip tonight" as it was.
+    if s.skip_until.is_none() {
+        s.skip_until = bench::settings(&store)?.skip_until;
+    }
     bench::save_settings(&store, &s)?;
     Ok(Json(json!({"settings": s})))
 }
@@ -165,6 +226,19 @@ async fn tick(shared: &Arc<Shared>) -> anyhow::Result<()> {
     }
     let due = bench::nightly_due(&shared.store()?)?;
     if !due || busy(shared) {
+        return Ok(());
+    }
+    // A model waiting for its trial takes the night: the trial is scored
+    // against the last nightly round, and the nightly round runs the
+    // night after. Without this the nightly round filled every night and
+    // trials never started.
+    let scout = forge_core::scout::load(&shared.store()?)?;
+    if scout.on
+        && scout
+            .trials
+            .iter()
+            .any(|t| matches!(t.state.as_str(), "waiting" | "downloading"))
+    {
         return Ok(());
     }
     if !shared
