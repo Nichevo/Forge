@@ -29,6 +29,7 @@ pub mod grading;
 pub mod health;
 pub mod history;
 pub mod images;
+pub mod judge;
 pub mod lean;
 pub mod lookback;
 pub mod mcp_client;

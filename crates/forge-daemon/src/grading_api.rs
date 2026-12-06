@@ -42,7 +42,17 @@ pub async fn settings(State(shared): State<Arc<Shared>>) -> ApiResult {
         .map(|m| json!({"backend": m.backend, "name": m.name}))
         .collect();
     let spend = forge_core::cloud::summary(&store, &cfg.cloud)?;
+    // How each review model did on plainly bad answers, and why one may not judge.
+    let tests: Vec<_> = forge_core::judge::load(&store)?
+        .into_values()
+        .map(|c| {
+            json!({"model": c.model, "bad_avg": c.bad_avg, "at": c.at, "too_kind": c.too_kind(),
+            "fresh": c.fresh(Utc::now())})
+        })
+        .collect();
     Ok(Json(json!({
+        "judge_tests": tests,
+        "too_kind_above": forge_core::judge::TOO_KIND,
         "settings": s,
         "defaults": grading::default_criteria(),
         "backends": backends,
@@ -292,4 +302,48 @@ async fn score_some(shared: &Shared, said: &mut HashSet<String>) -> anyhow::Resu
         }
     }
     Ok(())
+}
+
+/// Test the review model (or the second choice) on plainly bad answers now.
+pub async fn test_judge(State(shared): State<Arc<Shared>>) -> ApiResult {
+    let picked = {
+        let store = shared.store()?;
+        let s = grading::load(&store)?;
+        let picked: Vec<grading::Judge> = [
+            (s.backend.clone(), s.model.clone()),
+            (s.second_backend.clone(), s.second_model.clone()),
+        ]
+        .into_iter()
+        .filter_map(|(b, m)| {
+            let m = m.filter(|m| !m.trim().is_empty())?;
+            let b = b.or_else(|| shared.env.config.pick(None).ok().map(|x| x.name.clone()))?;
+            let cloud = shared.env.config.find(&b)?.cloud;
+            Some(grading::Judge {
+                backend: b,
+                model: m,
+                cloud,
+            })
+        })
+        .collect();
+        picked
+    };
+    if picked.is_empty() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "pick a review model first, under Review model".into(),
+        ));
+    }
+    let mut out = Vec::new();
+    for j in picked {
+        let c = forge_core::judge::calibrate(
+            &shared.paths.db,
+            &shared.env.config,
+            &shared.env.secrets,
+            &j,
+        )
+        .await
+        .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{}: {e:#}", j.model)))?;
+        out.push(json!({"model": c.model, "bad_avg": c.bad_avg, "too_kind": c.too_kind()}));
+    }
+    Ok(Json(json!({"tests": out})))
 }

@@ -390,6 +390,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/reading/setup", post(crate::reading_api::setup))
         .route("/api/reading/try", post(crate::reading_api::try_file))
         .route("/api/grading/past", post(crate::grading_api::score_past))
+        .route("/api/grading/test", post(crate::grading_api::test_judge))
         .route(
             "/api/tasks/:id/scores",
             get(crate::grading_api::task_scores),
