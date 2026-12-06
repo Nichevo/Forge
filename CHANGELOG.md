@@ -4,6 +4,16 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.50.0
+
+- **Health.** A new **Health** tab under This PC shows how Forge is doing in numbers only: checked pass rate, longest queue wait, the asks you said yes to and tool errors up front, then a table of this week, last week and the last three releases (runs, done, failed, handed back, grades, waits, approvals, nudges, questions, model hours, cloud spend, problems). Each run now records the Forge version it ran on. **Copy for Claude** copies it all as Markdown, and the `forge_health` tool gives the same to Claude Code and other MCP clients.
+- **Tool and feature use.** Health also lists every tool with its calls, errors and how often it was offered over the last 30 days, and for each unused one a likely reason (not set up, never offered, offered but skipped, failing) with a suggestion and a link to set it up. Pages you open are counted too.
+- **Notifications that help.** A notification now starts with what is being asked, in plain words, with the command last. Epic steps and scheduled tasks no longer pop up when they finish, and bench rounds, epic milestones and memory notices go only to the new **Notifications** history in the sidebar. That history is kept across restarts; mark a notice **Didn't need this** or **Unclear** (with a note), and after three "didn't need this" of one kind Forge offers to stop that kind popping up.
+- **A budget for each epic.** Give an epic a limit on GPU hours, tokens or cost on its page. At 80% of any of them the Inbox asks you to raise it, pause the epic or carry on; at 100% the epic pauses. The epic page shows a ruler for each limit and, at the pace so far, when it runs out.
+- **Cloud spend pace.** Cost and speed shows this month's cloud spend against its cap: a ruler, an even-pace line, a dashed line for where this pace ends the month, and the day the cap would be reached.
+- **Project activity at a glance.** Each project card shows a 30-day sparkline of its runs.
+- **The scout skips models you already have.** A model the scout is waiting to try that you have already pulled yourself shows **Already on your PC** and **Bench now**, and its trial skips the download.
+
 ## 0.49.1
 
 - **Your reply to a hand-back reaches the model.** When a task handed work back and you replied, the next run replayed the old hand-back first and stopped again within a second, so the model never saw your reply. Now your reply is what the model reads, and pressing Run without a reply tells it to look again and try another way. The same hand-back twice in a row shows as one card.
