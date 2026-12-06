@@ -470,7 +470,7 @@ def report(a):
             "note": d.get("note") or "",
         })
     lines = [
-        "# SGLang Paged Experts vs Ollama: results",
+        "# Big models vs Ollama: results",
         "",
         "| Run | Model | Passed | Tool calls | Decode tok/s | First token (s) | "
         "First token, 12k-token prompt (s) | Median task (s) | GPU W | Peak VRAM GB | "
