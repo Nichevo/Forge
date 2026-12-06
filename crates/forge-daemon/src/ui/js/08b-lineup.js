@@ -27,7 +27,7 @@ function modelCardView(c, kinds) {
   });
   const kind = select(kinds.map((k) => [k, k]), c.kind, { style: "width:auto", "aria-label": "Specialist kind" });
   return h("div", { class: "model-card" },
-    h("h4", {}, "Model card"),
+    h("h3", { style: "margin:0 0 6px;font-size:1em" }, "Model card"),
     h("table", { class: "kv" }, ...rows, h("tr", {}, h("th", {}, "As a specialist"), h("td", {}, c.kind, c.kind_yours && h("span", { class: "pill", style: "margin-left:6px" }, "yours")))),
     c.evidence.length > 0 && h("details", {}, h("summary", { class: "small" }, "Based on (" + c.evidence.length + ")"), h("ul", { class: "small" }, c.evidence.map((e) => h("li", {}, e)))),
     h("details", {}, h("summary", { class: "small" }, "Write your own lines"),
