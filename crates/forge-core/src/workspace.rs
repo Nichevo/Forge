@@ -149,6 +149,12 @@ pub async fn prepare(
                 git(&repo, &["worktree", "add", &path_s, &branch]).await?;
             } else {
                 git(&repo, &["worktree", "add", "-b", &branch, &path_s, "HEAD"]).await?;
+                // Remember where it began, so Merge puts it back there.
+                let _ = git(
+                    &repo,
+                    &["config", &format!("branch.{branch}.forgebase"), &base],
+                )
+                .await;
             }
             return Ok(Workspace {
                 path,
@@ -300,12 +306,14 @@ pub async fn finish(
         }
     }
     if freedom >= GitFreedom::Full {
-        let has_remote = !git(repo, &["remote"]).await?.is_empty();
-        if has_remote {
-            match git(repo, &["push"]).await {
+        // Push the branch it merged into, by name: a bare push follows
+        // whatever push settings the copy has, which may be another branch.
+        if let Some(remote) = push_remote(repo).await? {
+            match git(repo, &["push", &remote, &format!("{base}:{base}")]).await {
                 Ok(_) => {
                     out.pushed = true;
-                    out.summary.push_str(" Pushed.");
+                    out.summary
+                        .push_str(&format!(" Pushed {base} to {remote}."));
                 }
                 Err(e) => out.summary.push_str(&format!(" Push failed: {e:#}")),
             }
@@ -556,6 +564,35 @@ pub async fn accept(
         }
     }
     let base = git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
+    // The task began on another branch than the one your copy is on now:
+    // its work goes back where it began, never onto whatever is checked out.
+    if let Some(start) = started_from(repo, branch).await.filter(|b| *b != base) {
+        let ahead: usize = git(
+            repo,
+            &["rev-list", "--count", &format!("{start}..{branch}")],
+        )
+        .await?
+        .parse()
+        .unwrap_or(0);
+        if ahead == 0 {
+            return Ok(format!("{start} already has everything from {branch}."));
+        }
+        let fast_forward = git(repo, &["merge-base", "--is-ancestor", &start, branch])
+            .await
+            .is_ok();
+        if squash || !fast_forward {
+            bail!(
+                "the task started from {start}, but your copy of the project is on {base}. \
+                 Switch to {start} and merge again, so its work lands where it began"
+            );
+        }
+        // Moves {start} forward without touching the branch you are on.
+        git(repo, &["fetch", "-q", ".", &format!("{branch}:{start}")]).await?;
+        return Ok(format!(
+            "Merged {ahead} commit(s) from {branch} into {start}, where the task began \
+             (your copy stays on {base})."
+        ));
+    }
     if !git(repo, &["status", "--porcelain", "--untracked-files=no"])
         .await?
         .is_empty()
@@ -610,6 +647,45 @@ pub async fn accept(
     Ok(format!(
         "Merged {ahead} commit(s) from {branch} into {base} with a merge commit."
     ))
+}
+
+/// The branch a task's branch was made from, if Forge noted it and it is
+/// still there.
+pub async fn started_from(repo: &Path, branch: &str) -> Option<String> {
+    let base = git(
+        repo,
+        &["config", "--get", &format!("branch.{branch}.forgebase")],
+    )
+    .await
+    .ok()
+    .filter(|b| !b.trim().is_empty())?;
+    git(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{base}"),
+        ],
+    )
+    .await
+    .ok()?;
+    Some(base)
+}
+
+/// The remote to push to: origin when there is one, else the first.
+async fn push_remote(repo: &Path) -> Result<Option<String>> {
+    let remotes = git(repo, &["remote"]).await?;
+    let list: Vec<&str> = remotes
+        .lines()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .collect();
+    Ok(list
+        .iter()
+        .find(|r| **r == "origin")
+        .or(list.first())
+        .map(|r| r.to_string()))
 }
 
 /// A branch Forge made for a task, for tidying up.
@@ -956,6 +1032,50 @@ mod tests {
         assert!(git(&repo, &["rev-parse", "--verify", "forge/task-3"])
             .await
             .is_ok());
+        let _ = std::fs::remove_dir_all(&repo);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[tokio::test]
+    async fn merge_goes_to_where_the_task_began() {
+        let repo = temp_repo("began").await;
+        let data = std::env::temp_dir().join(format!("forge-ws-began-data-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let ws = prepare(&data, "p", Some(&repo), 9, None).await.unwrap();
+        std::fs::write(ws.path.join("fix.txt"), "fixed\n").unwrap();
+        // Meanwhile you switched your copy to another branch.
+        git(&repo, &["checkout", "-q", "-b", "experiment"])
+            .await
+            .unwrap();
+        assert_eq!(
+            started_from(&repo, "forge/task-9").await.as_deref(),
+            Some("main")
+        );
+        let said = accept(&repo, "forge/task-9", Some(&ws.path), "Forge task 9", false)
+            .await
+            .unwrap();
+        assert!(said.contains("into main, where the task began"), "{said}");
+        assert_eq!(
+            git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"])
+                .await
+                .unwrap(),
+            "experiment",
+            "your copy stays where it was"
+        );
+        assert!(!repo.join("fix.txt").exists());
+        let on_main = git(&repo, &["show", "main:fix.txt"]).await.unwrap();
+        assert_eq!(on_main, "fixed");
+        // A squash onto a branch you are not on is refused, plainly.
+        let ws2 = prepare(&data, "p", Some(&repo), 10, None).await.unwrap();
+        std::fs::write(ws2.path.join("two.txt"), "2\n").unwrap();
+        git(&repo, &["checkout", "-q", "main"]).await.unwrap();
+        let ws3 = prepare(&data, "p", Some(&repo), 11, None).await.unwrap();
+        std::fs::write(ws3.path.join("three.txt"), "3\n").unwrap();
+        git(&repo, &["checkout", "-q", "experiment"]).await.unwrap();
+        let err = accept(&repo, "forge/task-11", Some(&ws3.path), "t11", true)
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("Switch to main"), "{err:#}");
         let _ = std::fs::remove_dir_all(&repo);
         let _ = std::fs::remove_dir_all(&data);
     }
