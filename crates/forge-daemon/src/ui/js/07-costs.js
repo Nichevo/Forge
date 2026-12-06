@@ -504,11 +504,13 @@ async function scoutSection() {
       s.trials.map((t, i) => h("tr", {},
         h("td", {}, h("b", {}, t.model), t.gb ? h("div", { class: "muted" }, t.gb + " GB") : ""),
         h("td", { class: "muted" }, t.why),
-        h("td", {}, SCOUT_STATE[t.state] || t.state, t.state === "downloading" && t.progress !== undefined && t.progress !== null
+        h("td", {}, SCOUT_STATE[t.state] || t.state,
+          t.state === "waiting" && (r.installed || []).includes(t.model) ? h("div", { class: "muted" }, "Already on your PC: no download, only the bench") : "",
+          t.state === "downloading" && t.progress !== undefined && t.progress !== null
           ? h("div", { class: "bar light", style: "margin-top:4px;min-width:80px" }, h("div", { style: "width:" + t.progress + "%" })) : ""),
         h("td", {}, r.verdicts[i] || "", r.advice && r.advice[i] ? h("div", { class: "muted" }, r.advice[i]) : ""),
         h("td", {}, t.state === "waiting" && h("span", { class: "row", style: "gap:6px" },
-          h("button", { class: "small primary", onclick: act(() => api("POST", "/api/scout/try", { model: t.model }), "Downloading " + t.model + " now; the bench runs when it is in") }, "Try now"),
+          h("button", { class: "small primary", onclick: act(() => api("POST", "/api/scout/try", { model: t.model }), (r.installed || []).includes(t.model) ? t.model + " is on the PC already: the bench starts now" : "Downloading " + t.model + " now; the bench runs when it is in") }, (r.installed || []).includes(t.model) ? "Bench now" : "Try now"),
           h("button", { class: "small", onclick: act(() => api("POST", "/api/scout/skip", { model: t.model }), t.model + " skipped") }, "Skip")),
           (t.state === "tried" || t.state === "failed") && h("span", { class: "row", style: "gap:6px" },
           h("button", { class: "small primary", onclick: act(() => api("POST", "/api/scout/decide", { model: t.model, keep: true }), t.model + " kept") }, "Keep"),

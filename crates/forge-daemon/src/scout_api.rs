@@ -37,7 +37,25 @@ pub async fn page(State(shared): State<Arc<Shared>>) -> ApiResult {
         .last_look
         .map(|t| t + chrono::Duration::days(s.every_days.max(1)));
     let waiting: Vec<&Trial> = s.trials.iter().filter(|t| t.state == "waiting").collect();
-    let download_gb: f64 = waiting.iter().filter_map(|t| t.gb).sum();
+    // Waiting models you already put on the PC yourself: only the bench is left.
+    let mut installed: Vec<String> = Vec::new();
+    if !waiting.is_empty() {
+        if let Ok(be) = scout_backend(&shared) {
+            if let Ok(list) = be.list_models().await {
+                let names: Vec<String> = list.into_iter().map(|m| m.name).collect();
+                installed = waiting
+                    .iter()
+                    .filter(|t| on_pc(&names, &t.model))
+                    .map(|t| t.model.clone())
+                    .collect();
+            }
+        }
+    }
+    let download_gb: f64 = waiting
+        .iter()
+        .filter(|t| !installed.contains(&t.model))
+        .filter_map(|t| t.gb)
+        .sum();
     let free_gb = forge_core::resources::disk_free_mb(&ollama_models_dir())
         .map(|mb| (mb as f64 / 1024.0 * 10.0).round() / 10.0);
     let waiting_for = if waiting.is_empty() {
@@ -53,7 +71,16 @@ pub async fn page(State(shared): State<Arc<Shared>>) -> ApiResult {
         "waiting_for": waiting_for,
         "download_gb": download_gb,
         "free_gb": free_gb,
+        "installed": installed,
     })))
+}
+
+/// Is this model already in Ollama's list? A name without a tag is
+/// listed as `name:latest`.
+fn on_pc(names: &[String], model: &str) -> bool {
+    names
+        .iter()
+        .any(|n| n == model || (!model.contains(':') && *n == format!("{model}:latest")))
 }
 
 /// Where Ollama keeps its models on this PC: OLLAMA_MODELS, or the
@@ -445,17 +472,25 @@ async fn tick(shared: &Arc<Shared>) -> anyhow::Result<()> {
 async fn try_one(shared: &Arc<Shared>, t: Trial) -> anyhow::Result<()> {
     let store = shared.store()?;
     let be = scout_backend(shared)?;
+    // Already on the PC (you pulled it yourself): skip the download.
+    let have = be
+        .list_models()
+        .await
+        .map(|l| on_pc(&l.into_iter().map(|m| m.name).collect::<Vec<_>>(), &t.model))
+        .unwrap_or(false);
     scout::update(&store, &t.model, |t| {
         t.state = "downloading".into();
-        t.progress = Some(0.0);
+        t.progress = Some(if have { 100.0 } else { 0.0 });
     })?;
     // Note how far it has got every few percent, for the card.
     let mut shown = 0.0;
     let db = shared.paths.db.clone();
     let model = t.model.clone();
     drop(store);
-    let pulled = be
-        .pull_model(&t.model, move |_, done, total| {
+    let pulled = if have {
+        Ok(())
+    } else {
+        be.pull_model(&t.model, move |_, done, total| {
             if let (Some(d), Some(n)) = (done, total) {
                 let pct = (d as f64 * 100.0 / n.max(1) as f64).min(100.0);
                 if pct - shown >= 2.0 {
@@ -466,7 +501,8 @@ async fn try_one(shared: &Arc<Shared>, t: Trial) -> anyhow::Result<()> {
                 }
             }
         })
-        .await;
+        .await
+    };
     let store = shared.store()?;
     let _ = scout::update(&store, &t.model, |t| t.progress = None);
     if let Err(e) = pulled {
