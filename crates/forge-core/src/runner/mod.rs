@@ -766,6 +766,9 @@ pub async fn run_task<H: RunHooks>(
         store.add_event(run_id, "source", &json!({"from": "brief", "source": src}))?;
     }
     let mut nudged_split = false;
+    // How often older steps were cut to fit: each cut makes the server
+    // read the conversation afresh (it can't reuse its prompt cache).
+    let mut trims = 0usize;
 
     // Tool calls left without results by an earlier run (a question or an
     // approval that was waiting) are handled first.
@@ -914,6 +917,7 @@ pub async fn run_task<H: RunHooks>(
                     .max(window as u64 / 4);
                 let shortened = fit_to_window(&mut messages, budget);
                 if shortened > 0 {
+                    trims += 1;
                     store.add_event(
                         run_id,
                         "note",
@@ -1797,6 +1801,7 @@ pub async fn run_task<H: RunHooks>(
             "folded": !folded.is_empty(),
             "recalled": folded.recalled,
             "brief": brief_sources.len(),
+            "trims": trims,
         }),
     )?;
 

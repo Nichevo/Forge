@@ -61,8 +61,17 @@ pub(super) const MIN_TOOL_RESULT: usize = 1_500;
 /// tokens, each at most once. The system prompt and the task (the first
 /// two messages) are never touched, so the model always sees what it was asked. Returns how
 /// many messages were shortened.
+///
+/// Once it has to cut, it cuts to a fifth under `budget`, so the next few
+/// turns fit as they are: each cut changes the start of the conversation,
+/// which makes a model server read all of it again instead of reusing
+/// what it already read (its prompt cache).
 pub fn fit_to_window(messages: &mut [ChatMessage], budget: u64) -> usize {
     let mut shortened = std::collections::BTreeSet::new();
+    if estimate_tokens(messages) <= budget {
+        return 0;
+    }
+    let budget = budget * 4 / 5;
     loop {
         let estimate = estimate_tokens(messages);
         if estimate <= budget {

@@ -76,7 +76,10 @@ fn long_tool_results_are_shortened_but_the_task_stays() {
     assert!(estimate_tokens(&m) > 16_384, "overflows before");
     let n = fit_to_window(&mut m, budget);
     assert!(n > 0);
-    assert!(estimate_tokens(&m) <= budget, "fits after");
+    assert!(
+        estimate_tokens(&m) <= budget * 4 / 5,
+        "fits after, with room to spare"
+    );
     assert_eq!(m[0].content, "s".repeat(2_600));
     assert_eq!(m[1].role, "user");
     assert!(m[1].content.contains("encryption maths"));
