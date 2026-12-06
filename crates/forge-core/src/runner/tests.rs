@@ -289,3 +289,43 @@ fn a_container_that_will_not_start_says_what_to_do() {
     let ask = container_down_ask("Docker is not running");
     assert!(ask.contains("Start Docker Desktop"), "{ask}");
 }
+
+#[test]
+fn a_fold_keeps_files_changed_and_the_checklist() {
+    let dir = std::env::temp_dir().join(format!("forge-fold-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("app.py"), "print('hello')\n").unwrap();
+    let call = |name: &str, path: &str| ToolCall {
+        id: path.into(),
+        name: name.into(),
+        arguments: json!({"path": path}),
+    };
+    let steps = vec![
+        ChatMessage::assistant(
+            "",
+            vec![call("write_file", "app.py"), call("read_file", "x.md")],
+        ),
+        ChatMessage::assistant(
+            "",
+            vec![
+                call("replace_in_file", "README.md"),
+                call("write_file", "app.py"),
+            ],
+        ),
+    ];
+    assert_eq!(files_changed(&steps), vec!["README.md", "app.py"]);
+    let list =
+        json!([{"text": "Write app.py", "state": "done"}, {"text": "Test it", "state": "todo"}]);
+    let note = compaction_note(
+        4,
+        "Done so far:\n- wrote it",
+        &steps,
+        Some(&list),
+        Some(&dir),
+    );
+    assert!(note.contains("4 earlier messages"));
+    assert!(note.contains("- app.py") && note.contains("- README.md"));
+    assert!(note.contains("app.py as it is now:\nprint('hello')"));
+    assert!(note.contains("- [x] Write app.py") && note.contains("- [ ] Test it"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

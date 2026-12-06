@@ -887,9 +887,12 @@ pub async fn run_task<H: RunHooks>(
                         )
                         .await;
                         let n = cut.len();
-                        let note = ChatMessage::user(format!(
-                            "[Forge: to save room, {n} earlier messages were folded into this summary. Their full text is kept: \
-                             look it up with recall_steps.]\n{summary}"
+                        let note = ChatMessage::user(compaction_note(
+                            n,
+                            &summary,
+                            &messages[cut.clone()],
+                            last_checklist.as_ref(),
+                            ws.as_ref().map(|w| w.path.as_path()),
                         ));
                         store.add_event(run_id, "message", &serde_json::to_value(&note)?)?;
                         messages.splice(cut, [note]);

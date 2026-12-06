@@ -93,6 +93,96 @@ pub fn fit_to_window(messages: &mut [ChatMessage], budget: u64) -> usize {
     shortened.len()
 }
 
+/// How folded steps are summarised: fixed headings, so nothing the rest
+/// of the task needs is left to chance.
+const SUMMARY_PROMPT: &str =
+    "Summarise the earlier steps of a task for the model doing it, under these headings, \
+each with short bullet points (write \"- none\" when a heading has nothing):\n\
+Done so far: what was tried and what worked.\n\
+Found: facts the rest of the task needs, exactly (names, numbers, paths, error messages).\n\
+Changed: files written or edited, and how.\n\
+Decided: choices made and why.\n\
+Still to do: what is left, in order.\n\
+Plain text, under 350 words.";
+
+/// Files the folded steps wrote or edited, in order, once each.
+pub(super) fn files_changed(steps: &[ChatMessage]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for c in steps.iter().flat_map(|m| m.tool_calls.iter()) {
+        if !matches!(
+            c.name.as_str(),
+            "write_file" | "replace_in_file" | "append_file"
+        ) {
+            continue;
+        }
+        if let Some(p) = c.arguments["path"].as_str() {
+            let p = p.trim().to_string();
+            out.retain(|x| x != &p);
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// The note that replaces folded steps: the summary, then what Forge
+/// knows for sure: the files changed (with the start of each as it is
+/// now, so the model needn't read them again) and the checklist.
+pub(super) fn compaction_note(
+    n: usize,
+    summary: &str,
+    steps: &[ChatMessage],
+    checklist: Option<&Value>,
+    workspace: Option<&std::path::Path>,
+) -> String {
+    let mut out = format!(
+        "[Forge: to save room, {n} earlier messages were folded into this summary. Their full text is kept: \
+         look it up with recall_steps. Your task is still the first message above.]\n{}",
+        summary.trim()
+    );
+    let files = files_changed(steps);
+    if !files.is_empty() {
+        out.push_str("\n\nFiles changed in those steps (Forge's record):");
+        for f in files.iter().rev().take(8) {
+            out.push_str(&format!("\n- {f}"));
+        }
+        // The newest few as they are now.
+        for f in files.iter().rev().take(RELOAD_FILES) {
+            let Some(text) = workspace
+                .map(|w| w.join(f))
+                .and_then(|p| std::fs::read_to_string(p).ok())
+            else {
+                continue;
+            };
+            out.push_str(&format!(
+                "\n\n{f} as it is now:\n{}",
+                crate::tools::truncate_middle(&text, RELOAD_CHARS)
+            ));
+        }
+    }
+    if let Some(items) = checklist.and_then(Value::as_array) {
+        out.push_str("\n\nYour checklist:");
+        for i in items {
+            let state = i["state"].as_str().unwrap_or("todo");
+            out.push_str(&format!(
+                "\n- [{}] {}",
+                if state == "done" {
+                    "x"
+                } else if state == "doing" {
+                    "~"
+                } else {
+                    " "
+                },
+                i["text"].as_str().unwrap_or("")
+            ));
+        }
+    }
+    out
+}
+
+/// Files shown again after a fold, and how much of each.
+const RELOAD_FILES: usize = 2;
+const RELOAD_CHARS: usize = 2_000;
+
 /// A short summary of earlier steps, from the run's own model; if that
 /// fails, the steps shortened by hand.
 pub(super) async fn summarise_steps(
@@ -121,9 +211,7 @@ pub(super) async fn summarise_steps(
         ));
     }
     let ask = vec![
-        ChatMessage::system(
-            "Summarise the earlier steps of a task for the model doing it: what was tried, what was found (names, numbers, paths), what was changed, and what is still to do. Keep every fact the rest of the task may need. Plain text, under 300 words.",
-        ),
+        ChatMessage::system(SUMMARY_PROMPT),
         ChatMessage::user(text.clone()),
     ];
     match backend.chat(model, &ask, &[], opts, |_| {}).await {
