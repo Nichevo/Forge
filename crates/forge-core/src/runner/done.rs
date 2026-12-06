@@ -29,10 +29,25 @@ pub(super) async fn final_check<H: RunHooks>(
     } else {
         None
     };
+    // A step whose spec names files it must leave behind is handed back
+    // when any is missing or empty.
+    if let Some(w) = ws.filter(|_| *outcome == Outcome::Done) {
+        let want = crate::checks::expected_files(&task.spec);
+        let missing = crate::checks::missing_files(&w.path, &want);
+        store.add_event(
+            run_id,
+            "note",
+            &json!({"expected_files": want, "missing": missing}),
+        )?;
+        if !want.is_empty() && !missing.is_empty() {
+            *outcome = Outcome::HandedBack(format!(
+                "these files the step should leave are missing or empty: {}",
+                missing.join(", ")
+            ));
+        }
+    }
     let guessed = match (&set_cmd, ws) {
-        (None, Some(w))
-            if *outcome == Outcome::Done && fb.guess_check && !planning && w.repo.is_some() =>
-        {
+        (None, Some(w)) if *outcome == Outcome::Done && fb.guess_check && !planning => {
             crate::feedback::guess_check(&w.path).filter(|c| {
                 toolbox
                     .guard
@@ -44,53 +59,73 @@ pub(super) async fn final_check<H: RunHooks>(
     };
     let is_guess = set_cmd.is_none() && guessed.is_some();
     let check_cmd = set_cmd.or(guessed);
-    if let (Some(w), Some(cmd)) = (ws, check_cmd) {
-        hooks.event("check", &json!({"command": cmd, "guessed": is_guess}));
-        // It passed just now, as the model finished: no need to run
-        // it twice.
-        let c = match checked_in_run.filter(|c| c.command == cmd) {
-            Some(c) => c,
-            None => workspace::run_check(&w.path, &cmd)
-                .await
-                .unwrap_or_else(|e| CheckResult {
+    let (Some(w), Some(cmd)) = (ws, check_cmd) else {
+        return Ok(None);
+    };
+    hooks.event("check", &json!({"command": cmd, "guessed": is_guess}));
+    // It passed just now, as the model finished: no need to run it twice.
+    let mut c = match checked_in_run.filter(|c| c.command == cmd) {
+        Some(c) => c,
+        None => Box::pin(crate::checks::run_where(toolbox, &w.path, &cmd)).await,
+    };
+    // Passing in the task's folder may lean on leftovers: run it again on
+    // a fresh copy of the branch.
+    let mut fresh_failed = false;
+    if c.passed && fb.fresh_check && !toolbox.contained(&cmd) {
+        hooks.event("check", &json!({"command": cmd, "fresh_copy": true}));
+        match Box::pin(crate::checks::fresh_check(w, &cmd)).await {
+            Ok(Some(f)) if !f.passed => {
+                fresh_failed = true;
+                c = CheckResult {
                     command: cmd.clone(),
                     passed: false,
-                    output: format!("{e:#}"),
-                }),
-        };
-        let mut data = serde_json::to_value(&c)?;
-        data["guessed"] = json!(is_guess);
-        store.add_event(run_id, "check", &data)?;
-        // A guessed check may have failed before the task began:
-        // it hands back once, then only says so.
-        let handed_before = is_guess
-            && store
-                .list_notes(task.id)?
-                .iter()
-                .any(|n| n.kind == "hand-back" && n.body.contains(GUESSED_CHECK));
-        if !c.passed && !handed_before {
-            *outcome = Outcome::HandedBack(format!(
-                "the check `{}`{} failed:\n{}",
-                c.command,
-                if is_guess { GUESSED_CHECK } else { "" },
-                c.output
-            ));
-        } else if !c.passed {
-            store.add_note(
-                task.id,
-                "forge",
-                "message",
-                &format!("`{}` still fails. It may have failed before this task began, so the task is not handed back again; look at the failures before relying on it.", c.command),
-            )?;
-        }
-        if is_guess {
-            // A guessed check does not count against the model.
-            return Ok(None);
-        } else {
-            return Ok(Some(c));
+                    output: format!(
+                        "It passes in the task's folder but fails on a fresh copy of the branch \
+                         (only the saved changes and new files, nothing git ignores). Something \
+                         it needs is left over in the folder or ignored by git:\n{}",
+                        f.output
+                    ),
+                };
+            }
+            Ok(_) => {}
+            // Could not make the copy: the first run stands.
+            Err(e) => {
+                store.add_event(
+                    run_id,
+                    "note",
+                    &json!({"fresh_copy_error": format!("{e:#}")}),
+                )?;
+            }
         }
     }
-    Ok(None)
+    let mut data = serde_json::to_value(&c)?;
+    data["guessed"] = json!(is_guess);
+    data["fresh_failed"] = json!(fresh_failed);
+    store.add_event(run_id, "check", &data)?;
+    // A guessed check may have failed before the task began: it hands back
+    // once, then only says so (and no longer counts against the model).
+    let handed_before = is_guess
+        && store
+            .list_notes(task.id)?
+            .iter()
+            .any(|n| n.kind == "hand-back" && n.body.contains(GUESSED_CHECK));
+    if !c.passed && !handed_before {
+        *outcome = Outcome::HandedBack(format!(
+            "the check `{}`{} failed:\n{}",
+            c.command,
+            if is_guess { GUESSED_CHECK } else { "" },
+            c.output
+        ));
+    } else if !c.passed {
+        store.add_note(
+            task.id,
+            "forge",
+            "message",
+            &format!("`{}` still fails. It may have failed before this task began, so the task is not handed back again; look at the failures before relying on it.", c.command),
+        )?;
+        return Ok(None);
+    }
+    Ok(Some(c))
 }
 
 /// The alignment review by a different model, when the task names a

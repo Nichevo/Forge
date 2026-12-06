@@ -145,6 +145,18 @@ async function scoreSection(t, runs) {
       : card);
 }
 
+// How each review model did on plainly bad answers: one that scores them
+// above the line is too kind, and Forge passes over it.
+function judgeTests(r) {
+  const t = r.judge_tests || [];
+  return h("div", { class: "small", style: "margin:6px 0 10px" },
+    t.length ? t.map((c) => h("div", { class: c.too_kind ? "warn-text" : "" },
+      c.model + ": scored plainly bad answers " + c.bad_avg.toFixed(1) + " out of 10 " + ago(c.at) + " · " +
+      (c.too_kind ? "too kind, so it is not used to score" : "honest enough") + (c.fresh ? "" : " (tested again before its next score)")))
+      : h("div", { class: "muted" }, "Each review model is first tested on three plainly bad answers; one that scores them above " + r.too_kind_above + " out of 10 is too kind and is not used. Models on the avoid list never score."),
+    h("button", { class: "small", style: "margin-top:4px", onclick: act(() => api("POST", "/api/grading/test", {}), (x) => x.tests.map((c) => c.model + ": " + c.bad_avg.toFixed(1) + (c.too_kind ? " (too kind)" : " (honest)")).join(" · ")) }, "Test the review models now"));
+}
+
 // Settings › Scoring answers.
 async function gradingSettings() {
   const r = await api("GET", "/api/grading");
@@ -179,6 +191,7 @@ async function gradingSettings() {
     h("div", { class: "row" }, b1, m1),
     h("p", { class: "muted small" }, "A local model costs only power and waits until no task is running. Claude or Gemini judge local models more fairly; each score costs about a cent and counts towards your cloud cap (" +
       "$" + sp.month_usd.toFixed(2) + " of $" + sp.monthly_cap_usd.toFixed(2) + " this month). Cloud scoring sends the task and its answer to that service."),
+    judgeTests(r),
     h("div", { class: "small" }, "Second choice, for answers the first one wrote, or once the cloud cap is reached"),
     h("div", { class: "row", style: "margin-top:4px" }, b2, m2),
     h("h3", { style: "margin-top:18px" }, "Score automatically"),

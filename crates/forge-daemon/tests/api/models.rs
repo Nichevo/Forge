@@ -501,3 +501,50 @@ async fn the_model_scout_keeps_only_what_you_say() {
         "{s}"
     );
 }
+
+#[tokio::test]
+async fn a_models_tuning_is_set_by_hand_or_tried_on_the_bench() {
+    let paths = temp_paths("tuning");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    c.post("/api/hold", json!({"on_hold": true})).await;
+    let (code, t) = c.get("/api/tuning").await;
+    assert_eq!(code, 200, "{t}");
+    assert!(t["trials"].as_array().unwrap().is_empty());
+
+    let (code, r) = c
+        .post(
+            "/api/tuning/set",
+            json!({"model": "qwen3:8b", "sampling": "family", "keep_thinking": true}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["tuning"]["by_hand"], true);
+    let (code, _) = c
+        .post("/api/tuning/set", json!({"model": "qwen3:8b"}))
+        .await;
+    assert_eq!(code, 200);
+
+    // A trial: one round per way of asking, queued one at a time.
+    let (code, r) = c
+        .post(
+            "/api/tuning/trial",
+            json!({"model": "qwen3:8b", "now": true}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert!(r["trial"]["variants"].as_array().unwrap().len() >= 3, "{r}");
+    let (code, _) = c
+        .post("/api/tuning/trial", json!({"model": "other:1b"}))
+        .await;
+    assert_eq!(code, 400);
+    let (code, _) = c.post("/api/tuning/stop", json!({})).await;
+    assert_eq!(code, 200);
+    let (_, t) = c.get("/api/tuning").await;
+    assert!(t["trials"][0]["finished_at"].is_string(), "{t}");
+}

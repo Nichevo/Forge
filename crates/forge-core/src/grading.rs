@@ -188,8 +188,32 @@ pub fn messages(
     criteria: &[Criterion],
     prompt: &str,
 ) -> Vec<ChatMessage> {
-    let title = strip_test_prefix(&task.title);
-    let mut user = format!("## Task\n{}\n\n{}\n", title.trim(), task.spec.trim());
+    messages_for(
+        &task.title,
+        &task.spec,
+        notes,
+        answer,
+        changes,
+        checks,
+        criteria,
+        prompt,
+    )
+}
+
+/// [`messages`] from a task's title and spec.
+#[allow(clippy::too_many_arguments)]
+pub fn messages_for(
+    title: &str,
+    spec: &str,
+    notes: &[Note],
+    answer: &str,
+    changes: Option<&str>,
+    checks: (Option<bool>, Option<bool>),
+    criteria: &[Criterion],
+    prompt: &str,
+) -> Vec<ChatMessage> {
+    let title = strip_test_prefix(title);
+    let mut user = format!("## Task\n{}\n\n{}\n", title.trim(), spec.trim());
     let said: Vec<&Note> = notes
         .iter()
         .filter(|n| n.author == "you")
@@ -375,6 +399,11 @@ pub fn pick_judge(
                 why.push(twin);
                 continue;
             }
+            // On the avoid list, or too kind when tested on bad answers.
+            if let Ok(Some(no)) = crate::judge::barred(store, &name, &model) {
+                why.push(no);
+                continue;
+            }
         }
         if bc.cloud {
             if cfg.cloud.price(&model).is_none() {
@@ -410,6 +439,7 @@ pub fn pick_judge(
             if cfg
                 .find(&name)
                 .is_some_and(|b| !b.cloud && b.kind != BackendKind::Human)
+                && !matches!(crate::judge::barred(store, &name, &model), Ok(Some(_)))
             {
                 return Ok(Judge {
                     backend: name,
@@ -593,6 +623,22 @@ pub async fn score_run(
         let checks = store.run_checks(run_id)?;
         (task, run, notes, settings, judge, prompt, root, checks)
     };
+    // A review model nobody has tested lately is tried on plainly bad
+    // answers first; one too kind to them is passed over.
+    let mut judge = judge;
+    if wanted.is_none() && crate::judge::needs_test(&Store::open(db)?, &judge.model)? {
+        let c = crate::judge::calibrate(db, cfg, secrets, &judge).await?;
+        if c.too_kind() {
+            let store = Store::open(db)?;
+            judge = pick_judge(cfg, &settings, &store, &run.model, None).map_err(|e| {
+                anyhow!(
+                    "{} scored plainly bad answers {:.1} out of 10, so it can't judge; {e}",
+                    c.model,
+                    c.bad_avg
+                )
+            })?;
+        }
+    }
     let changes = match (&root, &task.branch) {
         (Some(root), Some(branch)) => crate::workspace::changes(
             root,
@@ -640,9 +686,18 @@ pub async fn score_run(
             }
             match parse(&reply, &settings.criteria) {
                 Ok((parts, reason)) => {
-                    g.score = Some(overall(&parts, &settings.criteria));
+                    // The evidence caps the score.
+                    let (score, capped) = crate::judge::cap(
+                        overall(&parts, &settings.criteria),
+                        checks.0,
+                        run.outcome.as_deref(),
+                    );
+                    g.score = Some(score);
                     g.parts = parts;
-                    g.reason = reason;
+                    g.reason = match capped {
+                        Some(c) => format!("{c} {reason}").trim().to_string(),
+                        None => reason,
+                    };
                 }
                 Err(e) => g.error = Some(format!("{e:#}")),
             }
@@ -686,9 +741,11 @@ pub(crate) async fn ask(
             &judge.model,
             messages,
             &opts,
+            // The reason first: the model reasons, then scores.
             serde_json::json!({"type": "object", "properties": {
-                "scores": {"type": "object", "additionalProperties": {"type": "number"}},
-                "reason": {"type": "string"}}, "required": ["scores", "reason"]}),
+                "reason": {"type": "string"},
+                "scores": {"type": "object", "additionalProperties": {"type": "number"}}},
+                "required": ["reason", "scores"]}),
         ),
     )
     .await

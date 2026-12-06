@@ -1,0 +1,185 @@
+// ---------- ⓘ help ----------
+// A short, plain explanation for each card and settings section, opened
+// from an ⓘ beside its heading. addHelp() finds the headings by their
+// text after each page is drawn, so a page needs no change to get one.
+// Text between ** ** is bold, between ` ` is code. Keep each to what it is, what the choices
+// do and when to use them.
+
+const HELP = {
+  // Models
+  "Bench": [
+    "A fixed set of test tasks, each with its own pass check, run the same way again and again. It is the one number that says whether Forge, its prompts or your models are really getting better at your work.",
+    "**Run bench now** runs every task; type a model next to it to try that model alone. **Run each night** runs a round in the night hours while you are away.",
+    "**Runs of each task:** one lucky run proves little, so rounds you start and model trials run each task several times (3 by default). A task passes when most of its runs pass. The nightly round runs each task once so it fits the night.",
+    "**Locked:** while locked, the tasks can't change, so every round is comparable. New tasks wait to join the next **bench version**; rounds run on an older version are marked.",
+    "**Your recent tasks** lists your own finished work that passed its check or that you scored 8 or more. **Add to bench** makes it a bench task, judged by the review model.",
+    "**Lean tools** shows each step only the tools it needs (the rest are one `more_tools` call away). Turn it off and run the bench to compare.",
+  ],
+  "Model scout": [
+    "Once a month the scout reads Ollama's library for new models with tools that fit your GPU and fill gaps on the variety map. It picks up to two, downloads them at night and runs the bench on each.",
+    "Each result shows how it did against your current models, with **Keep** or **Remove**. Nothing stays on your PC unless you press Keep. **Add a model to try** puts one you name (for example an hf.co GGUF) on the list.",
+  ],
+  "How differently your models answer": [
+    "A map of your chat models: dots close together answer alike, far apart ones give genuinely different answers. Built from the same small questions asked of each model.",
+    "**Near twins** make the same mistakes, so one is a poor second opinion of the other. Forge uses the map to pick a review model that isn't a twin of the one that did the work, and partners for Two minds. **Gaps** are kinds of work none of your models is good at; the scout looks for models to fill them.",
+  ],
+  "Answer scores": [
+    "A review model scores answers out of 10 on four points: correct, complete, followed instructions, and clear. Here are the model trials and bake-offs, and a table of each model's average score, time, cost and score per cent.",
+    "Scores are only as good as the judge. Each review model is first tested on three bad answers and skipped if it scores them too kindly, and a failed check caps an answer at 4.",
+  ],
+  "Installed models": [
+    "Every model on each PC: its size, whether it fits that GPU's memory (\"uses RAM too\" means part runs from slower system RAM), how many runs it has done and what it is best at.",
+    "**Try** runs a few sample tasks on it; **Remove** deletes it from the PC.",
+  ],
+  "Best model for each kind of work": [
+    "When a task names no model, Forge picks the one with the best results for that kind of work (coding, writing, research…) that fits the PC. Runners-up are listed below each, and are tried now and then on the bench so Forge keeps learning.",
+  ],
+  "How each model has done": [
+    "Every finished run counted by model and kind of work. A run counts as good when it finished, passed its check and its review; your 👍 and 👎 count too. **Score** is the share of good runs.",
+  ],
+  "Models to avoid": [
+    "Forge never picks or tries a model on this list: older models that newer ones of the same size outclass, ones too small to follow instructions, embedding models, and ones with poor results on your tasks. Add your own, or allow one again.",
+  ],
+  "Cost and speed": [
+    "What each model cost and how fast it was: tokens, tokens per second, GPU energy at your electricity rate, and what the same work would have cost on a cloud model. Cloud spend this month is shown against its cap.",
+  ],
+  "Claude Code and Codex": [
+    "Your Claude Code and Codex sessions, read from their logs on this PC, with what they would cost at API prices. Useful to compare with what local models cost for similar work.",
+  ],
+  "Models loaded now": [
+    "Models Ollama has in memory right now and how much VRAM each uses. A task's model stays loaded for a while after its last request, since the next task usually wants it too.",
+  ],
+  "Two minds": [
+    "Two different models answer the same task, then a merge step keeps the best of both and settles where they disagree. It takes about twice as long; use it for answers you want checked.",
+  ],
+  // Settings
+  "Scoring answers": [
+    "Choose the review model that scores answers, and a second one for answers the first one wrote (a model never scores its own work). A cloud judge is fairer but costs about a cent a score and counts towards your cloud cap.",
+    "**What a good answer means** sets the four points and their weights. Each model's **bad-answer test** is shown: a model that gives plainly bad answers more than 4 out of 10 is too kind and isn't used.",
+  ],
+  "Feedback loop": [
+    "How Forge checks work inside each task and learns from finished ones. Each part can be turned off.",
+    "**Proof before done:** the model lists what done means as checklist lines and gives evidence for each; a line with no matching tool output is marked not checked. **Guess the usual check:** when a project has no check command, Forge guesses one (tests, build) and runs it when the task finishes. **Fresh copy:** when a check passes in a git task, it runs again on a clean copy of the branch, so files left over from earlier attempts can't make it pass.",
+    "**The last try:** when a task is handed back, the next try is told what the last one did and to try another way. **Tool gaps** notes tools a model needed but didn't have. **Ask Claude** offers to hand a stuck task to Claude when it's worth the cost."
+  ],
+  "Commands that don't ask": [
+    "Which commands run without stopping for your OK. Read-only commands in the task's own folder go ahead by default; you can also allow anything that stays inside the task's folder or container.",
+    "**Always allowed** lists the commands you allowed with Always allow. **Harmless and harmful words** tune which commands count as safe. **Safety check** has a local model look at anything in the grey middle. **Ran without asking** is the log.",
+  ],
+  "Second opinion on approvals": [
+    "Before an approval card reaches you, a local model reads the action and says whether it looks safe, risky or unclear. It's advice only: you still decide.",
+  ],
+  "Tools inside tasks": [
+    "Extra tools tasks can use: your MCP servers, and coding agents (Aider, opencode) a task can hand work to. Each is off for tasks until you turn it on here.",
+  ],
+  "Limits": [
+    "The guard rails that stop Forge overloading the PC: how many tasks run at once, VRAM, RAM and disk kept free, the CPU and GPU heat above which no task starts, how long a task may work and how much it may download.",
+    "A task that doesn't fit waits and says why (see **Waiting to start**). Change them under `[limits]` in forge.toml, then restart Forge."
+  ],
+  "Other programs": [
+    "Forge steps aside, starting nothing new and pausing running tasks, while a full-screen game or app runs, while other programs keep the CPU or GPU busy, or while a program on your list is open.",
+    "The table shows the time lost to stepping aside and the programs behind it. **Never** tells Forge to stop giving way to a program."
+  ],
+  "Quiet hours": [
+    "Hours when nothing new starts, for example 18-23, or 22-6 over midnight. A task already running finishes. Schedules that fall in these hours wait until they end, and say so on their row."
+  ],
+  "Notifications": [
+    "Which kinds of notice pop up and which only go to the history behind the bell. Mark a notice **Didn't need this** or **Unclear** and Forge learns which ones to quieten or reword.",
+  ],
+  "Container profiles": [
+    "Ready-made Docker setups that Python in tasks runs inside, so it can't touch the rest of your PC. Each profile lists the packages it has; the built-in `files` one can read scans, PDFs and Office files.",
+  ],
+  "Rules for every project": [
+    "Instructions every task is given, for example \"use British spelling\" or \"never push to main\". **Suggested rules** come from corrections you made on several tasks; accept them to make them rules.",
+  ],
+  "Prompts": [
+    "The instructions Forge gives models for each role (planner, coder, reviewer…). You can edit them and run an A/B test: the bench shows whether the new version does better.",
+  ],
+  "Reading files": [
+    "How tasks read files that aren't plain text: Office documents, PDFs, email, ZIPs, and scans or pictures (OCR, with a vision model to help). Choose how scans are read and which vision model helps. Each answer shows a **Read N files** step saying how each file was read and how sure the OCR was."
+  ],
+  "Electricity and costs": [
+    "Your electricity rate and currency, used to cost local runs (GPU power × time × rate) so they can be compared with cloud prices.",
+  ],
+  "Devices": [
+    "A phone or iPad can open Forge through Tailscale. Pair it here, then scan the QR code with its camera and choose Add to Home Screen. Remove a device to stop it reaching Forge."
+  ],
+  "Backups": [
+    "Every night Forge copies its database, forge.toml and the memory folder into `backups` in its data folder and keeps the newest 14. **Back up now** makes one straight away. Set another drive or a OneDrive folder in `[backup] dir` to keep copies off this PC."
+  ],
+  // Library, look back, memory
+  "Tools models wished for": [
+    "When a model calls a tool it doesn't have, keeps getting one wrong, or asks for one with `request_tool`, it is noted here, most asked-for first, each with the cheapest fix (turn a tool on, add an MCP server, or a request to paste for a new tool).",
+  ],
+  "Replay set": [
+    "Up to eight past tasks you rated well, run again the way Forge would do them today. It shows whether a change to rules, prompts or models helped (old score against new) without risking real work: tasks that would merge, push or act on the web are left out.",
+  ],
+  "Schedule tools": [
+    "How tasks use the schedule tools (create, list and change schedules, report how a run went, check back later), and a weekly practice that tries them on sample asks so mistakes show up here rather than in your real schedules."
+  ],
+  "Suggested rules": [
+    "When you correct the same thing on several tasks (in comments or replies), Forge suggests it as a rule for every task. Accept it, edit it, or dismiss it.",
+  ],
+  "Who read your memory": [
+    "Every search, read and write of your memory through the memory server, with which key or tool did it, what it searched for and what facts it got.",
+  ],
+  "These facts disagree": [
+    "Two remembered facts that can't both be true. Pick the right one and the other is archived, so tasks don't get mixed messages.",
+  ],
+  "The gardener suggests archiving": [
+    "The gardener is a nightly pass that tidies memory. These are facts it thinks are out of date. Archive them, or keep them if they are still right.",
+  ],
+  "May be out of date": [
+    "Facts that haven't been confirmed for a long time or that newer facts seem to contradict. Check them and keep or archive.",
+  ],
+  "Export for Claude or another assistant": [
+    "Save or copy your memory as one file you can give Claude or another assistant, so it knows what Forge knows. **Preview the export** shows the whole file first, with how many facts it holds and how many private ones were left out."
+  ],
+  // Projects and tasks
+  "Task branches": [
+    "Each task in a git project works on its own `forge/task-N` branch. This lists them; **Delete merged branches** removes the ones already merged. Branches of running or waiting tasks are kept.",
+  ],
+  "Files tasks leave alone": [
+    "Patterns (like .gitignore) for files tasks must never read, list or change, for example `secrets/` or `*.pem`. Kept in the project's `.forgeignore`.",
+  ],
+  "Split into steps": [
+    "A big task can be split into smaller steps, each with its own model and role. Steps can run side by side when they don't depend on each other.",
+  ],
+  "Approve the plan": [
+    "The planner's steps for this epic. Nothing runs until you approve. Change, add or remove steps first if they don't match what you want.",
+  ],
+  "Running tasks": [
+    "Tasks working now, with their model, step and how long they've run. Open one to follow it live.",
+  ],
+  "Waiting to start": [
+    "Tasks queued for a free place. Your own tasks go before background work such as bench rounds; **Do this next** puts one first.",
+  ],
+  "Waiting for your approval": [
+    "Actions a task wants to take that need your OK, such as a command that changes files outside its folder. Each card says what it does, why the model wants it and Forge's view.",
+  ],
+  // This PC
+  "Over time": [
+    "CPU, RAM, VRAM and network use for the range you pick, one point per minute, so you can see when Forge was busy and whether it stayed within its limits. A gap means Forge was off."
+  ],
+  "Last ten minutes": [
+    "Live readings of CPU, RAM, VRAM, network and free disk, refreshed every few seconds, with what each running task holds."
+  ],
+};
+
+// Paragraphs with **bold** and `code` parts.
+function helpParagraph(text) {
+  const code = (t) => t.split("`").map((c, j) => (j % 2 ? h("code", {}, c) : c));
+  return h("p", {}, text.split("**").map((p, i) => (i % 2 ? h("b", {}, ...code(p)) : code(p))));
+}
+
+// Add an ⓘ to every heading that has help and none yet.
+function addHelp(root) {
+  for (const el of root.querySelectorAll("h2, h3")) {
+    if (el.querySelector("details.info")) continue;
+    const first = el.firstChild;
+    const text = first && first.nodeType === 3 ? first.textContent.trim() : "";
+    const help = HELP[text];
+    if (!help) continue;
+    el.append(infoTip("h-" + text.toLowerCase().replace(/[^a-z0-9]+/g, "-"), "What " + text + " means", ...help.map(helpParagraph)));
+  }
+}

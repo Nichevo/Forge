@@ -223,6 +223,10 @@ pub struct WireMessage {
     pub tool_name: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<String>,
+    /// A thinking model's thinking, apart from its answer. Sent back only
+    /// when the model's tuning keeps it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thinking: String,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -266,6 +270,13 @@ impl From<&ChatMessage> for WireMessage {
                 .filter_map(|p| std::fs::read(p).ok())
                 .map(|b| crate::chat::base64(&b))
                 .collect(),
+            thinking: m
+                .raw
+                .as_ref()
+                .and_then(|r| r.get("thinking"))
+                .and_then(|t| t.as_str())
+                .unwrap_or_default()
+                .to_string(),
         }
     }
 }
@@ -552,6 +563,7 @@ impl OllamaClient {
         let resp = check_status(resp).await?;
 
         let mut content = String::new();
+        let mut thinking = String::new();
         let mut tool_calls: Vec<ToolCall> = Vec::new();
         let mut stats = None;
         let mut buf: Vec<u8> = Vec::new();
@@ -564,6 +576,7 @@ impl OllamaClient {
                     bail!("Ollama error: {err}");
                 }
                 if let Some(msg) = &chunk.message {
+                    thinking.push_str(&msg.thinking);
                     if !msg.content.is_empty() {
                         on_token(&msg.content);
                         content.push_str(&msg.content);
@@ -602,7 +615,9 @@ impl OllamaClient {
             content,
             tool_calls,
             stats,
-            raw: None,
+            // Kept apart from the answer: the runner sends it back with the
+            // model's earlier turns only when its tuning says so.
+            raw: (!thinking.is_empty()).then(|| serde_json::json!({ "thinking": thinking })),
         })
     }
 }
@@ -708,6 +723,24 @@ mod tests {
         let wire = WireMessage::from(&ChatMessage::tool_result(&call, "a\nb"));
         assert_eq!(wire.role, "tool");
         assert_eq!(wire.tool_name.as_deref(), Some("list_dir"));
+    }
+
+    #[test]
+    fn thinking_is_read_apart_and_sent_back_only_when_kept() {
+        let chunk = parse_chunk_line(
+            r#"{"message":{"role":"assistant","content":"","thinking":"first read a.txt"},"done":false}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(chunk.message.unwrap().thinking, "first read a.txt");
+        let mut m = ChatMessage::assistant("Done.", Vec::new());
+        assert_eq!(WireMessage::from(&m).thinking, "");
+        m.raw = Some(serde_json::json!({"thinking": "first read a.txt"}));
+        let wire = WireMessage::from(&m);
+        assert_eq!(wire.thinking, "first read a.txt");
+        assert!(serde_json::to_string(&wire)
+            .unwrap()
+            .contains("\"thinking\""));
     }
 
     #[test]

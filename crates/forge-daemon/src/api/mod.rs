@@ -362,7 +362,16 @@ pub fn router(shared: Arc<Shared>) -> Router {
             get(crate::bench_api::page).post(crate::bench_api::save_settings),
         )
         .route("/api/bench/run", post(crate::bench_api::run_now))
+        .route("/api/bench/lock", post(crate::bench_api::lock))
+        .route(
+            "/api/bench/new-version",
+            post(crate::bench_api::new_version),
+        )
         .route("/api/bench/lean", post(crate::bench_api::save_lean))
+        .route("/api/tuning", get(crate::tuning_api::page))
+        .route("/api/tuning/trial", post(crate::tuning_api::trial))
+        .route("/api/tuning/stop", post(crate::tuning_api::stop))
+        .route("/api/tuning/set", post(crate::tuning_api::set))
         .route("/api/bench/stop", post(crate::bench_api::stop))
         .route("/api/bench/skip", post(crate::bench_api::skip))
         .route("/api/health-report", get(crate::health_api::page))
@@ -390,6 +399,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/reading/setup", post(crate::reading_api::setup))
         .route("/api/reading/try", post(crate::reading_api::try_file))
         .route("/api/grading/past", post(crate::grading_api::score_past))
+        .route("/api/grading/test", post(crate::grading_api::test_judge))
         .route(
             "/api/tasks/:id/scores",
             get(crate::grading_api::task_scores),

@@ -140,6 +140,10 @@ pub struct BenchTask {
     /// Built into Forge (comes back if removed and restored).
     #[serde(default)]
     pub built_in: bool,
+    /// Added while the bench was locked: it joins with the next bench
+    /// version.
+    #[serde(default)]
+    pub joining: bool,
 }
 
 fn yes() -> bool {
@@ -151,6 +155,9 @@ fn yes() -> bool {
 pub struct Outcome {
     pub key: String,
     pub task_id: i64,
+    /// Which run of this task in the round, from 0.
+    #[serde(default)]
+    pub attempt: u32,
     /// `None` while it is still running or waiting for a score; stays
     /// `None` when it could not be judged (no review model).
     #[serde(default)]
@@ -181,18 +188,55 @@ pub struct Round {
     #[serde(default)]
     pub finished_at: Option<DateTime<Utc>>,
     pub outcomes: Vec<Outcome>,
+    /// How many times each task ran in this round.
+    #[serde(default = "one")]
+    pub repeats: u32,
+    /// The bench's version: a fingerprint of its tasks and checks. Only
+    /// rounds of the same version compare fairly.
+    #[serde(default)]
+    pub bench_version: String,
+    /// A tuning trial's variant: every task of the round is asked this
+    /// way instead of the model's usual tuning (see tuning.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tuning: Option<crate::tuning::Tuning>,
+}
+
+fn one() -> u32 {
+    1
 }
 
 impl Round {
+    /// Each task's judged runs: (passed, judged).
+    fn by_key(&self) -> BTreeMap<&str, (usize, usize)> {
+        let mut m: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+        for o in &self.outcomes {
+            let e = m.entry(o.key.as_str()).or_default();
+            if let Some(p) = o.passed {
+                e.1 += 1;
+                if p {
+                    e.0 += 1;
+                }
+            }
+        }
+        m
+    }
+    /// Tasks that passed in most of their judged runs (every run, with one).
     pub fn passed(&self) -> usize {
-        self.outcomes
-            .iter()
-            .filter(|o| o.passed == Some(true))
+        self.by_key()
+            .values()
+            .filter(|(p, j)| *j > 0 && p * 2 > *j)
+            .count()
+    }
+    /// Tasks that passed in every one of their runs.
+    pub fn passed_every(&self) -> usize {
+        self.by_key()
+            .values()
+            .filter(|(p, j)| *j > 0 && p == j && *j as u32 >= self.repeats)
             .count()
     }
     /// Tasks that could be judged.
     pub fn judged(&self) -> usize {
-        self.outcomes.iter().filter(|o| o.passed.is_some()).count()
+        self.by_key().values().filter(|(_, j)| *j > 0).count()
     }
     pub fn done(&self) -> bool {
         self.finished_at.is_some()
@@ -208,6 +252,13 @@ pub struct Settings {
     /// "Skip tonight": no nightly round, and no model trial, before this.
     #[serde(default)]
     pub skip_until: Option<DateTime<Utc>>,
+    /// Runs of each task in a round you start or a model trial: one lucky
+    /// run proves little.
+    pub repeats: u32,
+    /// Runs of each task in the nightly round (it has to fit the night).
+    pub nightly_repeats: u32,
+    /// Locked: its tasks can't change, so rounds stay comparable.
+    pub locked: bool,
 }
 
 impl Default for Settings {
@@ -215,8 +266,49 @@ impl Default for Settings {
         Self {
             nightly: true,
             skip_until: None,
+            repeats: 3,
+            nightly_repeats: 1,
+            locked: true,
         }
     }
+}
+
+/// Why a change to a locked bench is refused.
+pub const LOCKED: &str = "the bench is locked so its rounds stay comparable: unlock it in Models › Bench, change it, and lock it again (later rounds count as a new bench version)";
+
+fn unlocked(store: &Store) -> Result<()> {
+    if settings(store)?.locked {
+        bail!("{LOCKED}");
+    }
+    Ok(())
+}
+
+/// A fingerprint of the active tasks and their checks: rounds with the
+/// same one ran the same bench.
+pub fn version_of(list: &[BenchTask]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut active: Vec<&BenchTask> = list.iter().filter(|t| t.active).collect();
+    active.sort_by(|a, b| a.key.cmp(&b.key));
+    let mut h = Sha256::new();
+    for t in active {
+        h.update(t.key.as_bytes());
+        h.update(t.spec.as_bytes());
+        h.update(
+            serde_json::to_string(&t.checks)
+                .unwrap_or_default()
+                .as_bytes(),
+        );
+        h.update(
+            serde_json::to_string(&t.files)
+                .unwrap_or_default()
+                .as_bytes(),
+        );
+    }
+    h.finalize()
+        .iter()
+        .take(4)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 impl Settings {
@@ -294,6 +386,16 @@ fn slug(title: &str) -> String {
 
 /// Add a task, or replace the one with the same key.
 pub fn put_task(store: &Store, mut t: BenchTask) -> Result<BenchTask> {
+    // A locked bench takes new tasks, but they wait to join the next
+    // version; the ones it has can't change.
+    let locked = settings(store)?.locked;
+    if locked && tasks(store)?.iter().any(|x| x.key == t.key) {
+        bail!("{LOCKED}");
+    }
+    if locked {
+        t.active = false;
+        t.joining = true;
+    }
     if t.title.trim().is_empty() {
         bail!("give the bench task a title");
     }
@@ -336,6 +438,7 @@ pub fn put_task(store: &Store, mut t: BenchTask) -> Result<BenchTask> {
 
 /// Turn a task on or off, or remove one you added.
 pub fn set_active(store: &Store, key: &str, active: bool) -> Result<()> {
+    unlocked(store)?;
     let mut list = tasks(store)?;
     let t = list
         .iter_mut()
@@ -346,6 +449,7 @@ pub fn set_active(store: &Store, key: &str, active: bool) -> Result<()> {
 }
 
 pub fn remove_task(store: &Store, key: &str) -> Result<()> {
+    unlocked(store)?;
     let mut list = tasks(store)?;
     let before = list.len();
     list.retain(|t| t.key != key);
@@ -386,8 +490,88 @@ pub fn from_task(store: &Store, task_id: i64, checks: Vec<Check>) -> Result<Benc
             from_task: Some(task_id),
             active: true,
             built_in: false,
+            joining: false,
         },
     )
+}
+
+/// Start a new bench version: tasks waiting to join become active.
+/// Returns how many joined.
+pub fn new_version(store: &Store) -> Result<usize> {
+    let mut list = tasks(store)?;
+    let mut n = 0;
+    for t in list.iter_mut().filter(|t| t.joining) {
+        t.joining = false;
+        t.active = true;
+        n += 1;
+    }
+    save_tasks(store, &list)?;
+    Ok(n)
+}
+
+/// Lock or unlock the bench.
+pub fn set_locked(store: &Store, locked: bool) -> Result<Settings> {
+    let mut s = settings(store)?;
+    s.locked = locked;
+    save_settings(store, &s)?;
+    Ok(s)
+}
+
+/// A past task of yours that would make a good bench task: it finished,
+/// and its check passed or you scored it 8 or more.
+#[derive(Debug, Clone, Serialize)]
+pub struct Candidate {
+    pub task_id: i64,
+    pub title: String,
+    pub why: String,
+    pub finished_at: DateTime<Utc>,
+}
+
+/// Up to `limit` of your recent finished tasks worth putting on the bench,
+/// newest first, leaving out ones already on it.
+pub fn candidates(store: &Store, limit: usize) -> Result<Vec<Candidate>> {
+    let on: std::collections::HashSet<i64> =
+        tasks(store)?.iter().filter_map(|t| t.from_task).collect();
+    let since = Utc::now() - Duration::days(60);
+    let grades = store.latest_grades()?;
+    let mut out = Vec::new();
+    for t in store.list_tasks(None)? {
+        if out.len() >= limit || t.updated_at < since {
+            break;
+        }
+        if t.status != TaskStatus::Done
+            || on.contains(&t.id)
+            || t.epic_id.is_some()
+            || t.parent_id.is_some()
+            || t.batch.is_some()
+            || t.project == PROJECT
+        {
+            continue;
+        }
+        let runs = store.list_runs(Some(t.id))?;
+        let Some(last) = runs.iter().max_by_key(|r| r.id) else {
+            continue;
+        };
+        let check = store.run_checks(last.id)?.0;
+        let yours = grades
+            .get(&last.id)
+            .filter(|g| g.judge == "you")
+            .and_then(|g| g.score);
+        let why = match (check, yours) {
+            (_, Some(s)) if s >= 8.0 => format!("you scored it {s}"),
+            (Some(true), _) => "its check passed".to_string(),
+            _ => continue,
+        };
+        out.push(Candidate {
+            task_id: t.id,
+            title: crate::grading::strip_test_prefix(&t.title)
+                .trim()
+                .to_string(),
+            why,
+            finished_at: t.updated_at,
+        });
+    }
+    Ok(out)
 }
 
 /// A relative path inside a folder, never above it.
@@ -414,6 +598,18 @@ pub fn start_round(
     model: Option<&str>,
     backend: Option<&str>,
 ) -> Result<Round> {
+    start_round_with(store, data_dir, label, model, backend, None)
+}
+
+/// [`start_round`], with every task asked one way (a tuning trial).
+pub fn start_round_with(
+    store: &Store,
+    data_dir: &Path,
+    label: &str,
+    model: Option<&str>,
+    backend: Option<&str>,
+    tuning: Option<crate::tuning::Tuning>,
+) -> Result<Round> {
     if let Some(r) = rounds(store)?.into_iter().find(|r| !r.done()) {
         bail!(
             "a bench round is still running ({}); wait for it to finish",
@@ -425,49 +621,74 @@ pub fn start_round(
         bail!("the bench has no active tasks: turn some on first");
     }
     store.ensure_project(PROJECT)?;
-    let batch = format!(
+    let mut batch = format!(
         "{BATCH_PREFIX}{}-{}",
         slug(label),
         Utc::now().format("%Y%m%d%H%M%S")
     );
+    // Two rounds in the same second (a tuning trial's next variant) get
+    // their own names.
+    let taken = rounds(store)?;
+    let mut n = 1;
+    while taken.iter().any(|r| r.batch == batch) {
+        n += 1;
+        batch = format!("{}-{n}", batch.trim_end_matches(&format!("-{}", n - 1)));
+    }
+    let s = settings(store)?;
+    let repeats = if label == "nightly" {
+        s.nightly_repeats
+    } else {
+        s.repeats
+    }
+    .clamp(1, 5);
     let mut outcomes = Vec::new();
-    for b in &list {
-        let task = store.add_task(&NewTask {
-            project: PROJECT.into(),
-            title: format!("[bench] {}", b.title),
-            spec: b.spec.clone(),
-            profile: b.profile.clone(),
-            model: model.map(str::to_string),
-            backend: backend.map(str::to_string),
-            batch: Some(batch.clone()),
-            queued: false,
-            ..Default::default()
-        })?;
-        // Starting files go in its own folder before it is queued.
-        let dir = data_dir
-            .join("workspaces")
-            .join(format!("{PROJECT}-task-{}", task.id));
-        std::fs::create_dir_all(&dir)?;
-        for (p, body) in &b.files {
-            let f = dir.join(safe_rel(p)?);
-            if let Some(parent) = f.parent() {
-                std::fs::create_dir_all(parent)?;
+    for attempt in 0..repeats {
+        for b in &list {
+            let task = store.add_task(&NewTask {
+                project: PROJECT.into(),
+                title: if repeats > 1 {
+                    format!("[bench] {} (run {} of {repeats})", b.title, attempt + 1)
+                } else {
+                    format!("[bench] {}", b.title)
+                },
+                spec: b.spec.clone(),
+                profile: b.profile.clone(),
+                model: model.map(str::to_string),
+                backend: backend.map(str::to_string),
+                batch: Some(batch.clone()),
+                queued: false,
+                ..Default::default()
+            })?;
+            // Starting files go in its own folder before it is queued.
+            let dir = data_dir
+                .join("workspaces")
+                .join(format!("{PROJECT}-task-{}", task.id));
+            std::fs::create_dir_all(&dir)?;
+            for (p, body) in &b.files {
+                let f = dir.join(safe_rel(p)?);
+                if let Some(parent) = f.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&f, body)?;
             }
-            std::fs::write(&f, body)?;
+            store.set_task_workspace(task.id, &dir.to_string_lossy(), None)?;
+            store.set_task_status(task.id, TaskStatus::Queued)?;
+            outcomes.push(Outcome {
+                key: b.key.clone(),
+                task_id: task.id,
+                attempt,
+                passed: None,
+                detail: String::new(),
+                model: None,
+                seconds: None,
+                settled: false,
+            });
         }
-        store.set_task_workspace(task.id, &dir.to_string_lossy(), None)?;
-        store.set_task_status(task.id, TaskStatus::Queued)?;
-        outcomes.push(Outcome {
-            key: b.key.clone(),
-            task_id: task.id,
-            passed: None,
-            detail: String::new(),
-            model: None,
-            seconds: None,
-            settled: false,
-        });
     }
     let round = Round {
+        tuning,
+        repeats,
+        bench_version: version_of(&list),
         batch,
         label: label.to_string(),
         model: model.map(str::to_string),
@@ -480,6 +701,18 @@ pub fn start_round(
     all.push(round.clone());
     save_rounds(store, &all)?;
     Ok(round)
+}
+
+/// The tuning a bench task's round asks for, if it is part of a tuning
+/// trial.
+pub fn tuning_for(store: &Store, task: &Task) -> Result<Option<crate::tuning::Tuning>> {
+    let Some(batch) = task.batch.as_deref().filter(|_| is_bench(task)) else {
+        return Ok(None);
+    };
+    Ok(rounds(store)?
+        .into_iter()
+        .find(|r| r.batch == batch)
+        .and_then(|r| r.tuning))
 }
 
 /// Stop a round: tasks still to run are cancelled, and it ends with what
@@ -834,6 +1067,7 @@ fn bt(
         from_task: None,
         active: true,
         built_in: true,
+        joining: false,
     }
 }
 
@@ -1057,6 +1291,91 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_locked_bench_takes_new_tasks_for_its_next_version() {
+        let store = Store::open_in_memory().unwrap();
+        let first = version_of(&tasks(&store).unwrap());
+        let mine = BenchTask {
+            key: "mine".into(),
+            title: "Mine".into(),
+            spec: "Do it".into(),
+            skill: "general".into(),
+            profile: None,
+            files: BTreeMap::new(),
+            checks: vec![Check::Score { min: 7.0 }],
+            from_task: None,
+            active: true,
+            built_in: false,
+            joining: false,
+        };
+        let t = put_task(&store, mine.clone()).unwrap();
+        assert!(t.joining && !t.active, "locked: it waits");
+        assert_eq!(version_of(&tasks(&store).unwrap()), first);
+        assert!(
+            put_task(&store, mine.clone()).is_err(),
+            "can't change one it has"
+        );
+        assert!(set_active(&store, "mine", true).is_err());
+        assert_eq!(new_version(&store).unwrap(), 1);
+        assert_ne!(version_of(&tasks(&store).unwrap()), first);
+        set_locked(&store, false).unwrap();
+        assert!(set_active(&store, "mine", false).is_ok());
+    }
+
+    #[test]
+    fn repeats_count_by_most_runs() {
+        let o = |key: &str, attempt: u32, passed: Option<bool>| Outcome {
+            key: key.into(),
+            task_id: 1,
+            attempt,
+            passed,
+            detail: String::new(),
+            model: None,
+            seconds: None,
+            settled: true,
+        };
+        let r = Round {
+            batch: "b".into(),
+            label: "manual".into(),
+            model: None,
+            tuning: None,
+            version: String::new(),
+            started_at: Utc::now(),
+            finished_at: Some(Utc::now()),
+            outcomes: vec![
+                o("a", 0, Some(true)),
+                o("a", 1, Some(true)),
+                o("a", 2, Some(true)),
+                o("b", 0, Some(true)),
+                o("b", 1, Some(false)),
+                o("b", 2, Some(true)),
+                o("c", 0, Some(false)),
+                o("c", 1, Some(true)),
+                o("c", 2, Some(false)),
+                o("d", 0, None),
+                o("d", 1, None),
+                o("d", 2, None),
+            ],
+            repeats: 3,
+            bench_version: String::new(),
+        };
+        assert_eq!((r.passed(), r.passed_every(), r.judged()), (2, 1, 3));
+    }
+
+    #[test]
+    fn a_round_runs_each_task_as_often_as_set() {
+        let store = Store::open_in_memory().unwrap();
+        let dir = std::env::temp_dir().join(format!("forge-bench-rep-{}", std::process::id()));
+        let n = tasks(&store).unwrap().iter().filter(|t| t.active).count();
+        let r = start_round(&store, &dir, "manual", None, None).unwrap();
+        assert_eq!((r.repeats, r.outcomes.len()), (3, n * 3));
+        assert!(!r.bench_version.is_empty());
+        stop_round(&store, &r.batch).unwrap();
+        let night = start_round(&store, &dir, "nightly", None, None).unwrap();
+        assert_eq!(night.outcomes.len(), n);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn text_checks_match_words_and_patterns() {
         assert!(has("The total is 1,234.50", "re:1,?234\\.5"));
         assert!(has("MONDAY it is", "monday"));
@@ -1068,6 +1387,7 @@ mod tests {
     #[test]
     fn built_in_checks_are_valid_and_pass_on_good_answers() {
         let store = Store::open_in_memory().unwrap();
+        set_locked(&store, false).unwrap();
         for t in built_in() {
             put_task(&store, t).unwrap();
         }
@@ -1140,6 +1460,15 @@ mod tests {
     #[test]
     fn a_round_queues_tasks_with_their_files_and_settles() {
         let store = Store::open_in_memory().unwrap();
+        save_settings(
+            &store,
+            &Settings {
+                locked: false,
+                repeats: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let dir = std::env::temp_dir().join(format!("forge-bench-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let only = built_in()

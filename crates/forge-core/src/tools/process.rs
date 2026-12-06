@@ -207,7 +207,7 @@ impl Toolbox {
     /// Whether a command runs in the task's container rather than on the
     /// PC: every command of an epic step or of a task you gave a container,
     /// and Python commands (python, pip, uv) of any task with one.
-    pub(super) fn contained(&self, command: &str) -> bool {
+    pub(crate) fn contained(&self, command: &str) -> bool {
         self.sandbox.is_some() && (self.contain_all || crate::explain::python_only(command))
     }
 

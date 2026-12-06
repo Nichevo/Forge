@@ -18,6 +18,7 @@ const INDEX: &str = include_str!("ui/index.html");
 /// were one file: helpers first, the start-up calls last.
 const SCRIPT: &str = concat!(
     include_str!("ui/js/00-core.js"),
+    include_str!("ui/js/00-help.js"),
     include_str!("ui/js/01-noticed.js"),
     include_str!("ui/js/02-inbox.js"),
     include_str!("ui/js/03-schedules.js"),

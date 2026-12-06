@@ -41,6 +41,7 @@ mod scout_api;
 #[cfg(windows)]
 pub mod tray;
 mod try_api;
+mod tuning_api;
 mod ui;
 mod variety_api;
 mod worker;

@@ -30,6 +30,10 @@ pub struct FeedbackSettings {
     /// folder (`cargo test`, `npm test`, `python -m pytest`, `go test`)
     /// where the task may run it.
     pub guess_check: bool,
+    /// When a check passes in a git task's folder, run it again on a fresh
+    /// copy of the branch (the changes plus new files, nothing left over),
+    /// so work that only passes thanks to leftovers is caught.
+    pub fresh_check: bool,
     /// After a hand-back, tell the next try what the last one did.
     pub last_try: bool,
     /// Note tools models reach for and do not have.
@@ -53,6 +57,7 @@ impl Default for FeedbackSettings {
         Self {
             proof: true,
             guess_check: true,
+            fresh_check: true,
             last_try: true,
             tool_gaps: true,
             lookback: true,
@@ -250,6 +255,22 @@ pub fn guess_check(dir: &Path) -> Option<String> {
         .any(|f| dir.join(f).is_file());
     if python && (dir.join("tests").is_dir() || dir.join("test").is_dir()) {
         return Some("python -m pytest".into());
+    }
+    // Plain Python tests with no config: pytest where it is installed,
+    // else the standard library's unittest.
+    let has_tests = |d: &Path| {
+        std::fs::read_dir(d).is_ok_and(|rd| {
+            rd.flatten().any(|e| {
+                let n = e.file_name().to_string_lossy().to_lowercase();
+                n.starts_with("test_") && n.ends_with(".py")
+            })
+        })
+    };
+    if has_tests(&dir.join("tests")) {
+        return Some("python -m pytest -q tests || python -m unittest discover -s tests".into());
+    }
+    if has_tests(dir) {
+        return Some("python -m pytest -q || python -m unittest discover".into());
     }
     if dir.join("go.mod").is_file() {
         return Some("go test ./...".into());

@@ -49,7 +49,9 @@ Requirements: each is one checkable statement of what must be true when the goal
 Cover everything the goal and the notes ask for, and nothing they do not.\n\
 \n\
 Tasks: each is small enough for one model to finish in under an hour, says exactly what to do and how to tell it is done, \
-and names the requirements it covers. List them in the order they must run: a task may use what earlier tasks made. \
+and names the requirements it covers. When a task must leave files behind (a report, a script, a data file), list their paths \
+relative to the work folder in \"files\"; Forge checks they exist and are not empty when the task says it is done. \
+List them in the order they must run: a task may use what earlier tasks made. \
 Give each a role from the list when one fits, or leave role empty. Use the role \"you\" only for a step a model cannot do at all \
 (a purchase, plugging something in, signing in somewhere). Never make a step for the person to decide, confirm, approve or sign off: \
 put each decision in \"questions\" with a sensible default, and plan on it.\n\
@@ -74,7 +76,7 @@ each with what it leads to; the answer you assume is one of them.\n\
 Reply with only a JSON object: {\"questions\": [{\"q\": \"...\", \"why\": \"...\", \"assume\": \"...\", \
 \"options\": [{\"answer\": \"...\", \"leads_to\": \"...\"}]}], \"milestones\": [\"...\"], \
 \"requirements\": [{\"id\": \"R1\", \"text\": \"...\"}], \
-\"tasks\": [{\"title\": \"...\", \"spec\": \"...\", \"role\": \"...\", \"covers\": [\"R1\"], \"milestone\": 1, \"after\": [1]}]}";
+\"tasks\": [{\"title\": \"...\", \"spec\": \"...\", \"role\": \"...\", \"covers\": [\"R1\"], \"files\": [\"report.md\"], \"milestone\": 1, \"after\": [1]}]}";
 
 /// Every prompt Forge has, with its built-in text and what it is for.
 pub const BUILT_IN: &[(&str, &str, &str)] = &[

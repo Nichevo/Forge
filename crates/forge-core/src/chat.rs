@@ -98,6 +98,13 @@ pub struct ChatOptions {
     pub num_ctx: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
+    /// Sampling beyond temperature, from the model's tuning (tuning.rs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_p: Option<f32>,
     /// A JSON schema the reply must follow (Ollama's `format`). Not a
     /// model option, so not sent inside `options`.
     #[serde(skip)]

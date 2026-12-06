@@ -102,6 +102,10 @@ pub struct PlannedTask {
     pub role: Option<String>,
     #[serde(default)]
     pub covers: Vec<String>,
+    /// Files the task must leave behind, relative to its folder; checked
+    /// when it says it is done.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
     /// Milestone number, from 1.
     #[serde(default)]
     pub milestone: Option<usize>,
@@ -223,7 +227,7 @@ pub fn plan_schema() -> serde_json::Value {
                 "id": {"type": "string"}, "text": {"type": "string"}}, "required": ["id", "text"]}},
             "tasks": {"type": "array", "items": {"type": "object", "properties": {
                 "title": {"type": "string"}, "spec": {"type": "string"}, "role": {"type": "string"},
-                "covers": strings, "milestone": {"type": "integer"},
+                "covers": strings, "files": strings, "milestone": {"type": "integer"},
                 "after": {"type": "array", "items": {"type": "integer"}}},
                 "required": ["title", "spec"]}}
         },
@@ -957,6 +961,19 @@ fn create_tasks(
                 .collect::<Vec<_>>()
                 .join("\n")
         );
+        let files: Vec<&str> = p
+            .files
+            .iter()
+            .map(|f| f.trim())
+            .filter(|f| !f.is_empty() && !f.contains(','))
+            .collect();
+        if !files.is_empty() && !human {
+            spec.push_str(&format!(
+                "\n{} {}",
+                crate::checks::EXPECTED,
+                files.join(", ")
+            ));
+        }
         if !decisions.is_empty() {
             spec.push_str("\n\nDecided for this epic:\n");
             spec.push_str(&decisions.join("\n"));

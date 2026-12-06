@@ -48,6 +48,8 @@ struct ChatRequest<'a> {
     stream_options: StreamOptions,
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    top_p: Option<f32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<WireTool<'a>>,
 }
@@ -330,6 +332,7 @@ impl OpenAiClient {
                 include_usage: true,
             },
             temperature: options.temperature,
+            top_p: options.top_p,
             tools: tools
                 .iter()
                 .map(|t| WireTool {

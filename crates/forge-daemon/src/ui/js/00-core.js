@@ -103,6 +103,13 @@ function gb(mb) { return (mb / 1024).toFixed(1); }
 function empty(text) { return h("div", { class: "empty" }, text); }
 
 function field(labelText, input) { return h("div", {}, h("label", {}, labelText), input); }
+// An ⓘ button that opens a short explanation beside it. A <details>, so it
+// stays open when the page refreshes.
+function infoTip(key, label, ...body) {
+  return h("details", { class: "info", "data-keep": "info-" + key },
+    h("summary", { "aria-label": label, title: label }, "i"),
+    h("div", { class: "info-panel", role: "note" }, ...body));
+}
 function select(options, value, attrs) {
   return h("select", attrs || {}, options.map(([v, t]) => h("option", { value: v, selected: v === value }, t)));
 }
@@ -523,6 +530,7 @@ async function render(fresh) {
     // Keep what the person is typing when the page refreshes itself.
     const keep = [...main.querySelectorAll("[data-keep]")].map((el) => [el.dataset.keep, el.type === "checkbox" ? el.checked : el.value]);
     const focused = document.activeElement && document.activeElement.dataset.keep;
+    addHelp(node);
     const before = keepPlace(main);
     main.replaceChildren(node);
     for (const [k, v] of keep) {

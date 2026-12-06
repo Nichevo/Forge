@@ -411,6 +411,7 @@ async function models() {
   return h("div", {},
     h("h1", {}, "Models"),
     await benchSection(),
+    await tuningSection(),
     await scoutSection(),
     await varietySection(),
     await qualitySection(),
@@ -468,14 +469,14 @@ async function benchSection() {
     return [h("tr", { class: "clickable", onclick: () => { benchOpen = open ? null : key; render(); } },
       h("td", {}, new Date(o.started_at).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })),
       h("td", {}, o.label + (o.model ? " · " + o.model : "")),
-      h("td", { class: "num" }, r.done ? r.passed + " / " + r.judged : "running " + r.round.outcomes.filter((x) => x.settled).length + " / " + r.total),
-      h("td", { class: "muted small" }, "Forge " + o.version)),
+      h("td", { class: "num" }, r.done ? r.passed + " / " + r.judged + (r.repeats > 1 ? " (all " + r.repeats + " runs: " + r.passed_every + ")" : "") : "running " + r.round.outcomes.filter((x) => x.settled).length + " / " + r.total),
+      h("td", { class: "muted small" }, "Forge " + o.version + (r.version ? " · bench " + r.version + (r.version !== b.version ? " (older bench)" : "") : ""))),
       open && h("tr", {}, h("td", { colspan: 4 }, h("div", { class: "table-wrap" }, h("table", { class: "small" },
         o.outcomes.map((x) => {
           const t = b.tasks.find((y) => y.task.key === x.key);
           return h("tr", {},
             h("td", {}, x.passed === true ? "✓" : x.passed === false ? "✗" : x.settled ? "–" : "…"),
-            h("td", {}, h("a", { href: "#/tasks/" + x.task_id }, t ? t.task.title : x.key)),
+            h("td", {}, h("a", { href: "#/tasks/" + x.task_id }, (t ? t.task.title : x.key) + (o.repeats > 1 ? " · run " + (x.attempt + 1) : ""))),
             h("td", { class: "muted" }, x.model || ""),
             h("td", { class: "num" }, x.seconds ? Math.round(x.seconds) + " s" : ""),
             h("td", { class: "muted" }, x.detail));
@@ -486,7 +487,9 @@ async function benchSection() {
       h("h2", { style: "margin:0" }, "Bench"),
       h("span", { class: "row small" },
         h("label", { class: "row", style: "gap:6px" }, nightly, "Run each night (" + b.hours + " h) while you are away"))),
-    h("p", { class: "muted small" }, "Your fixed test set: " + active + " tasks, each with its own pass check, run the same way every night. Bench tasks never ask you, split or use the cloud, so a task that stops to ask counts as a fail. Add your own with Add to bench on a finished task."),
+    h("p", { class: "muted small" }, "Your fixed test set: " + active + " tasks, each with its own pass check. Bench tasks never ask you, split or use the cloud, so a task that stops to ask counts as a fail. A task counts as passed when it passes in most of its runs."),
+    benchControls(b),
+    benchCandidates(b),
     h("div", { class: "bench-top" },
       h("div", {},
         last ? [h("div", { class: "bench-big" }, last.passed + " / " + last.judged + " passed"),
@@ -504,15 +507,114 @@ async function benchSection() {
     h("details", {}, h("summary", {}, "Bench tasks (" + active + " of " + b.tasks.length + " on)"),
       h("div", { class: "table-wrap" }, h("table", { class: "small" },
         b.tasks.map((t) => {
-          const on = h("input", { type: "checkbox", checked: t.task.active, "aria-label": "On the bench" });
+          const on = h("input", { type: "checkbox", checked: t.task.active, disabled: b.settings.locked || null, "aria-label": "On the bench" });
           on.addEventListener("change", act(() => api("POST", "/api/bench/tasks/" + encodeURIComponent(t.task.key), { active: on.checked })));
           return h("tr", {},
             h("td", {}, on),
-            h("td", {}, h("b", {}, t.task.title), h("div", { class: "muted" }, t.task.spec.length > 160 ? t.task.spec.slice(0, 160) + "…" : t.task.spec)),
+            h("td", {}, h("b", {}, t.task.title), t.task.joining && h("span", { class: "pill" }, "joins next version"), h("div", { class: "muted" }, t.task.spec.length > 160 ? t.task.spec.slice(0, 160) + "…" : t.task.spec)),
             h("td", {}, t.task.skill),
             h("td", { class: "muted" }, t.checks.join("; ")),
-            h("td", {}, !t.task.built_in && h("button", { class: "small", onclick: act(() => api("DELETE", "/api/bench/tasks/" + encodeURIComponent(t.task.key)), "Removed from the bench") }, "Remove")));
+            h("td", {}, !t.task.built_in && !b.settings.locked && h("button", { class: "small", onclick: act(() => api("DELETE", "/api/bench/tasks/" + encodeURIComponent(t.task.key)), "Removed from the bench") }, "Remove")));
         })))));
+}
+
+// The lock, the bench version and how often each task runs.
+function benchControls(b) {
+  const st = b.settings;
+  const num = (v, key, label) => {
+    const box = h("input", { type: "number", min: "1", max: "5", value: String(v), style: "width:56px", "aria-label": label });
+    box.addEventListener("change", act(() => api("POST", "/api/bench", { [key]: Number(box.value) }), "Saved"));
+    return box;
+  };
+  return h("div", { class: "row small", style: "gap:14px;flex-wrap:wrap;margin:6px 0 10px" },
+    h("span", {}, "Bench version " + b.version + " · ",
+      st.locked ? "locked, so rounds stay comparable " : "unlocked: changes make a new version ",
+      h("button", { class: "small", onclick: act(() => api("POST", "/api/bench/lock", { locked: !st.locked }), st.locked ? "Unlocked: change the tasks, then lock it again" : "Locked") }, st.locked ? "Unlock" : "Lock")),
+    b.joining > 0 && h("span", {}, b.joining + " task" + (b.joining === 1 ? "" : "s") + " from your work waiting to join ",
+      h("button", { class: "small primary", onclick: act(() => api("POST", "/api/bench/new-version", {}), (r) => r.joined + " joined: bench version " + r.version) }, "Start a new bench version")),
+    h("label", { class: "row", style: "gap:6px" }, "Runs of each task:", num(st.repeats, "repeats", "Runs of each task"), "(model trials and rounds you start)"),
+    h("label", { class: "row", style: "gap:6px" }, "each night:", num(st.nightly_repeats, "nightly_repeats", "Runs of each task each night")));
+}
+
+// ---------- Tuning ----------
+// How each model is asked: its sampling and whether its thinking is kept
+// within a task, decided per model by a trial on the bench (tuning.rs).
+
+const SAMPLING_WORDS = { own: "Its own defaults", family: "Its family's settings", steady: "Steady (temperature 0.2)" };
+function profileText(p) {
+  if (!p) return "";
+  // f32 values arrive as 0.15000000596…: show two places at most.
+  const n = (x) => String(Number(x.toFixed(2)));
+  return [p.temperature != null && "temperature " + n(p.temperature), p.top_p != null && "top_p " + n(p.top_p), p.top_k != null && "top_k " + p.top_k, p.min_p != null && "min_p " + n(p.min_p)].filter(Boolean).join(", ");
+}
+const P = (...x) => h("p", {}, ...x);
+function samplingInfo() {
+  return infoTip("sampling", "What the sampling settings mean",
+    P(h("b", {}, "Sampling"), " is how adventurous the model is when it picks each next word. The same model can be careful or creative depending on it."),
+    P(h("b", {}, "Its own defaults:"), " Forge sends nothing, so the values built into the model's Ollama file apply. Usually sensible, but not always what its makers recommend for agent work."),
+    P(h("b", {}, "Its family's settings:"), " the values the model's makers publish (Qwen, Gemma, Mistral and so on), shown under each model's name. Only offered for families Forge knows."),
+    P(h("b", {}, "Steady (temperature 0.2):"), " plays it safe. Fewer odd choices and more repeatable answers, but less inventive and sometimes more likely to get stuck repeating itself."),
+    P(h("b", {}, "The numbers:"), " ", h("b", {}, "temperature"), " is how much randomness (0 always takes the likeliest word, 1 is lively). ", h("b", {}, "top_p"), " and ", h("b", {}, "top_k"), " limit the choice to the likeliest words (the top share, or the top so many). ", h("b", {}, "min_p"), " drops words far less likely than the best one."));
+}
+function thinkingInfo() {
+  return infoTip("thinking", "What keeping thinking means",
+    P("Models that think (like Qwen 3 or DeepSeek R1) write private reasoning before each answer or tool call."),
+    P(h("b", {}, "Off (the usual):"), " that reasoning is thrown away after each step, so on the next step the model only sees what it did, not why. Saves room in its context window."),
+    P(h("b", {}, "Keep:"), " the reasoning is sent back with its earlier steps within the same task, so it can build on its own plan between tool calls. It uses more of the window, and some models do better with it, some worse."),
+    P("Models that don't think show \"doesn't think\"."));
+}
+function tuningInfo() {
+  return infoTip("tuning", "How this card works",
+    P("Each row says how Forge asks that model for every task: its ", h("b", {}, "sampling"), " and, for thinking models, whether its ", h("b", {}, "thinking"), " is kept between steps. The ⓘ on each column explains the choices."),
+    P(h("b", {}, "Try on the bench"), " runs the whole bench once for each way of asking, with only that model, and keeps the way that passes the most tasks. A tie keeps what it has. It runs at night while you're away, or as soon as the PC is free if you tick ", h("b", {}, "now"), ". A thinking model gets about 4 rounds, so it takes a while."),
+    P(h("b", {}, "Changing a setting yourself"), " marks it ", h("b", {}, "Set by you"), ": trials then only report what won and never change it. ", h("b", {}, "Let the bench decide"), " hands it back."),
+    P(h("b", {}, "Why"), " says where the current setting came from: not tried yet, a trial's result with each option's score, or you."));
+}
+async function tuningSection() {
+  const r = await api("GET", "/api/tuning");
+  const open = (r.trials || []).find((t) => !t.finished_at);
+  const last = (r.trials || []).filter((t) => t.finished_at).slice(0, 3);
+  const row = (m) => {
+    const t = m.tuning;
+    const pick = select(Object.entries(SAMPLING_WORDS).filter(([k]) => k !== "family" || m.family_profile), t.sampling, { "aria-label": "Sampling for " + m.model, style: "width:auto" });
+    const keep = h("input", { type: "checkbox", checked: t.keep_thinking, disabled: !m.thinks || null, "aria-label": "Keep thinking for " + m.model });
+    const save = () => api("POST", "/api/tuning/set", { model: m.model, sampling: pick.value, keep_thinking: keep.checked });
+    pick.addEventListener("change", act(save, "Saved: trials will leave it as you set it"));
+    keep.addEventListener("change", act(save, "Saved: trials will leave it as you set it"));
+    const now = h("input", { type: "checkbox", "aria-label": "Start now" });
+    return h("tr", {},
+      h("td", {}, h("b", {}, m.model), h("div", { class: "muted" }, m.family + (m.family_profile ? " · family settings: " + profileText(m.family_profile) : ""))),
+      h("td", {}, pick),
+      h("td", {}, m.thinks ? h("label", { class: "row", style: "gap:6px" }, keep, "keep") : h("span", { class: "muted" }, "doesn't think")),
+      h("td", { class: "muted" }, t.by_hand ? "Set by you " : t.why || "Not tried yet", t.by_hand && h("button", { class: "small", onclick: act(() => api("POST", "/api/tuning/set", { model: m.model }), "Back to the usual: trials may change it again") }, "Let the bench decide")),
+      h("td", {}, !open && [h("button", { class: "small", onclick: act(() => api("POST", "/api/tuning/trial", { model: m.model, now: now.checked }), (x) => "Trial queued: " + x.trial.variants.length + " bench rounds" + (now.checked ? ", starting when the PC is free" : ", tonight")) }, "Try on the bench"),
+        h("label", { class: "row muted", style: "gap:4px" }, now, "now")]));
+  };
+  return h("div", { class: "card tuning" },
+    h("h2", { style: "margin:0" }, "How each model is asked", tuningInfo()),
+    h("p", { class: "muted small" }, "Sampling settings, and for models that think, whether their thinking goes back with their earlier turns within a task. A trial runs the bench once per way of asking (" + r.active + " tasks × " + r.repeats + " runs each), and the way that passes the most tasks wins. A tie keeps what it has; a setting you choose here is never changed by a trial."),
+    open && h("div", { class: "row small", style: "gap:10px;margin-bottom:8px" },
+      h("span", {}, "Trial for " + open.model + ": " + open.variants.filter((v) => v.batch).length + " of " + open.variants.length + " rounds started" + (open.now ? "" : " (they run at night)") + " · " + open.variants.map((v) => v.tuning.sampling + (v.tuning.keep_thinking ? "+thinking" : "")).join(", ")),
+      h("button", { class: "small danger", onclick: act(() => api("POST", "/api/tuning/stop", {}), "Trial stopped") }, "Stop trial")),
+    last.map((t) => h("div", { class: "muted small" }, t.result + " (" + ago(t.finished_at) + ")")),
+    r.models.length ? h("details", { "data-keep": "tuning-models" }, h("summary", {}, r.models.length + " models"),
+      h("div", { class: "table-wrap" }, h("table", { class: "small" },
+        h("tr", {}, h("th", {}, "Model"), h("th", {}, "Sampling", samplingInfo()), h("th", {}, "Thinking", thinkingInfo()), h("th", {}, "Why"), h("th", {}, "")),
+        r.models.map(row)))) : empty("No models yet."));
+}
+
+// Your own finished work that would make good bench tasks.
+function benchCandidates(b) {
+  const c = b.candidates || [];
+  if (!c.length) return "";
+  return h("details", { "data-keep": "bench-candidates" },
+    h("summary", {}, c.length + " of your recent tasks would make good bench tasks"),
+    h("p", { class: "muted small" }, "Each one goes on the bench as the same ask, scored by your review model (7 or more passes)." + (b.settings.locked ? " The bench is locked, so they wait to join its next version." : "")),
+    h("div", { class: "table-wrap" }, h("table", { class: "small" },
+      c.map((x) => h("tr", {},
+        h("td", {}, h("a", { href: "#/tasks/" + x.task_id }, "#" + x.task_id + " " + x.title)),
+        h("td", { class: "muted" }, x.why + " · " + ago(x.finished_at)),
+        h("td", {}, h("button", { class: "small", onclick: act(() => api("POST", "/api/tasks/" + x.task_id + "/bench", {}), "Added to the bench") }, "Add to bench")))))));
 }
 
 // ---------- Model scout ----------

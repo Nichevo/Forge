@@ -30,7 +30,8 @@ pub async fn page(State(shared): State<Arc<Shared>>) -> ApiResult {
         .into_iter()
         .take(12)
         .map(|r| {
-            json!({"passed": r.passed(), "judged": r.judged(), "total": r.outcomes.len(),
+            json!({"passed": r.passed(), "passed_every": r.passed_every(), "repeats": r.repeats,
+                   "version": r.bench_version, "judged": r.judged(), "total": r.outcomes.len(),
                    "done": r.done(), "summary": bench::summary(&r), "round": r})
         })
         .collect();
@@ -40,8 +41,12 @@ pub async fn page(State(shared): State<Arc<Shared>>) -> ApiResult {
             json!({"at": at, "passed": passed, "judged": judged, "label": label})
         })
         .collect();
+    let list = bench::tasks(&store)?;
     Ok(Json(json!({
         "settings": bench::settings(&store)?,
+        "version": bench::version_of(&list),
+        "joining": list.iter().filter(|t| t.joining).count(),
+        "candidates": bench::candidates(&store, 8)?,
         "tasks": tasks,
         "rounds": rounds,
         "trend": trend,
@@ -138,17 +143,53 @@ pub async fn stop(State(shared): State<Arc<Shared>>, Json(b): Json<StopBody>) ->
     Ok(Json(json!({"stopped": true})))
 }
 
+#[derive(Deserialize)]
+pub struct SettingsBody {
+    #[serde(default)]
+    pub nightly: Option<bool>,
+    #[serde(default)]
+    pub repeats: Option<u32>,
+    #[serde(default)]
+    pub nightly_repeats: Option<u32>,
+}
+
+/// Change the settings sent; the rest (Skip tonight, the lock) stay.
 pub async fn save_settings(
     State(shared): State<Arc<Shared>>,
-    Json(mut s): Json<bench::Settings>,
+    Json(b): Json<SettingsBody>,
 ) -> ApiResult {
     let store = shared.store()?;
-    // The nightly switch leaves "Skip tonight" as it was.
-    if s.skip_until.is_none() {
-        s.skip_until = bench::settings(&store)?.skip_until;
+    let mut s = bench::settings(&store)?;
+    if let Some(n) = b.nightly {
+        s.nightly = n;
+    }
+    if let Some(r) = b.repeats {
+        s.repeats = r.clamp(1, 5);
+    }
+    if let Some(r) = b.nightly_repeats {
+        s.nightly_repeats = r.clamp(1, 5);
     }
     bench::save_settings(&store, &s)?;
     Ok(Json(json!({"settings": s})))
+}
+
+#[derive(Deserialize)]
+pub struct LockBody {
+    pub locked: bool,
+}
+
+/// Lock or unlock the bench.
+pub async fn lock(State(shared): State<Arc<Shared>>, Json(b): Json<LockBody>) -> ApiResult {
+    let s = bench::set_locked(&shared.store()?, b.locked)?;
+    Ok(Json(json!({"settings": s})))
+}
+
+/// Start a new bench version: tasks waiting to join become active.
+pub async fn new_version(State(shared): State<Arc<Shared>>) -> ApiResult {
+    let store = shared.store()?;
+    let n = bench::new_version(&store)?;
+    let v = bench::version_of(&bench::tasks(&store)?);
+    Ok(Json(json!({"joined": n, "version": v})))
 }
 
 /// Add or change a bench task.
@@ -223,6 +264,10 @@ async fn tick(shared: &Arc<Shared>) -> anyhow::Result<()> {
                 "bar_chart",
             )
             .await;
+    }
+    // A tuning trial holds the bench until its rounds are done.
+    if crate::tuning_api::tick(shared).await? {
+        return Ok(());
     }
     let due = bench::nightly_due(&shared.store()?)?;
     if !due || busy(shared) {

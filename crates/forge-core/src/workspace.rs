@@ -31,7 +31,7 @@ pub struct Workspace {
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 
-async fn git(dir: &Path, args: &[&str]) -> Result<String> {
+pub(crate) async fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let mut cmd = tokio::process::Command::new("git");
     cmd.no_window()
         .args(args)
@@ -195,6 +195,15 @@ pub struct CheckResult {
 
 /// Run the project's check command (e.g. `cargo test`) in the workspace.
 pub async fn run_check(dir: &Path, command: &str) -> Result<CheckResult> {
+    run_check_env(dir, command, &[]).await
+}
+
+/// [`run_check`] with extra environment variables.
+pub async fn run_check_env(
+    dir: &Path,
+    command: &str,
+    env: &[(String, String)],
+) -> Result<CheckResult> {
     let mut cmd = if cfg!(windows) {
         let mut c = tokio::process::Command::new("cmd");
         c.arg("/C").arg(command);
@@ -205,6 +214,9 @@ pub async fn run_check(dir: &Path, command: &str) -> Result<CheckResult> {
         c
     };
     cmd.no_window().current_dir(dir).kill_on_drop(true);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
     let out = tokio::time::timeout(Duration::from_secs(30 * 60), cmd.output())
         .await
         .context("the check took longer than 30 minutes")?
