@@ -54,6 +54,22 @@ pub async fn overview(State(shared): State<Arc<Shared>>) -> ApiResult {
         }
     }
     let currency = forge_core::costs::effective(&store, &shared.env.config.costs)?.currency;
+    // Runs a day over the last 30 days, for each project's sparkline.
+    let today = now.date_naive();
+    let first = today - chrono::Duration::days(29);
+    let mut days: HashMap<String, Vec<i64>> = HashMap::new();
+    let since = first
+        .and_hms_opt(0, 0, 0)
+        .map(|d| d.and_utc())
+        .unwrap_or(now);
+    for (p, day, n) in store.runs_per_project_day(since)? {
+        if let Ok(d) = chrono::NaiveDate::parse_from_str(&day, "%Y-%m-%d") {
+            let i = (d - first).num_days();
+            if (0..30).contains(&i) {
+                days.entry(p).or_insert_with(|| vec![0; 30])[i as usize] += n;
+            }
+        }
+    }
     let out: Vec<Value> = projects
         .iter()
         .enumerate()
@@ -92,6 +108,7 @@ pub async fn overview(State(shared): State<Arc<Shared>>) -> ApiResult {
                 })),
                 "last_active": mine.iter().map(|t| t.updated_at).max(),
                 "cost_month": cost.get(&p.name).copied().unwrap_or(0.0),
+                "runs_30d": days.get(&p.name).cloned().unwrap_or_else(|| vec![0; 30]),
             })
         })
         .collect();
