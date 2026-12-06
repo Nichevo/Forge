@@ -218,6 +218,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[cfg(unix)]
     async fn sh(dir: &Path, cmd: &str) {
         let ok = tokio::process::Command::new("sh")
             .arg("-c")
