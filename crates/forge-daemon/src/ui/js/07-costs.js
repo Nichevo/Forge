@@ -571,6 +571,11 @@ function thinkingInfo() {
     P(h("b", {}, "Keep:"), " the reasoning is sent back with its earlier steps within the same task, so it can build on its own plan between tool calls. It uses more of the window, and some models do better with it, some worse."),
     P("Models that don't think show \"doesn't think\"."));
 }
+function windowInfo() {
+  return infoTip("small-window", "What Window means",
+    P(h("b", {}, "Forge sizes it"), " gives the model the biggest window that fits your GPU (with auto_context on)."),
+    P("A smaller window (", h("b", {}, "small-window mode"), ") takes less GPU memory, so a bigger model can fit the 5090, or a model can fit a smaller card such as the 2080. Long tasks fold their older steps into a summary sooner, and the model gets them back with recall_steps when it needs them. Try it on the bench before relying on it."));
+}
 function tuningInfo() {
   return infoTip("tuning", "How this card works",
     P("Each row says how Forge asks that model for every task: its ", h("b", {}, "sampling"), " and, for thinking models, whether its ", h("b", {}, "thinking"), " is kept between steps. The ⓘ on each column explains the choices."),
@@ -590,10 +595,14 @@ async function tuningSection() {
     pick.addEventListener("change", act(save, "Saved: trials will leave it as you set it"));
     keep.addEventListener("change", act(save, "Saved: trials will leave it as you set it"));
     const now = h("input", { type: "checkbox", "aria-label": "Start now" });
+    // Small-window mode: hold the model to a smaller window so it fits.
+    const win = select([["", "Forge sizes it"], ...r.small_windows.filter((w) => !m.context_length || w < m.context_length).map((w) => [String(w), Math.round(w / 1024) + "k"])], m.small_window ? String(m.small_window) : "", { "aria-label": "Window for " + m.model, style: "width:auto" });
+    win.addEventListener("change", act(() => api("POST", "/api/tuning/window", { model: m.model, window: win.value ? Number(win.value) : null }), win.value ? "Held to a smaller window: older steps fold sooner" : "Forge sizes its window again"));
     return h("tr", {},
       h("td", {}, h("b", {}, m.model), h("div", { class: "muted" }, m.family + (m.family_profile ? " · family settings: " + profileText(m.family_profile) : ""))),
       h("td", {}, pick),
       h("td", {}, m.thinks ? h("label", { class: "row", style: "gap:6px" }, keep, "keep") : h("span", { class: "muted" }, "doesn't think")),
+      h("td", {}, win),
       h("td", { class: "muted" }, t.by_hand ? "Set by you " : t.why || "Not tried yet", t.by_hand && h("button", { class: "small", onclick: act(() => api("POST", "/api/tuning/set", { model: m.model }), "Back to the usual: trials may change it again") }, "Let the bench decide")),
       h("td", {}, !open && [h("button", { class: "small", onclick: act(() => api("POST", "/api/tuning/trial", { model: m.model, now: now.checked }), (x) => "Trial queued: " + x.trial.variants.length + " bench rounds" + (now.checked ? ", starting when the PC is free" : ", tonight")) }, "Try on the bench"),
         h("label", { class: "row muted", style: "gap:4px" }, now, "now")]));
@@ -607,7 +616,7 @@ async function tuningSection() {
     last.map((t) => h("div", { class: "muted small" }, t.result + " (" + ago(t.finished_at) + ")")),
     r.models.length ? h("details", { "data-keep": "tuning-models" }, h("summary", {}, r.models.length + " models"),
       h("div", { class: "table-wrap" }, h("table", { class: "small" },
-        h("tr", {}, h("th", {}, "Model"), h("th", {}, "Sampling", samplingInfo()), h("th", {}, "Thinking", thinkingInfo()), h("th", {}, "Why"), h("th", {}, "")),
+        h("tr", {}, h("th", {}, "Model"), h("th", {}, "Sampling", samplingInfo()), h("th", {}, "Thinking", thinkingInfo()), h("th", {}, "Window", windowInfo()), h("th", {}, "Why"), h("th", {}, "")),
         r.models.map(row)))) : empty("No models yet."));
 }
 

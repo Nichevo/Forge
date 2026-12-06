@@ -346,6 +346,8 @@ pub async fn run_task<H: RunHooks>(
             }
         })
     });
+    // Small-window mode: you held this model to a smaller window.
+    let num_ctx = num_ctx.map(|n| crate::tuning::capped(store, &opts.model, n));
     // A model server of your own (SGLang, vLLM) runs with a fixed window
     // and refuses anything longer, so fold older steps before it fills.
     let num_ctx = match num_ctx {

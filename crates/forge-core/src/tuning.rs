@@ -194,6 +194,50 @@ pub fn set_by_hand(
     Ok(t)
 }
 
+const SMALL_KEY: &str = "small_window";
+
+/// Windows a model can be held to, in tokens.
+pub const SMALL_WINDOWS: [u32; 4] = [8_192, 16_384, 24_576, 32_768];
+
+/// Small-window mode: models held to a smaller context window than Forge
+/// would give them, so a bigger model fits the GPU (or a smaller card,
+/// like the 2080, can run it). Older steps fold sooner, and recall_steps
+/// brings them back.
+pub fn small_windows(store: &Store) -> Result<BTreeMap<String, u32>> {
+    Ok(store
+        .get_setting(SMALL_KEY)?
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default())
+}
+
+/// Hold `model` to `window` tokens, or (None) let Forge size it again.
+pub fn set_small_window(store: &Store, model: &str, window: Option<u32>) -> Result<()> {
+    let mut all = small_windows(store)?;
+    match window {
+        Some(w) if !SMALL_WINDOWS.contains(&w) => {
+            anyhow::bail!(
+                "a small window is one of {}",
+                SMALL_WINDOWS.map(|w| w.to_string()).join(", ")
+            )
+        }
+        Some(w) => {
+            all.insert(model.to_string(), w);
+        }
+        None => {
+            all.remove(model);
+        }
+    }
+    store.set_setting(SMALL_KEY, &serde_json::to_value(all)?)
+}
+
+/// The window a task on `model` gets, after small-window mode.
+pub fn capped(store: &Store, model: &str, window: u32) -> u32 {
+    small_windows(store)
+        .ok()
+        .and_then(|m| m.get(model).copied())
+        .map_or(window, |c| window.min(c))
+}
+
 /// Back to the usual tuning, open to trials again.
 pub fn reset(store: &Store, model: &str) -> Result<()> {
     set(store, model, Tuning::default())
@@ -481,6 +525,18 @@ pub fn finish(store: &Store) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_window_caps_and_resets() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(capped(&store, "big:70b", 32_768), 32_768);
+        set_small_window(&store, "big:70b", Some(8_192)).unwrap();
+        assert_eq!(capped(&store, "big:70b", 32_768), 8_192);
+        assert_eq!(capped(&store, "other:7b", 32_768), 32_768);
+        assert!(set_small_window(&store, "big:70b", Some(1_000)).is_err());
+        set_small_window(&store, "big:70b", None).unwrap();
+        assert_eq!(capped(&store, "big:70b", 32_768), 32_768);
+    }
     use crate::bench::{self, BenchTask, Check};
 
     #[test]

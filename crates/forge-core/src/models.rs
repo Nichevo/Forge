@@ -523,6 +523,7 @@ pub fn assemble(store: &Store, cfg: &ForgeConfig, lives: &[Live]) -> Result<Vec<
     let keep = models_in_use(store, cfg)?;
     let trials = trials(store)?;
     let registry = store.list_models(None)?;
+    let small = crate::tuning::small_windows(store)?;
     let now = Utc::now();
     let mut out = Vec::new();
     for live in lives {
@@ -573,6 +574,8 @@ pub fn assemble(store: &Store, cfg: &ForgeConfig, lives: &[Live]) -> Result<Vec<
                 } else {
                     context_for(cfg.models.context, max)
                 };
+                // Small-window mode: held to a smaller window, it may fit.
+                let ctx = small.get(&m.name).map_or(ctx, |c| ctx.min(*c));
                 let done: i64 = mine.iter().map(|s| s.done).sum();
                 let speeds: Vec<f64> = mine.iter().filter_map(|s| s.tokens_per_second).collect();
                 ModelRow {
