@@ -144,6 +144,7 @@ pub fn parse(text: &str, custom_roles: &[Role]) -> Result<(Option<String>, Plan)
                         spec: String::new(),
                         role,
                         covers,
+                        files: Vec::new(),
                         milestone: None,
                         after: None,
                         profile: None,

@@ -313,6 +313,7 @@ async function feedbackSettings() {
   const box = (label, on, tip) => { const c = h("input", { type: "checkbox", checked: on }); return [c, h("label", { class: "row small", style: "gap:8px", title: tip || null }, c, label)]; };
   const [proof, proofL] = box("Proof before done: models write what \"done\" means first and give evidence for each line", s.proof);
   const [guess, guessL] = box("Run the usual check (cargo test, npm test, pytest, go test) when a project sets none, where the task may run it", s.guess_check);
+  const [fresh, freshL] = box("When a check passes, run it again on a fresh copy of the task's branch (git projects), so leftovers can't make it pass", s.fresh_check !== false);
   const [last, lastL] = box("After a hand-back, tell the next try what the last one did", s.last_try);
   const [gaps, gapsL] = box("Note tools models reach for and don't have (adds request_tool to tasks)", s.tool_gaps);
   const [lb, lbL] = box("Look back over past tasks once a week, while the PC is idle", s.lookback);
@@ -322,7 +323,7 @@ async function feedbackSettings() {
   const always = r.skills.map((k) => { const c = h("input", { type: "checkbox", checked: s.always.includes(k) }); c.dataset.skill = k; return c; });
   return h("div", { class: "card" },
     h("h3", { style: "margin-top:0" }, "Inside a task"),
-    proofL, guessL, lastL, gapsL,
+    proofL, guessL, freshL, lastL, gapsL,
     h("h3", { style: "margin-top:18px" }, "Across tasks"),
     lbL, lessonsL,
     h("h3", { style: "margin-top:18px" }, "Asking Claude"),
@@ -333,7 +334,7 @@ async function feedbackSettings() {
     h("div", { class: "row small", style: "gap:14px;flex-wrap:wrap" }, always.map((c) => h("label", { class: "row", style: "gap:6px" }, c, c.dataset.skill))),
     h("div", { class: "row", style: "margin-top:12px" },
       h("button", { class: "primary", onclick: act(() => api("POST", "/api/feedback/settings", {
-        proof: proof.checked, guess_check: guess.checked, last_try: last.checked, tool_gaps: gaps.checked,
+        proof: proof.checked, guess_check: guess.checked, fresh_check: fresh.checked, last_try: last.checked, tool_gaps: gaps.checked,
         lookback: lb.checked, lessons: lessons.checked, ask_claude: ask.checked,
         low_score: Number(low.value) || 6, always: always.filter((c) => c.checked).map((c) => c.dataset.skill),
       }), "Saved") }, "Save")));

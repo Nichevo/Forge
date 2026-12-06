@@ -11,6 +11,7 @@ pub mod brief;
 pub mod browser;
 pub mod bughunt;
 pub mod chat;
+pub mod checks;
 pub mod clarify;
 pub mod cloud;
 pub mod config;

@@ -562,7 +562,7 @@ pub async fn run_task<H: RunHooks>(
             .and_then(|p| p.check_cmd)
             .filter(|c| !c.trim().is_empty())
             .or_else(|| {
-                (fb.guess_check && w.repo.is_some())
+                fb.guess_check
                     .then(|| crate::feedback::guess_check(&w.path))
                     .flatten()
                     .filter(|c| {
@@ -1087,13 +1087,7 @@ pub async fn run_task<H: RunHooks>(
                     let tried = fix_asked_at.is_none_or(|a| steps > a + 1);
                     if fix_rounds < MAX_FIX_ROUNDS && tried {
                         hooks.event("check", &json!({"command": cmd, "in_run": true}));
-                        let c = workspace::run_check(&w.path, cmd)
-                            .await
-                            .unwrap_or_else(|e| CheckResult {
-                                command: cmd.clone(),
-                                passed: false,
-                                output: format!("{e:#}"),
-                            });
+                        let c = Box::pin(crate::checks::run_where(&toolbox, &w.path, cmd)).await;
                         store.add_event(
                             run_id,
                             "note",
@@ -1160,14 +1154,12 @@ pub async fn run_task<H: RunHooks>(
                 match ws.as_ref() {
                     Some(w) => {
                         hooks.event("check", &json!({"command": cmd, "asked": true}));
-                        match workspace::run_check(&w.path, &cmd).await {
-                            Ok(c) => format!(
-                                "`{cmd}` {}:\n{}",
-                                if c.passed { "passed" } else { "failed" },
-                                crate::tools::truncate_middle(c.output.trim(), 6_000)
-                            ),
-                            Err(e) => format!("Error: could not run `{cmd}`: {e:#}"),
-                        }
+                        let c = Box::pin(crate::checks::run_where(&toolbox, &w.path, &cmd)).await;
+                        format!(
+                            "`{cmd}` {}:\n{}",
+                            if c.passed { "passed" } else { "failed" },
+                            crate::tools::truncate_middle(c.output.trim(), 6_000)
+                        )
                     }
                     None => "Error: this task has no folder to check".to_string(),
                 }
@@ -1643,7 +1635,7 @@ pub async fn run_task<H: RunHooks>(
                                         )?;
                                     }
                                 }
-                                let out = toolbox.execute(&call).await;
+                                let out = Box::pin(toolbox.execute(&call)).await;
                                 images = out.images;
                                 let spent: Vec<_> = toolbox.spent.locked().drain(..).collect();
                                 for (b, m, usd) in &spent {
@@ -1977,7 +1969,7 @@ pub async fn run_task<H: RunHooks>(
             }
             // 1. The project's own check, 2. the alignment review by a
             // different model, 3. commit, merge and push as far as allowed.
-            check = final_check(
+            check = Box::pin(final_check(
                 store,
                 &task,
                 ws.as_ref(),
@@ -1988,7 +1980,7 @@ pub async fn run_task<H: RunHooks>(
                 run_id,
                 checked_in_run.take(),
                 &mut outcome,
-            )
+            ))
             .await?;
             verdict = alignment_review(
                 store,
