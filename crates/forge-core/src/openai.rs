@@ -27,6 +27,10 @@ pub struct OpenAiModel {
     pub id: String,
     #[serde(default)]
     pub owned_by: Option<String>,
+    /// The context window the server runs the model with. vLLM and
+    /// SGLang send it; hosted APIs usually don't.
+    #[serde(default)]
+    pub max_model_len: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -112,6 +116,12 @@ impl From<&ChatMessage> for WireMessage {
 struct Delta {
     #[serde(default)]
     content: Option<String>,
+    /// Thinking, sent apart from the answer by servers with a reasoning
+    /// parser (SGLang, vLLM: `reasoning_content`; Ollama: `reasoning`).
+    #[serde(default)]
+    reasoning_content: Option<String>,
+    #[serde(default)]
+    reasoning: Option<String>,
     #[serde(default)]
     tool_calls: Vec<DeltaToolCall>,
 }
@@ -169,6 +179,9 @@ struct StreamChunk {
 pub enum SseLine {
     /// Text to append to the reply.
     Text(String),
+    /// Thinking before the reply. Not part of the answer, but the model is
+    /// writing, so it counts for timing.
+    Thinking(String),
     /// Part of a tool call. Arguments arrive in pieces that are joined by `index`.
     Tool {
         index: usize,
@@ -201,6 +214,11 @@ pub fn parse_sse_line(line: &str) -> Result<Vec<SseLine>> {
     }
     let mut out = Vec::new();
     for c in chunk.choices {
+        if let Some(t) = c.delta.reasoning_content.or(c.delta.reasoning) {
+            if !t.is_empty() {
+                out.push(SseLine::Thinking(t));
+            }
+        }
         if let Some(t) = c.delta.content {
             if !t.is_empty() {
                 out.push(SseLine::Text(t));
@@ -366,6 +384,10 @@ impl OpenAiClient {
                         on_token(&t);
                         content.push_str(&t);
                     }
+                    SseLine::Thinking(_) => {
+                        first_token.get_or_insert_with(Instant::now);
+                        pieces += 1;
+                    }
                     SseLine::Tool {
                         index,
                         id,
@@ -479,6 +501,31 @@ mod tests {
             }]
         );
         assert!(parse_sse_line(r#"data: {"error":{"message":"bad model"}}"#).is_err());
+    }
+
+    #[test]
+    fn thinking_is_kept_apart_from_the_answer() {
+        let line =
+            r#"data: {"choices":[{"delta":{"reasoning_content":"Let me see","content":""}}]}"#;
+        assert_eq!(
+            parse_sse_line(line).unwrap(),
+            vec![SseLine::Thinking("Let me see".into())]
+        );
+        let line = r#"data: {"choices":[{"delta":{"reasoning":"Hmm"}}]}"#;
+        assert_eq!(
+            parse_sse_line(line).unwrap(),
+            vec![SseLine::Thinking("Hmm".into())]
+        );
+    }
+
+    #[test]
+    fn reads_the_servers_context_window() {
+        let m: ModelsResponse = serde_json::from_str(
+            r#"{"data":[{"id":"qwen3-next-80b-paged","owned_by":"sglang","max_model_len":32768},{"id":"gpt-x"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(m.data[0].max_model_len, Some(32768));
+        assert_eq!(m.data[1].max_model_len, None);
     }
 
     #[test]

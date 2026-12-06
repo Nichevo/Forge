@@ -346,6 +346,12 @@ pub async fn run_task<H: RunHooks>(
             }
         })
     });
+    // A model server of your own (SGLang, vLLM) runs with a fixed window
+    // and refuses anything longer, so fold older steps before it fills.
+    let num_ctx = match num_ctx {
+        Some(n) => Some(n),
+        None => server_window(backend, &opts.model).await,
+    };
     let run_id = store.start_run(task.id, backend.name(), &opts.model, num_ctx)?;
     // Mockups are the HTML files written after this.
     let run_started = std::time::SystemTime::now() - std::time::Duration::from_secs(1);
