@@ -206,6 +206,8 @@ async function home() {
         sub: planWaitWords(e), project: e.project, epicReview: e })),
       ...(currentProject ? [] : s.scout_decide || []).map((m) => ({ key: "m:" + m.model, tag: ["Keep?", "q"], title: m.model,
         sub: "Tested: " + m.advice, at: m.tried_at, scoutModel: m })),
+      ...(currentProject ? [] : s.budget_decide || []).map((d) => ({ key: "b:" + d.epic, tag: ["Budget", "risky"], title: "Epic #" + d.epic + " " + d.goal,
+        sub: d.paused ? "Paused: its " + d.standing.by + " budget is used up" : Math.round(d.standing.share * 100) + "% of its " + d.standing.by + " budget used", budget: d })),
     ], "Nothing needs you right now."],
     ["To read", toRead.map((t) => ({ key: "r:" + t.id, tag: [t.status === "done" ? "Done" : t.status === "failed" ? "Failed" : "Check", t.status === "done" ? "ok" : "risky"], title: "#" + t.id + " " + t.title, sub: "Finished " + ago(t.updated_at), at: t.updated_at, project: t.project, t }))],
     ["Forge noticed", noticed.map((f) => ({ key: "n:" + f.id, tag: ["Noticed", "plain"], title: f.title, sub: f.detail || f.fix || "", at: f.found_at, f }))],
@@ -332,6 +334,7 @@ async function inboxPane(it, ctx) {
   }
   if (it.f) return noticedCard(it.f);
   if (it.scoutModel) return scoutDecideCard(it.scoutModel);
+  if (it.budget) return budgetDecideCard(it.budget);
   if (it.key.startsWith("s:")) return suggestedCards([it.t])[0];
   if (it.r) {
     const r = it.r;

@@ -148,7 +148,7 @@ pub async fn notices(
         // Turned off, the tray still gets a test you asked for.
         Some(after) => list
             .iter()
-            .filter(|n| n.id > after && (!quiet || n.kind == "test"))
+            .filter(|n| n.id > after && n.pops && (!quiet || n.kind == "test"))
             .cloned()
             .collect(),
     };

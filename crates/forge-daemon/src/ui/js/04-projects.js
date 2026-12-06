@@ -13,6 +13,17 @@ function projectHeader(p, cur) {
       [p.done + " done", monthCost(p.cost_month, cur), p.defaults.role && "role " + p.defaults.role, p.defaults.backend && "on " + p.defaults.backend].filter(Boolean).join(" · ")));
 }
 
+// Runs a day over the last 30 days, as a small bar sparkline (V8).
+function sparkline(days) {
+  if (!days || !days.some((n) => n > 0)) return h("div", { class: "muted small" }, "No runs in 30 days");
+  const max = Math.max(...days), W = 120, H = 22, bw = W / days.length;
+  const total = days.reduce((a, b) => a + b, 0);
+  return h("div", { class: "row small muted", style: "gap:6px" },
+    svgEl("svg", { class: "spark", viewBox: "0 0 " + W + " " + H, width: W, height: H, role: "img", "aria-label": total + " runs in the last 30 days" },
+      days.map((n, i) => n > 0 && svgEl("rect", { x: (i * bw + 0.5).toFixed(1), width: Math.max(bw - 1, 1).toFixed(1), y: (H - Math.max(2, H * n / max)).toFixed(1), height: Math.max(2, H * n / max).toFixed(1) }))),
+    total + " runs in 30 days");
+}
+
 function projectCards(data) {
   const list = data.projects.filter((p) => p.tasks || p.name !== "inbox" || p.queued);
   if (!list.length) return "";
@@ -24,7 +35,8 @@ function projectCards(data) {
       h("div", { class: "muted small mono" }, p.name === "inbox" && !p.root ? "Quick asks from Home" : p.root || "No folder"),
       h("div", { class: "small" }, p.running + " running · " + p.queued + " queued" + (p.epics ? " · " + p.epics + " epic" + (p.epics === 1 ? "" : "s") : "")),
       h("div", { class: "muted small" }, p.next_schedule ? "Next: " + p.next_schedule.title + ", " + p.next_schedule.local : p.schedules ? "Schedules paused" : "No schedules"),
-      h("div", { class: "muted small" }, monthCost(p.cost_month, data.currency) + (p.last_active ? " · active " + ago(p.last_active) : ""))))));
+      h("div", { class: "muted small" }, monthCost(p.cost_month, data.currency) + (p.last_active ? " · active " + ago(p.last_active) : "")),
+      sparkline(p.runs_30d)))));
 }
 
 function projectExtras(p) {

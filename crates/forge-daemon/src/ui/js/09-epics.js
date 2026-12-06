@@ -175,7 +175,7 @@ async function epic(id) {
   return h("div", {},
     h("div", { class: "row spread" }, h("h1", {}, "Epic #" + e.id + " " + e.goal), h("span", {}, e.archived && h("span", { class: "pill", style: "margin-right:6px" }, "archived"), pill(c.status))),
     h("div", { class: "banner" + (c.status === "stuck" ? " warn" : "") },
-      e.proposal && e.proposal.kind === "replan" ? (e.proposal.goal_change ? "You changed or added to the goal, so the plan was built on: what is there stays, with new steps for the change. Approve it to go on; until then the steps carry on as they were." : "A step could not be done, so the rest was re-planned. Approve the new steps to go on.") : EPIC_STATUS[c.status] || c.status,
+      e.proposal && e.proposal.kind === "replan" ? (e.proposal.goal_change ? "You changed or added to the goal, so the plan was built on: what is there stays, with new steps for the change. Approve it to go on; until then the steps carry on as they were." : "A step could not be done, so the rest was re-planned. Approve the new steps to go on.") : c.status === "paused" && c.budget && c.budget.budget.paused ? "Paused: it used its whole " + c.budget.by + " budget. Raise the budget below, or carry on past it from the Inbox." : EPIC_STATUS[c.status] || c.status,
       c.status === "stuck" && lastStuck ? " " + lastStuck.text : ""),
     approvals.length + waiting.length > 0 && h("div", { class: "epic-waiting" },
       h("h2", {}, "Waiting for you", h("span", { class: "h2-note" }, "answer here, or open the step")),
@@ -183,6 +183,7 @@ async function epic(id) {
       waiting.map((t) => homeWaiting(t, splitOpts))),
     goalCard(c),
     epicControls(c),
+    epicBudgetCard(c),
     c.setup && e.proposal && e.proposal.kind !== "replan" && await epicSetup(c, byId, picks),
     e.proposal && (e.proposal.kind === "replan" ? replanReview(c) : planReview(c, picks)),
     c.status === "stuck" && replanBox,
@@ -243,6 +244,80 @@ function epicControls(c) {
       h("div", { class: "row", style: "gap:8px;flex-wrap:wrap" }, pick, why),
       hasFolder && h("label", { class: "row small", style: "gap:6px;margin:6px 0" }, undo, "Also put the folder back as it was before that step (undoes the files those steps changed; you can undo this in the code view)"),
       h("button", { onclick: act(() => api("POST", "/api/epics/" + id + "/back", { step: Number(pick.value), why: why.value, undo_files: undo.checked }), (r) => r.again.length + " step(s) will run again" + (r.files ? "; the folder is back as it was" : "")) }, "Go back")));
+}
+
+// One budget per epic: GPU time, tokens and money, with a ruler for each.
+function budgetRows(st) {
+  const b = st.budget, sp = st.spent, cur = status.currency || "";
+  const rows = [];
+  if (b.gpu_hours) rows.push(["GPU time", sp.gpu_hours / b.gpu_hours, sp.gpu_hours.toFixed(1) + " of " + b.gpu_hours + " h"]);
+  if (b.tokens) rows.push(["Tokens", sp.tokens / b.tokens, count(sp.tokens) + " of " + count(b.tokens)]);
+  if (b.cost) rows.push(["Cost", sp.cost / b.cost, money(sp.cost, cur) + " of " + money(b.cost, cur)]);
+  return rows;
+}
+
+// A ruler: the share used, with marks at 80% (the card) and 100% (the pause).
+function budgetRuler(label, share, words) {
+  const pct = Math.min(share, 1.2) / 1.2 * 100;
+  const state = share >= 1 ? "over" : share >= 0.8 ? "near" : "ok";
+  return h("div", { class: "ruler-row" },
+    h("span", { class: "ruler-label small" }, label),
+    h("div", { class: "ruler", role: "img", "aria-label": label + ": " + Math.round(share * 100) + "% used" },
+      h("div", { class: "ruler-fill " + state, style: "width:" + pct.toFixed(1) + "%" }),
+      h("span", { class: "ruler-mark", style: "left:" + (80 / 1.2).toFixed(1) + "%", title: "80%: Forge asks you" }),
+      h("span", { class: "ruler-mark end", style: "left:" + (100 / 1.2).toFixed(1) + "%", title: "100%: the epic pauses" })),
+    h("span", { class: "small " + (state === "ok" ? "muted" : "warn-text") }, Math.round(share * 100) + "% · " + words));
+}
+
+function budgetPace(st) {
+  if (st.runs_out) return "At this pace it runs out about " + new Date(st.runs_out).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "numeric" }) + ".";
+  return st.share >= 1 ? "Used up." : "";
+}
+
+function epicBudgetCard(c) {
+  const e = c.epic, st = c.budget;
+  if (!st || (["done", "stopped"].includes(e.stage) && !st.budget.gpu_hours && !st.budget.tokens && !st.budget.cost)) return "";
+  const b = st.budget, sp = st.spent, cur = status.currency || "";
+  const num = (v, key, ph) => h("input", { type: "number", min: "0", step: "any", value: v || "", placeholder: ph, "data-keep": "budget-" + key + "-" + e.id, style: "width:120px" });
+  const hours = num(b.gpu_hours, "h", "none"), tokens = num(b.tokens, "t", "none"), cost = num(b.cost, "c", "none");
+  const rows = budgetRows(st);
+  const save = act(() => api("POST", "/api/epics/" + e.id + "/budget", {
+    gpu_hours: Number(hours.value) || null, tokens: Math.round(Number(tokens.value)) || null, cost: Number(cost.value) || null,
+  }), (r) => r.resumed ? "Budget saved; the epic carries on" : "Budget saved");
+  return h("details", { class: "card", open: rows.length ? "" : null, "data-keep": "budget-open-" + e.id },
+    h("summary", {}, h("b", {}, "Budget"), " ", h("span", { class: "muted small" }, rows.length
+      ? Math.round((st.share || 0) * 100) + "% used (" + st.by + ")" + (b.carry_on ? " · carrying on past it" : "")
+      : "none set · used so far " + sp.gpu_hours.toFixed(1) + " h, " + count(sp.tokens) + " tokens, " + money(sp.cost, cur))),
+    rows.map(([l, x, w]) => budgetRuler(l, x, w)),
+    rows.length > 0 && h("p", { class: "muted small" }, budgetPace(st)),
+    h("p", { class: "muted small" }, "Any limit you set counts: at 80% of one, Forge asks you in the Inbox; at 100% the epic pauses until you raise it or carry on. Leave a box empty for no limit on it."),
+    h("div", { class: "row", style: "gap:10px;flex-wrap:wrap;align-items:end" },
+      h("label", { class: "small" }, "GPU hours", h("br"), hours),
+      h("label", { class: "small" }, "Tokens", h("br"), tokens),
+      h("label", { class: "small" }, "Cost" + (cur ? " (" + cur + ")" : ""), h("br"), cost),
+      h("button", { class: "primary", onclick: save }, "Save budget"),
+      b.warned && !b.carry_on && h("button", { onclick: act(() => api("POST", "/api/epics/" + e.id + "/budget/carry-on", {}), "Carrying on past the budget") }, "Carry on past it")));
+}
+
+// The Inbox card for an epic near or past its budget.
+function budgetDecideCard(d) {
+  const st = d.standing, id = d.epic;
+  const raise = act(() => {
+    const b = st.budget, f = 1.5;
+    return api("POST", "/api/epics/" + id + "/budget", {
+      gpu_hours: b.gpu_hours ? +(b.gpu_hours * f).toFixed(1) : null, tokens: b.tokens ? Math.round(b.tokens * f) : null, cost: b.cost ? +(b.cost * f).toFixed(2) : null,
+    });
+  }, (r) => "Budget raised by half" + (r.resumed ? "; the epic carries on" : ""));
+  return h("div", { class: "card" },
+    h("h3", {}, "Epic #" + id + " " + d.goal),
+    h("p", {}, d.paused ? "It used its whole " + st.by + " budget, so it is paused." : "It has used " + Math.round(st.share * 100) + "% of its " + st.by + " budget."),
+    budgetRows(st).map(([l, x, w]) => budgetRuler(l, x, w)),
+    h("p", { class: "muted small" }, budgetPace(st)),
+    h("div", { class: "row" },
+      h("button", { class: "primary", onclick: raise }, "Raise by half"),
+      !d.paused && h("button", { onclick: act(() => api("POST", "/api/epics/" + id + "/pause", {}), "Paused") }, "Pause the epic"),
+      h("button", { onclick: act(() => api("POST", "/api/epics/" + id + "/budget/carry-on", {}), "Carrying on past the budget") }, "Carry on"),
+      h("a", { href: "#/epics/" + id, class: "button" }, "Open the epic")));
 }
 
 // Archive (stop it and hide it from the list) or delete it for good.

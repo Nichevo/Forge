@@ -669,6 +669,12 @@ pub async fn run_task<H: RunHooks>(
             &json!({"lean": {"shown": specs.len(), "of": all_specs.len() + 1}}),
         )?;
     }
+    // The tools it was offered, for the health report's feature use.
+    store.add_event(
+        run_id,
+        "offered",
+        &json!({"tools": specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>()}),
+    )?;
     if let Some((from, _)) = opts.resume_from {
         store.add_event(run_id, "note", &json!({"resumed_from_run": from}))?;
     }
@@ -1130,6 +1136,7 @@ pub async fn run_task<H: RunHooks>(
                 tools_on.insert(call.name.clone());
                 specs = crate::lean::shown(&all_specs, &tools_on);
                 store.add_event(run_id, "note", &json!({"tool_on": call.name}))?;
+                store.add_event(run_id, "offered", &json!({"tools": [call.name]}))?;
             }
             let result: String = if lean_on && call.name == crate::lean::MORE_TOOLS {
                 let (mut text, turned) =

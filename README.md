@@ -162,6 +162,16 @@ forge costs --task 12     # each run of one task
 
 Runs on another PC without a power reading count as free and are marked.
 
+When a cloud backend is set, the page opens with this month's cloud spend against the monthly cap: a ruler with marks at 80% and 100%, an even-pace line, a dashed projection to the end of the month and the day the cap would be reached at this pace.
+
+### Health: is Forge doing better than last week?
+
+This PC › **Health** shows numbers only, from your own work (bench rounds left out): checked pass rate, longest queue wait, share of asks you allowed and tool errors, with arrows against last week; then this week, last week and the last three Forge versions side by side. **Tool and feature use** lists each tool's calls, errors and offers over 30 days, gives each unused tool a likely reason (not set up, never offered, offered but skipped, failing) and a suggestion, and counts the pages you open. **Copy for Claude** copies the whole report as Markdown, and the `forge_health` MCP tool returns the same text.
+
+### Notifications
+
+Each notification is sorted by what it is about (approvals, questions, tasks done or failed, epics, bench, scout, memory, updates). Approvals, questions, failures and epics that need you pop up; bench rounds, epic milestones and memory notices only go to the **Notifications** history in the sidebar, as do finished epic steps and scheduled tasks. The history keeps the last 2,000 across restarts. **Didn't need this** and **Unclear** (with a note) tell Forge which ones to change: after three "didn't need this" for one kind in 30 days it offers to stop that kind popping up, and you can turn it back on in the same place.
+
 ### Managing models
 
 The Models page, and `forge models overview`, list every PC's installed models with whether each fits that PC's GPU (**fits**, **just fits**, or **too big**, meaning part runs from RAM and much slower) together with room for its context window, which a long run fills, how often it has run, and which kinds of work it is best at.
@@ -707,6 +717,8 @@ This PC shows the time Forge stood aside today and this week, and why. Press **N
 A task waiting for your answer or approval does not hold its place in the queue: the next task starts, and the waiting one carries on when a place is free. Bench rounds, trials, replays and scout tests queue behind your own tasks. **Update when tasks finish** in Settings › Updates waits for a quiet moment to install.
 
 ### Epics: big goals in planned steps
+
+**Budget.** On an epic's page, set a limit on GPU hours, tokens or cost (any or all). At 80% of one, the Inbox asks you to raise it, pause the epic or carry on; at 100% the epic pauses until you raise it or press **Carry on**. The page shows a ruler for each limit and the day it runs out at the pace so far.
 
 ```powershell
 forge plan "A recipe app with a shopping list" --project recipes --review

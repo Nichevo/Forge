@@ -69,7 +69,7 @@ pub(super) async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
             })
         })
         .collect();
-    Ok(Json(json!({
+    let mut out = json!({
         "running": running,
         "queued": queued_list.len(),
         "waiting": store
@@ -163,7 +163,13 @@ pub(super) async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "update_available": *shared.update.locked(),
         "update_checked": *shared.update_checked.locked(),
         "update_when_quiet": *shared.update_when_quiet.locked(),
-    })))
+    });
+    // Epics near or past their budget, waiting for Raise, Pause or Carry on.
+    out["budget_decide"] = json!(forge_core::epic_budget::to_decide(
+        &store,
+        &shared.env.config
+    )?);
+    Ok(Json(out))
 }
 
 /// The other PCs' last GPU readings, asking again in the background when

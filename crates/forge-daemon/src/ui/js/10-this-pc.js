@@ -409,3 +409,64 @@ function stepAsideTable(aside) {
           return r;
         }, "Added") }, "Add"))));
 }
+
+// ---------- Health ----------
+
+// A few plain numbers on how Forge is doing: this week against last week
+// and release against release, which tools get used and why others don't,
+// and how notifications land. "Copy for Claude" gives the same as Markdown.
+const HEALTH_TOP = ["checked_pass", "wait_longest", "approvals_yes", "tool_errors"];
+const REASON_WORDS = { used: "Used", not_set_up: "Not set up", never_offered: "Never offered", offered_but_skipped: "Offered, skipped", failing: "Mostly failing" };
+function healthValue(n) {
+  if (!n || n.value === null || n.value === undefined) return "–";
+  return n.unit === "%" ? n.value + "%" : n.unit === "$" ? "$" + n.value.toFixed(2) : n.unit ? n.value + " " + n.unit : String(n.value);
+}
+// An arrow for a change, green when it is good news.
+function healthArrow(now, before) {
+  if (!now || !before || now.value == null || before.value == null || now.value === before.value) return null;
+  const up = now.value > before.value;
+  const good = up === now.higher_is_better;
+  const diff = Math.round(Math.abs(now.value - before.value) * 10) / 10;
+  return h("span", { class: "small " + (good ? "ok-text" : "bad-text"), title: "Against the 7 days before" }, (up ? " ▲ " : " ▼ ") + diff);
+}
+async function health() {
+  const r = await api("GET", "/api/health-report");
+  const rep = r.report;
+  const now = rep.this_week.numbers, before = rep.last_week.numbers;
+  const find = (list, k) => list.find((n) => n.key === k);
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(r.markdown); toast("Copied. Paste it into a chat with Claude."); } catch { toast("Your browser would not copy it", true); }
+  };
+  const tiles = h("div", { class: "health-tiles" }, HEALTH_TOP.map((k) => {
+    const n = find(now, k);
+    return h("div", { class: "health-tile" }, h("span", { class: "muted small" }, n.label),
+      h("b", {}, healthValue(n), healthArrow(n, find(before, k))), n.of && h("span", { class: "muted small" }, n.of));
+  }));
+  const cols = [rep.this_week, rep.last_week, ...rep.releases];
+  const table = h("table", { class: "health-table" },
+    h("thead", {}, h("tr", {}, h("th", {}, "Number"), cols.map((c, i) => h("th", {}, i > 1 ? "Forge " + c.label : c.label)))),
+    h("tbody", {}, now.map((n, i) => h("tr", {}, h("td", {}, n.label),
+      cols.map((c, j) => h("td", { class: "num" }, healthValue(c.numbers[i]), j === 0 ? healthArrow(c.numbers[i], before[i]) : null))))));
+  const unused = rep.tools.filter((t) => t.reason !== "used");
+  const tools = h("table", { class: "health-table" },
+    h("thead", {}, h("tr", {}, h("th", {}, "Tool"), h("th", { class: "num" }, "Calls"), h("th", { class: "num" }, "Errors"), h("th", { class: "num" }, "Runs offered it"), h("th", {}, "Why not more"), h("th", {}, "Suggestion"))),
+    h("tbody", {}, rep.tools.map((t) => h("tr", {}, h("td", { class: "mono" }, t.name), h("td", { class: "num" }, t.calls), h("td", { class: "num" }, t.errors || ""), h("td", { class: "num" }, t.offered),
+      h("td", {}, t.reason === "used" ? h("span", { class: "muted" }, "Used") : [h("b", {}, REASON_WORDS[t.reason] + ": "), t.why]),
+      h("td", { class: "small" }, t.suggest, t.link ? [" ", h("a", { href: t.link }, "Go there")] : "")))));
+  const notices = rep.notices.length ? h("table", { class: "health-table" },
+    h("thead", {}, h("tr", {}, h("th", {}, "Kind"), h("th", { class: "num" }, "Sent"), h("th", { class: "num" }, "Popped up"), h("th", { class: "num" }, "Didn't need"), h("th", { class: "num" }, "Unclear"))),
+    h("tbody", {}, rep.notices.map((n) => h("tr", {}, h("td", {}, noticeTopicWords(n.topic)), h("td", { class: "num" }, n.sent), h("td", { class: "num" }, n.popped), h("td", { class: "num" }, n.not_needed || ""), h("td", { class: "num" }, n.unclear || "")))))
+    : h("p", { class: "muted small" }, "No notifications in the last 30 days.");
+  return h("div", {},
+    h("div", { class: "row spread" }, h("h1", { style: "margin:0" }, "Health"),
+      h("button", { class: "primary", title: "The whole report as Markdown, to paste into a chat with Claude", onclick: copy }, "Copy for Claude")),
+    h("p", { class: "muted small" }, "From Forge's own records of your tasks (bench runs left out). Forge " + rep.version + ". Claude Code can read the same report with the forge_health tool."),
+    tiles,
+    h("p", { class: "small" }, rep.this_week.runs + " runs in the last 7 days, " + rep.last_week.runs + " the week before." + (rep.bench ? " Last bench round: " + rep.bench[0] + " of " + rep.bench[1] + " passed." : "")),
+    h("div", { class: "scroll-x" }, table),
+    h("details", { class: "health-more" }, h("summary", {}, h("b", {}, "Tool and feature use"), " · last 30 days · " + unused.length + " of " + rep.tools.length + " tools unused"),
+      h("p", { class: "muted small" }, "Calls are what models used; offered is how many runs had the tool. The reason for a tool not being used is Forge's best guess."),
+      h("div", { class: "scroll-x" }, tools),
+      rep.pages.length ? h("p", { class: "small" }, h("b", {}, "Pages you opened: "), rep.pages.map(([p, n]) => p + " " + n).join(" · ")) : null),
+    h("details", { class: "health-more" }, h("summary", {}, h("b", {}, "Notifications"), " · last 30 days"), notices));
+}

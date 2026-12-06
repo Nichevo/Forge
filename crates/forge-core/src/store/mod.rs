@@ -32,6 +32,10 @@ mod epics;
 pub use epics::*;
 mod lookback;
 pub use lookback::*;
+mod notices;
+pub use notices::*;
+mod health;
+pub use health::*;
 mod migrations;
 use migrations::*;
 #[cfg(test)]

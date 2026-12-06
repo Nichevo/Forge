@@ -231,7 +231,7 @@ td.warn { color: var(--warn); font-weight: 600; }
   #nav { width: auto; height: auto; position: static; flex-direction: row; flex-wrap: wrap; padding: 8px; }
   .brand { padding: 4px 8px; font-size: 16px; }
   #gpus, #meters, #version, #jump kbd { display: none; }
-  #jump { margin: 0; }
+  #jump, #bell { margin: 0; }
   #nav a.nav-settings { margin-top: 0; }
   main { padding: 16px; }
   .page-tabs { margin: -16px -16px 14px; padding: 8px 16px 0; }
@@ -988,3 +988,38 @@ details.msg-more[open] > summary { font-weight: 600; }
 details.chips-more { display: inline; }
 details.chips-more[open] { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
 details.chips-more[open] > summary { display: none; }
+/* Health (This PC › Health) */
+.health-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin: 12px 0; }
+.health-tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
+.health-tile b { font-size: 24px; font-variant-numeric: tabular-nums; }
+.health-table { font-size: 14px; margin: 8px 0; }
+.health-table th, .health-table td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.health-table td.num, .health-table th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.health-more { margin: 14px 0; }
+.health-more > summary { cursor: pointer; }
+.scroll-x { overflow-x: auto; }
+/* The bell: notification history */
+#bell { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 0 0 10px; padding: 7px 10px; font-size: 13px; color: var(--nav-muted); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; text-align: left; }
+#bell:hover { border-color: var(--accent); }
+#bell-box { position: fixed; top: 0; right: 0; bottom: 0; width: min(480px, 100vw); background: var(--bg); border-left: 1px solid var(--line); box-shadow: -8px 0 30px #0002; z-index: 60; overflow-y: auto; padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; }
+.bell-row { border-bottom: 1px solid var(--line); padding: 8px 0; display: flex; flex-direction: column; gap: 3px; }
+.bell-row.quiet { opacity: .8; }
+.bell-row .row { gap: 10px; }
+.bell-body { white-space: pre-wrap; max-height: 6.5em; overflow: hidden; }
+
+/* Budget ruler (epic budgets, cloud cap): marks at 80% and 100%. */
+.ruler-row { display: grid; grid-template-columns: 80px minmax(0, 1fr) auto; gap: 10px; align-items: center; margin: 6px 0; }
+.ruler { position: relative; height: 10px; background: var(--panel-2); border-radius: 5px; }
+.ruler-fill { height: 100%; border-radius: 5px; background: var(--accent); }
+.ruler-fill.near { background: var(--warn); }
+.ruler-fill.over { background: var(--bad); }
+.ruler-mark { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--muted); opacity: .6; }
+.ruler-mark.end { background: var(--text); opacity: .8; }
+@media (max-width: 600px) { .ruler-row { grid-template-columns: minmax(0, 1fr); gap: 2px; } }
+.pace { width: 100%; height: auto; max-height: 170px; margin: 6px 0; }
+.pace-cap { stroke: var(--bad); stroke-width: 1; opacity: .5; }
+.pace-even { stroke: var(--muted); stroke-width: 1; }
+.pace-used { fill: none; stroke: var(--accent); stroke-width: 2.5; }
+.pace-proj { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 4; opacity: .7; }
+.pace-out { fill: var(--bad); }
+.spark rect { fill: var(--pc, var(--accent)); }

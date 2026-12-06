@@ -447,3 +447,37 @@ fn repeated_problems_fold_into_one_until_seen() {
     store.mark_problems_seen().unwrap();
     assert_ne!(store.add_problem(&p()).unwrap(), a);
 }
+
+#[test]
+fn notifications_are_kept_with_what_you_said() {
+    let store = Store::open_in_memory().unwrap();
+    let a = store
+        .add_notice("Done: task 1", "t", "done", "task-done", "#/tasks/1", true)
+        .unwrap();
+    let b = store
+        .add_notice("Bench round finished", "b", "info", "bench", "", false)
+        .unwrap();
+    assert!(b > a);
+    assert_eq!(store.latest_notice_id().unwrap(), b);
+    store.notice_feedback(a, Some("not_needed"), None).unwrap();
+    store
+        .notice_feedback(b, Some("unclear"), Some("which round?"))
+        .unwrap();
+    let recent = store.recent_notices(10).unwrap();
+    assert_eq!(recent[0].id, b);
+    assert_eq!(recent[0].feedback_note.as_deref(), Some("which round?"));
+    assert!(!recent[0].popped);
+    let counts = store
+        .notice_counts(Utc::now() - chrono::Duration::days(1))
+        .unwrap();
+    assert!(counts.contains(&("task-done".to_string(), 1, 1, 1, 0)));
+    assert!(store.notice_feedback(999, None, None).is_err());
+    store.count_page("health").unwrap();
+    store.count_page("health").unwrap();
+    assert_eq!(
+        store
+            .page_use_since(Utc::now() - chrono::Duration::days(1))
+            .unwrap(),
+        vec![("health".to_string(), 2)]
+    );
+}
