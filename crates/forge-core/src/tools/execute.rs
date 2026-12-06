@@ -32,7 +32,14 @@ impl Toolbox {
                 if self.reader.is_some() && p.is_file() && crate::reading::needs_reader(&p, &head) {
                     return self.read_document(&p).await;
                 }
-                Ok(local(read_text(&p)?))
+                let text = read_text(&p)?;
+                let from = call.arguments["from_line"].as_u64();
+                let count = call.arguments["lines"].as_u64();
+                Ok(local(if from.is_some() || count.is_some() {
+                    some_lines(&text, from.unwrap_or(1), count)
+                } else {
+                    text
+                }))
             }
             "read_document" => self.read_document(&self.guard.path(&s("path"))).await,
             "look_at" => {

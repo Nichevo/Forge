@@ -212,8 +212,10 @@ impl Toolbox {
             ));
             out.push(spec(
                 "read_file",
-                "Read a text file.",
-                json!({"type":"object","properties":{"path":path_param("File path, relative to the workspace.")},"required":["path"]}),
+                "Read a text file, or some of its lines.",
+                json!({"type":"object","properties":{"path":path_param("File path, relative to the workspace."),
+                    "from_line":{"type":"integer","description":"Optional: the first line to read, counting from 1."},
+                    "lines":{"type":"integer","description":"Optional: how many lines to read from there."}},"required":["path"]}),
             ));
             if self.reader.is_some() {
                 out.push(spec(

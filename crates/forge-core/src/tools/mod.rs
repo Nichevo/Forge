@@ -153,6 +153,8 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
 
 /// Everything tools need to run for one task.
 pub struct Toolbox {
+    /// Long outputs kept whole in the task's folder so far.
+    kept_outputs: usize,
     /// Models in the Specialist group this task may call (see specialist.rs).
     pub specialists: Vec<crate::specialist::Helper>,
     pub guard: Guard,
@@ -299,6 +301,7 @@ impl Toolbox {
             connection_log: Arc::default(),
             container_down: None,
             specialists: Vec::new(),
+            kept_outputs: 0,
         })
     }
 
@@ -379,9 +382,42 @@ impl Toolbox {
         if out.from_web {
             self.guard.taint();
         }
-        out.text = self
-            .secrets
-            .redact(&truncate_middle(&out.text, MAX_OUTPUT_CHARS));
+        let whole = self.secrets.redact(&out.text);
+        out.text = truncate_middle(&whole, MAX_OUTPUT_CHARS);
+        if whole.chars().count() > MAX_OUTPUT_CHARS {
+            if let Some(kept) = self.keep_whole(call, &whole) {
+                out.text.push_str(&kept);
+            }
+        }
         out
+    }
+
+    /// Keep a long output whole in the task's folder (under `.forge/`,
+    /// which git and Forge's own copies leave out), and say where, so the
+    /// model can read the part that was cut.
+    fn keep_whole(&mut self, call: &ToolCall, whole: &str) -> Option<String> {
+        let dir = self.guard.workspace().join(".forge").join("output");
+        // Reading a kept output again only cuts it: no copy of a copy.
+        if call.name == "read_file"
+            && call.arguments["path"]
+                .as_str()
+                .is_some_and(|p| p.replace('\\', "/").contains(".forge/output"))
+        {
+            return None;
+        }
+        std::fs::create_dir_all(&dir).ok()?;
+        let _ = std::fs::write(
+            self.guard.workspace().join(".forge").join(".gitignore"),
+            "*\n",
+        );
+        self.kept_outputs += 1;
+        let name = format!("{:03}-{}.txt", self.kept_outputs, call.name);
+        std::fs::write(dir.join(&name), whole).ok()?;
+        Some(format!(
+            "\n\n[Forge: the whole output ({} characters, {} lines) is kept in .forge/output/{name}. \
+             Read the cut part with read_file and from_line / lines, or search it with search_files.]",
+            whole.chars().count(),
+            whole.lines().count()
+        ))
     }
 }
