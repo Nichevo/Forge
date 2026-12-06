@@ -297,6 +297,11 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/lineup/place", post(crate::lineup_api::place))
         .route("/api/lineup/turn", post(crate::lineup_api::turn))
         .route("/api/lineup/snooze", post(crate::lineup_api::snooze))
+        .route(
+            "/api/lineup/card",
+            get(crate::lineup_api::model_card).post(crate::lineup_api::save_card),
+        )
+        .route("/api/lineup/vote", post(crate::lineup_api::vote))
         .route("/api/hold", post(gui_api::set_hold))
         .route("/api/notify", post(gui_api::set_notify))
         .route(

@@ -1042,3 +1042,9 @@ details.info > .info-panel p:last-child { margin-bottom: 0; }
 .lineup-chip.sel, .lineup-chip:hover { border-color: var(--accent); }
 .lineup-detail { margin-top: 10px; border-left: 4px solid var(--accent); }
 .lineup-detail textarea { width: 100%; margin: 8px 0; }
+.model-card { margin: 10px 0; padding: 8px 10px; background: var(--panel-2, rgba(127,127,127,.06)); border-radius: 8px; }
+.model-card h4 { margin: 0 0 6px; }
+.model-card table { width: 100%; border-collapse: collapse; }
+.model-card th { text-align: left; width: 130px; vertical-align: top; font-weight: 600; padding: 2px 8px 2px 0; }
+.model-card td { padding: 2px 0; }
+.model-card input[type=text] { flex: 1; }

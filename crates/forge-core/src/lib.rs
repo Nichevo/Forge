@@ -39,6 +39,7 @@ pub mod memory_server;
 pub mod memory_sync;
 pub mod minds;
 pub mod mockups;
+pub mod modelcards;
 pub mod models;
 pub mod monitor;
 pub mod noticed;

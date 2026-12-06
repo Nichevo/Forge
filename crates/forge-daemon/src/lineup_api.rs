@@ -8,6 +8,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use forge_core::lineup::{self, Card, Group};
+use forge_core::modelcards;
 use forge_core::store::{Device, Store};
 use serde::Deserialize;
 use serde_json::json;
@@ -38,6 +39,8 @@ pub async fn page(State(shared): State<Arc<Shared>>) -> ApiResult {
         "max_turn_share": lineup::MAX_TURN_SHARE,
         "skills": forge_core::reputation::SKILLS,
         "cards": fresh_cards(&store)?,
+        "votes": modelcards::tally(&modelcards::load_votes(&store)?),
+        "kinds": modelcards::KINDS,
     })))
 }
 
@@ -143,4 +146,60 @@ pub async fn snooze(State(shared): State<Arc<Shared>>, Json(b): Json<SnoozeBody>
     lineup::snooze(&shared.store()?, &b.key)?;
     forget_cards();
     Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+pub struct CardQuery {
+    pub model: String,
+}
+
+/// A model's card: what Forge worked out, with your words on top.
+pub async fn model_card(
+    State(shared): State<Arc<Shared>>,
+    axum::extract::Query(q): axum::extract::Query<CardQuery>,
+) -> ApiResult {
+    let model = q.model;
+    let store = shared.store()?;
+    let Some(m) = installed(&store)?.into_iter().find(|m| m.name == model) else {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            format!("{model} is not installed; refresh Installed models and try again"),
+        ));
+    };
+    let card = modelcards::card(&store, &m, &store.scorecards(None)?)?;
+    Ok(Json(json!({"card": card, "kinds": modelcards::KINDS})))
+}
+
+#[derive(Deserialize)]
+pub struct CardBody {
+    pub model: String,
+    pub edits: modelcards::Edits,
+}
+
+/// Save your words on a model's card.
+pub async fn save_card(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Json(b): Json<CardBody>,
+) -> ApiResult {
+    require_local(&device)?;
+    modelcards::save_edits(&shared.store()?, &b.model, b.edits).map_err(bad)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+pub struct VoteBody {
+    pub task_id: i64,
+    pub a: String,
+    pub b: String,
+    /// a, b or same.
+    pub better: String,
+}
+
+/// Which of two answers was better.
+pub async fn vote(State(shared): State<Arc<Shared>>, Json(b): Json<VoteBody>) -> ApiResult {
+    let store = shared.store()?;
+    let v = modelcards::vote(&store, b.task_id, &b.a, &b.b, &b.better).map_err(bad)?;
+    forget_cards();
+    Ok(Json(json!({"vote": v})))
 }
