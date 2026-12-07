@@ -457,7 +457,7 @@ async fn pair_step(
         return Ok(false);
     }
     let turns = pair::turns(store, task)?;
-    match pair::decide(&turns, &pair::load(store)?) {
+    match pair::decide_from(&turns, &pair::effective(store, task.id)?, p.more_from) {
         pair::Next::Wait => Ok(true),
         pair::Next::Turn(who, round) => {
             pair::add_turn(store, task, &p, who, round)?;

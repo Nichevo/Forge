@@ -490,6 +490,28 @@ pub fn pair(store: &Store, a: &str, b: &str) -> Result<Pair> {
     Ok(measure(&a, &b, &refs, &scores, Utc::now()))
 }
 
+/// How far apart each of these model pairs is on the map (0 to 100),
+/// reading the kept answers once; `None` where there is too little.
+pub fn distances(store: &Store, pairs: &[(String, String)]) -> Result<Vec<Option<f64>>> {
+    if pairs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let answers = store.variety_answers()?;
+    let scores = run_scores(&store.latest_grades()?);
+    let refs: Vec<&Answer> = answers.iter().collect();
+    let now = Utc::now();
+    Ok(pairs
+        .iter()
+        .map(|(a, b)| {
+            if same_model(a, b) {
+                return Some(0.0);
+            }
+            let (a, b) = (canonical(&answers, a), canonical(&answers, b));
+            measure(&a, &b, &refs, &scores, now).distance
+        })
+        .collect())
+}
+
 /// The name a model's answers are kept under (`qwen3` and `qwen3:latest`
 /// are the same model).
 fn canonical(answers: &[Answer], model: &str) -> String {
