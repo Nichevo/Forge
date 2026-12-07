@@ -612,6 +612,53 @@ async fn two_minds_answer_then_merge_and_epics_lock_their_models() {
 }
 
 #[tokio::test]
+async fn a_research_pair_drafts_reviews_revises_then_finishes() {
+    let ollama = fake_ollama(vec![
+        say("SQLite is simpler to ship.\nComplete: 70% - no numbers yet"),
+        say("1. Add query timings.\n2. Cite the docs.\nComplete: 60% - thin"),
+        say("1. fixed: added timings\n2. fixed: cited\n\nSQLite ships in one file; DuckDB is faster for analytics.\nComplete: 90%"),
+        say("1. Fine now.\nComplete: 88%"),
+        say("SQLite for the app, DuckDB for reports.\n\nWhat changed through review:\n- timings added"),
+    ])
+    .await;
+    let paths = temp_paths("research-pair");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (_, task) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Compare SQLite and DuckDB", "pair": true}),
+        )
+        .await;
+    assert_eq!(task["minds"], 3, "{task}");
+    let id = task["id"].as_i64().unwrap();
+    let t = wait_for_status(&c, id, "done").await;
+    let turns = t["pair"]["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 4, "{t}");
+    let pcts: Vec<i64> = turns
+        .iter()
+        .map(|x| x["percent"].as_i64().unwrap())
+        .collect();
+    assert_eq!(pcts, vec![70, 60, 90, 88]);
+    assert_eq!(turns[1]["who"], "B");
+    assert!(t["pair"]["pair"]["finished"]
+        .as_str()
+        .unwrap()
+        .contains("both rate it"));
+    assert!(t["runs"][0]["output"]
+        .as_str()
+        .unwrap()
+        .contains("What changed through review"));
+}
+
+#[tokio::test]
 async fn an_epic_can_be_paused_resumed_and_sent_back_a_step() {
     let paths = temp_paths("epic-pause");
     let data = paths.data_dir.clone();

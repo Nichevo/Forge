@@ -158,6 +158,19 @@ const SPLIT_MODES = [
   ["auto", "Split on its own", "Splits straight away and carries on; you see the parts on the task page."],
   ["never", "Never", "Models do every task in one go. You can still split one yourself on its page."],
 ];
+// Settings › Research pair: when the drafter and reviewer stop.
+async function pairSettings() {
+  const s = (await api("GET", "/api/pair")).settings;
+  const num = (v, min, max) => h("input", { type: "number", min: String(min), max: String(max), value: String(v), style: "width:5em" });
+  const th = num(s.threshold, 50, 100), rounds = num(s.max_rounds, 1, 10), mins = num(s.max_minutes, 5, 600);
+  const finish = select(await modelOptions("The drafter"), s.finish_model || "", { style: "width:auto" });
+  return h("div", { class: "card" },
+    h("div", { class: "row" }, "Stop when both rate it at least ", th, "% complete, or after ", rounds, " reviews or ", mins, " minutes."),
+    h("div", { class: "row", style: "margin-top:6px" }, "The final answer is written by ", finish),
+    h("p", { class: "muted small" }, "It also stops when two rounds go by without the reviewer's % rising. Pick Research pair under Options on the ask box, or on a task's page."),
+    h("button", { class: "small", onclick: act(() => api("POST", "/api/pair", { threshold: Number(th.value), max_rounds: Number(rounds.value), max_minutes: Number(mins.value), finish_model: finish.value || null }), "Saved") }, "Save"));
+}
+
 async function splitSettings() {
   let cur = "ask";
   try { cur = (await api("GET", "/api/settings/split")).mode; } catch (e) { if (e instanceof NeedToken) throw e; }
@@ -227,7 +240,7 @@ async function lookback() {
   // Most useful first: models that struggle and skipped tests, then
   // lessons, tool errors, schedule tool use, your corrections, repeated
   // hand-backs, tools.
-  const rank = ["weak-model", "no-tests", "lesson", "tool-errors", "tool-use", "correction", "hand-back", "tool"];
+  const rank = ["weak-model", "no-tests", "lesson", "tool-errors", "tool-use", "correction", "hand-back", "tool", "playbook"];
   const open = r.findings.filter((f) => f.status === "open")
     .sort((a, b) => (rank.indexOf(a.kind) - rank.indexOf(b.kind)) || (b.share || 0) - (a.share || 0));
   const closed = r.findings.filter((f) => f.status !== "open").slice(0, 10);
@@ -244,6 +257,7 @@ async function lookback() {
       : h("div", { class: "muted small" }, "It has not run yet."),
     h("h2", {}, "Worth fixing"),
     open.length ? h("div", {}, open.map((f) => findingCard(f, r))) : empty("Nothing to fix right now."),
+    (r.trials || []).length ? [h("h2", {}, "Fixes on trial"), trialsTable(r)] : null,
     st && scheduleTools(st),
     h("h2", { id: "wishes-h" }, "Tools models wished for"),
     h("p", { class: "muted small" }, "Counted from tools a model called that it did not have, its request_tool calls, and digs through Forge's own files, over the last 30 days."),
@@ -264,6 +278,18 @@ async function lookback() {
       closed.map((f) => findingCard(f, r))) : null);
 }
 
+// Fixes run against the held-back half of past good tasks.
+function trialsTable(r) {
+  const title = (id) => (r.findings.find((f) => f.id === id) || {}).title || "Finding #" + id;
+  return h("div", { class: "table-wrap" }, h("table", {},
+    h("tr", {}, h("th", {}, "Fix"), h("th", {}, "Held back"), h("th", {}, "Started"), h("th", {}, "Result")),
+    r.trials.slice().reverse().map((t) => h("tr", {},
+      h("td", {}, title(t.finding)),
+      h("td", {}, t.pairs.map(([orig], i) => [i ? ", " : "", h("a", { href: "#/tasks/" + orig }, "#" + orig)])),
+      h("td", {}, ago(t.started)),
+      h("td", {}, t.kept == null ? pill("on trial") : h("span", { class: t.kept ? "ok-text" : "bad-text" }, t.verdict || (t.kept ? "Kept" : "Taken back")))))));
+}
+
 function replayName(batch, findings) {
   const f = findings.find((x) => x.replay === batch);
   return f ? "After: " + f.title : batch.replace(/^replay-/, "");
@@ -278,6 +304,9 @@ function findingCard(f, r) {
     h("div", { class: "small" }, f.detail),
     f.tasks.length ? h("div", { class: "small muted" }, "Tasks: ", f.tasks.slice(0, 8).map((id, i) => [i ? ", " : "", h("a", { href: "#/tasks/" + id }, "#" + id)])) : null,
     opts.some((o) => o.kind === "rule") && h("div", { class: "small", style: "margin-top:6px" }, "Rule: ", h("em", {}, opts.find((o) => o.kind === "rule").text)),
+    opts.some((o) => o.kind === "playbook") && h("ol", { class: "small", style: "margin:6px 0" },
+      opts.find((o) => o.kind === "playbook").playbook.steps.map((st) => h("li", {}, h("b", {}, "@" + st.role), " " + st.title))),
+    f.status === "on trial" && h("div", { class: "muted small", style: "margin-top:6px" }, "On trial: held-back past tasks are running again with this fix. It stays only if they don't score worse."),
     !done && h("div", { class: "row", style: "margin-top:8px" },
       opts.map((o, i) => o.kind === "tools"
         ? h("button", { class: i === 0 ? "primary" : null, onclick: () => document.getElementById("wishes-h")?.scrollIntoView() }, o.label)
@@ -445,6 +474,8 @@ async function settings() {
     await voiceSettings(),
     h("h2", {}, "Tasks"),
     await splitSettings(),
+    h("h2", {}, "Research pair"),
+    await pairSettings(),
     h("h2", {}, "Commands that don't ask"),
     h("p", { class: "muted small" }, "Profiles where commands ask first still let these through, so you are not asked about every safe one. Anything naming a place outside the task's folder, anything that deletes or changes the PC, and anything using a word on your harmful list always asks."),
     await commandRulesCard(),

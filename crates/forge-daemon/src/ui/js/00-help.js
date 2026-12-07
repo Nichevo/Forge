@@ -133,6 +133,10 @@ const HELP = {
   "Replay set": [
     "Up to eight past tasks you rated well, run again the way Forge would do them today. It shows whether a change to rules, prompts or models helped (old score against new) without risking real work: tasks that would merge, push or act on the web are left out.",
   ],
+  "Fixes on trial": [
+    "When you press a fix that adds a rule, sends a kind of work to the cloud, or avoids a model, Forge runs up to six past tasks you rated well again with it: a held-back half that had nothing to do with the finding. Once they are scored (or after three days) the fix is kept if they score about the same or better, and taken back if they score more than half a point worse. Tasks that would merge, push or act on the web are never replayed.",
+    "A task that went well after being split into steps with roles can come back as a **playbook** finding: keep it and the same recipe can be started on a new goal from Playbooks.",
+  ],
   "Schedule tools": [
     "How tasks use the schedule tools (create, list and change schedules, report how a run went, check back later), and a weekly practice that tries them on sample asks so mistakes show up here rather than in your real schedules."
   ],
@@ -204,6 +208,11 @@ const HELP = {
     "On a finished task: **Try again** asks the same model afresh, **Try another model…** picks another, and **Edit and branch** runs your edited ask as a new task, so both answers stay to compare.",
   ],
   // Settings
+  "Research pair": [
+    "A way to work on research and writing: one model (the **drafter**) researches and writes a draft; a second (the **reviewer**, picked to think differently but be about as good) checks it, lists suggestions and criticism and says how complete it is as a %. The drafter revises, answers each point (fixed, or disagree and why) and gives its own %.",
+    "They go back and forth until both rate it at your threshold (85% unless you change it), with a cap on reviews and minutes, and a stop when two rounds bring no gain. Then a finishing run writes a tidy answer with sources and a short **What changed through review** list. Every turn stays readable on the task's page.",
+    "Unlike **Two minds**, where two models answer separately and are merged once, the pair actually talks back and forth. It takes longer, so it suits questions where being right matters more than speed.",
+  ],
   "Voice": [
     "**🎤 Speak** beside the ask box, quick chat and a task's reply box: press, speak, press again. Whisper turns it into words on this PC (nothing you say leaves it) and adds them to the box, for you to check before you send. It needs speech to text set up once under Reading files below. A recording stops by itself after three minutes.",
     "**Read aloud** under an answer reads it with a voice Windows has; code and maths are left out. Pick the voice here.",

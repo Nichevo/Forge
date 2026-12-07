@@ -25,7 +25,9 @@ pub async fn page(State(shared): State<Arc<Shared>>) -> ApiResult {
         .filter(|m| !m.capabilities.iter().any(|c| c == "embedding"))
         .map(|m| {
             let t = set.get(&m.name).cloned().unwrap_or_default();
+            let cloud = shared.env.config.find(&m.backend).is_some_and(|b| b.cloud);
             json!({
+                "strong": forge_core::freehand::strong(forge_core::reputation::billions(&m), cloud),
                 "model": m.name,
                 "backend": m.backend,
                 "family": tuning::family(&m.name),
@@ -42,10 +44,20 @@ pub async fn page(State(shared): State<Arc<Shared>>) -> ApiResult {
     Ok(Json(json!({
         "models": models,
         "trials": tuning::trials(&store)?,
+        "freehand": forge_core::freehand::load(&store)?,
         "repeats": forge_core::bench::settings(&store)?.repeats,
         "small_windows": tuning::SMALL_WINDOWS,
         "active": forge_core::bench::tasks(&store)?.iter().filter(|t| t.active).count(),
     })))
+}
+
+/// Whether cloud models run freehand.
+pub async fn freehand(
+    State(shared): State<Arc<Shared>>,
+    Json(s): Json<forge_core::freehand::Settings>,
+) -> ApiResult {
+    forge_core::freehand::save(&shared.store()?, &s)?;
+    Ok(Json(json!({"freehand": s})))
 }
 
 #[derive(Deserialize)]
@@ -81,11 +93,20 @@ pub async fn trial(State(shared): State<Arc<Shared>>, Json(b): Json<TrialBody>) 
     let thinks = rec
         .as_ref()
         .is_some_and(|m| m.capabilities.iter().any(|c| c == "thinking"));
+    // Strong models (cloud, or big local ones) also try freehand.
+    let cloud = rec
+        .as_ref()
+        .is_some_and(|m| shared.env.config.find(&m.backend).is_some_and(|b| b.cloud));
+    let strong = forge_core::freehand::strong(
+        rec.as_ref().and_then(forge_core::reputation::billions),
+        cloud,
+    );
     let t = tuning::queue(
         &store,
         &b.model,
         rec.as_ref().map(|m| m.backend.as_str()),
         thinks,
+        strong,
         b.now,
     )?;
     shared.wake.notify_one();
@@ -106,6 +127,10 @@ pub struct SetBody {
     pub sampling: Option<Sampling>,
     #[serde(default)]
     pub keep_thinking: bool,
+    #[serde(default)]
+    pub freehand: bool,
+    #[serde(default)]
+    pub own_context: bool,
 }
 
 /// Set a model's tuning by hand, or reset it.
@@ -113,7 +138,14 @@ pub async fn set(State(shared): State<Arc<Shared>>, Json(b): Json<SetBody>) -> A
     let store = shared.store()?;
     match b.sampling {
         Some(s) => {
-            let t = tuning::set_by_hand(&store, &b.model, s, b.keep_thinking)?;
+            let t = tuning::set_by_hand(
+                &store,
+                &b.model,
+                s,
+                b.keep_thinking,
+                b.freehand,
+                b.own_context,
+            )?;
             Ok(Json(json!({"tuning": t})))
         }
         None => {

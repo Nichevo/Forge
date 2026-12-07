@@ -254,6 +254,9 @@ pub(super) struct AddTask {
     /// Two minds: two models answer, then a merge (see `minds.rs`).
     #[serde(default)]
     minds: bool,
+    /// Research pair: a drafter and a reviewer go back and forth (`pair.rs`).
+    #[serde(default)]
+    pair: bool,
 }
 
 pub(super) fn yes() -> bool {
@@ -364,7 +367,10 @@ pub(super) async fn add_task(
         store.set_away(task.id, true)?;
         task.away = true;
     }
-    if b.minds && forge_core::minds::allowed(&task) {
+    if b.pair && forge_core::pair::allowed(&task) {
+        store.set_task_minds(task.id, forge_core::pair::ON)?;
+        task.minds = forge_core::pair::ON;
+    } else if b.minds && forge_core::minds::allowed(&task) {
         store.set_task_minds(task.id, 1)?;
         task.minds = 1;
     }
@@ -537,6 +543,8 @@ pub(super) async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i
         "may_split": forge_core::steps::may_split(&store, &task),
         // Two minds: the two answers this task merges.
         "minds": minds_of(&store, &task)?,
+        // Research pair: its rounds.
+        "pair": pair_of(&store, &task)?,
         "proposal": forge_core::steps::open_proposal(&store, &task)?,
         "checklist": checklist(&store, &task)?,
         // What "done" meant and what was shown, and the Ask Claude card.
@@ -602,6 +610,9 @@ pub(super) fn minds_of(
 #[derive(Deserialize)]
 pub(super) struct SetMinds {
     on: bool,
+    /// With `on`: a research pair rather than Two minds.
+    #[serde(default)]
+    pair: bool,
 }
 
 /// Turn Two minds on or off for a task that has not made its two answers.
@@ -627,8 +638,51 @@ pub(super) async fn set_task_minds(
             "this task already has its two answers (or parts); run it again as it is".into(),
         ));
     }
-    store.set_task_minds(id, if b.on { 1 } else { 0 })?;
-    Ok(Json(json!({"task": id, "minds": b.on})))
+    let minds = match (b.on, b.pair) {
+        (false, _) => 0,
+        (true, false) => 1,
+        (true, true) => forge_core::pair::ON,
+    };
+    store.set_task_minds(id, minds)?;
+    Ok(Json(json!({"task": id, "minds": minds})))
+}
+
+/// A research pair's rounds, for the task page.
+pub(super) fn pair_of(store: &forge_core::store::Store, task: &Task) -> anyhow::Result<Value> {
+    use forge_core::pair;
+    if !pair::is_on(task) {
+        return Ok(Value::Null);
+    }
+    let turns: Vec<Value> = pair::turns(store, task)?
+        .into_iter()
+        .map(|t| {
+            json!({"who": t.who, "round": t.round, "task_id": t.task_id, "status": t.status,
+                   "model": t.model, "percent": t.percent, "minutes": (t.minutes * 10.0).round() / 10.0,
+                   "text": forge_core::tools::truncate_middle(
+                       forge_core::variety::strip_thinking(&t.output), 3000)})
+        })
+        .collect();
+    Ok(json!({
+        "pair": pair::pair_of(store, task.id)?,
+        "settings": pair::load(store)?,
+        "turns": turns,
+    }))
+}
+
+/// Settings › Research pair.
+pub(super) async fn pair_settings(State(shared): State<Arc<Shared>>) -> ApiResult {
+    Ok(Json(
+        json!({"settings": forge_core::pair::load(&shared.store()?)?}),
+    ))
+}
+
+pub(super) async fn save_pair_settings(
+    State(shared): State<Arc<Shared>>,
+    Json(s): Json<forge_core::pair::Settings>,
+) -> ApiResult {
+    Ok(Json(
+        json!({"settings": forge_core::pair::save(&shared.store()?, &s)?}),
+    ))
 }
 
 /// Settings › Two minds: the model that merges.

@@ -315,6 +315,12 @@ pub async fn pick_model(
             "merges the two answers (Settings › Two minds)",
         )));
     }
+    if let Some(m) = crate::pair::finish_model(store, task).filter(|m| allowed(m)) {
+        return Ok(Some(fixed(
+            &m,
+            "writes the research pair's final answer (Settings › Research pair)",
+        )));
+    }
     if let Some(m) = lock.for_role(task.role.as_deref()) {
         return Ok(Some(fixed(m, "set for this role by the epic")));
     }

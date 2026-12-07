@@ -494,7 +494,10 @@ async function askTask(here) {
   const python = select(await pythonOptions(), "", { "data-keep": "new-python", title: "Where this task's Python runs" });
   const model = select(await modelOptions(), "", { "data-keep": "new-model", title: "Which model does it. Forge picks the best one for this kind of work unless you choose." });
   const when = select(WHEN_OPTIONS, "", { "data-keep": "new-when", title: "When it starts. For a repeating task, use Schedule above." });
-  const minds = h("input", { type: "checkbox", "data-keep": "new-minds" });
+  // One model, Two minds (two answers merged once) or a research pair
+  // (a drafter and a reviewer going back and forth).
+  const minds = select([["", "One model"], ["minds", "Two minds"], ["pair", "Research pair"]], "", { "data-keep": "new-minds",
+    title: "Two minds: two models answer separately, then a merge keeps the best of both. Research pair: one model drafts, another reviews with a % complete, and they go back and forth until both rate it complete enough. Both take longer." });
   const docPacks = await readyDocs();
   const docsPick = docPacks.length ? select([["", "Docs: as set up"], ...docPacks.map((p) => [p.slug, "Docs: + " + p.name])], "", { "data-keep": "new-docs", title: "Reference docs it can search, on top of the ones its project and role use (see Docs)" }) : null;
   keyed(prompt, "r");
@@ -509,7 +512,7 @@ async function askTask(here) {
       when.value ? pickText(when).toLowerCase() : "starts now",
       python.value ? "Python: " + pickText(python) : "",
       docsPick && docsPick.value ? pickText(docsPick) : "",
-      minds.checked ? "two minds" : "",
+      minds.value === "minds" ? "two minds" : minds.value === "pair" ? "research pair" : "",
     ].filter(Boolean);
     summary.textContent = parts.join(" · ");
   };
@@ -520,7 +523,7 @@ async function askTask(here) {
     h("div", { class: "row", style: "margin-top:8px" },
       h("div", { class: "grow", style: "min-width:200px" }, role),
       h("div", {}, model), h("div", {}, python), docsPick && h("div", {}, docsPick), h("div", {}, when),
-      h("label", { class: "row small", style: "gap:6px;margin:0", title: "Two models that answer differently each answer, then a merge keeps the best of both. Takes about twice as long. See Models › How differently your models answer." }, minds, "Two minds")),
+      h("div", {}, minds)),
     askChips(prompt, role, python));
   return h("div", {},
     prompt,
@@ -534,10 +537,10 @@ async function askTask(here) {
           project: currentProject || "inbox", title: firstLine, spec: text, role: role.value || null, queue: true,
           model: model.value || null, at: when.value || null, ...pythonChoice(python.value),
           docs: docsPick && docsPick.value ? [docsPick.value] : [],
-          minds: minds.checked,
+          minds: minds.value === "minds", pair: minds.value === "pair",
         });
         prompt.value = "";
-        minds.checked = false;
+        minds.value = "";
         location.hash = "#/tasks/" + t.id;
         return t;
       }, (t) => (t.away ? "Starts when you're away from the PC" : t.not_before ? "Starts " + localTime(t.not_before) : "Started") + (t.web_why ? "; it may read the web because " + t.web_why : "")) }, "Start"))));

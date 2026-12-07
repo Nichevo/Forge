@@ -12,6 +12,26 @@ pub(super) async fn try_start(
     if held_back(shared, store, &task)? {
         return Ok(());
     }
+    // Research pair: the rounds come first; this task writes the answer.
+    match pair_step(shared, store, &task).await {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(e) => {
+            store.add_note(
+                task.id,
+                "forge",
+                "message",
+                &format!("The research pair could not go on, so one model finishes it: {e:#}"),
+            )?;
+            match forge_core::pair::pair_of(store, task.id)? {
+                Some(mut p) => {
+                    p.finished = Some(format!("a turn could not be added ({e:#})"));
+                    forge_core::pair::set_pair(store, task.id, &p)?;
+                }
+                None => store.set_task_minds(task.id, 0)?,
+            }
+        }
+    }
     // Two minds: the two answers are made first; this task merges them.
     match split_minds(shared, store, &task).await {
         Ok(true) => return Ok(()),
@@ -141,7 +161,18 @@ pub(super) fn held_back(
     let mut blocked = None;
     let mut pending = false;
     for before in task.after_task.iter().chain(task.wait_for.iter()) {
-        match store.get_task(*before)?.map(|t| t.status) {
+        let b = store.get_task(*before)?;
+        // A research pair's turn that failed ends the rounds; the pair
+        // writes the answer from what there is rather than waiting.
+        if forge_core::pair::is_on(task)
+            && b.as_ref().is_some_and(|b| {
+                b.minds == forge_core::pair::ROUND
+                    && matches!(b.status, TaskStatus::Failed | TaskStatus::Cancelled)
+            })
+        {
+            continue;
+        }
+        match b.map(|t| t.status) {
             Some(TaskStatus::Done) => {}
             Some(TaskStatus::Failed) | Some(TaskStatus::Cancelled) | None => {
                 blocked = Some(*before);

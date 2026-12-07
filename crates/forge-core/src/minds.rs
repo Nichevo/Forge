@@ -70,7 +70,7 @@ pub fn save(store: &Store, s: &Settings) -> Result<Settings> {
 
 /// May this task have Two minds?
 pub fn allowed(task: &Task) -> bool {
-    !NOT_FOR.contains(&task.kind.as_str()) && task.minds != 2
+    !NOT_FOR.contains(&task.kind.as_str()) && matches!(task.minds, 0 | 1)
 }
 
 /// Two minds on (for the task, or for every step of its epic), and the
