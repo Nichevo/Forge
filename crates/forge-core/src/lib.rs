@@ -23,6 +23,7 @@ pub mod costs;
 pub mod docs;
 pub mod epic_budget;
 pub mod epics;
+pub mod events;
 pub mod everyday;
 pub mod explain;
 pub mod feedback;

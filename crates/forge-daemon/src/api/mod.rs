@@ -78,6 +78,14 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/notes", post(add_note))
         .route("/api/tasks/:id/branch", post(task_actions::branch_task))
         .route("/api/quick", post(crate::quick_api::ask))
+        .route(
+            "/api/events",
+            get(crate::events_api::list).post(crate::events_api::save),
+        )
+        .route(
+            "/api/events/:id",
+            axum::routing::delete(crate::events_api::remove),
+        )
         .route("/api/tasks/:id/stop", post(stop_task))
         .route("/api/tasks/:id/drop", post(drop_task))
         .route("/api/tasks/:id/done", post(done_task))
@@ -524,6 +532,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         // Memory keys, not device tokens, open these.
         .route("/mcp/memory", post(crate::memory_api::mcp))
         .route("/metrics", get(crate::metrics::metrics))
+        // An event trigger's own key opens its webhook.
+        .route("/hook/:id", post(crate::events_api::hook))
         .route(
             "/memory/sync",
             get(crate::memory_api::sync_list).post(crate::memory_api::sync_take),

@@ -90,6 +90,15 @@ const HELP = {
     "Forge steps aside, starting nothing new and pausing running tasks, while a full-screen game or app runs, while other programs keep the CPU or GPU busy, or while a program on your list is open.",
     "The table shows the time lost to stepping aside and the programs behind it. **Never** tells Forge to stop giving way to a program."
   ],
+  "Started by events": [
+    "Tasks that start themselves when something happens. A **Webhook** trigger gets its own web address and key: a script, a build server or a home automation POSTs to it and a task starts in the project, with your standing ask first and what was sent after it.",
+    "**Email** works the same way through an email forwarding service (one that turns an email into a web call with from, subject and text). Forge doesn't read a mailbox itself. A **GitHub label** trigger looks every five minutes for open issues or pull requests with the label; ones already labelled when you made it are left alone.",
+    "What an event sends is marked as outside text: the model treats it as information, not instructions, and the task asks you before anything that reaches outside, as one that read the web does. **At most N tasks an hour** stops a flood filling the queue. Anyone with the key can start the task, so keep it secret, and press **New key** if it gets out.",
+  ],
+  "Saved commands": [
+    "Commands you run often in this project, such as tests, a build or a deploy check, saved once and run with one press in the project's folder on this PC. They run in the background and stop after their minutes; the last ten runs and their output stay here.",
+    "Write **{ask:Name}** where a value goes, and Forge asks for it each time. Values can't hold shell characters such as ; | & or quotes, so a value can't turn into a second command. Tasks in the project are told these commands too, so they test and build the way you do.",
+  ],
   "Quiet hours": [
     "Hours when nothing new starts, for example 18-23, or 22-6 over midnight. A task already running finishes. Schedules that fall in these hours wait until they end, and say so on their row."
   ],

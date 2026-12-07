@@ -375,12 +375,87 @@ async function schedules(arg) {
       h("span", { class: "small muted" }, "Last runs: ", h("span", { class: "dot ok" }), " worked ", h("span", { class: "dot warn" }), " not yet ", h("span", { class: "dot bad" }), " failed ", h("span", { class: "dot none" }), " skipped")),
     shown.length ? shown.map(schedRow) : empty(list.length ? "Nothing here with this filter." : "No schedules yet. Press New schedule, or ask: “every weekday at 7am, summarise …”."),
     ideas && ideasToTry(ideas),
+    h("h2", {}, "Started by events"),
+    eventsCard(),
     h("h2", {}, "Quiet hours"),
     h("div", { class: "card" },
       h("p", { class: "small muted", style: "margin-top:0" }, "Nothing new starts during these hours; a running task finishes. Give two hours, such as 18-23, or 22-6 over midnight. Schedules that fall in them wait until the hours end, and say so on their row."),
       h("div", { class: "row" }, quiet,
         h("button", { onclick: act(() => api("POST", "/api/quiet-hours", { hours: quiet.value }), (r) => r.quiet_hours ? "Quiet hours set" : "Quiet hours off") }, "Save"),
         status.quiet_hours && h("button", { class: "small", onclick: act(() => api("POST", "/api/quiet-hours", { hours: "" }), "Quiet hours off") }, "Turn off"))));
+}
+
+// Event triggers: a webhook call, a forwarded email or a GitHub label
+// starts a task. Loaded on its own so a slow list never holds the page.
+let eventForm = null;
+function eventsCard() {
+  const box = h("div", { class: "card" }, h("div", { class: "muted small" }, "Loading triggers…"));
+  Promise.all([api("GET", "/api/events"), loadProjects()]).then(([r, pr]) => {
+    const list = r.triggers.filter((t) => inProject(t.project));
+    const kindWords = { webhook: "Webhook", email: "Email", github_label: "GitHub label" };
+    const hookUrl = (t) => location.origin + "/hook/" + t.id;
+    const copy = (text) => async () => { try { await navigator.clipboard.writeText(text); toast("Copied"); } catch { toast("Your browser would not copy it", true); } };
+    const row = (t) => h("div", { class: "row", style: "gap:8px;margin:6px 0;align-items:flex-start" },
+      h("span", { class: "pill " + (t.enabled ? "done" : "paused") }, t.enabled ? "on" : "off"),
+      h("div", { class: "grow" },
+        h("div", {}, h("strong", {}, t.name), " ", h("span", { class: "muted small" }, kindWords[t.kind] + " → " + t.project + (t.kind === "github_label" ? " · " + t.repo + " label " + t.label : ""))),
+        h("div", { class: "small" }, shortText(t.ask, 120)),
+        h("div", { class: "muted small" }, (t.last || "Nothing yet") + " · " + t.this_hour + " of " + t.per_hour + " this hour"),
+        t.kind !== "github_label" && h("details", { class: "small", "data-keep": "ev-" + t.id, "data-deep-open": "1" },
+          h("summary", {}, "Address and key"),
+          h("div", { class: "mono" }, hookUrl(t)),
+          h("div", { class: "row", style: "gap:6px;margin-top:4px" },
+            h("button", { class: "small", onclick: copy(hookUrl(t)) }, "Copy address"),
+            h("button", { class: "small", onclick: copy(t.key) }, "Copy key"),
+            h("button", { class: "small", onclick: copy(`curl -X POST ${hookUrl(t)} -H "X-Forge-Key: ${t.key}" -H "Content-Type: application/json" -d "{\\"title\\": \\"Build failed\\", \\"text\\": \\"...\\"}"`) }, "Copy example curl"),
+            h("button", { class: "small", onclick: act(() => api("POST", "/api/events", { ...t, new_key: true }), "New key made: the old one no longer works") }, "New key")),
+          h("p", { class: "muted", style: "margin:4px 0 0" }, t.kind === "email"
+            ? "Point an email forwarding service (for example a mail-to-webhook rule) at this address, sending JSON with from, subject and text."
+            : "POST any JSON or text here. A title, subject or summary field becomes the task's title."))),
+      h("div", { class: "row", style: "gap:4px" },
+        h("button", { class: "small", onclick: () => { eventForm = { ...t }; render(); } }, "Change"),
+        h("button", { class: "small", onclick: act(() => api("POST", "/api/events", { ...t, enabled: !t.enabled }), t.enabled ? "Switched off" : "Switched on") }, t.enabled ? "Switch off" : "Switch on"),
+        h("button", { class: "small", onclick: act(() => api("DELETE", "/api/events/" + encodeURIComponent(t.id)), "Trigger removed") }, "Remove")));
+    const f = eventForm;
+    let form = null;
+    if (f) {
+      const names = pr.projects.map((p) => p.name);
+      const kind = h("select", {}, Object.entries(kindWords).map(([k, w]) => h("option", { value: k, selected: f.kind === k }, w)));
+      const name = h("input", { value: f.name || "", placeholder: "Build broke" });
+      const project = h("select", {}, names.map((n) => h("option", { value: n, selected: (f.project || currentProject) === n }, n)));
+      const ask = h("textarea", { rows: 2, placeholder: "Find out why the build broke and fix it" });
+      ask.value = f.ask || "";
+      const repo = h("input", { value: f.repo || "", placeholder: "owner/name" });
+      const label = h("input", { value: f.label || "", placeholder: "forge" });
+      const perHour = h("input", { type: "number", min: "1", max: "60", value: String(f.per_hour || 6), style: "width:70px" });
+      const ghRow = h("div", { class: "row", style: "gap:8px" }, "Repository ", repo, " Label ", label);
+      const showGh = () => { ghRow.style.display = kind.value === "github_label" ? "" : "none"; };
+      kind.addEventListener("change", showGh);
+      showGh();
+      form = h("div", { class: "card", style: "margin-bottom:10px" },
+        h("div", { class: "row", style: "gap:8px" }, "When ", kind, " call it ", name, " start a task in ", project),
+        h("div", { style: "margin:6px 0" }, h("div", { class: "small muted" }, "What to do with each event"), ask),
+        ghRow,
+        h("div", { class: "row", style: "gap:8px;margin-top:6px" }, "At most ", perHour, " tasks an hour",
+          h("span", { class: "grow" }),
+          h("button", { class: "small", onclick: () => { eventForm = null; render(); } }, "Cancel"),
+          h("button", { class: "primary small", onclick: act(async () => {
+            const out = await api("POST", "/api/events", { ...f, id: f.id || "", kind: kind.value, name: name.value, project: project.value, ask: ask.value,
+              repo: repo.value, label: label.value, per_hour: Number(perHour.value) || 6, enabled: f.enabled !== false, profile: f.profile || "" });
+            eventForm = null;
+            return out;
+          }, "Trigger saved") }, "Save")),
+        kind.value === "github_label" && !r.github_key && h("p", { class: "small muted" }, "No GitHub key is set, so only public repositories can be watched (and GitHub allows fewer looks). Add a Bitwarden item called github, or FORGE_SECRET_GITHUB."));
+    }
+    box.replaceChildren(
+      h("div", { class: "row spread" },
+        h("p", { class: "small muted", style: "margin:0" }, "Tasks that start when something happens: a script or service calls Forge's web address, an email is forwarded to it, or a GitHub issue gets a label (checked every five minutes). The event's text goes into the task as outside text, so the task asks you before anything that reaches outside."),
+        !f && h("button", { class: "small", onclick: () => { eventForm = { kind: "webhook", per_hour: 6, enabled: true }; render(); } }, "New trigger")),
+      form,
+      list.length ? list.map(row) : !f && h("div", { class: "muted small", style: "margin-top:6px" }, "No triggers yet."),
+      list.some((t) => t.kind !== "github_label") && h("p", { class: "muted small" }, "The address works from this PC. To reach it from outside, share Forge through Tailscale (Settings › Devices); keep the key secret, as anyone with it can start the task."));
+  }).catch((e) => box.replaceChildren(h("div", { class: "muted small" }, "Couldn't load triggers: " + e.message)));
+  return box;
 }
 
 async function scheduleDetail(name) {
