@@ -202,6 +202,9 @@ const HELP = {
     "How much of the model's context window (the text it can hold at once: your ask, its brief, tool results and its own steps) was in use at each step of the latest run. Shown in Deep.",
     "The dashed **fold line** is three quarters full: there Forge folds older steps into a summary, so a small model keeps room to think. Folding can lose detail, so a run that folds often may do better with a bigger window or split into smaller tasks.",
   ],
+  "Task details": [
+    "Shown in Deep: everything Forge holds about this task, even before it has run. Its full ask, model, freedom, Python, folder and branch, what it waits for, and how often it was handed back or tried again.",
+  ],
   "Conversation": [
     "The task as a chat: your ask, Forge's notes as the work goes, and the answer. A long ask (an epic step's requirements, say) shows as one line, with the rest a click away.",
     "**Progress, Found, Decided, Stuck** are Forge's notes, made from the model's checklist and the one-line note it may add. **Correct me** on a decision puts it in the reply box for you to change. The tool calls behind each note are folded under it; Deep opens them.",
@@ -210,7 +213,8 @@ const HELP = {
   // Settings
   "Research pair": [
     "A way to work on research and writing: one model (the **drafter**) researches and writes a draft; a second (the **reviewer**, picked to think differently but be about as good) checks it, lists suggestions and criticism and says how complete it is as a %. The drafter revises, answers each point (fixed, or disagree and why) and gives its own %.",
-    "They go back and forth until both rate it at your threshold (85% unless you change it), with a cap on reviews and minutes, and a stop when two rounds bring no gain. Then a finishing run writes a tidy answer with sources and a short **What changed through review** list. Every turn stays readable on the task's page.",
+    "They go back and forth until both rate it at your threshold (85% unless you change it), with a cap on reviews and minutes, and a stop when two rounds bring no gain. Then a finishing run writes a tidy answer with sources and a short **What changed through review** list. The task is one conversation: its turns are not listed as tasks of their own, you get one notification when the final answer is ready, and every draft and review is folded under **See the debate** above the answer.",
+    "**Drafter** sets how creative it is: Careful keeps to well-sourced facts at a low temperature, Bold and Wild look for unusual angles and original ideas at a higher one (and label what is speculation). **Reviewer** sets how hard it pushes: Gentle raises only what matters, Demanding and Harsh challenge every claim and rate strictly. A task's page can change both for that task's next turns.",
     "Unlike **Two minds**, where two models answer separately and are merged once, the pair actually talks back and forth. It takes longer, so it suits questions where being right matters more than speed.",
   ],
   "Voice": [

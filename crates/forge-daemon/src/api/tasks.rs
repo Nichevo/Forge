@@ -9,6 +9,10 @@ pub(super) struct TaskQuery {
     /// Also give the newest tasks' conversations (the Expanded view).
     #[serde(default)]
     expand: bool,
+    /// Also list a research pair's turns, which otherwise show only on
+    /// their pair's task page.
+    #[serde(default)]
+    turns: bool,
 }
 
 /// How many tasks get their conversation in the Expanded list.
@@ -155,6 +159,10 @@ pub(crate) fn conversation(
             ));
         }
     }
+    // A research pair: every turn, in order, as part of this conversation.
+    if forge_core::pair::is_on(task) {
+        out.extend(pair_turns(shared, store, task)?);
+    }
     for (_, v) in out.iter_mut() {
         if v["who"] == "ask" {
             if let Some(a) = v["body"].as_str().and_then(|b| asked.get(b.trim())) {
@@ -171,6 +179,99 @@ pub(crate) fn conversation(
             v
         })
         .collect())
+}
+
+/// A research pair's turns as messages of its conversation: who wrote
+/// each (drafter or reviewer, its model, the % it gave), the whole text,
+/// the tools it used and its run's stats. A turn going now is a
+/// "Writing now" message; the page shows its words as they come.
+fn pair_turns(
+    shared: &Shared,
+    store: &Store,
+    task: &Task,
+) -> anyhow::Result<Vec<(chrono::DateTime<chrono::Utc>, Value)>> {
+    use forge_core::pair;
+    let mut out = Vec::new();
+    for c in store.children_of(task.id)? {
+        let Some((who, round)) = pair::turn_of(&c) else {
+            continue;
+        };
+        let role = if who == pair::Who::A {
+            "drafter"
+        } else {
+            "reviewer"
+        };
+        let costs = forge_core::costs::runs(
+            store,
+            &shared.env.config,
+            chrono::DateTime::<chrono::Utc>::MIN_UTC,
+            Some(c.id),
+        )?;
+        let runs = store.list_runs(Some(c.id))?;
+        let mut tools = Vec::new();
+        for r in &runs {
+            for e in store.list_events(r.id)? {
+                if e.kind == "tool-result" && e.data["name"] != "update_checklist" {
+                    tools.push(json!({"name": e.data["name"], "args": e.data["args"], "result": e.data["result"]}));
+                }
+            }
+        }
+        let base = json!({
+            "who": "pair", "kind": "turn", "pair_who": who, "role": role, "round": round,
+            "label": pair::label(who, round), "task_id": c.id, "status": c.status,
+            "model": c.model,
+        });
+        // The run that answered, else the latest one.
+        let Some(r) = runs
+            .iter()
+            .find(|r| !r.output.trim().is_empty())
+            .or_else(|| runs.iter().max_by_key(|r| r.id))
+        else {
+            // Not started yet: waiting for its turn.
+            if !matches!(c.status, TaskStatus::Cancelled) {
+                let mut v = base;
+                v["body"] = json!("");
+                v["pending"] = json!(true);
+                out.push((c.created_at, v));
+            }
+            continue;
+        };
+        let stats = json!({
+            "run_id": r.id, "model": r.model, "backend": r.backend, "outcome": r.outcome,
+            "total_ms": r.total_ms, "prompt_tokens": r.prompt_tokens,
+            "completion_tokens": r.completion_tokens, "tokens_per_second": r.tokens_per_second,
+            "cost": costs.iter().find(|x| x.run_id == r.id),
+        });
+        let mut v = base;
+        v["run"] = stats;
+        if !tools.is_empty() {
+            v["tools"] = json!(tools);
+        }
+        match r.finished_at {
+            None => {
+                v["body"] = json!("");
+                v["working"] = json!(true);
+                v["live"] = json!(shared
+                    .running
+                    .locked()
+                    .get(&c.id)
+                    .map(|(t, _)| t.live.clone()));
+                out.push((r.started_at, v));
+            }
+            Some(at) => {
+                let text = forge_core::variety::strip_thinking(&r.output);
+                if text.trim().is_empty() {
+                    v["body"] = json!(r.error.as_deref().unwrap_or("").trim());
+                    v["failed"] = json!(true);
+                } else {
+                    v["body"] = json!(text.trim());
+                    v["percent"] = json!(pair::percent(text));
+                }
+                out.push((at, v));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Put each tool call under the first step note or answer at or after
@@ -200,31 +301,68 @@ pub(super) async fn list_tasks(
     Query(q): Query<TaskQuery>,
 ) -> ApiResult {
     let store = shared.store()?;
-    let tasks = match q.status {
-        Some(s) => store
-            .tasks_with_status(s.parse()?)?
-            .into_iter()
-            .filter(|t| q.project.as_deref().is_none_or(|p| t.project == p))
-            .collect(),
+    let mut tasks: Vec<Task> = match &q.status {
+        Some(s) => {
+            let status: TaskStatus = s.parse()?;
+            let mut list = store.tasks_with_status(status)?;
+            // A research pair is running while one of its turns is.
+            if status == TaskStatus::Running && !q.turns {
+                for t in list.clone() {
+                    if let (true, Some(p)) = (forge_core::pair::is_turn(&t), t.parent_id) {
+                        if !list.iter().any(|x| x.id == p) {
+                            list.extend(store.get_task(p)?);
+                        }
+                    }
+                }
+            }
+            list.into_iter()
+                .filter(|t| q.project.as_deref().is_none_or(|p| t.project == p))
+                .collect()
+        }
         None => store.list_tasks(q.project.as_deref())?,
     };
-    if !q.expand {
-        return Ok(Json(json!(tasks)));
+    // A research pair's turns show on their pair's page, not in the list.
+    if !q.turns {
+        tasks.retain(|t| !forge_core::pair::is_turn(t));
     }
-    let mut tasks = tasks;
-    tasks.sort_by_key(|t| std::cmp::Reverse(t.id));
+    if q.expand {
+        tasks.sort_by_key(|t| std::cmp::Reverse(t.id));
+    }
     let out: Vec<Value> = tasks
         .iter()
         .enumerate()
         .map(|(i, t)| {
             let mut v = json!(t);
-            if i < EXPANDED_TASKS {
+            if forge_core::pair::is_on(t) {
+                v["pair_now"] = pair_now(&store, t).unwrap_or(Value::Null);
+            }
+            if q.expand && i < EXPANDED_TASKS {
                 v["conversation"] = json!(conversation(&shared, &store, t).unwrap_or_default());
             }
             v
         })
         .collect();
     Ok(Json(json!(out)))
+}
+
+/// Where a research pair is, for its row in the list: the turn going now
+/// (or the last one), and how many reviews so far. Null once it is over.
+fn pair_now(store: &Store, task: &Task) -> anyhow::Result<Value> {
+    use forge_core::pair;
+    if pair::pair_of(store, task.id)?.is_some_and(|p| p.finished.is_some()) {
+        return Ok(Value::Null);
+    }
+    let turns = pair::turns(store, task)?;
+    let Some(last) = turns.last() else {
+        return Ok(Value::Null);
+    };
+    Ok(json!({
+        "turn": pair::label(last.who, last.round),
+        "status": last.status,
+        "model": last.model,
+        "reviews": turns.iter().filter(|t| t.who == pair::Who::B).count(),
+        "percent": last.percent,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -662,11 +800,34 @@ pub(super) fn pair_of(store: &forge_core::store::Store, task: &Task) -> anyhow::
                        forge_core::variety::strip_thinking(&t.output), 3000)})
         })
         .collect();
+    let (creativity, toughness) = pair::effective_style(store, task.id)?;
     Ok(json!({
         "pair": pair::pair_of(store, task.id)?,
         "settings": pair::load(store)?,
         "turns": turns,
+        // This task's own creativity and toughness (null: as Settings),
+        // and the ones its next turns use.
+        "style": pair::style_of(store, task.id)?,
+        "creativity": creativity,
+        "toughness": toughness,
+        "creativity_words": pair::CREATIVITY,
+        "toughness_words": pair::TOUGHNESS,
     }))
+}
+
+/// A research pair's own creativity and toughness, for its next turns.
+pub(super) async fn save_pair_style(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(s): Json<forge_core::pair::Style>,
+) -> ApiResult {
+    let store = shared.store()?;
+    store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    Ok(Json(
+        json!({"style": forge_core::pair::set_style(&store, id, &s)?}),
+    ))
 }
 
 /// Settings › Research pair.

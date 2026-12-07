@@ -1072,6 +1072,8 @@ details.info > .info-panel p:last-child { margin-bottom: 0; }
 .page-head { display: flex; justify-content: flex-end; margin-bottom: -8px; }
 #main:not(.deep) .deep-only { display: none; }
 #main.deep .simple-only { display: none; }
+table.kv th { text-align: left; font-weight: 600; padding-right: 14px; white-space: nowrap; vertical-align: top; }
+table.kv td { word-break: break-word; }
 .cmd-run pre { max-height: 240px; overflow: auto; white-space: pre-wrap; }
 .cmd-run summary { cursor: pointer; }
 .mic.on { background: #b3261e; color: #fff; border-color: #b3261e; }
@@ -1091,5 +1093,9 @@ details.info > .info-panel p:last-child { margin-bottom: 0; }
 /* Research pair: the threshold line on each % meter, and each turn. */
 .bar .pair-line { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--text); opacity: .5; }
 .meter .bar { position: relative; }
-.pair-turn { border-top: 1px solid var(--line); padding: 6px 0; }
-.pair-turn .bubble { margin-top: 6px; }
+.pair-debate { margin: 6px 0 12px; padding: 8px 12px; border: 1px dashed var(--line); border-radius: 10px; }
+.pair-debate > summary { cursor: pointer; }
+.pair-debate .pair-turns { margin-top: 10px; display: flex; flex-direction: column; gap: 10px; }
+.pair-debate .msg.pair-b { margin-left: 28px; }
+.pair-debate .pair-stats { margin-top: 4px; }
+.pair-debate .msg.pair-b .bubble { border-left: 3px solid var(--accent, #7a5cff); }

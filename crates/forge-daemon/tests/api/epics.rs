@@ -656,6 +656,53 @@ async fn a_research_pair_drafts_reviews_revises_then_finishes() {
         .as_str()
         .unwrap()
         .contains("What changed through review"));
+
+    // One conversation: every turn in it, in order, then the final answer.
+    let conv = t["conversation"].as_array().unwrap();
+    let said: Vec<&str> = conv
+        .iter()
+        .filter(|m| m["who"] == "pair")
+        .map(|m| m["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        said,
+        vec!["Draft", "Review 1", "Revision 1", "Review 2"],
+        "{t}"
+    );
+    let first_turn = conv.iter().position(|m| m["who"] == "pair").unwrap();
+    let answer = conv.iter().rposition(|m| m["who"] == "model").unwrap();
+    assert!(first_turn < answer, "{t}");
+    assert_eq!(conv[first_turn]["percent"], 70);
+
+    // The turns are not in the task list; the pair is, once.
+    let (_, list) = c.get("/api/tasks").await;
+    let titles: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, vec!["Compare SQLite and DuckDB"], "{list}");
+    let (_, all) = c.get("/api/tasks?turns=true").await;
+    assert_eq!(all.as_array().unwrap().len(), 5, "{all}");
+
+    // One notice, for the pair's answer; none for its turns.
+    let (_, h) = c.get("/api/notices/history").await;
+    let done: Vec<&Value> = h["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["title"].as_str().unwrap_or("").starts_with("Done: task"))
+        .collect();
+    assert_eq!(done.len(), 1, "{h}");
+    assert_eq!(done[0]["title"], format!("Done: task {id}"));
+    assert!(
+        done[0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("Research pair: 2 reviews"),
+        "{h}"
+    );
 }
 
 #[tokio::test]

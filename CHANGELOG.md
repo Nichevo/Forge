@@ -12,6 +12,16 @@ file, so every pull request adds its lines under the version it will ship in.
 - **Fixes on trial are fairer.** A held-back replay you cancel no longer counts as a score of 0 against the fix, and replays still waiting when the trial is judged are cancelled rather than run for nothing.
 - **Event triggers hold their hourly cap** when calls arrive at the same moment, keep a tidier record, and one unreadable GitHub answer no longer stops the other triggers' look.
 
+## 0.56.2
+
+- **A research pair is one conversation.** Its drafts and reviews no longer show as separate tasks ([pair A1], [pair B1]…) in the task list, and they no longer notify you one by one: you get one notification when the final answer is written, saying how many reviews it took and why the rounds stopped. While it works, its row in the list says which turn it is on.
+- **The debate, folded.** On the task's page the final answer reads on its own; every draft and review, in full with the tools each used, sits folded under **See the debate** above it, with the % each gave. The page follows the turns as they are written.
+- **How creative, how tough.** Settings › Research pair gains **Drafter** (Careful, Steady, Balanced, Bold, Wild) and **Reviewer** (Gentle, Fair, Expert, Demanding, Harsh). Creativity changes what the drafter is told and its temperature; toughness changes how hard the reviewer pushes and how strictly it rates. A task's page can change both for that task.
+
+## 0.56.1
+
+- **Deep now shows something.** Deep only revealed parts that a few pages marked, so on most pages (and on any task that had not run yet) it changed nothing. A task's page now has **Task details** in Deep: its full ask, model, freedom, Python, folder, branch, what it waits for and how often it was handed back, even before it runs. The Simple / Deep switch now shows only on pages where Deep changes something.
+
 ## 0.56.0
 
 - **Research pair.** A third choice on the ask box's Options, next to Two minds. One model drafts; a second reviews it with concrete suggestions, criticism and a **% complete**; the first revises and answers each point (fixed, or disagree and why). They go back and forth until both rate it at the threshold (85% by default), after four reviews, at the time budget, or when two rounds bring no gain. Then a finishing model writes the tidy final answer, with sources and a **What changed through review** list. Every round stays on the task page with both models' % meters. Settings › Research pair sets the threshold, rounds, minutes and finishing model.
