@@ -169,7 +169,7 @@ async function tick() {
   try {
     await refreshStatus();
     if (busyOnPage()) return;
-    if (view.name === "home" || view.name === "activity" || view.name === "board" || view.name === "system" || (view.name === "task" && isLive(view.arg))) render();
+    if (view.name === "home" || view.name === "activity" || view.name === "board" || view.name === "system" || (view.name === "task" && (isLive(view.arg) || pairWatch === String(view.arg)))) render();
     else if (view.name === "noticed" && noticedLooking) render();
     else if (view.name === "epic" && (status.running || []).length) render();
   } catch (e) {

@@ -164,11 +164,15 @@ async function pairSettings() {
   const num = (v, min, max) => h("input", { type: "number", min: String(min), max: String(max), value: String(v), style: "width:5em" });
   const th = num(s.threshold, 50, 100), rounds = num(s.max_rounds, 1, 10), mins = num(s.max_minutes, 5, 600);
   const finish = select(await modelOptions("The drafter"), s.finish_model || "", { style: "width:auto" });
+  const creative = select(PAIR_CREATIVITY.map((w, i) => [String(i + 1), w]), String(s.creativity || 3), { style: "width:auto", title: PAIR_STYLE_HELP.creativity });
+  const tough = select(PAIR_TOUGHNESS.map((w, i) => [String(i + 1), w]), String(s.toughness || 3), { style: "width:auto", title: PAIR_STYLE_HELP.toughness });
   return h("div", { class: "card" },
     h("div", { class: "row" }, "Stop when both rate it at least ", th, "% complete, or after ", rounds, " reviews or ", mins, " minutes."),
     h("div", { class: "row", style: "margin-top:6px" }, "The final answer is written by ", finish),
+    h("div", { class: "row", style: "margin-top:6px" }, "Drafter: ", creative, " Reviewer: ", tough),
+    h("p", { class: "muted small" }, PAIR_STYLE_HELP.creativity + " " + PAIR_STYLE_HELP.toughness + " Each task's page can change them for that task."),
     h("p", { class: "muted small" }, "It also stops when two rounds go by without the reviewer's % rising. Pick Research pair under Options on the ask box, or on a task's page."),
-    h("button", { class: "small", onclick: act(() => api("POST", "/api/pair", { threshold: Number(th.value), max_rounds: Number(rounds.value), max_minutes: Number(mins.value), finish_model: finish.value || null }), "Saved") }, "Save"));
+    h("button", { class: "small", onclick: act(() => api("POST", "/api/pair", { threshold: Number(th.value), max_rounds: Number(rounds.value), max_minutes: Number(mins.value), finish_model: finish.value || null, creativity: Number(creative.value), toughness: Number(tough.value) }), "Saved") }, "Save"));
 }
 
 async function splitSettings() {
