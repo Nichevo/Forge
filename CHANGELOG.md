@@ -4,6 +4,16 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.54.0
+
+- **Step conversations that tell the story.** A long ask, like an epic step's requirements, shows as one line with the rest a click away. As the work goes, Forge adds short notes from the model's checklist: **Progress** (a line done, with what shows it), **Found**, **Decided** (with **Correct me**) and **Stuck**, from a one-line note models can now add to `update_checklist`. The tool calls behind each note, and behind the answer, are folded under it. When a step has notes, its answer shows as the **Result**, with a link to its changes in the code view.
+- **Try again, another model, edit and branch.** A finished task's answer has **Try again** (the same model, asked afresh) and **Try another model…**. **Edit and branch** on your ask runs the edited ask as a new task set up the same way, so both answers stay to compare.
+- **Maths in answers.** `$…$`, `\(…\)`, `$$…$$`, `\[…\]` and ```` ```math ```` blocks are drawn as maths (KaTeX, served by Forge itself, loaded only when an answer has some). Money like "$5 and $10" stays as text.
+- **Quick chat.** **Quick** on the ask box answers a question straight away, with no tools, no queue and no task, using a model that is already loaded when there is one. The conversation stays in the window; **Make it a task** carries it over when work is needed.
+- **Simple / Deep.** Every page has a Simple / Deep switch at the top right, remembered per page. Deep opens tool calls, run details, the Health tables and model evidence. Settings › How much detail sets what pages start as.
+- **Why Forge does this.** A new Library tab explains the research behind how Forge uses models (judges, repeated bench runs, Two minds, sampling, tool design, long context, outside text, long runs, and the Freehand paper for later): what each found, what Forge does because of it, and where it shows. The ⓘ on those cards has a **Why?** link to it.
+- ⓘ help for the conversation and the detail switch.
+
 ## 0.53.0
 
 - **Carries on after a crash or an update.** When Forge stops while a run is going (an update, a restart, a crash), the task now carries on from where it stopped instead of starting over. Calls that only read are run again. Anything that may have changed something (a command, a file edit, a web action) is not repeated blindly: the model is told it may or may not have happened, and to look before doing it again.
