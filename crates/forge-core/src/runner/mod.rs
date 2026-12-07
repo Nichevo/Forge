@@ -1021,7 +1021,9 @@ pub async fn run_task<H: RunHooks>(
                 let used = reply.stats.prompt_tokens + reply.stats.completion_tokens;
                 if used > 0 {
                     last_used = used;
-                    hooks.event("context", &json!({"used": used, "window": window}));
+                    let reading = json!({"used": used, "window": window});
+                    store.add_event(run_id, "context", &reading)?;
+                    hooks.event("context", &reading);
                 }
             }
             if cloud {

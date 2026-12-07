@@ -477,13 +477,15 @@ pub(super) async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i
     let notes = store.list_notes(id)?;
     // Why each run got its model, as the router said.
     let mut why_model = serde_json::Map::new();
+    let mut context_fit = Value::Null;
+    let last_run = runs.iter().map(|r| r.id).max();
     for r in &runs {
-        if let Some(e) = store
-            .list_events(r.id)?
-            .into_iter()
-            .find(|e| e.kind == "route")
-        {
+        let events = store.list_events(r.id)?;
+        if let Some(e) = events.iter().find(|e| e.kind == "route") {
             why_model.insert(r.id.to_string(), e.data["why"].clone());
+        }
+        if Some(r.id) == last_run {
+            context_fit = context_fit_of(&events, &r.model);
         }
     }
     let skill = forge_core::reputation::skill_for(
@@ -517,6 +519,8 @@ pub(super) async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i
         "live": live,
         // What it is doing now, for the Working now panel.
         "now": now,
+        // How full the context got at each step of the latest run.
+        "context_fit": context_fit,
         "waiting": forge_core::waiting::for_task(&store, &task)?,
         // Where it runs: container or this PC, its folder, what it may read.
         "containment": forge_core::containment::for_task(&store, &shared.env, &task)?,
@@ -540,6 +544,30 @@ pub(super) async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i
         "docs": crate::docs_api::for_task(&shared, &task),
         "conversation": conversation(&shared, &store, &task)?,
     })))
+}
+
+/// How full the model's context window was at each step of a run, and
+/// the steps where Forge folded older ones into a summary. Null when the
+/// run kept no readings (runs before 0.55, or cloud models).
+pub(crate) fn context_fit_of(events: &[forge_core::store::RunEvent], model: &str) -> Value {
+    let mut used = Vec::new();
+    let mut folds = Vec::new();
+    let mut window = 0;
+    for e in events {
+        match e.kind.as_str() {
+            "context" => {
+                used.push(e.data["used"].as_u64().unwrap_or(0));
+                window = e.data["window"].as_u64().unwrap_or(window);
+            }
+            "compacted" => folds.push(used.len()),
+            _ => {}
+        }
+    }
+    if used.is_empty() || window == 0 {
+        return Value::Null;
+    }
+    let peak = used.iter().copied().max().unwrap_or(0);
+    json!({"model": model, "window": window, "used": used, "folds": folds, "peak": peak})
 }
 
 /// The two answers a Two minds task merges, with what each said.
@@ -731,6 +759,28 @@ pub(super) async fn queue_task(
 #[cfg(test)]
 mod fold_tests {
     use super::*;
+
+    #[test]
+    fn context_fit_counts_steps_and_folds() {
+        let ev = |kind: &str, data: Value| forge_core::store::RunEvent {
+            run_id: 1,
+            seq: 0,
+            at: chrono::Utc::now(),
+            kind: kind.into(),
+            data,
+        };
+        let events = vec![
+            ev("context", json!({"used": 3000, "window": 8192})),
+            ev("context", json!({"used": 6500, "window": 8192})),
+            ev("compacted", json!({"messages": 4})),
+            ev("context", json!({"used": 2500, "window": 8192})),
+        ];
+        let f = context_fit_of(&events, "qwen3:8b");
+        assert_eq!(f["used"], json!([3000, 6500, 2500]));
+        assert_eq!(f["folds"], json!([2]));
+        assert_eq!(f["peak"], 6500);
+        assert!(context_fit_of(&[], "m").is_null());
+    }
 
     #[test]
     fn tool_calls_go_under_the_next_note_or_answer() {

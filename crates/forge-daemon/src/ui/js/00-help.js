@@ -190,6 +190,10 @@ const HELP = {
     "Your rules that let commands in a container go ahead without asking only work while its last full check passed and is fresh. Otherwise those commands ask, with the reason, and a failed check shows on the Problems page.",
   ],
   // Task page
+  "Context fit": [
+    "How much of the model's context window (the text it can hold at once: your ask, its brief, tool results and its own steps) was in use at each step of the latest run. Shown in Deep.",
+    "The dashed **fold line** is three quarters full: there Forge folds older steps into a summary, so a small model keeps room to think. Folding can lose detail, so a run that folds often may do better with a bigger window or split into smaller tasks.",
+  ],
   "Conversation": [
     "The task as a chat: your ask, Forge's notes as the work goes, and the answer. A long ask (an epic step's requirements, say) shows as one line, with the rest a click away.",
     "**Progress, Found, Decided, Stuck** are Forge's notes, made from the model's checklist and the one-line note it may add. **Correct me** on a decision puts it in the reply box for you to change. The tool calls behind each note are folded under it; Deep opens them.",
