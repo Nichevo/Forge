@@ -180,6 +180,17 @@ const HELP = {
     "A **full check** reads Docker's real settings (no network, every capability dropped, read-only system, no new privileges, process and memory caps, only the task's folder mounted and other folders read-only, no Docker socket) and runs escape probes inside (reach the internet, write to the system or a read-only folder, see Docker or the PC's processes). It runs the first time, after each Forge update, weekly, and when you press **Check now**. A **quick check** of the settings runs each time a container is made.",
     "Your rules that let commands in a container go ahead without asking only work while its last full check passed and is fresh. Otherwise those commands ask, with the reason, and a failed check shows on the Problems page.",
   ],
+  // Task page
+  "Conversation": [
+    "The task as a chat: your ask, Forge's notes as the work goes, and the answer. A long ask (an epic step's requirements, say) shows as one line, with the rest a click away.",
+    "**Progress, Found, Decided, Stuck** are Forge's notes, made from the model's checklist and the one-line note it may add. **Correct me** on a decision puts it in the reply box for you to change. The tool calls behind each note are folded under it; Deep opens them.",
+    "On a finished task: **Try again** asks the same model afresh, **Try another model…** picks another, and **Edit and branch** runs your edited ask as a new task, so both answers stay to compare.",
+  ],
+  // Settings
+  "How much detail": [
+    "Each page has a **Simple / Deep** switch at the top right. Simple shows what you need to decide or know. Deep adds the working underneath: tool calls, run details, raw numbers and evidence.",
+    "Each page remembers its own switch. This sets what pages start as, in this window (the app and each browser keep their own).",
+  ],
 };
 
 // Paragraphs with **bold** and `code` parts.
@@ -196,6 +207,7 @@ function addHelp(root) {
     const text = first && first.nodeType === 3 ? first.textContent.trim() : "";
     const help = HELP[text];
     if (!help) continue;
-    el.append(infoTip("h-" + text.toLowerCase().replace(/[^a-z0-9]+/g, "-"), "What " + text + " means", ...help.map(helpParagraph)));
+    const why = WHY[text] && h("p", { class: "small" }, h("a", { href: "#/research/" + WHY[text] }, "Why? The research behind this ›"));
+    el.append(infoTip("h-" + text.toLowerCase().replace(/[^a-z0-9]+/g, "-"), "What " + text + " means", ...help.map(helpParagraph), why || ""));
   }
 }

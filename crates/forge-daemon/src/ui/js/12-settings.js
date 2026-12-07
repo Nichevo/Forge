@@ -399,6 +399,18 @@ async function commandRulesCard() {
       : h("p", { class: "muted small" }, "Nothing yet."));
 }
 
+// What pages start as: Simple or Deep. Kept in this window (each
+// browser or the app keeps its own); each page's own switch wins.
+function detailSettings() {
+  const pick = select([["simple", "Simple: what to decide or know"], ["deep", "Deep: also tool calls, raw numbers and evidence"]], readStore("forge-detail-default") || "simple");
+  const clear = h("button", { class: "small", onclick: () => {
+    for (const k of Object.keys(localStorage)) if (k.startsWith("forge-detail:")) localStorage.removeItem(k);
+    toast("Every page now starts as you set above");
+  } }, "Forget each page's own choice");
+  pick.addEventListener("change", () => { writeStore("forge-detail-default", pick.value); toast(pick.value === "deep" ? "Pages open in Deep" : "Pages open in Simple"); render(); });
+  return h("div", { class: "card row" }, h("span", { class: "muted small" }, "Pages open in"), pick, clear);
+}
+
 async function settings() {
   let devices = [];
   try { devices = (await api("GET", "/api/devices")).filter((d) => !d.revoked); } catch (e) { if (e instanceof NeedToken) throw e; }
@@ -408,6 +420,8 @@ async function settings() {
   const address = h("input", { placeholder: "https://your-pc.your-tailnet.ts.net", "data-keep": "dev-address", value: ts.address || "" });
   return h("div", {},
     h("h1", {}, "Settings"),
+    h("h2", {}, "How much detail"),
+    detailSettings(),
     h("h2", {}, "Tasks"),
     await splitSettings(),
     h("h2", {}, "Commands that don't ask"),

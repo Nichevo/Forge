@@ -1048,3 +1048,26 @@ details.info > .info-panel p:last-child { margin-bottom: 0; }
 .model-card th { text-align: left; width: 130px; vertical-align: top; font-weight: 600; padding: 2px 8px 2px 0; }
 .model-card td { padding: 2px 0; }
 .model-card input[type=text] { flex: 1; }
+
+/* Forge's notes on how a step goes (Progress, Found, Decided, Stuck). */
+.step-note { margin: 6px 0 6px 4px; padding: 6px 10px; border-left: 3px solid var(--line, #d8dde6); font-size: 14px; }
+.step-note .step-kind { font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted, #667); }
+.step-note.found { border-left-color: #3b82f6; }
+.step-note.found .step-kind { color: #2563eb; }
+.step-note.decided { border-left-color: #a855f7; }
+.step-note.decided .step-kind { color: #9333ea; }
+.step-note.stuck { border-left-color: #ef4444; }
+.step-note.stuck .step-kind { color: #dc2626; }
+.step-note .step-evidence { margin-top: 2px; }
+.step-tools ol { margin: 4px 0 0 18px; padding: 0; }
+.step-result { white-space: pre-wrap; word-break: break-word; font-size: 12px; }
+.maths.block { overflow-x: auto; margin: 8px 0; text-align: center; }
+.again { gap: 14px; margin-top: 4px; }
+.branch-edit textarea { width: 100%; margin-top: 6px; }
+.quick-chat { max-height: 420px; overflow-y: auto; margin-bottom: 8px; }
+/* Simple / Deep */
+.detail-switch { margin-left: auto; align-self: center; margin-bottom: 6px; font-size: 13px; }
+.detail-switch button { padding: 3px 10px; }
+.page-head { display: flex; justify-content: flex-end; margin-bottom: -8px; }
+#main:not(.deep) .deep-only { display: none; }
+#main.deep .simple-only { display: none; }

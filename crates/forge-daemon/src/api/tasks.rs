@@ -51,6 +51,16 @@ pub(crate) fn conversation(
             ("forge", _) => "forge",
             _ => "model",
         };
+        // Forge's notes on how a step goes (see forge_core::stepnotes).
+        if n.kind == forge_core::stepnotes::NOTE {
+            if let Ok(mut v) = serde_json::from_str::<Value>(&n.body) {
+                v["who"] = json!("step");
+                v["note"] = v["kind"].clone();
+                v["kind"] = json!(forge_core::stepnotes::NOTE);
+                out.push((n.at, v));
+            }
+            continue;
+        }
         let body = if n.kind == "attachment" {
             format!("Attached: {}", n.body.trim())
         } else {
@@ -69,8 +79,20 @@ pub(crate) fn conversation(
     )?;
     // Questions with answers to pick from, by their text.
     let mut asked: std::collections::HashMap<String, Value> = Default::default();
+    // Tool calls, to fold under the note or answer they led to.
+    let mut tool_calls: Vec<(chrono::DateTime<chrono::Utc>, Value)> = Vec::new();
     for r in store.list_runs(Some(task.id))? {
         let events = store.list_events(r.id)?;
+        for e in events.iter().filter(|e| e.kind == "tool-result") {
+            let name = e.data["name"].as_str().unwrap_or("");
+            if name == "update_checklist" {
+                continue;
+            }
+            tool_calls.push((
+                e.at,
+                json!({"name": name, "args": e.data["args"], "result": e.data["result"]}),
+            ));
+        }
         for e in events.iter().filter(|e| e.kind == "question") {
             if let (Some(q), Some(a)) = (e.data["question"].as_str(), e.data.get("asked")) {
                 asked.insert(q.trim().to_string(), a.clone());
@@ -141,6 +163,7 @@ pub(crate) fn conversation(
         }
     }
     out.sort_by_key(|(at, _)| *at);
+    fold_tools(&mut out, tool_calls);
     Ok(out
         .into_iter()
         .map(|(at, mut v)| {
@@ -148,6 +171,28 @@ pub(crate) fn conversation(
             v
         })
         .collect())
+}
+
+/// Put each tool call under the first step note or answer at or after
+/// it, so the conversation shows notes with their calls folded away.
+fn fold_tools(
+    out: &mut [(chrono::DateTime<chrono::Utc>, Value)],
+    mut calls: Vec<(chrono::DateTime<chrono::Utc>, Value)>,
+) {
+    calls.sort_by_key(|(at, _)| *at);
+    let mut calls = calls.into_iter().peekable();
+    for (at, v) in out.iter_mut() {
+        if !matches!(v["who"].as_str(), Some("step" | "model" | "error" | "ask")) {
+            continue;
+        }
+        let mut mine = Vec::new();
+        while let Some((_, c)) = calls.next_if(|(c_at, _)| c_at <= at) {
+            mine.push(c);
+        }
+        if !mine.is_empty() {
+            v["tools"] = json!(mine);
+        }
+    }
 }
 
 pub(super) async fn list_tasks(
@@ -681,4 +726,30 @@ pub(super) async fn queue_task(
     store.set_task_status(id, TaskStatus::Queued)?;
     shared.wake.notify_one();
     Ok(Json(json!({"queued": id})))
+}
+
+#[cfg(test)]
+mod fold_tests {
+    use super::*;
+
+    #[test]
+    fn tool_calls_go_under_the_next_note_or_answer() {
+        let t = |s: i64| chrono::DateTime::<chrono::Utc>::from_timestamp(s, 0).unwrap();
+        let mut out = vec![
+            (t(0), json!({"who": "you"})),
+            (t(10), json!({"who": "step"})),
+            (t(20), json!({"who": "forge"})),
+            (t(30), json!({"who": "model"})),
+        ];
+        let calls = vec![
+            (t(5), json!({"name": "read_file"})),
+            (t(9), json!({"name": "run_command"})),
+            (t(25), json!({"name": "write_file"})),
+        ];
+        fold_tools(&mut out, calls);
+        assert!(out[0].1.get("tools").is_none());
+        assert_eq!(out[1].1["tools"].as_array().unwrap().len(), 2);
+        assert!(out[2].1.get("tools").is_none());
+        assert_eq!(out[3].1["tools"][0]["name"], "write_file");
+    }
 }

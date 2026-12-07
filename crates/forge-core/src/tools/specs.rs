@@ -75,7 +75,9 @@ pub fn checklist_spec() -> ToolSpec {
             "items":{"type":"array","maxItems":12,"items":{"type":"object","properties":{
                 "text":{"type":"string"},
                 "state":{"type":"string","enum":["todo","doing","done"]},
-                "evidence":{"type":"string","description":"For a line marked done: what shows it is done, such as the command you ran and what it printed, or the file you read and what it showed."}},"required":["text"]}}},
+                "evidence":{"type":"string","description":"For a line marked done: what shows it is done, such as the command you ran and what it printed, or the file you read and what it showed."}},"required":["text"]}},
+            "note":{"type":"string","description":"Optional: one line for the person on what you just found, decided or are stuck on."},
+            "note_kind":{"type":"string","enum":["progress","found","decided","stuck"],"description":"What the note is. A decision can be corrected by the person."}},
             "required":["items"]}),
     )
 }

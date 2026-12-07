@@ -31,6 +31,7 @@ const SCRIPT: &str = concat!(
     include_str!("ui/js/09-epics.js"),
     include_str!("ui/js/10-this-pc.js"),
     include_str!("ui/js/11-library.js"),
+    include_str!("ui/js/11b-research.js"),
     include_str!("ui/js/12-settings.js"),
     include_str!("ui/js/13-code-view.js"),
     include_str!("ui/js/14-start.js"),
@@ -43,6 +44,94 @@ const MANIFEST: &str = include_str!("ui/manifest.webmanifest");
 const DIAGRAM: &str = include_str!("ui/diagram.html");
 const DIAGRAM_JS: &str = include_str!("ui/diagram.js");
 const MERMAID: &str = include_str!("ui/vendor/mermaid.min.js");
+/// KaTeX (MIT, see ui/vendor/katex/katex.LICENSE) for maths in answers,
+/// loaded only when an answer has some.
+const KATEX_JS: &str = include_str!("ui/vendor/katex/katex.min.js");
+const KATEX_CSS: &str = include_str!("ui/vendor/katex/katex.min.css");
+/// KaTeX's fonts (woff2 only), served at /katex/fonts/<name>.
+const KATEX_FONTS: &[(&str, &[u8])] = &[
+    (
+        "KaTeX_AMS-Regular.woff2",
+        include_bytes!("ui/vendor/katex/fonts/KaTeX_AMS-Regular.woff2"),
+    ),
+    (
+        "KaTeX_Caligraphic-Bold.woff2",
+        include_bytes!("ui/vendor/katex/fonts/KaTeX_Caligraphic-Bold.woff2"),
+    ),
+    (
+        "KaTeX_Caligraphic-Regular.woff2",
+        include_bytes!("ui/vendor/katex/fonts/KaTeX_Caligraphic-Regular.woff2"),
+    ),
+    (
+        "KaTeX_Fraktur-Bold.woff2",
+        include_bytes!("ui/vendor/katex/fonts/KaTeX_Fraktur-Bold.woff2"),
+    ),
+    (
+        "KaTeX_Fraktur-Regular.woff2",
+        include_bytes!("ui/vendor/katex/fonts/KaTeX_Fraktur-Regular.woff2"),
+    ),
+    (
+        "KaTeX_Main-Bold.woff2",
+        include_bytes!("ui/vendor/katex/fonts/KaTeX_Main-Bold.woff2"),
+    ),
+    (
+        "KaTeX_Main-BoldItalic.woff2",
+        include_bytes!("ui/vendor/katex/fonts/KaTeX_Main-BoldItalic.woff2"),
+    ),
+    (
+        "KaTeX_Main-Italic.woff2",
+        include_bytes!("ui/vendor/katex/fonts/KaTeX_Main-Italic.woff2"),
+    ),
+    (
+        "KaTeX_Main-Regular.woff2",
+        include_bytes!("ui/vendor/katex/fonts/KaTeX_Main-Regular.woff2"),
+    ),
+    (
+        "KaTeX_Math-BoldItalic.woff2",
+        include_bytes!("ui/vendor/katex/fonts/KaTeX_Math-BoldItalic.woff2"),
+    ),
+    (
+        "KaTeX_Math-Italic.woff2",
+        include_bytes!("ui/vendor/katex/fonts/KaTeX_Math-Italic.woff2"),
+    ),
+    (
+        "KaTeX_SansSerif-Bold.woff2",
+        include_bytes!("ui/vendor/katex/fonts/KaTeX_SansSerif-Bold.woff2"),
+    ),
+    (
+        "KaTeX_SansSerif-Italic.woff2",
+        include_bytes!("ui/vendor/katex/fonts/KaTeX_SansSerif-Italic.woff2"),
+    ),
+    (
+        "KaTeX_SansSerif-Regular.woff2",
+        include_bytes!("ui/vendor/katex/fonts/KaTeX_SansSerif-Regular.woff2"),
+    ),
+    (
+        "KaTeX_Script-Regular.woff2",
+        include_bytes!("ui/vendor/katex/fonts/KaTeX_Script-Regular.woff2"),
+    ),
+    (
+        "KaTeX_Size1-Regular.woff2",
+        include_bytes!("ui/vendor/katex/fonts/KaTeX_Size1-Regular.woff2"),
+    ),
+    (
+        "KaTeX_Size2-Regular.woff2",
+        include_bytes!("ui/vendor/katex/fonts/KaTeX_Size2-Regular.woff2"),
+    ),
+    (
+        "KaTeX_Size3-Regular.woff2",
+        include_bytes!("ui/vendor/katex/fonts/KaTeX_Size3-Regular.woff2"),
+    ),
+    (
+        "KaTeX_Size4-Regular.woff2",
+        include_bytes!("ui/vendor/katex/fonts/KaTeX_Size4-Regular.woff2"),
+    ),
+    (
+        "KaTeX_Typewriter-Regular.woff2",
+        include_bytes!("ui/vendor/katex/fonts/KaTeX_Typewriter-Regular.woff2"),
+    ),
+];
+
 /// The diagram frame may use inline styles (Mermaid writes them) and may
 /// only be framed by the window itself. It has no network.
 const DIAGRAM_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; font-src data:; frame-ancestors 'self'";
@@ -78,6 +167,20 @@ fn diagram_page(mime: &'static str, body: &'static str) -> Response {
         .into_response()
 }
 
+async fn katex_font(axum::extract::Path(name): axum::extract::Path<String>) -> Response {
+    match KATEX_FONTS.iter().find(|(n, _)| *n == name) {
+        Some((_, bytes)) => (
+            [
+                (header::CONTENT_TYPE, "font/woff2"),
+                (header::CACHE_CONTROL, "max-age=86400"),
+            ],
+            *bytes,
+        )
+            .into_response(),
+        None => axum::http::StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 pub fn router() -> Router<Arc<Shared>> {
     Router::new()
         .route(
@@ -105,6 +208,15 @@ pub fn router() -> Router<Arc<Shared>> {
             "/mermaid.min.js",
             get(|| async { diagram_page("text/javascript; charset=utf-8", MERMAID) }),
         )
+        .route(
+            "/katex/katex.min.js",
+            get(|| async { page("text/javascript; charset=utf-8", KATEX_JS) }),
+        )
+        .route(
+            "/katex/katex.min.css",
+            get(|| async { page("text/css; charset=utf-8", KATEX_CSS) }),
+        )
+        .route("/katex/fonts/:name", get(katex_font))
         .route(
             "/manifest.webmanifest",
             get(|| async { page("application/manifest+json", MANIFEST) }),

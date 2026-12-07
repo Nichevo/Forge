@@ -422,7 +422,7 @@ const PAGE_GROUPS = [
   { nav: "home", tabs: [["home", "#/", "Inbox"], ["noticed", "#/noticed", "Noticed"]] },
   { nav: "tasks", tabs: [["tasks", "#/tasks", "List"], ["board", "#/board", "Board"], ["epics", "#/epics", "Epics"], ["activity", "#/activity", "Activity"]] },
   { nav: "schedules", tabs: [] },
-  { nav: "library", tabs: [["memory", "#/memory", "Memory"], ["docs", "#/docs", "Docs"], ["mockups", "#/mockups", "Mockups"], ["playbooks", "#/playbooks", "Playbooks"]] },
+  { nav: "library", tabs: [["memory", "#/memory", "Memory"], ["docs", "#/docs", "Docs"], ["mockups", "#/mockups", "Mockups"], ["playbooks", "#/playbooks", "Playbooks"], ["research", "#/research", "Why Forge does this"]] },
   { nav: "system", tabs: [["system", "#/system", "Live use"], ["models", "#/models", "Models"], ["health", "#/health", "Health"], ["containers", "#/containers", "Containers"]] },
   { nav: "settings", tabs: [["settings", "#/settings", "General"], ["updates", "#/updates", "Updates"], ["connections", "#/connections", "Connections"], ["lookback", "#/lookback", "Look back"], ["problems", "#/problems", "Problems"]] },
 ];
@@ -447,7 +447,7 @@ const JUMP_PAGES = [
   ["Inbox", "#/", "What needs you, results to read, what's running"], ["Noticed", "#/noticed", "Inbox"],
   ["Tasks", "#/tasks", "Tasks"], ["Board", "#/board", "Tasks: where work runs"], ["Epics", "#/epics", "Tasks"], ["Activity", "#/activity", "Tasks"],
   ["Schedules", "#/schedules", "Day, week and list"], ["Quiet hours", "#/schedules", "Schedules"],
-  ["Memory", "#/memory", "Library"], ["Docs", "#/docs", "Library"], ["Mockups", "#/mockups", "Library"], ["Playbooks", "#/playbooks", "Library"],
+  ["Memory", "#/memory", "Library"], ["Docs", "#/docs", "Library"], ["Mockups", "#/mockups", "Library"], ["Playbooks", "#/playbooks", "Library"], ["Why Forge does this", "#/research", "Library: the research behind Forge's choices"],
   ["This PC", "#/system", "Live use"], ["Models", "#/models", "This PC"], ["Health", "#/health", "This PC: how Forge is doing, tool use"], ["Containers", "#/containers", "This PC"],
   ["Settings", "#/settings", "General"], ["Updates", "#/updates", "Settings"], ["Check for updates", "#/updates", "Settings"], ["Connections", "#/connections", "Settings"], ["Look back", "#/lookback", "Settings"], ["Problems", "#/problems", "Settings"],
   ["Morning report", "#/report", "Inbox"], ["New project", "#/projects/new", "Projects"], ["Quick capture", "#/capture", "Press N"],
@@ -502,7 +502,7 @@ document.addEventListener("click", (e) => {
 function route() {
   const parts = location.hash.replace(/^#\/?/, "").split("/");
   const name = parts[0] || "home";
-  const detail = { tasks: "task", epics: "epic", projects: "projectSettings", mockups: "studio", code: "codeView", compare: "compareView", codelog: "codeLog" };
+  const detail = { research: "research", tasks: "task", epics: "epic", projects: "projectSettings", mockups: "studio", code: "codeView", compare: "compareView", codelog: "codeLog" };
   view = { name: parts[1] && detail[name] ? detail[name] : name, arg: parts[1] || null };
   if (view.arg) view.arg = decodeURIComponent(view.arg);
   if (view.name === "task" && status) markRead([Number(view.arg)]).catch(() => {});
@@ -519,14 +519,17 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { home, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, health, system, problems, settings, updates: updatesPage, schedules, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
+  const views = { research, home, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, health, system, problems, settings, updates: updatesPage, schedules, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
   const fn = views[view.name] || home;
   try {
     let node = await fn(view.arg, fresh);
     if (seq !== renderSeq || !node) return;
     const tabs = pageTabs(view.name);
-    if (tabs) node = h("div", {}, tabs, node);
+    const deep = isDeep(view.name);
+    if (tabs) { tabs.append(detailSwitch(view.name)); node = h("div", {}, tabs, node); }
+    else node = h("div", {}, h("div", { class: "page-head" }, detailSwitch(view.name)), node);
     const main = document.getElementById("main");
+    main.classList.toggle("deep", deep);
     // Keep what the person is typing when the page refreshes itself.
     const keep = [...main.querySelectorAll("[data-keep]")].map((el) => [el.dataset.keep, el.type === "checkbox" ? el.checked : el.value]);
     const focused = document.activeElement && document.activeElement.dataset.keep;
@@ -539,10 +542,36 @@ async function render(fresh) {
       else if (el && v) el.value = v;
     }
     putPlace(main, before);
+    // Deep opens its sections when the page or the switch changes; after
+    // that, what you open or close stays as you left it.
+    const deepKey = view.name + "/" + view.arg + "/" + deep;
+    if (deep && deepKey !== lastDeepKey) for (const d of main.querySelectorAll("details[data-deep-open]")) d.open = true;
+    lastDeepKey = deepKey;
     if (focused) { const el = main.querySelector(`[data-keep="${focused}"]`); if (el) el.focus({ preventScroll: true }); }
   } catch (e) {
     handleError(e);
   }
+}
+
+// ---------- Simple / Deep ----------
+
+// Each page opens Simple (what you need to decide or know) or Deep (the
+// working underneath: tool calls, raw numbers, evidence). The switch is
+// per page and remembered; Settings sets what pages start as. Parts of a
+// page marked .deep-only show only in Deep; <details data-deep-open> open
+// by themselves in Deep.
+let lastDeepKey = "";
+function detailPage(name) { return PAGE_OF[name] || name; }
+function isDeep(name) {
+  const own = readStore("forge-detail:" + detailPage(name));
+  return (own || readStore("forge-detail-default") || "simple") === "deep";
+}
+function detailSwitch(name) {
+  const deep = isDeep(name);
+  const set = (m) => () => { writeStore("forge-detail:" + detailPage(name), m); render(); };
+  return h("div", { class: "seg detail-switch", role: "group", "aria-label": "How much detail" },
+    h("button", { type: "button", class: deep ? "" : "on", "aria-pressed": deep ? "false" : "true", title: "What you need to decide or know", onclick: set("simple") }, "Simple"),
+    h("button", { type: "button", class: deep ? "on" : "", "aria-pressed": deep ? "true" : "false", title: "Also the working underneath: tool calls, raw numbers, evidence", onclick: set("deep") }, "Deep"));
 }
 
 // ---------- keeping your place when a page redraws ----------

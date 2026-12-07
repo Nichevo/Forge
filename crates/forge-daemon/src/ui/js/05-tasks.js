@@ -129,12 +129,16 @@ function chatView(t, conv, clamp, live) {
   const lastAsk = conv.map((m) => m.who).lastIndexOf("ask");
   const openAsk = t.status === "waiting" && lastAsk >= 0 && !conv.slice(lastAsk + 1).some((m) => m.who === "you") ? lastAsk : -1;
   const openCard = openAsk >= 0 && hasChoices(conv[openAsk].asked);
+  const lastAnswer = conv.map((m) => m.who === "model" || m.who === "error").lastIndexOf(true);
   const items = conv.map((m, i) => {
     if (m.who === "ask" && hasChoices(m.asked) && !clamp)
       return h("div", { class: "event msg ask" }, h("div", { class: "who" }, "Forge asks you" + (m.at ? " · " + ago(m.at) : "")), askContext(t, m.asked), questionCard(t, m, i === openAsk));
     if (m.who === "forge") return h("div", { class: "msg-note muted small" }, m.body);
+    if (m.who === "step") return stepNote(t, m);
+    if (m.who === "you" && m.kind === "ask" && longAsk(t, m.body)) return askOneLine(t, m);
     if (m.who === "working") return h("div", { class: "msg model working" }, h("div", { class: "who" }, "Writing now" + (m.run ? " · " + m.run.model : "")), h("div", { class: "bubble" }, live !== undefined ? liveReply(live) : h("span", { class: "muted" }, "On it…")));
-    const who = { you: "You", model: "Forge", ask: "Forge asks you", error: "What went wrong" }[m.who] || m.author || "Forge";
+    const stepped = conv.some((x) => x.who === "step");
+    const who = { you: "You", model: stepped ? "Result" : "Forge", ask: "Forge asks you", error: "What went wrong" }[m.who] || m.author || "Forge";
     const fullKey = t.id + ":" + i;
     const long = clamp && m.who === "model" && m.body.length > 420;
     const folded = long && !shownInFull.has(fullKey);
@@ -143,8 +147,10 @@ function chatView(t, conv, clamp, live) {
     const el = h("div", { class: "event msg " + m.who + (folded ? " clamp" : "") },
       h("div", { class: "who" }, who + (m.at ? " · " + ago(m.at) : "")),
       m.who === "ask" && !clamp ? askContext(t, m.asked) : null,
-      m.run && m.run.read && m.run.read.length ? readStep(m.run.read) : null, bubble,
-      m.who === "model" && m.run ? seenLine(m.run) : null);
+      m.run && m.run.read && m.run.read.length ? h("div", { class: "deep-only" }, readStep(m.run.read)) : null, bubble,
+      m.who === "model" && m.run ? h("div", { class: "deep-only" }, seenLine(m.run)) : null,
+      m.tools && toolsFolded(m.tools),
+      m.who === "model" && stepped && t.workspace ? h("button", { class: "link small", onclick: () => (location.hash = "#/code/" + t.id) }, "See the changes in the code view ›") : null);
     const links = h("div", { class: "msg-links" });
     if (long) links.append(h("button", { class: "link", onclick: (e) => {
       const on = el.classList.toggle("clamp");
@@ -159,13 +165,102 @@ function chatView(t, conv, clamp, live) {
         r.why && h("div", {}, h("b", {}, "Why this model: "), r.why),
         h("a", { href: "#/tasks/" + t.id, class: "small" }, "Run " + r.run_id + " in full"));
       // A real <details>, so it stays open when the page redraws.
-      el.append(links, h("details", { class: "msg-more" }, h("summary", { class: "link" }, "Details"), stats));
+      el.append(links, h("details", { class: "msg-more", "data-deep-open": "1" }, h("summary", { class: "link" }, "Details"), stats));
     } else if (long) el.append(links);
+    // The last answer of a finished task: ask again, of the same model or
+    // another one. Your ask: edit it and branch a new task to compare.
+    const finished = !["running", "checking", "queued", "waiting"].includes(t.status);
+    if (finished && ["model", "error"].includes(m.who) && i === lastAnswer) el.append(againLinks(t, m));
+    if (finished && m.who === "you" && m.kind === "ask" && !t.epic_id) el.append(editAndBranch(t, m.body));
     if (m.who === "you" && ["correction", "message", "answer"].includes(m.kind))
       el.append(h("button", { class: "link small", title: "Every task in this project, or in all projects, follows it from now on", onclick: (e) => ruleEditor(e.target, m.body, t.project) }, "Save as rule"));
     return el;
   });
   return h("div", { class: "chat" }, items, openCard && !clamp ? null : replyBox(t));
+}
+
+// A long ask (an epic step's requirements, say) as one line, with the
+// rest a click away, so the conversation starts with what happened.
+function longAsk(t, body) {
+  return body.length > 280 || (t.epic_id && body.split("\n").length > 3);
+}
+function askOneLine(t, m) {
+  const finished = !["running", "checking", "queued", "waiting"].includes(t.status);
+  const first = m.body.split("\n").map((l) => l.replace(/^[#>*\-\s]+/, "").trim()).find(Boolean) || t.title;
+  return h("div", { class: "event msg you ask-line" },
+    h("div", { class: "who" }, "You asked" + (m.at ? " · " + ago(m.at) : "")),
+    h("div", { class: "bubble" }, h("b", {}, shortText(first, 160)),
+      h("details", { class: "msg-more small", "data-keep": "ask-" + t.id }, h("summary", { class: "link" }, "Show the whole ask (" + m.body.length + " characters)"),
+        markdown(m.body))),
+    finished && !t.epic_id ? editAndBranch(t, m.body) : null);
+}
+
+const AGAIN_NOTE = "Try again: answer my ask afresh. Don't lean on your last answer; check things again where it matters.";
+function againLinks(t, m) {
+  const row = h("div", { class: "row small again" });
+  const again = (model) => act(async () => {
+    if (model !== undefined) await api("POST", `/api/tasks/${t.id}/model`, { model });
+    return api("POST", `/api/tasks/${t.id}/notes`, { kind: "message", body: AGAIN_NOTE + (model ? " (now on " + model + ")" : ""), run: true });
+  }, model ? "Asking " + model : "Asking again");
+  const other = h("button", { class: "link small", title: "Pick a model and ask again; the answers stay side by side in the conversation" }, "Try another model…");
+  other.onclick = async () => {
+    const pick = h("select", {}, (await modelOptions("Forge picks")).map(([v, label]) => h("option", { value: v, selected: v === (m.run && m.run.model) || null }, label)));
+    const go = h("button", { class: "small primary" }, "Ask");
+    go.onclick = (e) => again(pick.value)(e);
+    other.replaceWith(h("span", { class: "row", style: "gap:6px" }, pick, go));
+  };
+  row.append(h("button", { class: "link small", title: "Run it again on " + ((m.run && m.run.model) || "the same model"), onclick: again(undefined) }, "Try again"), other);
+  return row;
+}
+
+// Edit your ask and run it as a new task beside this one, so both
+// answers stay to compare.
+function editAndBranch(t, body) {
+  const btn = h("button", { class: "link small", title: "Change the ask and run it as a new task; this one stays as it is" }, "Edit and branch");
+  btn.onclick = () => {
+    const box = h("textarea", { rows: Math.min(12, Math.max(3, body.split("\n").length + 1)), spellcheck: "true" });
+    box.value = body;
+    const go = h("button", { class: "small primary", onclick: act(async () => {
+      const r = await api("POST", `/api/tasks/${t.id}/branch`, { ask: box.value });
+      location.hash = "#/tasks/" + r.task;
+      return r;
+    }, "Branched") }, "Run as a new task");
+    btn.replaceWith(h("div", { class: "branch-edit" }, box, h("div", { class: "row small", style: "margin-top:6px" }, go,
+      h("span", { class: "muted" }, "Same project, permissions and model. This task stays as it is."))));
+    box.focus();
+  };
+  return btn;
+}
+
+// Forge's note on how a step goes: Progress, Found, Decided (which you
+// can correct), Stuck. The tool calls that led to it are folded under it.
+const STEP_WORDS = { progress: "Progress", found: "Found", decided: "Decided", stuck: "Stuck" };
+function stepNote(t, m) {
+  const kind = STEP_WORDS[m.note] ? m.note : "progress";
+  const correct = kind === "decided" && h("button", { class: "link small", title: "Tell it what to do instead; it reads this at its next step",
+    onclick: () => {
+      const box = document.querySelector('[data-keep="reply-' + t.id + '"]');
+      if (!box) return;
+      box.value = "About “" + shortText(m.text || "", 80) + "”: ";
+      box.focus();
+    } }, "Correct me");
+  return h("div", { class: "step-note " + kind },
+    h("div", { class: "row", style: "gap:8px;align-items:baseline" },
+      h("span", { class: "step-kind" }, STEP_WORDS[kind]),
+      h("span", {}, inline(m.text || "", t.workspace ? t.id : null)),
+      m.at && h("span", { class: "muted small" }, ago(m.at)),
+      correct),
+    m.evidence && h("div", { class: "muted small step-evidence" }, m.evidence),
+    m.tools && toolsFolded(m.tools));
+}
+function toolsFolded(tools) {
+  const names = [];
+  for (const c of tools) if (names[names.length - 1] !== c.name) names.push(c.name);
+  return h("details", { class: "msg-more small step-tools", "data-deep-open": "1" },
+    h("summary", { class: "muted" }, tools.length === 1 ? "1 tool call: " + names[0] : tools.length + " tool calls: " + shortText(names.join(", "), 90)),
+    h("ol", { class: "small" }, tools.map((c) => h("li", {},
+      h("code", {}, c.name), c.args ? h("span", { class: "muted" }, " " + shortText(String(c.args), 140)) : "",
+      c.result ? h("div", { class: "muted mono step-result" }, shortText(String(c.result), 240)) : ""))));
 }
 
 // What the model wrote with its question, and the files it refers to (a
@@ -479,7 +574,7 @@ async function task(id, fresh) {
     t.branch && !running && changesSection(t),
     !t.branch && t.workspace && await snapshotSection(t, running),
     await taskMockups(t.id),
-    runs.length ? h("details", { class: "runs", open: runsOpen || null, ontoggle: (e) => { runsOpen = e.currentTarget.open; } },
+    runs.length ? h("details", { class: "runs", open: runsOpen || null, "data-deep-open": "1", ontoggle: (e) => { runsOpen = e.currentTarget.open; } },
       h("summary", {}, h("h2", { style: "display:inline" }, "Runs"), h("span", { class: "muted small" }, " " + runs.length + " · each run's steps, costs and checks")),
       runs.map((r) => runCard(r, r === latest, (d.costs || []).find((c) => c.run_id === r.id), (d.why_model || {})[r.id])))
       : null

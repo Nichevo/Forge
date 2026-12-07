@@ -248,7 +248,26 @@ function markdown(text, runId, taskId) {
       const lang = line.slice(3).trim().toLowerCase();
       const code = [];
       while (++i < lines.length && !lines[i].startsWith("```")) code.push(lines[i]);
-      out.append(lang === "mermaid" ? diagram(code.join("\n")) : h("pre", {}, code.join("\n")));
+      out.append(lang === "mermaid" ? diagram(code.join("\n")) : ["math", "latex", "tex"].includes(lang) ? maths(code.join("\n"), true) : h("pre", {}, code.join("\n")));
+      continue;
+    }
+    // A maths block: $$ … $$ or \[ … \], on one line or several.
+    const open = line.trim().match(/^(\$\$|\\\[)/);
+    if (open) {
+      const close = open[1] === "$$" ? "$$" : "\\]";
+      const rest = line.trim().slice(2);
+      const tex = [];
+      if (rest.endsWith(close) && rest.length >= 2) tex.push(rest.slice(0, -2));
+      else {
+        tex.push(rest);
+        let j = i;
+        while (++j < lines.length && !lines[j].trim().endsWith(close)) tex.push(lines[j]);
+        if (j >= lines.length) { para.push(line.trim()); continue; }
+        tex.push(lines[j].trim().slice(0, -2));
+        i = j;
+      }
+      flush(); list = null;
+      out.append(maths(tex.join("\n"), true));
       continue;
     }
     const heading = line.match(/^(#{1,4})\s+(.*)/);
@@ -297,7 +316,9 @@ function fileLineLink(taskId, p, asCode) {
 
 function inline(text, taskId) {
   const parts = [];
-  const re = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  // Bold, code, and maths: \( … \), or $ … $ with no space inside its
+  // ends and no figure after it (so "$5 and $10" stays money).
+  const re = /(\*\*[^*]+\*\*|`[^`]+`|\\\(.+?\\\)|\$(?=[^\s\d$])[^$\n]*?[^\s$\\]\$(?!\d)|\$[a-zA-Z]\$)/g;
   const plain = (t) => {
     if (!taskId) return parts.push(t);
     for (const p of fileLinePieces(t)) parts.push(typeof p === "string" ? p : fileLineLink(taskId, p, false));
@@ -307,6 +328,8 @@ function inline(text, taskId) {
     if (m.index > last) plain(text.slice(last, m.index));
     const tok = m[0];
     if (tok.startsWith("**")) parts.push(h("strong", {}, tok.slice(2, -2)));
+    else if (tok.startsWith("\\(")) parts.push(maths(tok.slice(2, -2), false));
+    else if (tok.startsWith("$")) parts.push(maths(tok.slice(1, -1), false));
     else {
       const code = tok.slice(1, -1);
       const one = taskId && fileLinePieces(code);
@@ -316,6 +339,37 @@ function inline(text, taskId) {
   }
   if (last < text.length) plain(text.slice(last));
   return parts;
+}
+
+// ---------- Maths ----------
+
+// Maths in an answer, drawn by KaTeX (served by Forge itself, loaded the
+// first time an answer has some). Until it has loaded, and if it can't
+// draw something, the TeX shows as code.
+const mathsState = { loading: null, waiting: [] };
+function loadMaths() {
+  if (window.katex) return Promise.resolve();
+  if (!mathsState.loading) {
+    mathsState.loading = new Promise((ok, fail) => {
+      document.head.append(h("link", { rel: "stylesheet", href: "/katex/katex.min.css" }));
+      const s = h("script", { src: "/katex/katex.min.js" });
+      s.onload = ok; s.onerror = fail;
+      document.head.append(s);
+    });
+  }
+  return mathsState.loading;
+}
+function drawMaths(el, tex, display) {
+  try {
+    window.katex.render(tex, el, { displayMode: display, throwOnError: false, trust: false, maxExpand: 200 });
+  } catch (e) { el.replaceChildren(h("code", {}, tex)); }
+}
+function maths(tex, display) {
+  const el = h(display ? "div" : "span", { class: "maths" + (display ? " block" : ""), title: tex });
+  if (window.katex) { drawMaths(el, tex, display); return el; }
+  el.append(h("code", {}, tex));
+  loadMaths().then(() => drawMaths(el, tex, display), () => {});
+  return el;
 }
 
 // ---------- Diagrams ----------

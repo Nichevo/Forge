@@ -76,6 +76,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/close", post(close_task))
         .route("/api/tasks/:id/reopen", post(reopen_task))
         .route("/api/tasks/:id/notes", post(add_note))
+        .route("/api/tasks/:id/branch", post(task_actions::branch_task))
+        .route("/api/quick", post(crate::quick_api::ask))
         .route("/api/tasks/:id/stop", post(stop_task))
         .route("/api/tasks/:id/drop", post(drop_task))
         .route("/api/tasks/:id/done", post(done_task))
