@@ -168,23 +168,49 @@ impl Store {
         Ok(())
     }
 
-    /// The average GPU power sampled during each run that has samples.
-    pub fn average_power_by_run(&self) -> Result<std::collections::HashMap<i64, f64>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT run_id, AVG(power_w) FROM resource_samples
-             WHERE run_id IS NOT NULL AND power_w IS NOT NULL GROUP BY run_id",
-        )?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    /// Average GPU power draw (watts) of each of `runs`, where samples
+    /// recorded it. Kept on the run when its samples are saved: the
+    /// samples table holds a row a second of every run, too many to
+    /// average each time.
+    pub fn average_power_of(&self, runs: &[i64]) -> Result<std::collections::HashMap<i64, f64>> {
+        self.by_run(
+            "SELECT id, avg_power_w FROM runs WHERE avg_power_w IS NOT NULL AND id IN",
+            "",
+            runs,
+        )
     }
 
-    /// US dollars each run spent on cloud models.
-    pub fn spend_by_run(&self) -> Result<std::collections::HashMap<i64, f64>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT run_id, SUM(usd) FROM spend WHERE run_id IS NOT NULL GROUP BY run_id",
-        )?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    /// US dollars each of `runs` spent on cloud models.
+    pub fn spend_of(&self, runs: &[i64]) -> Result<std::collections::HashMap<i64, f64>> {
+        self.by_run(
+            "SELECT run_id, SUM(usd) FROM spend WHERE run_id IN",
+            "GROUP BY run_id",
+            runs,
+        )
+    }
+
+    /// `head (ids…) tail`, a few hundred ids at a time.
+    fn by_run(
+        &self,
+        head: &str,
+        tail: &str,
+        runs: &[i64],
+    ) -> Result<std::collections::HashMap<i64, f64>> {
+        let mut out = std::collections::HashMap::new();
+        for chunk in runs.chunks(500) {
+            let ids = chunk
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut stmt = self.conn.prepare(&format!("{head} ({ids}) {tail}"))?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)))?;
+            for row in rows {
+                let (k, v) = row?;
+                out.insert(k, v);
+            }
+        }
+        Ok(out)
     }
 
     /// US dollars spent on cloud models since `since`.

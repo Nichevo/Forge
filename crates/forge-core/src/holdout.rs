@@ -67,8 +67,12 @@ fn save_trials(store: &Store, t: &[Trial]) -> Result<()> {
 }
 
 /// How good a past task was: its best review score, or 8 for a thumbs up.
-fn score_before(store: &Store, task: &Task, liked: &HashSet<i64>) -> Result<Option<f64>> {
-    let grades = store.latest_grades()?;
+fn score_before(
+    store: &Store,
+    task: &Task,
+    liked: &HashSet<i64>,
+    grades: &std::collections::HashMap<i64, crate::store::Grade>,
+) -> Result<Option<f64>> {
     let mut best: Option<f64> = None;
     for r in store.list_runs(Some(task.id))? {
         let s = grades
@@ -112,6 +116,7 @@ pub fn start(
         return Ok(None);
     }
     let liked: HashSet<i64> = store.thumbs_up_runs()?.into_iter().collect();
+    let grades = store.latest_grades()?;
     let batch = format!(
         "replay-holdout-f{}-{}",
         f.id,
@@ -119,7 +124,7 @@ pub fn start(
     );
     let mut pairs = Vec::new();
     for t in &hold {
-        let Some(before) = score_before(store, t, &liked)? else {
+        let Some(before) = score_before(store, t, &liked, &grades)? else {
             continue;
         };
         let r = store.add_task(&NewTask {
@@ -160,7 +165,8 @@ pub fn start(
 }
 
 /// The average before and after for a trial's pairs that have an answer:
-/// a replay that failed counts as 0; one not scored yet is left out.
+/// a replay that failed counts as 0; one not scored yet, or cancelled, is
+/// left out.
 /// Also whether every replay is finished and scored.
 fn compare(store: &Store, t: &Trial) -> Result<(f64, f64, usize, bool)> {
     let grades = store.latest_grades()?;
@@ -170,7 +176,9 @@ fn compare(store: &Store, t: &Trial) -> Result<(f64, f64, usize, bool)> {
             continue;
         };
         let now = match task.status {
-            TaskStatus::Failed | TaskStatus::Cancelled => Some(0.0),
+            // A replay you cancelled says nothing about the fix.
+            TaskStatus::Cancelled => continue,
+            TaskStatus::Failed => Some(0.0),
             TaskStatus::Done => store
                 .list_runs(Some(task.id))?
                 .iter()
@@ -231,6 +239,17 @@ pub fn judge(store: &Store) -> Result<Vec<String>> {
         let late = Utc::now() - t.started > Duration::days(GIVE_UP_DAYS);
         if !done && !late {
             continue;
+        }
+        // Judged late: replays that never ran are not needed any more.
+        for (_, replay, _) in &t.pairs {
+            if let Some(r) = store.get_task(*replay)? {
+                if matches!(
+                    r.status,
+                    TaskStatus::Queued | TaskStatus::Ready | TaskStatus::HandedBack
+                ) {
+                    store.set_task_status(r.id, TaskStatus::Cancelled)?;
+                }
+            }
         }
         let title = store
             .get_lookback_finding(t.finding)?
@@ -493,6 +512,58 @@ mod tests {
             .for_project("p")
             .is_empty());
         assert_eq!(trials(&store).unwrap()[0].kept, Some(false));
+    }
+
+    #[test]
+    fn cancelled_replays_dont_count_and_late_leftovers_are_cancelled() {
+        let store = Store::open_in_memory().unwrap();
+        let cfg = ForgeConfig::default();
+        for i in 0..6 {
+            done_task(&store, &format!("Task {i}"), 9.0);
+        }
+        let mut rules = crate::rules::Rules::load(&store).unwrap();
+        rules.add(None, "Be brief").unwrap();
+        rules.save(&store).unwrap();
+        let id = store
+            .upsert_lookback_finding(&NewFinding {
+                key: "k2".into(),
+                kind: "lesson".into(),
+                title: "Too long".into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .0;
+        let f = store.get_lookback_finding(id).unwrap().unwrap();
+        let opt = json!({"kind": "rule", "text": "Be brief"});
+        start(&store, &cfg, &f, &opt).unwrap().unwrap();
+        let pairs = trials(&store).unwrap()[0].pairs.clone();
+        // You cancel one replay; one scores as well as before; one never runs.
+        store
+            .set_task_status(pairs[0].1, TaskStatus::Cancelled)
+            .unwrap();
+        let run = store.start_run(pairs[1].1, "local", "m", None).unwrap();
+        store
+            .finish_run(run, RunStatus::Succeeded, "x", None, None)
+            .unwrap();
+        store.set_task_status(pairs[1].1, TaskStatus::Done).unwrap();
+        store
+            .add_grade(&crate::store::NewGrade {
+                run_id: run,
+                score: Some(9.0),
+                ..Default::default()
+            })
+            .unwrap();
+        // Three days later it is judged on what came in.
+        let mut all = trials(&store).unwrap();
+        all[0].started = Utc::now() - Duration::days(4);
+        save_trials(&store, &all).unwrap();
+        let said = judge(&store).unwrap();
+        assert!(said[0].starts_with("Kept"), "{said:?}");
+        assert_eq!(
+            store.get_task(pairs[2].1).unwrap().unwrap().status,
+            TaskStatus::Cancelled,
+            "the replay that never ran is not left in the queue"
+        );
     }
 
     #[test]

@@ -97,7 +97,6 @@ pub fn set(
 /// Add up every finished run of the epic's steps.
 pub fn spent(store: &Store, cfg: &ForgeConfig, epic_id: i64) -> Result<Spent> {
     let mut s = Spent::default();
-    let epoch = DateTime::<Utc>::from_timestamp(0, 0).unwrap_or_default();
     let tasks: std::collections::BTreeSet<i64> = store
         .tasks_for_epic(epic_id)?
         .iter()
@@ -106,15 +105,13 @@ pub fn spent(store: &Store, cfg: &ForgeConfig, epic_id: i64) -> Result<Spent> {
     if tasks.is_empty() {
         return Ok(s);
     }
-    for r in crate::costs::runs(store, cfg, epoch, None)? {
-        if tasks.contains(&r.task_id) {
-            s.runs += 1;
-            s.gpu_hours += r.model_seconds / 3600.0;
-            s.tokens += r.prompt_tokens + r.completion_tokens;
-            s.cost += r.cost.unwrap_or(0.0);
-            if let Some(f) = r.finished_at {
-                s.first_run = Some(s.first_run.map_or(f, |x| x.min(f)));
-            }
+    for r in crate::costs::runs_of_tasks(store, cfg, &tasks)? {
+        s.runs += 1;
+        s.gpu_hours += r.model_seconds / 3600.0;
+        s.tokens += r.prompt_tokens + r.completion_tokens;
+        s.cost += r.cost.unwrap_or(0.0);
+        if let Some(f) = r.finished_at {
+            s.first_run = Some(s.first_run.map_or(f, |x| x.min(f)));
         }
     }
     Ok(s)

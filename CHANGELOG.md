@@ -4,6 +4,14 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.56.3
+
+- **Forge no longer steps aside from itself.** Its own background model work (scores, the variety map, quick chat) made the GPU look busy with something else, so Forge stepped aside, unloaded the model it had just loaded and kept queued work waiting, about every five minutes while the variety map learned. Calls Forge makes to this PC's models now count as Forge's own work.
+- **Faster task, cost and project pages.** Costs averaged every power reading ever kept (one a second of every run) each time. Each run now keeps its own average, so a task's page with a year of history loads in about 20 ms instead of 450 ms, and Costs, Projects, Look back and the day view in a tenth of the time.
+- **A garbled tool call no longer fails the run.** When the model server can't read the tool call a model wrote ("expected element type <function> but have <parameter>"), Forge asks again, then once more with a word on it.
+- **Fixes on trial are fairer.** A held-back replay you cancel no longer counts as a score of 0 against the fix, and replays still waiting when the trial is judged are cancelled rather than run for nothing.
+- **Event triggers hold their hourly cap** when calls arrive at the same moment, keep a tidier record, and one unreadable GitHub answer no longer stops the other triggers' look.
+
 ## 0.56.2
 
 - **A research pair is one conversation.** Its drafts and reviews no longer show as separate tasks ([pair A1], [pair B1]…) in the task list, and they no longer notify you one by one: you get one notification when the final answer is written, saying how many reviews it took and why the rounds stopped. While it works, its row in the list says which turn it is on.

@@ -643,6 +643,7 @@ impl Backend {
 
     /// Turn texts into vectors with an embedding model, one per text.
     pub async fn embed(&self, model: &str, input: &[String]) -> Result<Vec<Vec<f32>>> {
+        let _busy = self.config.is_local().then(OwnWork::start);
         let out = match &self.client {
             Client::Ollama(c) => c.embed(model, input).await?,
             Client::OpenAi(c) => c.embed(model, input).await?,
@@ -700,6 +701,7 @@ impl Backend {
         options: &ChatOptions,
         on_token: impl FnMut(&str),
     ) -> Result<ChatResult> {
+        let _busy = self.config.is_local().then(OwnWork::start);
         match &self.client {
             Client::Ollama(c) => c.chat(model, messages, tools, options, on_token).await,
             Client::OpenAi(c) => c.chat(model, messages, tools, options, on_token).await,
@@ -707,6 +709,42 @@ impl Backend {
             Client::Human => bail!("'{}' is a person, not a model", self.config.name),
         }
     }
+}
+
+/// Forge's own model calls on this PC's model servers: tasks, and the
+/// background work (scores, the variety map, the bench, quick chat) that
+/// runs outside any task. While one is out, or just after, a busy GPU is
+/// Forge's own doing, not a reason to step aside for something else.
+static OWN_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static OWN_LAST_END_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+struct OwnWork;
+
+impl OwnWork {
+    fn start() -> OwnWork {
+        OWN_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        OwnWork
+    }
+}
+
+impl Drop for OwnWork {
+    fn drop(&mut self) {
+        OWN_LAST_END_MS.store(
+            chrono::Utc::now().timestamp_millis(),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        OWN_CALLS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Is Forge asking a model on this PC now, or did it within `within`?
+pub fn own_model_work(within: std::time::Duration) -> bool {
+    use std::sync::atomic::Ordering;
+    if OWN_CALLS.load(Ordering::SeqCst) > 0 {
+        return true;
+    }
+    let last = OWN_LAST_END_MS.load(Ordering::SeqCst);
+    last > 0 && chrono::Utc::now().timestamp_millis() - last < within.as_millis() as i64
 }
 
 #[cfg(test)]
@@ -736,6 +774,15 @@ url = "https://api.example.com/v1"
 api_key_env = "EXAMPLE_API_KEY"
 cloud = true
 "#;
+
+    #[test]
+    fn own_model_work_counts_while_out_and_just_after() {
+        {
+            let _w = OwnWork::start();
+            assert!(own_model_work(std::time::Duration::ZERO));
+        }
+        assert!(own_model_work(std::time::Duration::from_secs(60)));
+    }
 
     #[test]
     fn parses_several_backends() {

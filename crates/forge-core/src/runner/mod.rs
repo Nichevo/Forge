@@ -1053,6 +1053,26 @@ pub async fn run_task<H: RunHooks>(
                         .await;
                 }
             }
+            // The model server could not read the tool call the model
+            // wrote (Ollama: "expected element type <function> but have
+            // <parameter>"): ask again, then once more with a word on it,
+            // rather than fail the whole run on one garbled turn.
+            let mut garbled = 0;
+            while garbled < 2
+                && result
+                    .as_ref()
+                    .is_err_and(|e| garbled_call(&format!("{e:#}")))
+            {
+                garbled += 1;
+                store.add_event(run_id, "note", &json!({"garbled_tool_call": garbled}))?;
+                let mut again = messages.clone();
+                if garbled == 2 {
+                    again.push(ChatMessage::user(GARBLED_NUDGE));
+                }
+                result = backend
+                    .chat(&opts.model, &again, &specs, &chat_opts, |t| hooks.token(t))
+                    .await;
+            }
             let mut reply = match result {
                 Ok(r) => r,
                 Err(e) => break LoopEnd::Failed(format!("{e:#}")),
@@ -2255,6 +2275,20 @@ pub async fn run_task<H: RunHooks>(
 
 /// How many times a run asks a model to carry on after it stopped short.
 pub const MAX_NUDGES: usize = 2;
+
+/// Said to a model whose tool call the model server could not read twice.
+const GARBLED_NUDGE: &str = "Your last reply had a tool call the model server could not read. \
+Write the tool call again in the usual tool call format, with each argument once.";
+
+/// Is this model server error a tool call it could not read? Those come
+/// from the model's own output, so asking again usually goes through.
+fn garbled_call(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    e.contains("expected element type")
+        || e.contains("error parsing tool call")
+        || e.contains("failed to parse tool call")
+        || (e.contains("tool call") && e.contains("unexpected"))
+}
 
 /// How long Ollama keeps a task's model loaded after its last request.
 pub const KEEP_LOADED: &str = "30m";

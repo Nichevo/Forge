@@ -575,9 +575,22 @@ CREATE TABLE page_use (
 );
 "#;
 
+/// Schema 30 (0.56.3): each run's average GPU power, kept on the run when
+/// its samples are saved, so costs no longer average every sample ever
+/// taken (a row a second of every run). Runs by start time, for the health
+/// report's weeks.
+pub(super) const MIGRATION_30: &str = r#"
+ALTER TABLE runs ADD COLUMN avg_power_w REAL;
+CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at);
+UPDATE runs SET avg_power_w = (
+    SELECT AVG(power_w) FROM resource_samples
+    WHERE resource_samples.run_id = runs.id AND power_w IS NOT NULL
+);
+"#;
+
 /// Every migration in order; the schema version is how many have run.
 /// Add a new one at the end.
-pub(super) const MIGRATIONS: [&str; 29] = [
+pub(super) const MIGRATIONS: [&str; 30] = [
     MIGRATION_1,
     MIGRATION_2,
     MIGRATION_3,
@@ -607,4 +620,5 @@ pub(super) const MIGRATIONS: [&str; 29] = [
     MIGRATION_27,
     MIGRATION_28,
     MIGRATION_29,
+    MIGRATION_30,
 ];

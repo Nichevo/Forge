@@ -104,6 +104,10 @@ fn start(
     title: &str,
     text: &str,
 ) -> Result<Option<i64>, ApiError> {
+    // One event at a time: two calls at once could both pass the cap, and
+    // the second save would drop the first's record.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let store = shared.store()?;
     let mut st = events::state(&store)?;
     if !events::allow(&mut st, t, Utc::now()) {
@@ -277,7 +281,18 @@ async fn github_tick(shared: &Arc<Shared>) -> anyhow::Result<()> {
                 continue;
             }
         };
-        let list: Value = resp.json().await?;
+        let list: Value = match resp.json().await {
+            Ok(v) => v,
+            Err(e) => {
+                let mut st = events::state(&store)?;
+                st.last.insert(
+                    t.id.clone(),
+                    format!("GitHub's answer could not be read: {e}"),
+                );
+                events::save_state(&store, &st)?;
+                continue;
+            }
+        };
         let mut st = events::state(&store)?;
         let first_look = !st.seen.contains_key(&t.id);
         let seen = st.seen.get(&t.id).cloned().unwrap_or_default();
@@ -308,7 +323,11 @@ async fn github_tick(shared: &Arc<Shared>) -> anyhow::Result<()> {
                 break; // over the hourly cap: the rest wait for the next look
             }
             let mut st = events::state(&store)?;
-            st.seen.entry(t.id.clone()).or_default().push(n);
+            let seen = st.seen.entry(t.id.clone()).or_default();
+            seen.push(n);
+            // The newest are enough: GitHub lists at most 50 at a time.
+            let extra = seen.len().saturating_sub(events::SEEN_KEPT);
+            seen.drain(..extra);
             events::save_state(&store, &st)?;
         }
     }

@@ -71,11 +71,15 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                 let mut never = limits.never_step_aside_for.clone();
                 never.extend(shared.never_aside_list.locked().iter().cloned());
                 forge_core::aside::ignore(&mut r, &never);
+                // Forge's own model calls outside tasks (scores, the
+                // variety map, quick chat) busy the GPU too: not a reason to
+                // step aside from itself.
                 let generating = shared
                     .running
                     .locked()
                     .values()
-                    .any(|(t, _)| t.paused.is_none());
+                    .any(|(t, _)| t.paused.is_none())
+                    || forge_core::backend::own_model_work(Duration::from_secs(6));
                 let why = r.step_aside(limits, generating);
                 {
                     let mut now = shared.stepping_aside.locked();

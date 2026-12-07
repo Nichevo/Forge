@@ -143,8 +143,17 @@ pub fn upsert(store: &Store, mut t: Trigger, new_key: impl FnOnce() -> String) -
 pub fn remove(store: &Store, id: &str) -> Result<()> {
     let mut list = load(store)?;
     list.retain(|o| o.id != id);
-    store.set_setting(TRIGGERS, &json!(list))
+    store.set_setting(TRIGGERS, &json!(list))?;
+    // And what it did, so its record doesn't stay behind.
+    let mut st = state(store)?;
+    st.fired.remove(id);
+    st.seen.remove(id);
+    st.last.remove(id);
+    save_state(store, &st)
 }
+
+/// Issue numbers kept per GitHub trigger, newest last.
+pub const SEEN_KEPT: usize = 500;
 
 /// May the trigger start another task now? Records it if so.
 pub fn allow(s: &mut State, t: &Trigger, now: DateTime<Utc>) -> bool {
