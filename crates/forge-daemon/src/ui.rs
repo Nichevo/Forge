@@ -31,6 +31,7 @@ const SCRIPT: &str = concat!(
     include_str!("ui/js/09-epics.js"),
     include_str!("ui/js/10-this-pc.js"),
     include_str!("ui/js/11-library.js"),
+    include_str!("ui/js/11b-research.js"),
     include_str!("ui/js/12-settings.js"),
     include_str!("ui/js/13-code-view.js"),
     include_str!("ui/js/14-start.js"),

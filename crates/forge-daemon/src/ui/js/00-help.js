@@ -196,6 +196,7 @@ function addHelp(root) {
     const text = first && first.nodeType === 3 ? first.textContent.trim() : "";
     const help = HELP[text];
     if (!help) continue;
-    el.append(infoTip("h-" + text.toLowerCase().replace(/[^a-z0-9]+/g, "-"), "What " + text + " means", ...help.map(helpParagraph)));
+    const why = WHY[text] && h("p", { class: "small" }, h("a", { href: "#/research/" + WHY[text] }, "Why? The research behind this ›"));
+    el.append(infoTip("h-" + text.toLowerCase().replace(/[^a-z0-9]+/g, "-"), "What " + text + " means", ...help.map(helpParagraph), why || ""));
   }
 }
