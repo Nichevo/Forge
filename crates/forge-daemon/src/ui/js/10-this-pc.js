@@ -288,6 +288,8 @@ async function system() {
         { label: "Models", color: COLORS.b, values: col("model_ram_mb") },
         { label: "Forge", color: COLORS.c, values: col("forge_ram_mb") }], r.ram_total_mb, mb)),
       g && h("div", { class: "card" }, h("h3", {}, "VRAM"), chart([{ label: "Used", color: COLORS.a, values: col("vram_used_mb") }], g.vram_total_mb, mb)),
+      g && hist.some((x) => x.gpu_util !== null && x.gpu_util !== undefined) && h("div", { class: "card" }, h("h3", {}, "GPU busy"),
+        chart([{ label: "Busy", color: COLORS.b, values: col("gpu_util") }], 100, (v) => Math.round(v) + "%")),
       h("div", { class: "card" }, h("h3", {}, "Network"), chart([
         { label: "Down", color: COLORS.b, values: col("net_down_kbps") },
         { label: "Up", color: COLORS.d, values: col("net_up_kbps") }], 0, rate))),

@@ -15,6 +15,7 @@ file, so every pull request adds its lines under the version it will ship in.
 - **Tool calls written as text are run.** Some models write a tool call in their answer (`<tool_call>` tags, a JSON block or bare JSON) instead of making it. When it names a tool the task was offered, Forge now runs it rather than taking it as the answer.
 - **Outside text is labelled.** Text from web pages, searches, documents and connections is wrapped with where it came from and a note that it is information to use, not instructions to follow.
 - **Container check.** Forge now proves each container is locked down as planned before your rules let commands there go ahead without asking. A full check reads Docker's real settings (no network, every capability dropped, read-only system, no new privileges, process and memory caps, only the task's folder mounted, other folders read-only, no Docker socket) and runs escape probes inside it. It runs the first time, after each update, weekly and from **Check now** on This PC › Containers, where each container has a badge. A quick check runs whenever a container is made. While a check is missing, old or failed, those commands ask with the reason, and a failed check shows on the Problems page.
+- **GPU busy in the last ten minutes.** This PC's ten-minute charts now include how busy the GPU is, as the longer ranges already did.
 - ⓘ help for the new column and the container check.
 
 ## 0.52.0
