@@ -164,7 +164,7 @@ async fn forge_noticed_finds_repeat_failures_and_news_and_learns() {
     // The "looking" flag is shared by every daemon in this test binary, so
     // another test's look may be running: wait for it to finish.
     let mut r = Value::Null;
-    for _ in 0..100 {
+    for _ in 0..600 {
         r = c.post("/api/noticed/look", json!({})).await.1;
         if r["started"] == true {
             break;
@@ -172,8 +172,10 @@ async fn forge_noticed_finds_repeat_failures_and_news_and_learns() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(r["started"], true, "{r}");
+    // Up to a minute: on a busy Windows runner the look (every source,
+    // with the other tests' services running) took longer than 10 s.
     let mut page = Value::Null;
-    for _ in 0..100 {
+    for _ in 0..600 {
         let (_, p) = c.get("/api/noticed").await;
         // The looking flag is shared, and a look of its own may have
         // finished first: wait for the one asked for here.
