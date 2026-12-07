@@ -526,8 +526,10 @@ async function render(fresh) {
     if (seq !== renderSeq || !node) return;
     const tabs = pageTabs(view.name);
     const deep = isDeep(view.name);
-    if (tabs) { tabs.append(detailSwitch(view.name)); node = h("div", {}, tabs, node); }
-    else node = h("div", {}, h("div", { class: "page-head" }, detailSwitch(view.name)), node);
+    // The switch shows only where Deep changes something on the page.
+    const sw = hasDeepParts(node) ? detailSwitch(view.name) : null;
+    if (tabs) { if (sw) tabs.append(sw); node = h("div", {}, tabs, node); }
+    else if (sw) node = h("div", {}, h("div", { class: "page-head" }, sw), node);
     const main = document.getElementById("main");
     main.classList.toggle("deep", deep);
     // Keep what the person is typing when the page refreshes itself.
@@ -561,6 +563,8 @@ async function render(fresh) {
 // page marked .deep-only show only in Deep; <details data-deep-open> open
 // by themselves in Deep.
 let lastDeepKey = "";
+const DEEP_PARTS = ".deep-only, .simple-only, details[data-deep-open]";
+function hasDeepParts(node) { return !!(node && node.querySelector && node.querySelector(DEEP_PARTS)); }
 function detailPage(name) { return PAGE_OF[name] || name; }
 function isDeep(name) {
   const own = readStore("forge-detail:" + detailPage(name));

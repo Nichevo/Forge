@@ -4,6 +4,10 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.56.1
+
+- **Deep now shows something.** Deep only revealed parts that a few pages marked, so on most pages (and on any task that had not run yet) it changed nothing. A task's page now has **Task details** in Deep: its full ask, model, freedom, Python, folder, branch, what it waits for and how often it was handed back, even before it runs. The Simple / Deep switch now shows only on pages where Deep changes something.
+
 ## 0.56.0
 
 - **Research pair.** A third choice on the ask box's Options, next to Two minds. One model drafts; a second reviews it with concrete suggestions, criticism and a **% complete**; the first revises and answers each point (fixed, or disagree and why). They go back and forth until both rate it at the threshold (85% by default), after four reviews, at the time budget, or when two rounds bring no gain. Then a finishing model writes the tidy final answer, with sources and a **What changed through review** list. Every round stays on the task page with both models' % meters. Settings › Research pair sets the threshold, rounds, minutes and finishing model.
