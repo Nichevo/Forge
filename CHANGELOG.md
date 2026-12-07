@@ -4,6 +4,12 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.56.2
+
+- **A research pair is one conversation.** Its drafts and reviews no longer show as separate tasks ([pair A1], [pair B1]…) in the task list, and they no longer notify you one by one: you get one notification when the final answer is written, saying how many reviews it took and why the rounds stopped. While it works, its row in the list says which turn it is on.
+- **The debate, folded.** On the task's page the final answer reads on its own; every draft and review, in full with the tools each used, sits folded under **See the debate** above it, with the % each gave. The page follows the turns as they are written.
+- **How creative, how tough.** Settings › Research pair gains **Drafter** (Careful, Steady, Balanced, Bold, Wild) and **Reviewer** (Gentle, Fair, Expert, Demanding, Harsh). Creativity changes what the drafter is told and its temperature; toughness changes how hard the reviewer pushes and how strictly it rates. A task's page can change both for that task.
+
 ## 0.56.1
 
 - **Deep now shows something.** Deep only revealed parts that a few pages marked, so on most pages (and on any task that had not run yet) it changed nothing. A task's page now has **Task details** in Deep: its full ask, model, freedom, Python, folder, branch, what it waits for and how often it was handed back, even before it runs. The Simple / Deep switch now shows only on pages where Deep changes something.

@@ -30,9 +30,24 @@ async function tasks() {
     : h("div", { class: "table-wrap" }, h("table", {},
       h("tr", {}, h("th", {}, "#"), h("th", {}, "Task"), h("th", {}, "Status"), h("th", {}, "Project"), h("th", {}, "Role"), h("th", {}, "Updated")),
       shown.map((t) => h("tr", { class: "clickable", onclick: () => (location.hash = "#/tasks/" + t.id) },
-        h("td", {}, t.id), h("td", {}, t.title), h("td", {}, pill(t.status)),
+        h("td", {}, t.id), h("td", {}, t.title, pairNowLine(t)), h("td", {}, pill(pairStatus(t))),
         h("td", {}, projectTag(t.project)), h("td", {}, t.role || ""), h("td", { class: "muted" }, ago(t.updated_at))))))
   );
+}
+
+// A research pair in the list: one row, with the turn it is on. Its
+// turns are not listed on their own.
+function pairNowLine(t) {
+  const p = t.pair_now;
+  if (!p) return t.minds === 3 ? h("div", { class: "muted small" }, "Research pair") : "";
+  const doing = p.status === "running" ? " · writing now" : p.status === "queued" ? " · next up" : "";
+  return h("div", { class: "muted small" }, "Research pair · " + p.turn + (p.model ? " by " + p.model : "") + doing +
+    (p.reviews ? " · " + p.reviews + (p.reviews === 1 ? " review" : " reviews") + " so far" : ""));
+}
+// While a pair's turn runs, the pair is working, though its own run
+// (the final answer) has not started.
+function pairStatus(t) {
+  return t.pair_now && t.pair_now.status === "running" && t.status === "queued" ? "running" : t.status;
 }
 
 // One task in the Expanded list: its header, and its conversation.
@@ -47,7 +62,7 @@ function taskCard(t) {
     h("div", { class: "task-head", onclick: () => { open ? tasksClosed.add(t.id) : tasksClosed.delete(t.id); render(); } },
       h("span", { class: "muted" }, "#" + t.id),
       h("span", { class: "task-title" }, t.title),
-      pill(t.status === "waiting" ? "waiting" : t.status)),
+      pill(pairStatus(t))),
     h("div", { class: "task-meta" },
       projectTag(t.project), t.role && h("span", {}, "role " + t.role),
       last && h("span", {}, h("b", {}, last.run.model), last.run.backend ? " on " + last.run.backend : ""),
@@ -130,7 +145,12 @@ function chatView(t, conv, clamp, live) {
   const openAsk = t.status === "waiting" && lastAsk >= 0 && !conv.slice(lastAsk + 1).some((m) => m.who === "you") ? lastAsk : -1;
   const openCard = openAsk >= 0 && hasChoices(conv[openAsk].asked);
   const lastAnswer = conv.map((m) => m.who === "model" || m.who === "error").lastIndexOf(true);
+  // A research pair's turns: one folded "debate" where the first one was,
+  // so the conversation reads as your ask and the final answer.
+  const turns = conv.filter((m) => m.who === "pair");
+  const firstTurn = conv.findIndex((m) => m.who === "pair");
   const items = conv.map((m, i) => {
+    if (m.who === "pair") return i === firstTurn ? pairDebate(t, turns) : null;
     if (m.who === "ask" && hasChoices(m.asked) && !clamp)
       return h("div", { class: "event msg ask" }, h("div", { class: "who" }, "Forge asks you" + (m.at ? " · " + ago(m.at) : "")), askContext(t, m.asked), questionCard(t, m, i === openAsk));
     if (m.who === "forge") return h("div", { class: "msg-note muted small" }, m.body);
@@ -178,6 +198,47 @@ function chatView(t, conv, clamp, live) {
     return el;
   });
   return h("div", { class: "chat" }, items, openCard && !clamp ? null : replyBox(t));
+}
+
+// The research pair's back-and-forth, folded by default: the summary says
+// where it is (or how it went), and opening it shows every draft and
+// review in full, with the tools each used.
+const PAIR_CREATIVITY = ["Careful", "Steady", "Balanced", "Bold", "Wild"];
+const PAIR_TOUGHNESS = ["Gentle", "Fair", "Expert", "Demanding", "Harsh"];
+const PAIR_STYLE_HELP = {
+  creativity: "Drafter: Careful sticks to well-sourced facts at a low temperature; Bold and Wild look for unusual angles and original ideas at a higher one, labelling speculation. Balanced leaves the model as tuned.",
+  toughness: "Reviewer: Gentle raises only what matters and rates generously; Demanding and Harsh challenge every claim, hunt for counter-evidence and rate strictly. Expert is a fair expert check.",
+};
+function pairDebate(t, turns) {
+  const going = turns.find((m) => m.working);
+  const next = turns.find((m) => m.pending);
+  const done = turns.filter((m) => !m.working && !m.pending);
+  const reviews = done.filter((m) => m.pair_who === "B").length;
+  const lastPct = (who) => { const x = [...done].reverse().find((m) => m.pair_who === who && m.percent != null); return x ? x.percent + "%" : null; };
+  const where = going ? going.label + " by " + (going.model || "the " + going.role) + " is being written now"
+    : next ? next.label + " is next"
+    : "";
+  const tally = [reviews ? reviews + (reviews === 1 ? " review" : " reviews") : "", lastPct("A") && "drafter " + lastPct("A"), lastPct("B") && "reviewer " + lastPct("B")].filter(Boolean).join(" · ");
+  const summary = "See the debate" + (done.length ? " (" + done.length + (done.length === 1 ? " turn" : " turns") + ")" : "") +
+    (tally ? " · " + tally : "") + (where ? " · " + where : "");
+  return h("details", { class: "pair-debate", "data-keep": "debate-" + t.id },
+    h("summary", { class: "link" }, summary),
+    h("div", { class: "pair-turns" }, turns.map((m) => {
+      const head = (m.pair_who === "A" ? "Drafter" : "Reviewer") + " · " + m.label + (m.model ? " · " + m.model : "") +
+        (m.percent != null ? " · " + m.percent + "% complete" : "") + (m.at && !m.pending ? " · " + ago(m.at) : "");
+      const body = m.pending ? h("span", { class: "muted" }, "Waiting for its turn.")
+        : m.working ? liveReply(m.live || "")
+        : m.failed ? h("span", {}, h("b", {}, "This turn did not finish: "), m.body || "no answer")
+        : markdown(m.body);
+      return h("div", { class: "event msg model pair-" + (m.pair_who === "A" ? "a" : "b") },
+        h("div", { class: "who" }, head),
+        h("div", { class: "bubble" }, body),
+        m.tools && toolsFolded(m.tools),
+        m.run && h("div", { class: "pair-stats small muted" },
+          [m.run.model + (m.run.backend ? " on " + m.run.backend : ""), m.run.total_ms ? "took " + secs(m.run.total_ms) : "",
+            m.run.cost && m.run.cost.cost ? money(m.run.cost.cost, status.currency || "") : ""].filter(Boolean).join(" · ") + " · ",
+          h("a", { href: "#/tasks/" + m.task_id }, "this turn on its own")));
+    })));
 }
 
 // A long ask (an epic step's requirements, say) as one line, with the
@@ -481,10 +542,14 @@ function statusLine(t, d, running) {
 
 let openRun = null;
 let runsOpen = false;
+// A research pair whose rounds are still going: its page follows them,
+// though the task itself is not running yet.
+let pairWatch = null;
 async function task(id, fresh) {
   if (fresh) openRun = null;
   const d = await api("GET", "/api/tasks/" + id);
   const t = d.task;
+  pairWatch = d.pair && !(d.pair.pair && d.pair.pair.finished) && !["cancelled", "paused", "done", "failed"].includes(t.status) ? String(id) : null;
   const runs = (d.runs || []).slice().sort((a, b) => b.id - a.id);
   const latest = runs[0];
   const running = t.status === "running" || t.status === "checking";
@@ -869,17 +934,25 @@ function pairCard(t, p) {
   const meter = (label, x) => h("div", { class: "meter" },
     h("div", { class: "row spread small" }, h("span", {}, label), h("span", { class: "muted" }, x ? x.percent + "%" : "–")),
     h("div", { class: "bar light" }, h("div", { style: `width:${x ? x.percent : 0}%` }), h("i", { class: "pair-line", style: `left:${s.threshold}%` })));
-  const who = (x) => x.who === "A" ? (x.round === 1 ? "Draft" : "Revision " + (x.round - 1)) : "Review " + x.round;
+  // How creative the drafter is and how hard the reviewer pushes, for this
+  // task's next turns.
+  const finished = p.pair && p.pair.finished;
+  const words = (list) => list.map((w, i) => [String(i + 1), w]);
+  const creative = select(words(p.creativity_words || PAIR_CREATIVITY), String(p.creativity || 3), { class: "small", title: PAIR_STYLE_HELP.creativity });
+  const tough = select(words(p.toughness_words || PAIR_TOUGHNESS), String(p.toughness || 3), { class: "small", title: PAIR_STYLE_HELP.toughness });
+  const save = () => api("POST", `/api/tasks/${t.id}/pair-style`, { creativity: Number(creative.value), toughness: Number(tough.value) });
+  creative.addEventListener("change", act(save, "The drafter's next turns follow it"));
+  tough.addEventListener("change", act(save, "The reviewer's next turns follow it"));
   return h("div", {}, h("h2", {}, "Research pair"),
     h("div", { class: "card" },
       h("div", { class: "muted small" }, head),
       p.pair && h("div", { class: "small", style: "margin:6px 0" }, h("b", {}, p.pair.drafter), " drafts · ", h("b", {}, p.pair.reviewer), " reviews"),
       h("div", { class: "row", style: "gap:16px;margin:8px 0" }, h("div", { class: "grow" }, meter("Drafter says", a)), h("div", { class: "grow" }, meter("Reviewer says", b))),
-      turns.map((x) => h("details", { class: "pair-turn", "data-keep": "pair-" + x.task_id, "data-deep-open": "1" },
-        h("summary", {}, h("span", { class: "pill " + (x.who === "A" ? "done" : "running") }, who(x)), " ",
-          x.model || "", x.percent !== null && x.percent !== undefined ? " · " + x.percent + "% complete" : "", " · ", pill(x.status),
-          " ", h("a", { href: "#/tasks/" + x.task_id, class: "small" }, "open")),
-        x.text ? h("div", { class: "bubble" }, markdown(x.text)) : h("div", { class: "muted small" }, "Not written yet.")))));
+      finished ? h("div", { class: "small muted" }, "Drafter: " + (PAIR_CREATIVITY[(p.creativity || 3) - 1]) + " · Reviewer: " + (PAIR_TOUGHNESS[(p.toughness || 3) - 1]))
+        : h("div", { class: "row small", style: "gap:8px" }, "Drafter ", creative, " Reviewer ", tough),
+      h("div", { class: "muted small", style: "margin-top:6px" }, turns.length
+        ? "Every draft and review is in the conversation below, folded under See the debate."
+        : "")));
 }
 
 // Arena vote: which of the two answers was better. It counts on the

@@ -1093,5 +1093,9 @@ table.kv td { word-break: break-word; }
 /* Research pair: the threshold line on each % meter, and each turn. */
 .bar .pair-line { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--text); opacity: .5; }
 .meter .bar { position: relative; }
-.pair-turn { border-top: 1px solid var(--line); padding: 6px 0; }
-.pair-turn .bubble { margin-top: 6px; }
+.pair-debate { margin: 6px 0 12px; padding: 8px 12px; border: 1px dashed var(--line); border-radius: 10px; }
+.pair-debate > summary { cursor: pointer; }
+.pair-debate .pair-turns { margin-top: 10px; display: flex; flex-direction: column; gap: 10px; }
+.pair-debate .msg.pair-b { margin-left: 28px; }
+.pair-debate .pair-stats { margin-top: 4px; }
+.pair-debate .msg.pair-b .bubble { border-left: 3px solid var(--accent, #7a5cff); }

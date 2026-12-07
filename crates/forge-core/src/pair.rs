@@ -42,6 +42,12 @@ pub struct Settings {
     pub max_minutes: u32,
     /// The model that writes the final answer; unset: the drafter.
     pub finish_model: Option<String>,
+    /// How creative the drafter is, 1 (careful) to 5 (wild); 3 is as the
+    /// model is tuned.
+    pub creativity: u32,
+    /// How hard the reviewer pushes, 1 (gentle) to 5 (harsh); 3 is a fair
+    /// expert.
+    pub toughness: u32,
 }
 
 impl Default for Settings {
@@ -51,6 +57,8 @@ impl Default for Settings {
             max_rounds: 4,
             max_minutes: 90,
             finish_model: None,
+            creativity: 3,
+            toughness: 3,
         }
     }
 }
@@ -73,9 +81,99 @@ pub fn save(store: &Store, s: &Settings) -> Result<Settings> {
             .map(str::trim)
             .filter(|m| !m.is_empty())
             .map(str::to_string),
+        creativity: s.creativity.clamp(1, 5),
+        toughness: s.toughness.clamp(1, 5),
     };
     store.set_setting(SETTING, &json!(s))?;
     Ok(s)
+}
+
+fn style_key(id: i64) -> String {
+    format!("research_pair_style:{id}")
+}
+
+/// One task's own creativity and toughness, over Settings'. Turns added
+/// after a change follow it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Style {
+    pub creativity: Option<u32>,
+    pub toughness: Option<u32>,
+}
+
+pub fn style_of(store: &Store, task_id: i64) -> Result<Style> {
+    Ok(store
+        .get_setting(&style_key(task_id))?
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default())
+}
+
+pub fn set_style(store: &Store, task_id: i64, s: &Style) -> Result<Style> {
+    let s = Style {
+        creativity: s.creativity.map(|c| c.clamp(1, 5)),
+        toughness: s.toughness.map(|t| t.clamp(1, 5)),
+    };
+    store.set_setting(&style_key(task_id), &json!(s))?;
+    Ok(s)
+}
+
+/// The creativity and toughness a task's turns use: its own, else
+/// Settings'.
+pub fn effective_style(store: &Store, task_id: i64) -> Result<(u32, u32)> {
+    let s = load(store)?;
+    let own = style_of(store, task_id)?;
+    Ok((
+        own.creativity.unwrap_or(s.creativity).clamp(1, 5),
+        own.toughness.unwrap_or(s.toughness).clamp(1, 5),
+    ))
+}
+
+/// The words for each level, as Settings and the task page show them.
+pub const CREATIVITY: [&str; 5] = ["Careful", "Steady", "Balanced", "Bold", "Wild"];
+pub const TOUGHNESS: [&str; 5] = ["Gentle", "Fair", "Expert", "Demanding", "Harsh"];
+
+/// What the drafter is told, by creativity.
+fn creativity_words(level: u32) -> &'static str {
+    match level {
+        1 => "\n\nStyle: be careful. Stick to well-established facts from reliable sources, and do not speculate.",
+        2 => "\n\nStyle: lean careful. Prefer well-supported points, and flag anything uncertain.",
+        4 => "\n\nStyle: be bold. Look past the obvious answer: consider unusual angles, alternative explanations and less-known sources. Say plainly where you are speculating.",
+        5 => "\n\nStyle: be adventurous. Explore widely, put forward original ideas and contrarian takes worth testing, and follow surprising leads. Label every speculation clearly so the reviewer can check it.",
+        _ => "",
+    }
+}
+
+/// What the reviewer is told, by toughness.
+fn toughness_words(level: u32) -> &'static str {
+    match level {
+        1 => "\n\nStyle: be gentle. Raise only the points that clearly matter, and be generous with the % when the draft answers the task.",
+        2 => "\n\nStyle: be fair. Focus on real problems rather than polish.",
+        4 => "\n\nStyle: be demanding. Challenge every claim and source, look for counter-evidence and missing alternatives, and do not rate it above 85% unless you would sign it off yourself.",
+        5 => "\n\nStyle: be harsh, like a hostile peer reviewer. Assume each claim is wrong until you have checked it, hunt for counter-evidence, weak sources and gaps, and keep the % below 80 unless the draft is genuinely excellent.",
+        _ => "",
+    }
+}
+
+/// The temperature a drafter turn runs at, by creativity: none at 3 (as
+/// the model is tuned). Reviews keep the model's own.
+fn creativity_temperature(level: u32) -> Option<f32> {
+    match level {
+        1 => Some(0.2),
+        2 => Some(0.45),
+        4 => Some(0.9),
+        5 => Some(1.15),
+        _ => None,
+    }
+}
+
+/// For the runner: the temperature this task runs at if it is a drafter's
+/// turn and the creativity asks for one.
+pub fn turn_temperature(store: &Store, task: &Task) -> Option<f32> {
+    let (Who::A, _) = turn_of(task)? else {
+        return None;
+    };
+    let (creativity, _) = effective_style(store, task.parent_id?).ok()?;
+    creativity_temperature(creativity)
 }
 
 /// The two models of one pair, and whether the rounds are over.
@@ -147,6 +245,31 @@ fn parse_title(t: &str) -> Option<(Who, u32)> {
         _ => return None,
     };
     Some((who, tag[1..].parse().ok()?))
+}
+
+/// A turn in words, as the conversation shows it: "Draft", "Revision 1",
+/// "Review 2".
+pub fn label(who: Who, round: u32) -> String {
+    match who {
+        Who::A if round <= 1 => "Draft".into(),
+        Who::A => format!("Revision {}", round - 1),
+        Who::B => format!("Review {round}"),
+    }
+}
+
+/// Is this task one turn of a research pair? Its parent's page shows it,
+/// and it neither shows in the task list nor notifies you on its own.
+pub fn is_turn(task: &Task) -> bool {
+    task.minds == ROUND
+}
+
+/// The turn a child step is, from its title.
+pub fn turn_of(task: &Task) -> Option<(Who, u32)> {
+    if is_turn(task) {
+        parse_title(&task.title)
+    } else {
+        None
+    }
 }
 
 /// Strip a pair marker from a title, for scores and matching.
@@ -337,19 +460,28 @@ Then end with a short \"What changed through review\" list: the main things the 
 any point the two still disagree on.";
 
 /// The ask of one turn.
-fn turn_spec(parent: &Task, who: Who, round: u32, turns: &[Turn]) -> String {
+fn turn_spec(
+    parent: &Task,
+    who: Who,
+    round: u32,
+    turns: &[Turn],
+    (creativity, toughness): (u32, u32),
+) -> String {
+    let draft = format!("{DRAFT}{}", creativity_words(creativity));
+    let revise = format!("{REVISE}{}", creativity_words(creativity));
+    let review = format!("{REVIEW}{}", toughness_words(toughness));
     let task = format!("The task:\n{}\n{}", parent.title.trim(), parent.spec.trim());
     let cut = |s: &str| crate::tools::truncate_middle(s.trim(), 12_000);
     let last_draft = turns.iter().rev().find(|t| t.who == Who::A);
     let last_review = turns.iter().rev().find(|t| t.who == Who::B);
     match (who, round) {
-        (Who::A, 1) => format!("{task}\n\n{DRAFT}"),
+        (Who::A, 1) => format!("{task}\n\n{draft}"),
         (Who::B, _) => format!(
-            "{task}\n\n{REVIEW}\n\n--- The drafter's latest draft (round {round}) ---\n{}",
+            "{task}\n\n{review}\n\n--- The drafter's latest draft (round {round}) ---\n{}",
             last_draft.map_or(String::new(), |t| cut(&t.output))
         ),
         (Who::A, _) => format!(
-            "{task}\n\n{REVISE}\n\n--- Your latest draft ---\n{}\n\n--- The reviewer's points (round {}) ---\n{}",
+            "{task}\n\n{revise}\n\n--- Your latest draft ---\n{}\n\n--- The reviewer's points (round {}) ---\n{}",
             last_draft.map_or(String::new(), |t| cut(&t.output)),
             round - 1,
             last_review.map_or(String::new(), |t| cut(&t.output))
@@ -371,7 +503,13 @@ pub fn add_turn(store: &Store, parent: &Task, pair: &Pair, who: Who, round: u32)
     let child = store.add_task(&NewTask {
         project: parent.project.clone(),
         title: title(who, round, &parent.title),
-        spec: turn_spec(parent, who, round, &turns),
+        spec: turn_spec(
+            parent,
+            who,
+            round,
+            &turns,
+            effective_style(store, parent.id)?,
+        ),
         kind: Some(parent.kind.clone()),
         model: Some(model.clone()),
         backend: parent.backend.clone(),
@@ -561,5 +699,65 @@ mod tests {
         let t = store.get_task(t.id).unwrap().unwrap();
         assert_eq!(t.wait_for, vec![a1.id, b1.id]);
         assert!(!allowed(&b1));
+        assert!(is_turn(&b1) && !is_turn(&t));
+        assert_eq!(turn_of(&b1), Some((Who::B, 1)));
+        assert_eq!(label(Who::A, 1), "Draft");
+        assert_eq!(label(Who::A, 3), "Revision 2");
+        assert_eq!(label(Who::B, 2), "Review 2");
+    }
+
+    #[test]
+    fn creativity_and_toughness_change_the_asks_and_the_drafter_temperature() {
+        let store = Store::open_in_memory().unwrap();
+        let t = store
+            .add_task(&NewTask {
+                project: "p".into(),
+                title: "Next OCR change".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store.set_task_minds(t.id, ON).unwrap();
+        let t = store.get_task(t.id).unwrap().unwrap();
+        // Settings say bold and harsh; this task turns the reviewer down.
+        save(
+            &store,
+            &Settings {
+                creativity: 4,
+                toughness: 5,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        set_style(
+            &store,
+            t.id,
+            &Style {
+                toughness: Some(2),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(effective_style(&store, t.id).unwrap(), (4, 2));
+        let a1 = start(&store, &t, "a", "b", "why").unwrap();
+        assert!(a1.spec.contains("be bold"), "{}", a1.spec);
+        assert_eq!(turn_temperature(&store, &a1), Some(0.9));
+        let pair = pair_of(&store, t.id).unwrap().unwrap();
+        let b1 = add_turn(&store, &t, &pair, Who::B, 1).unwrap();
+        assert!(b1.spec.contains("be fair"), "{}", b1.spec);
+        assert_eq!(turn_temperature(&store, &b1), None);
+        // At 3 the model's own tuning stands and nothing is added.
+        set_style(
+            &store,
+            t.id,
+            &Style {
+                creativity: Some(3),
+                toughness: Some(3),
+            },
+        )
+        .unwrap();
+        let a2 = add_turn(&store, &t, &pair, Who::A, 2).unwrap();
+        assert!(!a2.spec.contains("Style:"));
+        assert_eq!(turn_temperature(&store, &a2), None);
+        assert_eq!(turn_temperature(&store, &t), None);
     }
 }

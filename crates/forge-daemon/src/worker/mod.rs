@@ -576,6 +576,9 @@ async fn run_job(
 ) -> Result<()> {
     let mut store = shared.store()?;
     store.set_task_resume(task.id, None)?;
+    // One turn of a research pair: no notice of its own when it ends. The
+    // pair's task notifies you once, when the final answer is written.
+    let quiet_turn = forge_core::pair::is_turn(&task);
     let mut hooks = DaemonHooks {
         shared: shared.clone(),
         task_id: task.id,
@@ -593,11 +596,13 @@ async fn run_job(
     {
         Ok(r) => r,
         Err(e) => {
+            // A research pair's turn: the pair's own task says how it went.
             shared
-                .notify(
+                .notify_as(
                     &format!("Task {} could not run", task.id),
                     &format!("{e:#}"),
                     "warning",
+                    quiet_turn.then_some(false),
                 )
                 .await;
             return Err(e);
@@ -647,6 +652,11 @@ async fn run_job(
         trial_finished(&shared, batch, task.model.as_deref().unwrap_or("the model")).await;
         return Ok(());
     }
+    if quiet_turn && matches!(report.outcome, Outcome::Done) {
+        // The pair's task decides the next turn straight away.
+        shared.wake.notify_one();
+        return Ok(());
+    }
     match &report.outcome {
         Outcome::Done => {
             // Your own tasks pop up when done; an epic's steps and
@@ -658,10 +668,15 @@ async fn run_job(
                     .ok()
                     .flatten()
                     .is_some();
+            let pair = pair_summary(&store, &task);
             shared
                 .notify_as(
                     &format!("Done: task {}", task.id),
-                    &format!("{title}\n{}", report.git.as_deref().unwrap_or("")),
+                    &format!(
+                        "{title}\n{}{}",
+                        pair.map(|p| p + "\n").unwrap_or_default(),
+                        report.git.as_deref().unwrap_or("")
+                    ),
                     "white_check_mark",
                     Some(!background),
                 )
@@ -682,13 +697,19 @@ async fn run_job(
             .detail(e.clone());
             p.context = task_context(&shared, info.as_ref());
             shared.problem(p);
+            // A failed turn ends the rounds, and the pair still writes its
+            // answer from what there is: that is the notice you get.
             shared
-                .notify(
+                .notify_as(
                     &format!("Failed: task {}", task.id),
                     &format!("{title}\n{e}"),
                     "x",
+                    quiet_turn.then_some(false),
                 )
-                .await
+                .await;
+            if quiet_turn {
+                shared.wake.notify_one();
+            }
         }
         Outcome::Waiting(why) => {
             // Continue from this run once someone answers.
@@ -704,6 +725,25 @@ async fn run_job(
         Outcome::HandedBack(_) | Outcome::Split(_) => {}
     }
     Ok(())
+}
+
+/// For a research pair's final notice: how many rounds, and why they
+/// stopped.
+fn pair_summary(store: &forge_core::store::Store, task: &Task) -> Option<String> {
+    use forge_core::pair;
+    if !pair::is_on(task) {
+        return None;
+    }
+    let reviews = pair::turns(store, task)
+        .ok()?
+        .iter()
+        .filter(|t| t.who == pair::Who::B)
+        .count();
+    let why = pair::pair_of(store, task.id).ok()??.finished?;
+    Some(format!(
+        "Research pair: {reviews} review{}; the rounds stopped because {why}.",
+        if reviews == 1 { "" } else { "s" }
+    ))
 }
 
 fn first_line(s: &str) -> &str {

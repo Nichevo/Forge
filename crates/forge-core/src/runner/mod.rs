@@ -790,7 +790,11 @@ pub async fn run_task<H: RunHooks>(
     let sampling = tuning.profile(&opts.model);
     let mut chat_opts = ChatOptions {
         num_ctx,
-        temperature: opts.temperature.or(sampling.temperature),
+        // A research pair's drafter runs as creative as Settings ask.
+        temperature: opts
+            .temperature
+            .or_else(|| crate::pair::turn_temperature(store, &task))
+            .or(sampling.temperature),
         top_p: sampling.top_p,
         top_k: sampling.top_k,
         min_p: sampling.min_p,
