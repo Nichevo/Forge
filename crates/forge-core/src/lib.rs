@@ -31,6 +31,7 @@ pub mod forgeignore;
 pub mod grading;
 pub mod health;
 pub mod history;
+pub mod holdout;
 pub mod images;
 pub mod judge;
 pub mod lean;

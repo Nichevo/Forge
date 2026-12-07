@@ -551,7 +551,12 @@ pub async fn run(
     let (patterns, read, settings, lessons, judge) = {
         let store = Store::open(db)?;
         let settings = crate::feedback::load(&store)?;
-        let (patterns, read) = find_patterns(&store, cfg)?;
+        let (mut patterns, read) = find_patterns(&store, cfg)?;
+        patterns.extend(crate::holdout::playbook_findings(
+            &store,
+            cfg,
+            &good_tasks(&store)?,
+        )?);
         let grading = crate::grading::load(&store)?;
         let lessons = if settings.lessons {
             lesson_candidates(&store, cfg, settings.low_score)?
@@ -687,10 +692,44 @@ pub fn apply(store: &Store, cfg: &ForgeConfig, id: i64, option: usize) -> Result
             ));
         }
         "tools" => return Ok("See the wished-for tools below.".into()),
+        "playbook" => {
+            let pb: crate::roles::Playbook = serde_json::from_value(opt["playbook"].clone())
+                .map_err(|e| anyhow!("that playbook draft can't be read: {e}"))?;
+            let name = pb.name.clone();
+            crate::holdout::keep_playbook(store, pb)?;
+            store.decide_lookback_finding(id, "applied")?;
+            return Ok(format!(
+                "Kept the playbook {name}; start it from Playbooks or `forge playbook run {name}`."
+            ));
+        }
         other => bail!("Forge does not know the fix '{other}'"),
     };
     store.decide_lookback_finding(id, "applied")?;
+    // Rules and routing changes go on trial against the held-back half of
+    // past good tasks, and are taken back if those get worse.
+    if let Some(n) = crate::holdout::start(store, cfg, &f, &opt)? {
+        return Ok(format!(
+            "{said} On trial: {n} held-back past tasks run again with it; it is kept only if they don't get worse."
+        ));
+    }
     Ok(said)
+}
+
+/// Tasks rated good: a thumbs up, or a review score of 8 or more.
+pub fn good_tasks(store: &Store) -> Result<std::collections::HashSet<i64>> {
+    let mut good: std::collections::HashSet<i64> = store
+        .latest_grades()?
+        .into_values()
+        .filter(|g| g.score.unwrap_or(0.0) >= 8.0)
+        .map(|g| g.task_id)
+        .collect();
+    let ups: std::collections::HashSet<i64> = store.thumbs_up_runs()?.into_iter().collect();
+    for r in store.list_runs(None)? {
+        if ups.contains(&r.id) {
+            good.insert(r.task_id);
+        }
+    }
+    Ok(good)
 }
 
 /// Past tasks for a replay: finished, rated good (thumbs up or scored 8

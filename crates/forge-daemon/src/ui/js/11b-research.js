@@ -69,6 +69,22 @@ const RESEARCH = [
     since: "0.53",
   },
   {
+    id: "self-refine", title: "A draft gets better when it is criticised and revised",
+    sources: [["Madaan et al., Self-Refine: iterative refinement with self-feedback (2023)", "https://arxiv.org/abs/2303.17651"]],
+    found: "Asking a model to criticise a draft and then revise it, over a few rounds, improved answers across many kinds of task. Most of the gain came in the first two or three rounds, and it stopped helping when the feedback was vague.",
+    forge: "Research pair: one model drafts, a second reviews with concrete points and a % complete, the first revises and answers each point. It stops when both rate it at the threshold, after four reviews, at the time budget, or when two rounds bring no gain, and a finishing model writes the tidy answer.",
+    where: [["Settings › Research pair", "#/settings"]],
+    since: "0.56",
+  },
+  {
+    id: "holdout", title: "A fix proved on the cases that suggested it proves little",
+    sources: [["The Agent Lab: agent infrastructure cookbook", "https://github.com/fishmingyu/agent-infra-cookbook"]],
+    found: "A change tuned on the failures that prompted it tends to look better on those same cases than it really is. Checking it on cases held back from the start shows whether it helps in general or only fits the examples.",
+    forge: "A look-back fix that adds a rule, sends work to the cloud or avoids a model is tried on a held-back half of past good tasks, none of them the finding's own. It is kept only if they score about the same or better, and taken back otherwise.",
+    where: [["Look back › Fixes on trial", "#/lookback"]],
+    since: "0.56",
+  },
+  {
     id: "freehand", title: "Strong models may need less harness, not more",
     sources: [["Microsoft, Freehand: the bitter lesson comes to agent harnesses (2026)", "https://arxiv.org/abs/2612.02442"], ["Freehand project page", "https://microsoft.github.io/FreeHand/"]],
     found: "A single general tool and a light loop matched or beat heavier coding-agent harnesses with strong models: much of the scaffolding mattered less as models improved.",
@@ -83,6 +99,7 @@ const WHY = {
   "Scoring answers": "judge", "Answer scores": "judge", "Bench": "repeats", "Two minds": "self-moa",
   "How differently your models answer": "self-moa", "Tools inside tasks": "interface", "Commands that don't ask": "spotlighting",
   "Feedback loop": "agent-lab", "Started by events": "spotlighting", "Context fit": "middle",
+  "Research pair": "self-refine", "Fixes on trial": "holdout",
 };
 
 async function research(arg) {

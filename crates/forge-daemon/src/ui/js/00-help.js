@@ -133,6 +133,10 @@ const HELP = {
   "Replay set": [
     "Up to eight past tasks you rated well, run again the way Forge would do them today. It shows whether a change to rules, prompts or models helped (old score against new) without risking real work: tasks that would merge, push or act on the web are left out.",
   ],
+  "Fixes on trial": [
+    "When you press a fix that adds a rule, sends a kind of work to the cloud, or avoids a model, Forge runs up to six past tasks you rated well again with it: a held-back half that had nothing to do with the finding. Once they are scored (or after three days) the fix is kept if they score about the same or better, and taken back if they score more than half a point worse. Tasks that would merge, push or act on the web are never replayed.",
+    "A task that went well after being split into steps with roles can come back as a **playbook** finding: keep it and the same recipe can be started on a new goal from Playbooks.",
+  ],
   "Schedule tools": [
     "How tasks use the schedule tools (create, list and change schedules, report how a run went, check back later), and a weekly practice that tries them on sample asks so mistakes show up here rather than in your real schedules."
   ],

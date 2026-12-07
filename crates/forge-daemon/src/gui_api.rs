@@ -56,7 +56,9 @@ pub async fn roles(State(shared): State<Arc<Shared>>) -> ApiResult {
 }
 
 pub async fn playbooks(State(shared): State<Arc<Shared>>) -> ApiResult {
-    Ok(Json(json!(all_playbooks(&shared.env.config.playbooks))))
+    Ok(Json(json!(all_playbooks(
+        &forge_core::holdout::custom_playbooks(&shared.store()?, &shared.env.config)
+    ))))
 }
 
 #[derive(Deserialize)]
@@ -82,7 +84,10 @@ pub async fn run_playbook(
     if let Some(on) = &b.on {
         cfg.pick(Some(on))?;
     }
-    let pb = find_playbook(&cfg.playbooks, &name)?;
+    let pb = find_playbook(
+        &forge_core::holdout::custom_playbooks(&shared.store()?, cfg),
+        &name,
+    )?;
     let store = shared.store()?;
     let (batch, tasks) = start_playbook(
         &store,

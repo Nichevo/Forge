@@ -240,7 +240,7 @@ async function lookback() {
   // Most useful first: models that struggle and skipped tests, then
   // lessons, tool errors, schedule tool use, your corrections, repeated
   // hand-backs, tools.
-  const rank = ["weak-model", "no-tests", "lesson", "tool-errors", "tool-use", "correction", "hand-back", "tool"];
+  const rank = ["weak-model", "no-tests", "lesson", "tool-errors", "tool-use", "correction", "hand-back", "tool", "playbook"];
   const open = r.findings.filter((f) => f.status === "open")
     .sort((a, b) => (rank.indexOf(a.kind) - rank.indexOf(b.kind)) || (b.share || 0) - (a.share || 0));
   const closed = r.findings.filter((f) => f.status !== "open").slice(0, 10);
@@ -257,6 +257,7 @@ async function lookback() {
       : h("div", { class: "muted small" }, "It has not run yet."),
     h("h2", {}, "Worth fixing"),
     open.length ? h("div", {}, open.map((f) => findingCard(f, r))) : empty("Nothing to fix right now."),
+    (r.trials || []).length ? [h("h2", {}, "Fixes on trial"), trialsTable(r)] : null,
     st && scheduleTools(st),
     h("h2", { id: "wishes-h" }, "Tools models wished for"),
     h("p", { class: "muted small" }, "Counted from tools a model called that it did not have, its request_tool calls, and digs through Forge's own files, over the last 30 days."),
@@ -277,6 +278,18 @@ async function lookback() {
       closed.map((f) => findingCard(f, r))) : null);
 }
 
+// Fixes run against the held-back half of past good tasks.
+function trialsTable(r) {
+  const title = (id) => (r.findings.find((f) => f.id === id) || {}).title || "Finding #" + id;
+  return h("div", { class: "table-wrap" }, h("table", {},
+    h("tr", {}, h("th", {}, "Fix"), h("th", {}, "Held back"), h("th", {}, "Started"), h("th", {}, "Result")),
+    r.trials.slice().reverse().map((t) => h("tr", {},
+      h("td", {}, title(t.finding)),
+      h("td", {}, t.pairs.map(([orig], i) => [i ? ", " : "", h("a", { href: "#/tasks/" + orig }, "#" + orig)])),
+      h("td", {}, ago(t.started)),
+      h("td", {}, t.kept == null ? pill("on trial") : h("span", { class: t.kept ? "ok-text" : "bad-text" }, t.verdict || (t.kept ? "Kept" : "Taken back")))))));
+}
+
 function replayName(batch, findings) {
   const f = findings.find((x) => x.replay === batch);
   return f ? "After: " + f.title : batch.replace(/^replay-/, "");
@@ -291,6 +304,9 @@ function findingCard(f, r) {
     h("div", { class: "small" }, f.detail),
     f.tasks.length ? h("div", { class: "small muted" }, "Tasks: ", f.tasks.slice(0, 8).map((id, i) => [i ? ", " : "", h("a", { href: "#/tasks/" + id }, "#" + id)])) : null,
     opts.some((o) => o.kind === "rule") && h("div", { class: "small", style: "margin-top:6px" }, "Rule: ", h("em", {}, opts.find((o) => o.kind === "rule").text)),
+    opts.some((o) => o.kind === "playbook") && h("ol", { class: "small", style: "margin:6px 0" },
+      opts.find((o) => o.kind === "playbook").playbook.steps.map((st) => h("li", {}, h("b", {}, "@" + st.role), " " + st.title))),
+    f.status === "on trial" && h("div", { class: "muted small", style: "margin-top:6px" }, "On trial: held-back past tasks are running again with this fix. It stays only if they don't score worse."),
     !done && h("div", { class: "row", style: "margin-top:8px" },
       opts.map((o, i) => o.kind === "tools"
         ? h("button", { class: i === 0 ? "primary" : null, onclick: () => document.getElementById("wishes-h")?.scrollIntoView() }, o.label)

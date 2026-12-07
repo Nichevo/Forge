@@ -489,6 +489,7 @@ label.q-opt:hover { border-color: var(--accent); }
 .read-how { min-width: 0; }
 .read-row > .pill { justify-self: end; text-align: right; white-space: normal; }
 .bad-text { color: var(--bad); }
+.ok-text { color: var(--ok); }
 @media (max-width: 640px) { .read-row { grid-template-columns: minmax(0, 1fr) auto; } .read-how { grid-column: 1 / -1; grid-row: 2; } }
 .msg-links { display: flex; gap: 14px; margin-top: 4px; }
 .seen { margin-top: 6px; }

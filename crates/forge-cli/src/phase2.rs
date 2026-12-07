@@ -31,7 +31,7 @@ pub fn roles(cfg: &ForgeConfig) -> Result<()> {
 pub fn playbook(store: &Store, cfg: &ForgeConfig, cmd: PlaybookCommand) -> Result<()> {
     match cmd {
         PlaybookCommand::List => {
-            for p in all_playbooks(&cfg.playbooks) {
+            for p in all_playbooks(&forge_core::holdout::custom_playbooks(store, cfg)) {
                 println!("{:<12} {}", p.name, p.description);
                 let steps: Vec<String> = p
                     .steps
@@ -58,7 +58,7 @@ pub fn playbook(store: &Store, cfg: &ForgeConfig, cmd: PlaybookCommand) -> Resul
             if let Some(b) = &on {
                 cfg.pick(Some(b))?;
             }
-            let pb = find_playbook(&cfg.playbooks, &name)?;
+            let pb = find_playbook(&forge_core::holdout::custom_playbooks(store, cfg), &name)?;
             let (batch, tasks) = start_playbook(
                 store,
                 &cfg.roles,

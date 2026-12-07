@@ -44,6 +44,7 @@ pub async fn overview(State(shared): State<Arc<Shared>>) -> ApiResult {
         "last": lookback::last_run(&store)?,
         "due": lookback::due(&store)?,
         "findings": lookback::findings(&store)?,
+        "trials": forge_core::holdout::trials(&store)?,
         "wishes": wishes,
         "replays": replays,
         "replay_ready": replay_ready,
@@ -318,11 +319,23 @@ pub(crate) async fn run_lookback(shared: Arc<Shared>) {
         if let Err(e) = look_back_if_due(&shared).await {
             shared.error("looking back over past tasks", &e);
         }
+        if let Err(e) = judge_trials(&shared).await {
+            shared.error("judging look-back fixes on trial", &e);
+        }
         tokio::time::sleep(Duration::from_secs(15 * 60)).await;
         if Arc::strong_count(&shared) == 1 {
             return;
         }
     }
+}
+
+/// Keep or take back look-back fixes whose held-back replays are in.
+async fn judge_trials(shared: &Arc<Shared>) -> anyhow::Result<()> {
+    let said = forge_core::holdout::judge(&shared.store()?)?;
+    for line in said {
+        shared.notify("Look back trial", &line, "scales").await;
+    }
+    Ok(())
 }
 
 async fn look_back_if_due(shared: &Arc<Shared>) -> anyhow::Result<()> {
