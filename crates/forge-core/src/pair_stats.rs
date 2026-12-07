@@ -18,7 +18,8 @@ use crate::store::{Store, Task, TaskStatus};
 /// One run of a pair, measured.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Agreement {
-    /// The % both had to reach (the last review's, else the task's).
+    /// The % both had to reach: the one the last review went by, else
+    /// the task's.
     pub threshold: u32,
     pub agreed: bool,
     /// Turns (drafts, revisions and reviews) until both were at the
@@ -66,15 +67,20 @@ pub fn of_turns(turns: &[Turn], threshold: u32) -> Agreement {
         .map_while(|(a, b)| Some(a.zip(*b).map(|(a, b)| a.abs_diff(b))))
         .flatten()
         .collect();
+    // The bar is the one the last review went by: raised with Go more
+    // rounds, the earlier rounds are measured against it too.
+    let th = done
+        .iter()
+        .rev()
+        .find(|t| t.who == Who::B)
+        .and_then(|t| t.used)
+        .map_or(threshold, |u| u.threshold);
     let mut agreed_at = None;
     let mut last_a = None;
-    let mut last_threshold = threshold;
     for (i, t) in done.iter().enumerate() {
-        let th = t.used.map_or(threshold, |u| u.threshold);
         match t.who {
             Who::A => last_a = t.percent,
             Who::B => {
-                last_threshold = th;
                 if agreed_at.is_none()
                     && t.percent.is_some_and(|p| p >= th)
                     && last_a.is_some_and(|p| p >= th)
@@ -87,7 +93,7 @@ pub fn of_turns(turns: &[Turn], threshold: u32) -> Agreement {
     let closed_per_round = (gaps.len() >= 2)
         .then(|| (f64::from(gaps[0]) - f64::from(gaps[gaps.len() - 1])) / (gaps.len() - 1) as f64);
     Agreement {
-        threshold: last_threshold,
+        threshold: th,
         agreed: agreed_at.is_some(),
         turns_to_agree: agreed_at.map(|a| a.0),
         reviews: done.iter().filter(|t| t.who == Who::B).count(),

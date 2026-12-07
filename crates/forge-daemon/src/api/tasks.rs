@@ -395,6 +395,11 @@ pub(super) struct AddTask {
     /// Research pair: a drafter and a reviewer go back and forth (`pair.rs`).
     #[serde(default)]
     pair: bool,
+    /// With `pair`: this task's own Agree at % and Most rounds.
+    #[serde(default)]
+    pair_threshold: Option<u32>,
+    #[serde(default)]
+    pair_rounds: Option<u32>,
 }
 
 pub(super) fn yes() -> bool {
@@ -508,6 +513,17 @@ pub(super) async fn add_task(
     if b.pair && forge_core::pair::allowed(&task) {
         store.set_task_minds(task.id, forge_core::pair::ON)?;
         task.minds = forge_core::pair::ON;
+        if b.pair_threshold.is_some() || b.pair_rounds.is_some() {
+            forge_core::pair::set_style(
+                &store,
+                task.id,
+                &forge_core::pair::Style {
+                    threshold: b.pair_threshold,
+                    max_rounds: b.pair_rounds,
+                    ..Default::default()
+                },
+            )?;
+        }
     } else if b.minds && forge_core::minds::allowed(&task) {
         store.set_task_minds(task.id, 1)?;
         task.minds = 1;
@@ -791,19 +807,28 @@ pub(super) fn pair_of(store: &forge_core::store::Store, task: &Task) -> anyhow::
     if !pair::is_on(task) {
         return Ok(Value::Null);
     }
-    let turns: Vec<Value> = pair::turns(store, task)?
+    let all = pair::turns(store, task)?;
+    let effective = pair::effective(store, task.id)?;
+    let agreement = forge_core::pair_stats::of_turns(&all, effective.threshold);
+    let turns: Vec<Value> = all
         .into_iter()
         .map(|t| {
             json!({"who": t.who, "round": t.round, "task_id": t.task_id, "status": t.status,
                    "model": t.model, "percent": t.percent, "minutes": (t.minutes * 10.0).round() / 10.0,
+                   "used": t.used,
                    "text": forge_core::tools::truncate_middle(
                        forge_core::variety::strip_thinking(&t.output), 3000)})
         })
         .collect();
-    let (creativity, toughness) = pair::effective_style(store, task.id)?;
+    let (creativity, toughness) = (effective.creativity, effective.toughness);
     Ok(json!({
         "pair": pair::pair_of(store, task.id)?,
         "settings": pair::load(store)?,
+        // What this task goes by: its own Agree at, Most rounds, Drafter
+        // and Reviewer, else Settings'.
+        "effective": effective,
+        "agreement": agreement,
+        "most_rounds": pair::MOST_ROUNDS,
         "turns": turns,
         // This task's own creativity and toughness (null: as Settings),
         // and the ones its next turns use.
@@ -828,6 +853,66 @@ pub(super) async fn save_pair_style(
     Ok(Json(
         json!({"style": forge_core::pair::set_style(&store, id, &s)?}),
     ))
+}
+
+#[derive(Deserialize)]
+pub(super) struct MoreRounds {
+    /// How many more reviews, 1 to 10.
+    #[serde(default = "two")]
+    extra: u32,
+}
+
+fn two() -> u32 {
+    2
+}
+
+/// Go more rounds: carry a finished research pair on, then write the
+/// final answer again.
+pub(super) async fn pair_more(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<MoreRounds>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    let most = forge_core::pair::more_rounds(&store, &task, b.extra)
+        .map_err(|e| ApiError(StatusCode::CONFLICT, format!("{e:#}")))?;
+    store.set_task_status(id, TaskStatus::Queued)?;
+    shared.wake.notify_one();
+    Ok(Json(json!({"queued": id, "max_rounds": most})))
+}
+
+#[derive(Deserialize)]
+pub(super) struct AgreementQuery {
+    kind: Option<String>,
+    days: Option<i64>,
+    threshold: Option<u32>,
+    creativity: Option<u32>,
+    toughness: Option<u32>,
+}
+
+/// Models › Research pairs: how fast each model pair and each setting
+/// agree.
+pub(super) async fn pair_agreement(
+    State(shared): State<Arc<Shared>>,
+    Query(q): Query<AgreementQuery>,
+) -> ApiResult {
+    let filter = forge_core::pair_stats::Filter {
+        kind: q.kind.filter(|k| !k.is_empty() && k != "all"),
+        days: q.days.filter(|d| *d > 0),
+        threshold: q.threshold,
+        creativity: q.creativity,
+        toughness: q.toughness,
+    };
+    let store = shared.store()?;
+    Ok(Json(json!({
+        "summary": forge_core::pair_stats::summary(&store, &filter)?,
+        "settings": forge_core::pair::load(&store)?,
+        "creativity_words": forge_core::pair::CREATIVITY,
+        "toughness_words": forge_core::pair::TOUGHNESS,
+    })))
 }
 
 /// Settings › Research pair.

@@ -619,6 +619,10 @@ async fn a_research_pair_drafts_reviews_revises_then_finishes() {
         say("1. fixed: added timings\n2. fixed: cited\n\nSQLite ships in one file; DuckDB is faster for analytics.\nComplete: 90%"),
         say("1. Fine now.\nComplete: 88%"),
         say("SQLite for the app, DuckDB for reports.\n\nWhat changed through review:\n- timings added"),
+        // Go more rounds at 95%: one more revision and review, a new answer.
+        say("1. fixed: added a benchmark table\n\nThe full draft.\nComplete: 96%"),
+        say("1. Good.\nComplete: 95%"),
+        say("SQLite for the app, DuckDB for reports, with a benchmark.\n\nWhat changed through review:\n- benchmark"),
     ])
     .await;
     let paths = temp_paths("research-pair");
@@ -634,7 +638,8 @@ async fn a_research_pair_drafts_reviews_revises_then_finishes() {
     let (_, task) = c
         .post(
             "/api/tasks",
-            json!({"project": "p", "title": "Compare SQLite and DuckDB", "pair": true}),
+            json!({"project": "p", "title": "Compare SQLite and DuckDB", "pair": true,
+                   "pair_threshold": 85, "pair_rounds": 3}),
         )
         .await;
     assert_eq!(task["minds"], 3, "{task}");
@@ -648,6 +653,14 @@ async fn a_research_pair_drafts_reviews_revises_then_finishes() {
         .collect();
     assert_eq!(pcts, vec![70, 60, 90, 88]);
     assert_eq!(turns[1]["who"], "B");
+    assert_eq!(turns[0]["used"]["max_rounds"], 3, "{t}");
+    // How fast they agreed.
+    let a = &t["pair"]["agreement"];
+    assert_eq!(a["agreed"], true, "{a}");
+    assert_eq!(a["turns_to_agree"], 4);
+    assert_eq!(a["gaps"], json!([10, 2]));
+    assert_eq!(a["closed_per_round"], 8.0);
+    assert_eq!(t["pair"]["effective"]["max_rounds"], 3);
     assert!(t["pair"]["pair"]["finished"]
         .as_str()
         .unwrap()
@@ -703,6 +716,65 @@ async fn a_research_pair_drafts_reviews_revises_then_finishes() {
             .contains("Research pair: 2 reviews"),
         "{h}"
     );
+
+    // Models › Research pairs: one run, agreed in 2 rounds.
+    let (code, s) = c.get("/api/pairs/agreement").await;
+    assert_eq!(code, 200, "{s}");
+    assert_eq!(s["summary"]["runs"], 1, "{s}");
+    assert_eq!(s["summary"]["pairs"][0]["rounds_to_agree"], 2.0, "{s}");
+    assert_eq!(s["summary"]["grid"][0]["runs"], 1, "{s}");
+    let (_, s) = c.get("/api/pairs/agreement?threshold=95").await;
+    assert_eq!(s["summary"]["runs"], 0, "{s}");
+
+    // Raise Agree at to 95% and go one more round: it carries on and
+    // writes the answer again.
+    let (code, r) = c
+        .post(
+            &format!("/api/tasks/{id}/pair-style"),
+            json!({"creativity": 3, "toughness": 3, "threshold": 95, "max_rounds": 3}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let (code, r) = c
+        .post(&format!("/api/tasks/{id}/pair-more"), json!({"extra": 1}))
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["max_rounds"], 3);
+    let mut t = Value::Null;
+    for _ in 0..200 {
+        let (_, x) = c.get(&format!("/api/tasks/{id}")).await;
+        if x["task"]["status"] == "done"
+            && x["pair"]["pair"]["finished"].is_string()
+            && x["runs"].as_array().unwrap().len() >= 2
+        {
+            t = x;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(!t.is_null(), "the pair did not finish its extra round");
+    assert_eq!(t["pair"]["turns"].as_array().unwrap().len(), 6, "{t}");
+    assert_eq!(t["pair"]["agreement"]["reviews"], 3);
+    assert_eq!(t["pair"]["agreement"]["threshold"], 95);
+    assert_eq!(t["pair"]["agreement"]["turns_to_agree"], 6);
+    assert!(
+        t["runs"][0]["output"]
+            .as_str()
+            .unwrap()
+            .contains("benchmark"),
+        "{t}"
+    );
+    // Asking again while it is finished works; on a task that is no pair it does not.
+    let (_, other) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "x", "queue": false}),
+        )
+        .await;
+    let (code, _) = c
+        .post(&format!("/api/tasks/{}/pair-more", other["id"]), json!({}))
+        .await;
+    assert_eq!(code, 409);
 }
 
 #[tokio::test]
