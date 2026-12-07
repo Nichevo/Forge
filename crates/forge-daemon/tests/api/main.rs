@@ -20,4 +20,5 @@ mod models;
 mod questions;
 mod schedules;
 mod service;
+mod speed;
 mod tasks;

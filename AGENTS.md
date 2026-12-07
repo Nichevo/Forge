@@ -31,6 +31,8 @@ Functions over 300 lines fail clippy (`too_many_lines`, threshold in `clippy.tom
 cargo test --all
 ```
 
+To time the window's endpoints on a big made-up store (or a copy of a real `forge.db` with `REAL_DB=path`), run `cargo test -p forge-daemon --test api --release speed -- --ignored --nocapture`.
+
 Tests must not need a real Ollama or GPU. Use the fake server pattern in `crates/forge-core/tests/run_task.rs`. Tests that need Docker (`crates/forge-core/tests/sandbox.rs`) skip themselves when it is not running. Check Windows-only code (`tray.rs`) with `cargo clippy --target x86_64-pc-windows-gnu`.
 
 ## Conventions
