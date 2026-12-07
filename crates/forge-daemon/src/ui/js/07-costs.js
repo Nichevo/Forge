@@ -469,6 +469,7 @@ async function models() {
     await tuningSection(),
     await scoutSection(),
     await varietySection(),
+    await pairsSection(),
     await qualitySection(),
     installedSection(),
     await costSection(),

@@ -912,6 +912,7 @@ pub(super) async fn pair_agreement(
         "settings": forge_core::pair::load(&store)?,
         "creativity_words": forge_core::pair::CREATIVITY,
         "toughness_words": forge_core::pair::TOUGHNESS,
+        "twin_below": forge_core::variety::load(&store)?.twin_below,
     })))
 }
 

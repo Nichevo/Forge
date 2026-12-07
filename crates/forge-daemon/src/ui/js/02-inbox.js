@@ -498,6 +498,15 @@ async function askTask(here) {
   // (a drafter and a reviewer going back and forth).
   const minds = select([["", "One model"], ["minds", "Two minds"], ["pair", "Research pair"]], "", { "data-keep": "new-minds",
     title: "Two minds: two models answer separately, then a merge keeps the best of both. Research pair: one model drafts, another reviews with a % complete, and they go back and forth until both rate it complete enough. Both take longer." });
+  // A research pair's own bar: the % both must reach, and the most reviews.
+  const pairAt = select([["", "Agree at: as Settings"], ...PAIR_AGREE_AT.map((p) => [String(p), "Agree at " + p + "%"])], "", { "data-keep": "new-pair-at",
+    title: "The % complete both the drafter and the reviewer must give before the final answer is written. Higher: more rounds and a stricter bar." });
+  const pairRounds = select([["", "Most rounds: as Settings"], ...[1, 2, 3, 4, 5, 6, 8, 10].map((r) => [String(r), "At most " + r + (r === 1 ? " round" : " rounds")])], "", { "data-keep": "new-pair-rounds",
+    title: "The most reviews before Forge writes the final answer from what there is." });
+  const pairBox = h("div", { class: "row", style: "gap:8px" }, pairAt, pairRounds);
+  const showPair = () => { pairBox.style.display = minds.value === "pair" ? "" : "none"; };
+  minds.addEventListener("change", showPair);
+  showPair();
   const docPacks = await readyDocs();
   const docsPick = docPacks.length ? select([["", "Docs: as set up"], ...docPacks.map((p) => [p.slug, "Docs: + " + p.name])], "", { "data-keep": "new-docs", title: "Reference docs it can search, on top of the ones its project and role use (see Docs)" }) : null;
   keyed(prompt, "r");
@@ -512,18 +521,18 @@ async function askTask(here) {
       when.value ? pickText(when).toLowerCase() : "starts now",
       python.value ? "Python: " + pickText(python) : "",
       docsPick && docsPick.value ? pickText(docsPick) : "",
-      minds.value === "minds" ? "two minds" : minds.value === "pair" ? "research pair" : "",
+      minds.value === "minds" ? "two minds" : minds.value === "pair" ? "research pair" + (pairAt.value ? " at " + pairAt.value + "%" : "") + (pairRounds.value ? ", at most " + pairRounds.value + " rounds" : "") : "",
     ].filter(Boolean);
     summary.textContent = parts.join(" · ");
   };
-  for (const el of [role, model, when, python, docsPick, minds]) if (el) el.addEventListener("change", say);
+  for (const el of [role, model, when, python, docsPick, minds, pairAt, pairRounds]) if (el) el.addEventListener("change", say);
   say();
   const options = h("details", { class: "ask-options", open: askOptionsOpen || null, ontoggle: (e) => { askOptionsOpen = e.currentTarget.open; } },
     h("summary", { class: "small" }, h("span", { class: "muted" }, "Options: "), summary),
     h("div", { class: "row", style: "margin-top:8px" },
       h("div", { class: "grow", style: "min-width:200px" }, role),
       h("div", {}, model), h("div", {}, python), docsPick && h("div", {}, docsPick), h("div", {}, when),
-      h("div", {}, minds)),
+      h("div", {}, minds), pairBox),
     askChips(prompt, role, python));
   return h("div", {},
     prompt,
@@ -538,6 +547,8 @@ async function askTask(here) {
           model: model.value || null, at: when.value || null, ...pythonChoice(python.value),
           docs: docsPick && docsPick.value ? [docsPick.value] : [],
           minds: minds.value === "minds", pair: minds.value === "pair",
+          pair_threshold: minds.value === "pair" && pairAt.value ? Number(pairAt.value) : null,
+          pair_rounds: minds.value === "pair" && pairRounds.value ? Number(pairRounds.value) : null,
         });
         prompt.value = "";
         minds.value = "";
