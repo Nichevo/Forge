@@ -643,6 +643,12 @@ function freehandInfo() {
     P(h("b", {}, "Freehand:"), " a short prompt of about 200 words, the shell (run_command) as its only tool, and a meter of tokens, cost, turns and time after every step. Strong models often do as well or better with less in the way."),
     P("Only cloud models and local ones of 24B or more can go freehand. ", h("b", {}, "Try on the bench"), " tries it as one of the ways of asking, so the bench decides; you can also tick it yourself. Plans, checks and merges always keep their own prompts."));
 }
+function ownContextInfo() {
+  return infoTip("own-context", "What own context means",
+    P("The model gets a tool, my_context, to look after its own conversation: ", h("b", {}, "view"), " lists every message with its size, ", h("b", {}, "fold"), " swaps a stretch for a summary it writes, ", h("b", {}, "drop"), " removes a stretch it no longer needs, and ", h("b", {}, "budget"), " shows tokens, context, cost, turns, time and the epic's budget."),
+    P("Nothing is lost: folded and dropped steps can be found again with recall_steps. The task itself and the step it is on can't be folded."),
+    P("Strong models only (cloud, or 24B and up). Freehand runs always have it; for others the bench tries it as one way of asking."));
+}
 function freehandCloud(f) {
   const on = h("input", { type: "checkbox", checked: f.cloud || null });
   on.addEventListener("change", act(() => api("POST", "/api/tuning/freehand", { cloud: on.checked }), on.checked ? "Cloud models run freehand" : "Cloud models get full guidance"));
@@ -657,7 +663,9 @@ async function tuningSection() {
     const pick = select(Object.entries(SAMPLING_WORDS).filter(([k]) => k !== "family" || m.family_profile), t.sampling, { "aria-label": "Sampling for " + m.model, style: "width:auto" });
     const keep = h("input", { type: "checkbox", checked: t.keep_thinking, disabled: !m.thinks || null, "aria-label": "Keep thinking for " + m.model });
     const free = h("input", { type: "checkbox", checked: t.freehand, disabled: !(m.strong || t.freehand) || null, "aria-label": "Freehand for " + m.model });
-    const save = () => api("POST", "/api/tuning/set", { model: m.model, sampling: pick.value, keep_thinking: keep.checked, freehand: free.checked });
+    const own = h("input", { type: "checkbox", checked: t.own_context || t.freehand, disabled: !(m.strong || t.own_context) || t.freehand || null, "aria-label": "Manages its own context: " + m.model });
+    const save = () => api("POST", "/api/tuning/set", { model: m.model, sampling: pick.value, keep_thinking: keep.checked, freehand: free.checked, own_context: own.checked });
+    own.addEventListener("change", act(save, own.checked ? "It gets my_context: sees and folds its own history" : "No my_context"));
     pick.addEventListener("change", act(save, "Saved: trials will leave it as you set it"));
     keep.addEventListener("change", act(save, "Saved: trials will leave it as you set it"));
     free.addEventListener("change", act(save, free.checked ? "Runs freehand: short prompt, shell only, meter" : "Full guidance again"));
@@ -671,6 +679,7 @@ async function tuningSection() {
       h("td", {}, m.thinks ? h("label", { class: "row", style: "gap:6px" }, keep, "keep") : h("span", { class: "muted" }, "doesn't think")),
       h("td", {}, win),
       h("td", {}, m.strong || t.freehand ? h("label", { class: "row", style: "gap:6px" }, free, "freehand") : h("span", { class: "muted", title: "Only cloud models and local ones of 24B or more" }, "full guidance")),
+      h("td", {}, m.strong || t.own_context ? h("label", { class: "row", style: "gap:6px", title: t.freehand ? "Freehand runs always have it" : null }, own, "my_context") : h("span", { class: "muted" }, "–")),
       h("td", { class: "muted" }, t.by_hand ? "Set by you " : t.why || "Not tried yet", t.by_hand && h("button", { class: "small", onclick: act(() => api("POST", "/api/tuning/set", { model: m.model }), "Back to the usual: trials may change it again") }, "Let the bench decide")),
       h("td", {}, !open && [h("button", { class: "small", onclick: act(() => api("POST", "/api/tuning/trial", { model: m.model, now: now.checked }), (x) => "Trial queued: " + x.trial.variants.length + " bench rounds" + (now.checked ? ", starting when the PC is free" : ", tonight")) }, "Try on the bench"),
         h("label", { class: "row muted", style: "gap:4px" }, now, "now")]));
@@ -679,13 +688,13 @@ async function tuningSection() {
     h("h2", { style: "margin:0" }, "How each model is asked", tuningInfo()),
     h("p", { class: "muted small" }, "Sampling settings, and for models that think, whether their thinking goes back with their earlier turns within a task. A trial runs the bench once per way of asking (" + r.active + " tasks × " + r.repeats + " runs each), and the way that passes the most tasks wins. A tie keeps what it has; a setting you choose here is never changed by a trial."),
     open && h("div", { class: "row small", style: "gap:10px;margin-bottom:8px" },
-      h("span", {}, "Trial for " + open.model + ": " + open.variants.filter((v) => v.batch).length + " of " + open.variants.length + " rounds started" + (open.now ? "" : " (they run at night)") + " · " + open.variants.map((v) => v.tuning.sampling + (v.tuning.keep_thinking ? "+thinking" : "") + (v.tuning.freehand ? "+freehand" : "")).join(", ")),
+      h("span", {}, "Trial for " + open.model + ": " + open.variants.filter((v) => v.batch).length + " of " + open.variants.length + " rounds started" + (open.now ? "" : " (they run at night)") + " · " + open.variants.map((v) => v.tuning.sampling + (v.tuning.keep_thinking ? "+thinking" : "") + (v.tuning.freehand ? "+freehand" : "") + (v.tuning.own_context ? "+own context" : "")).join(", ")),
       h("button", { class: "small danger", onclick: act(() => api("POST", "/api/tuning/stop", {}), "Trial stopped") }, "Stop trial")),
     last.map((t) => h("div", { class: "muted small" }, t.result + " (" + ago(t.finished_at) + ")")),
     freehandCloud(r.freehand || {}),
     r.models.length ? h("details", { "data-keep": "tuning-models" }, h("summary", {}, r.models.length + " models"),
       h("div", { class: "table-wrap" }, h("table", { class: "small" },
-        h("tr", {}, h("th", {}, "Model"), h("th", {}, "Sampling", samplingInfo()), h("th", {}, "Thinking", thinkingInfo()), h("th", {}, "Window", windowInfo()), h("th", {}, "Freehand", freehandInfo()), h("th", {}, "Why"), h("th", {}, "")),
+        h("tr", {}, h("th", {}, "Model"), h("th", {}, "Sampling", samplingInfo()), h("th", {}, "Thinking", thinkingInfo()), h("th", {}, "Window", windowInfo()), h("th", {}, "Freehand", freehandInfo()), h("th", {}, "Own context", ownContextInfo()), h("th", {}, "Why"), h("th", {}, "")),
         r.models.map(row)))) : empty("No models yet."));
 }
 

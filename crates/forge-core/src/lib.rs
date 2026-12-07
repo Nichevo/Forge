@@ -77,6 +77,7 @@ pub mod schedule_plan;
 pub mod scout;
 pub mod screen;
 pub mod secrets;
+pub mod selfview;
 pub mod service;
 pub mod sessions;
 pub mod snapshot;

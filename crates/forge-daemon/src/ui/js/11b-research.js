@@ -92,6 +92,14 @@ const RESEARCH = [
     where: [["Models › How each model is asked", "#/models"]],
     since: "0.56",
   },
+  {
+    id: "own-context", title: "A model that manages its own context",
+    sources: [["Microsoft, Freehand: the bitter lesson comes to agent harnesses (2026)", "https://arxiv.org/abs/2612.02442"], ["Anthropic, Effective context engineering for AI agents (2025)", "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents"]],
+    found: "Strong models do better when they can see what they have used and decide for themselves what to keep in context: a budget they can read, and old tool output they can clear, rather than a fixed rule that trims for them.",
+    forge: "my_context lets a model list its conversation, fold a stretch into its own summary, drop what it no longer needs, and read its meter and the epic's budget. Folded steps stay findable with recall_steps. Freehand runs have it; for other strong models the bench decides.",
+    where: [["Models › How each model is asked", "#/models"]],
+    since: "0.56",
+  },
 ];
 
 // Headings whose ⓘ gets a "Why?" link to an entry.
@@ -99,7 +107,7 @@ const WHY = {
   "Scoring answers": "judge", "Answer scores": "judge", "Bench": "repeats", "Two minds": "self-moa",
   "How differently your models answer": "self-moa", "Tools inside tasks": "interface", "Commands that don't ask": "spotlighting",
   "Feedback loop": "agent-lab", "Started by events": "spotlighting", "Context fit": "middle",
-  "Research pair": "self-refine", "Fixes on trial": "holdout",
+  "Research pair": "self-refine", "Fixes on trial": "holdout", "How each model is asked": "freehand",
 };
 
 async function research(arg) {

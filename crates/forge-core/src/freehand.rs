@@ -24,8 +24,9 @@ const KEY: &str = "freehand";
 /// freehand in a tuning trial.
 pub const STRONG_B: f64 = 24.0;
 
-/// The tools a freehand run keeps.
-pub const TOOLS: [&str; 1] = ["run_command"];
+/// The tools a freehand run keeps: the shell, and the model's own view of
+/// its history and budget.
+pub const TOOLS: [&str; 3] = ["run_command", crate::selfview::TOOL, "recall_steps"];
 
 /// The whole system prompt of a freehand run, before the workspace, the
 /// time and your rules.
@@ -35,7 +36,8 @@ Use it for everything: read and search files, edit them (with a heredoc, sed, py
 run programs, tests and builds, and look things up. Work in small steps and look at each result before the next.
 
 After every step Forge adds a meter line: tokens used, cost, turns and time. Stay well inside it: \
-read only the parts of big files and outputs you need (head, grep, sed -n), so the context stays clear.
+read only the parts of big outputs you need (head, grep, sed -n). my_context shows your conversation \
+and lets you fold or drop parts you no longer need.
 
 When the task is done, reply with the answer and no tool call: what you did or found, \
 what you checked and how, and anything left undone or uncertain. Say what you assumed. \

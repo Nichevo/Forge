@@ -122,6 +122,9 @@ pub struct Tuning {
     /// Run it freehand: a short prompt, the shell only and a meter
     /// (`freehand.rs`). Only strong models are tried this way.
     pub freehand: bool,
+    /// Give it my_context, to see and manage its own history and budget
+    /// (`selfview.rs`). Only strong models are tried this way.
+    pub own_context: bool,
     /// You set it: trials only report.
     pub by_hand: bool,
     pub decided_at: Option<DateTime<Utc>>,
@@ -144,18 +147,24 @@ impl Tuning {
         self.sampling == other.sampling
             && self.keep_thinking == other.keep_thinking
             && self.freehand == other.freehand
+            && self.own_context == other.own_context
     }
 
     pub fn describe(&self) -> String {
         format!(
-            "{}{}{}",
+            "{}{}{}{}",
             self.sampling.label(),
             if self.keep_thinking {
                 ", thinking kept"
             } else {
                 ""
             },
-            if self.freehand { ", freehand" } else { "" }
+            if self.freehand { ", freehand" } else { "" },
+            if self.own_context {
+                ", manages its context"
+            } else {
+                ""
+            }
         )
     }
 }
@@ -189,11 +198,13 @@ pub fn set_by_hand(
     sampling: Sampling,
     keep_thinking: bool,
     freehand: bool,
+    own_context: bool,
 ) -> Result<Tuning> {
     let t = Tuning {
         sampling,
         keep_thinking,
         freehand,
+        own_context,
         by_hand: true,
         decided_at: Some(Utc::now()),
         why: "Set by you.".into(),
@@ -321,6 +332,7 @@ pub fn variants_for(now: &Tuning, model: &str, thinks: bool, strong: bool) -> Ve
         sampling: now.sampling,
         keep_thinking: now.keep_thinking,
         freehand: now.freehand,
+        own_context: now.own_context,
         ..Default::default()
     };
     let mut out = vec![base.clone()];
@@ -342,6 +354,12 @@ pub fn variants_for(now: &Tuning, model: &str, thinks: bool, strong: bool) -> Ve
     if strong || base.freehand {
         out.push(Tuning {
             freehand: !base.freehand,
+            ..base.clone()
+        });
+    }
+    if (strong || base.own_context) && !base.freehand {
+        out.push(Tuning {
+            own_context: !base.own_context,
             ..base.clone()
         });
     }
@@ -587,8 +605,9 @@ mod tests {
         assert_eq!(v[1].tuning.sampling, Sampling::Steady);
         // A strong model also tries freehand.
         let v = variants_for(&Tuning::default(), "bonsai-2:27b", false, true);
-        assert_eq!(v.len(), 3);
+        assert_eq!(v.len(), 4);
         assert!(v[2].tuning.freehand);
+        assert!(v[3].tuning.own_context);
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -673,7 +692,7 @@ mod tests {
         let dir = scratch("tie");
         let store = Store::open_in_memory().unwrap();
         bench_with_one_task(&store);
-        set_by_hand(&store, "m", Sampling::Steady, false, false).unwrap();
+        set_by_hand(&store, "m", Sampling::Steady, false, false, false).unwrap();
         queue(&store, "m", None, false, false, false).unwrap();
         assert_eq!(wants_round(&store).unwrap(), Some(false));
         let a = next_round(&store, &dir).unwrap().unwrap();

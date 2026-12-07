@@ -129,6 +129,8 @@ pub struct SetBody {
     pub keep_thinking: bool,
     #[serde(default)]
     pub freehand: bool,
+    #[serde(default)]
+    pub own_context: bool,
 }
 
 /// Set a model's tuning by hand, or reset it.
@@ -136,7 +138,14 @@ pub async fn set(State(shared): State<Arc<Shared>>, Json(b): Json<SetBody>) -> A
     let store = shared.store()?;
     match b.sampling {
         Some(s) => {
-            let t = tuning::set_by_hand(&store, &b.model, s, b.keep_thinking, b.freehand)?;
+            let t = tuning::set_by_hand(
+                &store,
+                &b.model,
+                s,
+                b.keep_thinking,
+                b.freehand,
+                b.own_context,
+            )?;
             Ok(Json(json!({"tuning": t})))
         }
         None => {

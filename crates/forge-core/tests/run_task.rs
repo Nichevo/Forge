@@ -1348,6 +1348,7 @@ async fn thinking_and_sampling_follow_the_models_tuning() {
             forge_core::tuning::Sampling::Family,
             keep,
             false,
+            false,
         )
         .unwrap();
         let task = store
@@ -1402,6 +1403,7 @@ async fn a_freehand_model_gets_a_short_prompt_the_shell_and_a_meter() {
         forge_core::tuning::Sampling::Own,
         false,
         true,
+        false,
     )
     .unwrap();
     let task = store
@@ -1430,6 +1432,73 @@ async fn a_freehand_model_gets_a_short_prompt_the_shell_and_a_meter() {
     assert!(requests[1].contains("[meter] tokens"), "{}", requests[1]);
     let events = store.list_events(report.run_id).unwrap();
     assert!(events.iter().any(|e| e.data["freehand"] == true));
+}
+
+#[tokio::test]
+async fn a_model_can_see_and_fold_its_own_history() {
+    let (url, seen) = scripted_server(vec![
+        (
+            "application/x-ndjson",
+            tool_chunk("list_dir", serde_json::json!({"path": "."})),
+        ),
+        (
+            "application/x-ndjson",
+            tool_chunk("my_context", serde_json::json!({"action": "view"})),
+        ),
+        (
+            "application/x-ndjson",
+            tool_chunk(
+                "my_context",
+                serde_json::json!({"action": "fold", "from": 2, "to": 3, "summary": "the folder is empty"}),
+            ),
+        ),
+        ("application/x-ndjson", final_chunk("The folder is empty.")),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("own-context");
+    let mut store = Store::open_in_memory().unwrap();
+    forge_core::tuning::set_by_hand(
+        &store,
+        "qwen3:32b",
+        forge_core::tuning::Sampling::Own,
+        false,
+        false,
+        true,
+    )
+    .unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "notes".into(),
+            title: "What is in the folder?".into(),
+            profile: Some("coder".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("qwen3:32b"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let requests = seen.lock().unwrap().clone();
+    assert!(requests[0].contains("\"my_context\""));
+    assert!(
+        requests[2].contains("can be folded or dropped"),
+        "{}",
+        requests[2]
+    );
+    // After the fold, the list_dir step is a summary, and recall_steps is offered.
+    assert!(requests[3].contains("into this summary"), "{}", requests[3]);
+    assert!(requests[3].contains("\"recall_steps\""));
+    let events = store.list_events(report.run_id).unwrap();
+    assert!(events.iter().any(|e| e.data["self_view"] == "fold"));
 }
 
 #[tokio::test]

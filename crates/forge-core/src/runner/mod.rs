@@ -462,6 +462,14 @@ pub async fn run_task<H: RunHooks>(
             &task.kind,
             specs.iter().any(|s| s.name == "run_command"),
         );
+    // my_context: the model sees and manages its own history and budget
+    // (freehand runs, and models whose tuning turns it on).
+    let self_view = !specs.is_empty()
+        && !PLANNING_KINDS.contains(&task.kind.as_str())
+        && (freehand || tuning.own_context);
+    if self_view {
+        specs.push(crate::selfview::spec());
+    }
     if freehand {
         specs.retain(|s| crate::freehand::TOOLS.contains(&s.name.as_str()));
     }
@@ -483,6 +491,9 @@ pub async fn run_task<H: RunHooks>(
         .map(|m| m.tools.iter().map(|t| t.spec.name.clone()).collect())
         .unwrap_or_default();
     let mut tools_on = crate::lean::starting_set(&task, &notes, &all_specs, &own_tools);
+    if self_view {
+        tools_on.insert(crate::selfview::TOOL.into());
+    }
     if lean_on {
         specs = crate::lean::shown(&all_specs, &tools_on);
     }
@@ -1269,6 +1280,21 @@ pub async fn run_task<H: RunHooks>(
                     text.push_str(crate::schedule_plan::GUIDE);
                 }
                 text
+            } else if call.name == crate::selfview::TOOL && self_view {
+                self_view_answer(
+                    store,
+                    env,
+                    &task,
+                    run_id,
+                    hooks,
+                    &call,
+                    &meter,
+                    &mut messages,
+                    &mut folded,
+                    &mut specs,
+                    &mut all_specs,
+                    &mut tools_on,
+                )?
             } else if call.name == "recall_steps" {
                 let q = call
                     .arguments
@@ -2240,4 +2266,72 @@ fn with_code_note(desc: &str, script: &str) -> String {
     } else {
         format!("{desc}\nWhat Forge read in the code it runs: {script}")
     }
+}
+
+/// The answer to a my_context call: view, fold, drop or budget.
+#[allow(clippy::too_many_arguments)]
+fn self_view_answer<H: RunHooks>(
+    store: &Store,
+    env: &Env,
+    task: &Task,
+    run_id: i64,
+    hooks: &mut H,
+    call: &ToolCall,
+    meter: &crate::freehand::Meter,
+    messages: &mut Vec<ChatMessage>,
+    folded: &mut crate::recall::Folded,
+    specs: &mut Vec<crate::chat::ToolSpec>,
+    all_specs: &mut Vec<crate::chat::ToolSpec>,
+    tools_on: &mut std::collections::BTreeSet<String>,
+) -> Result<String> {
+    let (action, from, to, summary) = crate::selfview::args(&call.arguments);
+    Ok(match action.as_str() {
+        "budget" => {
+            let mut text = meter.line();
+            if let Some(st) = task
+                .epic_id
+                .and_then(|e| crate::epic_budget::standing(store, &env.config, e).ok())
+                .filter(|st| st.budget.is_set())
+            {
+                text.push_str(&format!(
+                    "\nEpic budget: {}",
+                    json!({"limits": st.budget, "used": st.spent, "share": st.share})
+                ));
+            }
+            text
+        }
+        "fold" | "drop" => {
+            let (Some(f), Some(t)) = (from, to) else {
+                return Ok("Error: give from and to, message numbers from view".into());
+            };
+            let summary = (action == "fold").then(|| summary.unwrap_or_default());
+            match crate::selfview::cut(messages, f, t, summary.as_deref()) {
+                Ok((taken, said)) => {
+                    folded.keep(&taken);
+                    if !specs.iter().any(|s| s.name == "recall_steps") {
+                        let sp = crate::tools::spec(
+                            "recall_steps",
+                            crate::recall::TOOL_NOTE,
+                            json!({"type":"object","properties":{"query":{"type":"string","description":"Words to look for: a file name, a function, an error, a number."}},"required":["query"]}),
+                        );
+                        all_specs.push(sp.clone());
+                        tools_on.insert("recall_steps".into());
+                        specs.push(sp);
+                    }
+                    store.add_event(
+                        run_id,
+                        "note",
+                        &json!({"self_view": action, "messages": taken.len()}),
+                    )?;
+                    hooks.event(
+                        "compacted",
+                        &json!({"messages": taken.len(), "by": "model"}),
+                    );
+                    said
+                }
+                Err(e) => format!("Error: {e}"),
+            }
+        }
+        _ => crate::selfview::view(messages),
+    })
 }
