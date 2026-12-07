@@ -734,6 +734,18 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Tasks with this `minds` (two minds, a research pair…), oldest first.
+    pub fn tasks_with_minds(&self, minds: i64) -> Result<Vec<Task>> {
+        let sql = format!(
+            "SELECT {} FROM tasks t JOIN projects p ON p.id = t.project_id
+             WHERE t.minds = ?1 ORDER BY t.id",
+            Self::TASK_COLUMNS
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![minds], Self::task_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// Append an event to a run's log and return its sequence number.
     pub fn add_event(&self, run_id: i64, kind: &str, data: &serde_json::Value) -> Result<i64> {
         let seq: i64 = self.conn.query_row(

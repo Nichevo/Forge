@@ -92,14 +92,20 @@ fn style_key(id: i64) -> String {
     format!("research_pair_style:{id}")
 }
 
-/// One task's own creativity and toughness, over Settings'. Turns added
-/// after a change follow it.
+/// One task's own settings, over Settings': creativity and toughness,
+/// and when the two count as agreed (the % both must reach, and the most
+/// reviews). Turns added after a change follow it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Style {
     pub creativity: Option<u32>,
     pub toughness: Option<u32>,
+    pub threshold: Option<u32>,
+    pub max_rounds: Option<u32>,
 }
+
+/// The most reviews one task may have, counting Go more rounds.
+pub const MOST_ROUNDS: u32 = 20;
 
 pub fn style_of(store: &Store, task_id: i64) -> Result<Style> {
     Ok(store
@@ -112,20 +118,65 @@ pub fn set_style(store: &Store, task_id: i64, s: &Style) -> Result<Style> {
     let s = Style {
         creativity: s.creativity.map(|c| c.clamp(1, 5)),
         toughness: s.toughness.map(|t| t.clamp(1, 5)),
+        threshold: s.threshold.map(|t| t.clamp(50, 100)),
+        max_rounds: s.max_rounds.map(|r| r.clamp(1, MOST_ROUNDS)),
     };
     store.set_setting(&style_key(task_id), &json!(s))?;
     Ok(s)
 }
 
+/// The settings a task's pair goes by: its own, else Settings'.
+pub fn effective(store: &Store, task_id: i64) -> Result<Settings> {
+    Ok(merge(load(store)?, style_of(store, task_id)?))
+}
+
+fn merge(s: Settings, own: Style) -> Settings {
+    Settings {
+        creativity: own.creativity.unwrap_or(s.creativity).clamp(1, 5),
+        toughness: own.toughness.unwrap_or(s.toughness).clamp(1, 5),
+        threshold: own.threshold.unwrap_or(s.threshold).clamp(50, 100),
+        max_rounds: own.max_rounds.unwrap_or(s.max_rounds).clamp(1, MOST_ROUNDS),
+        ..s
+    }
+}
+
 /// The creativity and toughness a task's turns use: its own, else
 /// Settings'.
 pub fn effective_style(store: &Store, task_id: i64) -> Result<(u32, u32)> {
-    let s = load(store)?;
-    let own = style_of(store, task_id)?;
-    Ok((
-        own.creativity.unwrap_or(s.creativity).clamp(1, 5),
-        own.toughness.unwrap_or(s.toughness).clamp(1, 5),
-    ))
+    let s = effective(store, task_id)?;
+    Ok((s.creativity, s.toughness))
+}
+
+/// What one turn went by, kept when it is added so the agreement chart
+/// and the comparison on Models know, even after the task's settings
+/// change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Used {
+    pub threshold: u32,
+    pub max_rounds: u32,
+    pub creativity: u32,
+    pub toughness: u32,
+}
+
+impl From<&Settings> for Used {
+    fn from(s: &Settings) -> Self {
+        Used {
+            threshold: s.threshold,
+            max_rounds: s.max_rounds,
+            creativity: s.creativity,
+            toughness: s.toughness,
+        }
+    }
+}
+
+fn used_key(turn_id: i64) -> String {
+    format!("research_pair_turn:{turn_id}")
+}
+
+pub fn used_of(store: &Store, turn_id: i64) -> Result<Option<Used>> {
+    Ok(store
+        .get_setting(&used_key(turn_id))?
+        .and_then(|v| serde_json::from_value(v).ok()))
 }
 
 /// The words for each level, as Settings and the task page show them.
@@ -186,6 +237,9 @@ pub struct Pair {
     pub why: String,
     /// Set when the rounds stopped: why, in words.
     pub finished: Option<String>,
+    /// Turns there were when you asked for more rounds: the time budget
+    /// and the no-gain stop count from here.
+    pub more_from: usize,
 }
 
 pub fn pair_of(store: &Store, task_id: i64) -> Result<Option<Pair>> {
@@ -228,6 +282,8 @@ pub struct Turn {
     pub percent: Option<u32>,
     pub output: String,
     pub minutes: f64,
+    /// The settings it went by, when kept (turns from 0.57 on).
+    pub used: Option<Used>,
 }
 
 fn title(who: Who, round: u32, title: &str) -> String {
@@ -333,6 +389,7 @@ pub fn turns(store: &Store, parent: &Task) -> Result<Vec<Turn>> {
             percent: percent(&output),
             output,
             minutes,
+            used: used_of(store, c.id)?,
         });
     }
     out.sort_by_key(|t| t.task_id);
@@ -358,6 +415,12 @@ fn ended(s: TaskStatus) -> bool {
 
 /// Decide the next turn from the turns so far.
 pub fn decide(turns: &[Turn], s: &Settings) -> Next {
+    decide_from(turns, s, 0)
+}
+
+/// As `decide`, for a pair given more rounds when it had `from` turns:
+/// the time budget and the no-gain stop count only the turns after that.
+pub fn decide_from(turns: &[Turn], s: &Settings, from: usize) -> Next {
     let Some(last) = turns.last() else {
         return Next::Turn(Who::A, 1);
     };
@@ -375,8 +438,10 @@ pub fn decide(turns: &[Turn], s: &Settings) -> Next {
             last.round
         ));
     }
-    let minutes: f64 = turns.iter().map(|t| t.minutes).sum();
-    let reviews: Vec<&Turn> = turns.iter().filter(|t| t.who == Who::B).collect();
+    let since = turns.get(from.min(turns.len())..).unwrap_or_default();
+    let minutes: f64 = since.iter().map(|t| t.minutes).sum();
+    let all_reviews = turns.iter().filter(|t| t.who == Who::B).count();
+    let reviews: Vec<&Turn> = since.iter().filter(|t| t.who == Who::B).collect();
     match last.who {
         // A draft or revision came back: the reviewer looks at it.
         Who::A => {
@@ -400,7 +465,7 @@ pub fn decide(turns: &[Turn], s: &Settings) -> Next {
                     s.threshold
                 ));
             }
-            if reviews.len() as u32 >= s.max_rounds {
+            if all_reviews as u32 >= s.max_rounds {
                 return Next::Finish(format!(
                     "it reached the cap of {} reviews (reviewer {bp}%, drafter {ap}%)",
                     s.max_rounds
@@ -495,6 +560,7 @@ pub fn add_turn(store: &Store, parent: &Task, pair: &Pair, who: Who, round: u32)
         bail!("a planning or checking step does not get a research pair");
     }
     let turns = turns(store, parent)?;
+    let settings = effective(store, parent.id)?;
     let model = if who == Who::A {
         &pair.drafter
     } else {
@@ -508,7 +574,7 @@ pub fn add_turn(store: &Store, parent: &Task, pair: &Pair, who: Who, round: u32)
             who,
             round,
             &turns,
-            effective_style(store, parent.id)?,
+            (settings.creativity, settings.toughness),
         ),
         kind: Some(parent.kind.clone()),
         model: Some(model.clone()),
@@ -521,6 +587,7 @@ pub fn add_turn(store: &Store, parent: &Task, pair: &Pair, who: Who, round: u32)
     })?;
     store.set_parent(child.id, parent.id)?;
     store.set_task_minds(child.id, ROUND)?;
+    store.set_setting(&used_key(child.id), &json!(Used::from(&settings)))?;
     let mut wait = parent.wait_for.clone();
     wait.push(child.id);
     store.set_wait_for(parent.id, &wait)?;
@@ -541,9 +608,10 @@ pub fn start(
         reviewer: reviewer.into(),
         why: why.into(),
         finished: None,
+        more_from: 0,
     };
     set_pair(store, parent.id, &pair)?;
-    let s = load(store)?;
+    let s = effective(store, parent.id)?;
     store.add_note(
         parent.id,
         "forge",
@@ -554,6 +622,50 @@ pub fn start(
         ),
     )?;
     add_turn(store, parent, &pair, Who::A, 1)
+}
+
+/// Go more rounds: carry a finished pair on for `extra` more reviews,
+/// with the task's settings as they are now. The task must then be queued
+/// again; it writes a new final answer when these rounds stop. Returns the
+/// new most reviews.
+pub fn more_rounds(store: &Store, task: &Task, extra: u32) -> Result<u32> {
+    if !is_on(task) {
+        bail!("this task is not a research pair");
+    }
+    if task.status == TaskStatus::Running {
+        bail!("the task is running; wait for it to finish, or stop it first");
+    }
+    let Some(mut pair) = pair_of(store, task.id)? else {
+        bail!("this pair has not started yet; it goes by the task's settings when it does");
+    };
+    if pair.finished.is_none() {
+        bail!("the rounds are still going; change Most rounds instead");
+    }
+    let turns = turns(store, task)?;
+    let reviews = turns.iter().filter(|t| t.who == Who::B).count() as u32;
+    if reviews >= MOST_ROUNDS {
+        bail!("this pair already had {reviews} reviews, the most one task may have");
+    }
+    let most = (reviews + extra.clamp(1, 10)).min(MOST_ROUNDS);
+    let mut own = style_of(store, task.id)?;
+    own.max_rounds = Some(most);
+    set_style(store, task.id, &own)?;
+    pair.finished = None;
+    pair.more_from = turns.len();
+    set_pair(store, task.id, &pair)?;
+    let s = effective(store, task.id)?;
+    let more = most - reviews;
+    store.add_note(
+        task.id,
+        "forge",
+        "message",
+        &format!(
+            "Research pair: {more} more round{} asked for. They go on until both rate it at least {}% complete, for at most {most} reviews in all, then the final answer is written again.",
+            if more == 1 { "" } else { "s" },
+            s.threshold,
+        ),
+    )?;
+    Ok(most)
 }
 
 /// The model for the finishing run: the one Settings name, else the drafter.
@@ -580,6 +692,7 @@ mod tests {
             percent: Some(pct),
             output: String::new(),
             minutes: 5.0,
+            used: None,
         }
     }
     use TaskStatus::Done;
@@ -653,6 +766,79 @@ mod tests {
             turn(Who::A, 2, 50, Done),
         ];
         assert!(matches!(decide(&t, &s), Next::Finish(w) if w.contains("budget")));
+    }
+
+    #[test]
+    fn more_rounds_count_the_budget_and_no_gain_from_where_they_start() {
+        // Four reviews with no gain stopped it; asked for two more at a
+        // cap of 6, it goes on, and stops at 6 reviews.
+        let s = Settings {
+            max_rounds: 6,
+            max_minutes: 40,
+            ..Default::default()
+        };
+        let mut t = vec![
+            turn(Who::A, 1, 70, Done),
+            turn(Who::B, 1, 70, Done),
+            turn(Who::A, 2, 72, Done),
+            turn(Who::B, 2, 68, Done),
+            turn(Who::A, 3, 74, Done),
+            turn(Who::B, 3, 69, Done),
+        ];
+        assert!(matches!(decide(&t, &s), Next::Finish(w) if w.contains("two rounds")));
+        assert_eq!(decide_from(&t, &s, 6), Next::Turn(Who::A, 4));
+        t.push(turn(Who::A, 4, 80, Done));
+        t.push(turn(Who::B, 4, 75, Done));
+        t.push(turn(Who::A, 5, 82, Done));
+        t.push(turn(Who::B, 5, 70, Done));
+        // 60 minutes in all, 20 since: within the budget; 5 reviews of 6.
+        assert_eq!(decide_from(&t, &s, 6), Next::Turn(Who::A, 6));
+        t.push(turn(Who::A, 6, 84, Done));
+        t.push(turn(Who::B, 6, 80, Done));
+        assert!(matches!(decide_from(&t, &s, 6), Next::Finish(w) if w.contains("cap of 6")));
+    }
+
+    #[test]
+    fn a_tasks_own_agree_at_and_most_rounds_win_and_go_more_rounds_reopens_it() {
+        let store = Store::open_in_memory().unwrap();
+        let t = store
+            .add_task(&NewTask {
+                project: "p".into(),
+                title: "Q".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store.set_task_minds(t.id, ON).unwrap();
+        set_style(
+            &store,
+            t.id,
+            &Style {
+                threshold: Some(92),
+                max_rounds: Some(99),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let e = effective(&store, t.id).unwrap();
+        assert_eq!(
+            (e.threshold, e.max_rounds, e.max_minutes),
+            (92, MOST_ROUNDS, 90)
+        );
+        let t = store.get_task(t.id).unwrap().unwrap();
+        let a1 = start(&store, &t, "m1", "m2", "why").unwrap();
+        assert_eq!(
+            used_of(&store, a1.id).unwrap().map(|u| u.threshold),
+            Some(92)
+        );
+        assert!(more_rounds(&store, &t, 2).is_err(), "still going");
+        let mut p = pair_of(&store, t.id).unwrap().unwrap();
+        p.finished = Some("cap".into());
+        set_pair(&store, t.id, &p).unwrap();
+        // One turn and no reviews: two more makes the cap 2.
+        assert_eq!(more_rounds(&store, &t, 2).unwrap(), 2);
+        let p = pair_of(&store, t.id).unwrap().unwrap();
+        assert_eq!((p.finished, p.more_from), (None, 1));
+        assert_eq!(effective(&store, t.id).unwrap().max_rounds, 2);
     }
 
     #[test]
@@ -752,6 +938,7 @@ mod tests {
             &Style {
                 creativity: Some(3),
                 toughness: Some(3),
+                ..Default::default()
             },
         )
         .unwrap();

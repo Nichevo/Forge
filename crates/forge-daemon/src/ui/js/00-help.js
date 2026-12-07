@@ -216,6 +216,27 @@ const HELP = {
     "They go back and forth until both rate it at your threshold (85% unless you change it), with a cap on reviews and minutes, and a stop when two rounds bring no gain. Then a finishing run writes a tidy answer with sources and a short **What changed through review** list. The task is one conversation: its turns are not listed as tasks of their own, you get one notification when the final answer is ready, and every draft and review is folded under **See the debate** above the answer.",
     "**Drafter** sets how creative it is: Careful keeps to well-sourced facts at a low temperature, Bold and Wild look for unusual angles and original ideas at a higher one (and label what is speculation). **Reviewer** sets how hard it pushes: Gentle raises only what matters, Demanding and Harsh challenge every claim and rate strictly. A task's page can change both for that task's next turns.",
     "Unlike **Two minds**, where two models answer separately and are merged once, the pair actually talks back and forth. It takes longer, so it suits questions where being right matters more than speed.",
+    "On a pair's page you can set **Agree at** (the % both must reach) and **Most rounds** (the most reviews) for that task alone, and the ask box offers both when you pick Research pair. Once it has finished, **Go more rounds** carries it on with those settings and writes the final answer again: raise Agree at first for a stricter bar.",
+  ],
+  "How fast they agreed": [
+    "Each turn, the drafter and the reviewer say how complete the answer is, as a %. The blue line is the drafter, the orange line the reviewer, and the green dashes are **Agree at**. Click a dot to read that turn in the debate.",
+    "**Turns to agree** counts every draft, revision and review until both were at or over Agree at. **Apart after the first review** is how far their first two %s were from each other: a big gap means the reviewer saw a lot the drafter missed. **How fast the gap closed** is the average drop in that gap per round.",
+    "If you raise Agree at and go more rounds, the earlier rounds are measured against the new bar too.",
+    "These %s are the models' own opinions, not a check. Agreeing fast is not the same as a good answer: the answer score says that.",
+  ],
+  "Research pairs: how fast they agree": [
+    "Every finished research pair, counted once. **Agreed** is how many runs ended with both at Agree at, rather than at the round cap, the time budget or two rounds without gain. **Rounds to agree** counts only the runs that agreed. **Apart at first** is the gap after the first review.",
+    "**Variety** is how far apart the two models are on the variety map (0 = they answer alike). **Typical run** is the reviewer's % round by round. Filter by **Agree at**, since runs at 85% and at 95% are not comparable.",
+    "Agreeing fast only helps if the answer score stays high: near twins agree quickly because they miss the same things.",
+  ],
+  "How far apart, round by round": [
+    "For the six pairs at the top of the table: the points between the drafter's % and the reviewer's, averaged over each pair's runs that reached that round. A line that drops fast is a pair that agrees fast.",
+  ],
+  "Settings: rounds to agree": [
+    "Every pair's runs, split by the **Drafter** setting (Careful to Wild, rows) and the **Reviewer** setting (Gentle to Harsh, columns). Each square shows the average rounds to agree and how many runs agreed. Darker means more rounds; a dash means no runs with that mix yet.",
+  ],
+  "How alike they are vs how fast they agree": [
+    "One dot per model pair that agreed at least once: across, how differently the two think (from the variety map); up, how many rounds they took. The shaded strip is near twins. Hover a dot for its answer score.",
   ],
   "Voice": [
     "**🎤 Speak** beside the ask box, quick chat and a task's reply box: press, speak, press again. Whisper turns it into words on this PC (nothing you say leaves it) and adds them to the box, for you to check before you send. It needs speech to text set up once under Reading files below. A recording stops by itself after three minutes.",

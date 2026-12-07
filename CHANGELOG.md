@@ -4,6 +4,14 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.57.0
+
+- **How fast the pair agreed.** A research pair's page shows, under its meters, how many turns it took for both to reach the bar, how far apart they were after the first review, how fast that gap closed each round, and the model time used, with a chart of the drafter's and the reviewer's % turn by turn against the bar. Click a dot to read that turn in the debate; the folded **See the debate** row gets a small line of the reviewer's % too.
+- **Your bar, per task.** **Agree at** (the % both must reach) and **Most rounds** sit on the pair's page next to Drafter and Reviewer, for that task alone, and on the ask box when you pick Research pair. Settings › Research pair still sets the defaults.
+- **Go more rounds.** A finished pair can carry on: pick how many more rounds (raise Agree at first for a stricter bar) and it goes on from where it stopped, then writes the final answer again.
+- **Research pairs compared.** Models gains **Research pairs: how fast they agree**: each drafter → reviewer pair with how often it agreed, rounds to agree, how far apart it started, its answer score and how far apart the two are on the variety map; the gap round by round; a grid of rounds to agree for each Drafter × Reviewer setting; and how alike two models are against how fast they agree. Filter by kind of work, time, Agree at and setting.
+- Each turn now keeps the settings it went by, so the comparison stays right after a task's settings change.
+
 ## 0.56.3
 
 - **Forge no longer steps aside from itself.** Its own background model work (scores, the variety map, quick chat) made the GPU look busy with something else, so Forge stepped aside, unloaded the model it had just loaded and kept queued work waiting, about every five minutes while the variety map learned. Calls Forge makes to this PC's models now count as Forge's own work.

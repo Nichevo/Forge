@@ -1565,3 +1565,175 @@ async fn a_webhook_starts_a_task_with_its_key_and_marks_the_text() {
         .unwrap()
         .contains("Skipped"));
 }
+
+/// Research pairs with their turns, for screenshots of How fast they
+/// agreed and Models › Research pairs: run with
+/// `FORGE_DEMO_SECS=600 cargo test --test window demo_pairs -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore]
+async fn demo_pairs_for_screenshots() {
+    use forge_core::pair::{self, Pair, Style, Who};
+    use forge_core::store::{NewTask, RunStatus, TaskStatus};
+    let paths = temp_paths("demo-pairs");
+    let (base, shared) = start(paths.clone()).await;
+    let store = shared.store().unwrap();
+    type DemoRun<'a> = (&'a str, &'a str, &'a str, u32, u32, Vec<(u32, u32)>);
+    let runs: Vec<DemoRun> = vec![
+        (
+            "Which battery chemistry suits a home solar setup in NZ?",
+            "qwen3:32b",
+            "gemma3:27b",
+            3,
+            3,
+            vec![(78, 52), (86, 71), (90, 88)],
+        ),
+        (
+            "Compare SQLite and DuckDB for a small app",
+            "qwen3:32b",
+            "gemma3:27b",
+            3,
+            3,
+            vec![(80, 60), (90, 87)],
+        ),
+        (
+            "Summarise the 2026 NZ privacy changes",
+            "qwen3:32b",
+            "gemma3:27b",
+            2,
+            4,
+            vec![(75, 55), (84, 74), (88, 86)],
+        ),
+        (
+            "Best way to back up a home NAS",
+            "gemma3:27b",
+            "qwen3:32b",
+            3,
+            3,
+            vec![(82, 66), (90, 88)],
+        ),
+        (
+            "Explain heat pump COP ratings",
+            "gemma3:27b",
+            "qwen3:32b",
+            4,
+            3,
+            vec![(80, 60), (88, 79), (91, 89)],
+        ),
+        (
+            "Plan a vegetable garden for Auckland",
+            "qwen3:32b",
+            "qwen3:30b-a3b",
+            3,
+            2,
+            vec![(86, 85)],
+        ),
+        (
+            "Rust or Go for a CLI tool?",
+            "qwen3:32b",
+            "qwen3:30b-a3b",
+            3,
+            3,
+            vec![(84, 80), (88, 87)],
+        ),
+        (
+            "History of the Auckland harbour bridge",
+            "mistral-small3.2",
+            "deepseek-r1:32b",
+            4,
+            5,
+            vec![(70, 40), (75, 55), (80, 64), (84, 72)],
+        ),
+        (
+            "Pros and cons of solid-state batteries",
+            "mistral-small3.2",
+            "deepseek-r1:32b",
+            3,
+            4,
+            vec![(72, 45), (80, 62), (86, 86)],
+        ),
+        (
+            "Is a 5090 worth it for local LLMs?",
+            "mistral-small3.2",
+            "deepseek-r1:32b",
+            5,
+            5,
+            vec![(74, 38), (78, 50), (79, 58), (80, 66)],
+        ),
+    ];
+    let mut first = 0;
+    for (title, d, r, c, t, pcts) in runs {
+        let task = store
+            .add_task(&NewTask {
+                project: "inbox".into(),
+                title: title.into(),
+                kind: Some("research".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        store.set_task_minds(task.id, pair::ON).unwrap();
+        pair::set_style(
+            &store,
+            task.id,
+            &Style {
+                creativity: Some(c),
+                toughness: Some(t),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let task = store.get_task(task.id).unwrap().unwrap();
+        let p = Pair {
+            drafter: d.into(),
+            reviewer: r.into(),
+            why: "far apart on the variety map and about as good".into(),
+            ..Default::default()
+        };
+        pair::set_pair(&store, task.id, &p).unwrap();
+        for (i, (a, b)) in pcts.into_iter().enumerate() {
+            let round = i as u32 + 1;
+            for (who, pct, model) in [(Who::A, a, d), (Who::B, b, r)] {
+                let ch = pair::add_turn(&store, &task, &p, who, round).unwrap();
+                let run = store.start_run(ch.id, "local", model, None).unwrap();
+                let body = if who == Who::A {
+                    format!("The draft, round {round}.\nComplete: {pct}% - sources checked")
+                } else {
+                    format!("1. Add a source for the main claim.\n2. Give numbers.\nComplete: {pct}% - getting there")
+                };
+                store
+                    .finish_run(run, RunStatus::Succeeded, &body, None, None)
+                    .unwrap();
+                store.set_task_status(ch.id, TaskStatus::Done).unwrap();
+            }
+        }
+        let agreed =
+            forge_core::pair_stats::of_turns(&pair::turns(&store, &task).unwrap(), 85).agreed;
+        pair::set_pair(
+            &store,
+            task.id,
+            &Pair {
+                finished: Some(if agreed {
+                    "both rate it complete enough".into()
+                } else {
+                    "it reached the cap".into()
+                }),
+                ..p
+            },
+        )
+        .unwrap();
+        let run = store.start_run(task.id, "local", d, None).unwrap();
+        store
+            .finish_run(run, RunStatus::Succeeded, "## The answer\n\nThe final answer.\n\n### What changed through review\n- Added sources", None, None)
+            .unwrap();
+        store.set_task_status(task.id, TaskStatus::Done).unwrap();
+        if first == 0 {
+            first = task.id;
+        }
+    }
+    let token = read_local_token(&paths.data_dir).unwrap();
+    println!("DEMO {base}/#token={token} pair {first}");
+    let secs: u64 = std::env::var("FORGE_DEMO_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
+    tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+}
