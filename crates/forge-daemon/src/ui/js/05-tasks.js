@@ -573,12 +573,58 @@ async function task(id, fresh) {
     t.branch && !running && changesSection(t),
     !t.branch && t.workspace && await snapshotSection(t, running),
     await taskMockups(t.id),
+    taskDetailsCard(t, d),
     d.context_fit && h("div", { class: "deep-only" }, h("h2", {}, "Context fit"), contextFitCard(d.context_fit)),
     runs.length ? h("details", { class: "runs", open: runsOpen || null, "data-deep-open": "1", ontoggle: (e) => { runsOpen = e.currentTarget.open; } },
       h("summary", {}, h("h2", { style: "display:inline" }, "Runs"), h("span", { class: "muted small" }, " " + runs.length + " · each run's steps, costs and checks")),
       runs.map((r) => runCard(r, r === latest, (d.costs || []).find((c) => c.run_id === r.id), (d.why_model || {})[r.id])))
       : null
   );
+}
+
+// Deep: everything Forge holds about the task, so even a task that has
+// not run yet has its working to show (its full ask, how it will run,
+// what it waits for).
+function taskDetails(t, d) {
+  const when = (iso) => iso ? new Date(iso).toLocaleString() + " (" + iso + ")" : "";
+  const list = (xs) => (xs || []).length ? xs.join(", ") : "";
+  const rows = [
+    ["Task", "#" + t.id + " · " + (t.kind || "task") + " · " + t.status],
+    ["Project", t.project],
+    ["Created", when(t.created_at)],
+    ["Last changed", when(t.updated_at)],
+    ["Model", t.model || "picked when it starts"],
+    ["Work kind", d && d.skill],
+    ["Backend", t.backend || "any"],
+    ["Freedom", t.profile || "the default"],
+    ["Reviewer", t.reviewer],
+    ["Role", t.role],
+    ["Python", describeSandbox(t.sandbox, !!t.epic_id) + (t.sandbox ? " (" + t.sandbox + ")" : "")],
+    ["Folder", t.workspace],
+    ["Branch", t.branch],
+    ["Epic", t.epic_id && "#" + t.epic_id + (t.milestone != null ? ", milestone " + (t.milestone + 1) : "")],
+    ["Covers", list(t.covers)],
+    ["Part of", t.parent_id && "#" + t.parent_id],
+    ["Waits for", list([t.after_task, ...(t.wait_for || [])].filter(Boolean).map((n) => "#" + n))],
+    ["Playbook or batch", t.batch],
+    ["Not before", when(t.not_before)],
+    ["Starts when you are away", t.away ? "yes" : ""],
+    ["Starts next", t.bump ? "yes" : ""],
+    ["How it answers", ({ 1: "two models, answers merged", 2: "one of two answers", 3: "research pair" })[t.minds] || (t.minds ? "minds " + t.minds : "")],
+    ["Handed back", t.handbacks ? String(t.handbacks) : ""],
+    ["Tried again", t.retries ? String(t.retries) : ""],
+    ["Carries on from run", t.resume_run && "#" + t.resume_run],
+  ];
+  return rows.filter(([, v]) => v !== undefined && v !== null && v !== "" && v !== false);
+}
+function taskDetailsCard(t, d) {
+  return h("div", { class: "deep-only" },
+    h("h2", {}, "Task details"),
+    h("div", { class: "card" },
+      h("table", { class: "small kv" }, taskDetails(t, d).map(([k, v]) => h("tr", {}, h("th", {}, k), h("td", {}, String(v))))),
+      t.spec && h("details", { "data-deep-open": "1", style: "margin-top:8px" },
+        h("summary", { class: "small" }, "The full ask, as the model gets it"),
+        h("pre", { class: "step-result" }, t.spec))));
 }
 
 // How full the model's context window got at each step of the latest run,
