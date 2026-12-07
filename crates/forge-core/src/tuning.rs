@@ -119,6 +119,9 @@ pub struct Tuning {
     /// Send a thinking model's thinking back with its earlier turns within
     /// a task, so it builds on its own reasoning between tool calls.
     pub keep_thinking: bool,
+    /// Run it freehand: a short prompt, the shell only and a meter
+    /// (`freehand.rs`). Only strong models are tried this way.
+    pub freehand: bool,
     /// You set it: trials only report.
     pub by_hand: bool,
     pub decided_at: Option<DateTime<Utc>>,
@@ -138,18 +141,21 @@ impl Tuning {
 
     /// Same way of asking (ignores who set it and why).
     fn same(&self, other: &Tuning) -> bool {
-        self.sampling == other.sampling && self.keep_thinking == other.keep_thinking
+        self.sampling == other.sampling
+            && self.keep_thinking == other.keep_thinking
+            && self.freehand == other.freehand
     }
 
     pub fn describe(&self) -> String {
         format!(
-            "{}{}",
+            "{}{}{}",
             self.sampling.label(),
             if self.keep_thinking {
                 ", thinking kept"
             } else {
                 ""
-            }
+            },
+            if self.freehand { ", freehand" } else { "" }
         )
     }
 }
@@ -182,10 +188,12 @@ pub fn set_by_hand(
     model: &str,
     sampling: Sampling,
     keep_thinking: bool,
+    freehand: bool,
 ) -> Result<Tuning> {
     let t = Tuning {
         sampling,
         keep_thinking,
+        freehand,
         by_hand: true,
         decided_at: Some(Utc::now()),
         why: "Set by you.".into(),
@@ -307,11 +315,12 @@ pub fn open_trial(store: &Store) -> Result<Option<Trial>> {
 
 /// The ways worth trying for a model: how it is asked now first, then
 /// each other sampling, then thinking kept (or dropped) for a model that
-/// thinks.
-pub fn variants_for(now: &Tuning, model: &str, thinks: bool) -> Vec<Variant> {
+/// thinks, then freehand (or not) for a strong model.
+pub fn variants_for(now: &Tuning, model: &str, thinks: bool, strong: bool) -> Vec<Variant> {
     let base = Tuning {
         sampling: now.sampling,
         keep_thinking: now.keep_thinking,
+        freehand: now.freehand,
         ..Default::default()
     };
     let mut out = vec![base.clone()];
@@ -327,6 +336,12 @@ pub fn variants_for(now: &Tuning, model: &str, thinks: bool) -> Vec<Variant> {
     if thinks {
         out.push(Tuning {
             keep_thinking: !base.keep_thinking,
+            ..base.clone()
+        });
+    }
+    if strong || base.freehand {
+        out.push(Tuning {
+            freehand: !base.freehand,
             ..base.clone()
         });
     }
@@ -349,6 +364,7 @@ pub fn queue(
     model: &str,
     backend: Option<&str>,
     thinks: bool,
+    strong: bool,
     now: bool,
 ) -> Result<Trial> {
     if let Some(t) = open_trial(store)? {
@@ -357,7 +373,7 @@ pub fn queue(
             t.model
         );
     }
-    let variants = variants_for(&get(store, model)?, model, thinks);
+    let variants = variants_for(&get(store, model)?, model, thinks, strong);
     if variants.len() < 2 {
         bail!("there is nothing else to try for {model}");
     }
@@ -561,14 +577,18 @@ mod tests {
 
     #[test]
     fn variants_start_with_how_it_is_asked_now() {
-        let v = variants_for(&Tuning::default(), "qwen3:8b", true);
+        let v = variants_for(&Tuning::default(), "qwen3:8b", true, false);
         assert_eq!(v.len(), 4);
         assert_eq!(v[0].tuning, Tuning::default());
         assert!(v[3].tuning.keep_thinking);
         // No family settings and no thinking: own vs steady only.
-        let v = variants_for(&Tuning::default(), "bonsai-2:27b", false);
+        let v = variants_for(&Tuning::default(), "bonsai-2:27b", false, false);
         assert_eq!(v.len(), 2);
         assert_eq!(v[1].tuning.sampling, Sampling::Steady);
+        // A strong model also tries freehand.
+        let v = variants_for(&Tuning::default(), "bonsai-2:27b", false, true);
+        assert_eq!(v.len(), 3);
+        assert!(v[2].tuning.freehand);
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -623,9 +643,9 @@ mod tests {
         let dir = scratch("trial");
         let store = Store::open_in_memory().unwrap();
         bench_with_one_task(&store);
-        let t = queue(&store, "qwen3:8b", None, true, true).unwrap();
+        let t = queue(&store, "qwen3:8b", None, true, false, true).unwrap();
         assert_eq!(t.variants.len(), 4);
-        assert!(queue(&store, "other", None, false, true).is_err());
+        assert!(queue(&store, "other", None, false, false, true).is_err());
         assert_eq!(wants_round(&store).unwrap(), Some(true));
         // One round at a time; the bench task knows the variant.
         let mut wins = [false, true, false, false];
@@ -653,8 +673,8 @@ mod tests {
         let dir = scratch("tie");
         let store = Store::open_in_memory().unwrap();
         bench_with_one_task(&store);
-        set_by_hand(&store, "m", Sampling::Steady, false).unwrap();
-        queue(&store, "m", None, false, false).unwrap();
+        set_by_hand(&store, "m", Sampling::Steady, false, false).unwrap();
+        queue(&store, "m", None, false, false, false).unwrap();
         assert_eq!(wants_round(&store).unwrap(), Some(false));
         let a = next_round(&store, &dir).unwrap().unwrap();
         end_round(&store, &a.batch, false);
@@ -665,7 +685,7 @@ mod tests {
         assert_eq!(get(&store, "m").unwrap().sampling, Sampling::Steady);
 
         reset(&store, "m").unwrap();
-        queue(&store, "m", None, false, false).unwrap();
+        queue(&store, "m", None, false, false, false).unwrap();
         for pass in [true, true] {
             let r = next_round(&store, &dir).unwrap().unwrap();
             end_round(&store, &r.batch, pass);
@@ -679,7 +699,7 @@ mod tests {
         let dir = scratch("stop");
         let store = Store::open_in_memory().unwrap();
         bench_with_one_task(&store);
-        queue(&store, "m", None, false, true).unwrap();
+        queue(&store, "m", None, false, false, true).unwrap();
         let r = next_round(&store, &dir).unwrap().unwrap();
         stop(&store).unwrap();
         assert!(open_trial(&store).unwrap().is_none());

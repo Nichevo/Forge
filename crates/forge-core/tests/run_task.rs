@@ -1347,6 +1347,7 @@ async fn thinking_and_sampling_follow_the_models_tuning() {
             "qwen3:8b",
             forge_core::tuning::Sampling::Family,
             keep,
+            false,
         )
         .unwrap();
         let task = store
@@ -1379,6 +1380,56 @@ async fn thinking_and_sampling_follow_the_models_tuning() {
             "keep={keep}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_freehand_model_gets_a_short_prompt_the_shell_and_a_meter() {
+    let (url, seen) = scripted_server(vec![
+        (
+            "application/x-ndjson",
+            tool_chunk("run_command", serde_json::json!({"command": "ls"})),
+        ),
+        ("application/x-ndjson", final_chunk("Listed the folder.")),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("freehand");
+    let mut store = Store::open_in_memory().unwrap();
+    forge_core::tuning::set_by_hand(
+        &store,
+        "qwen3:32b",
+        forge_core::tuning::Sampling::Own,
+        false,
+        true,
+    )
+    .unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "notes".into(),
+            title: "List the folder".into(),
+            profile: Some("coder".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("qwen3:32b"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let requests = seen.lock().unwrap().clone();
+    assert!(requests[0].contains("You have a shell"), "{}", requests[0]);
+    assert!(requests[0].contains("\"run_command\""));
+    assert!(!requests[0].contains("\"write_file\""), "only the shell");
+    assert!(requests[1].contains("[meter] tokens"), "{}", requests[1]);
+    let events = store.list_events(report.run_id).unwrap();
+    assert!(events.iter().any(|e| e.data["freehand"] == true));
 }
 
 #[tokio::test]

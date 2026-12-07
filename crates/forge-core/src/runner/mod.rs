@@ -440,11 +440,31 @@ pub async fn run_task<H: RunHooks>(
         .iter()
         .find(|m| m.name == opts.model)
         .is_none_or(|m| m.can_use_tools());
+    // How this model is asked: its sampling and whether its thinking is
+    // kept between turns. A bench round of a tuning trial asks its way.
+    let tuning = match crate::bench::tuning_for(store, &task)? {
+        Some(t) => t,
+        None => crate::tuning::get(store, &opts.model)?,
+    };
     let mut specs = if model_takes_tools {
         toolbox.specs()
     } else {
         Vec::new()
     };
+    // Freehand: a strong model gets a short prompt, the shell only and a
+    // meter, when the bench (or you) found it does better that way.
+    let merging = matches!(task.minds, 1 | crate::pair::ON) && !earlier.is_empty();
+    let freehand = !merging
+        && crate::freehand::applies(
+            tuning.freehand,
+            cloud,
+            &crate::freehand::load(store)?,
+            &task.kind,
+            specs.iter().any(|s| s.name == "run_command"),
+        );
+    if freehand {
+        specs.retain(|s| crate::freehand::TOOLS.contains(&s.name.as_str()));
+    }
     // Planning and checking only read: they never add schedules or facts.
     // The steps they plan do that.
     if PLANNING_KINDS.contains(&task.kind.as_str()) {
@@ -454,6 +474,7 @@ pub async fn run_task<H: RunHooks>(
     // more_tools call (or a call by name) away.
     let mut all_specs = specs.clone();
     let lean_on = !specs.is_empty()
+        && !freehand
         && !PLANNING_KINDS.contains(&task.kind.as_str())
         && crate::lean::load(store)?.on;
     let own_tools: Vec<String> = toolbox
@@ -609,6 +630,9 @@ pub async fn run_task<H: RunHooks>(
             specs.push(sp);
         }
     }
+    if freehand {
+        specs.retain(|s| crate::freehand::TOOLS.contains(&s.name.as_str()));
+    }
     let mut fix_rounds = 0usize;
     let mut fix_asked_at: Option<usize> = None;
     let mut checked_in_run: Option<CheckResult> = None;
@@ -627,10 +651,22 @@ pub async fn run_task<H: RunHooks>(
         !uses_tools && !specs.is_empty(),
         Some(&about),
     );
+    // Freehand: the short prompt replaces the instructions, keeping the
+    // workspace, the time and your rules.
+    if freehand && opts.resume_from.is_none() {
+        let rules = crate::rules::paragraph(store, &task.project);
+        if let Some(sys) = messages.iter_mut().find(|m| m.role == "system") {
+            sys.content = crate::freehand::system(
+                ws.as_ref().map(|w| w.path.as_path()),
+                &crate::everyday::now_line(toolbox.timezone),
+                rules.as_deref(),
+            );
+        }
+    }
     // The brief: what memory, past tasks, the docs and git history say
     // about this task, numbered so the model can cite it (a fresh start).
     let mut brief_sources: Vec<crate::brief::Source> = Vec::new();
-    if opts.resume_from.is_none() && env.config.brief.on {
+    if opts.resume_from.is_none() && env.config.brief.on && !freehand {
         let inputs = crate::brief::Inputs {
             store,
             task: &task,
@@ -652,7 +688,7 @@ pub async fn run_task<H: RunHooks>(
                 .content
                 .push_str(&crate::brief::prompt_text(&brief_sources));
         }
-    } else if opts.resume_from.is_none() {
+    } else if opts.resume_from.is_none() && !freehand {
         if let Some(m) = toolbox.memory.as_ref() {
             let query = format!("{} {}", task.title, task.spec);
             let facts = m
@@ -687,6 +723,19 @@ pub async fn run_task<H: RunHooks>(
             &json!({"lean": {"shown": specs.len(), "of": all_specs.len() + 1}}),
         )?;
     }
+    if freehand {
+        store.add_event(run_id, "note", &json!({"freehand": true}))?;
+    }
+    let mut meter = crate::freehand::Meter::new(
+        &crate::costs::effective(store, &env.config.costs)
+            .map(|c| c.currency)
+            .unwrap_or_else(|_| "USD".into()),
+        opts.max_steps,
+        num_ctx,
+    );
+    meter.epic = task
+        .epic_id
+        .and_then(|e| crate::freehand::epic_line(store, &env.config, e));
     // The tools it was offered, for the health report's feature use.
     store.add_event(
         run_id,
@@ -727,12 +776,6 @@ pub async fn run_task<H: RunHooks>(
             .iter()
             .find(|m| m.name == opts.model)
             .is_some_and(|m| m.capabilities.iter().any(|c| c == "thinking"));
-    // How this model is asked: its sampling and whether its thinking is
-    // kept between turns. A bench round of a tuning trial asks its way.
-    let tuning = match crate::bench::tuning_for(store, &task)? {
-        Some(t) => t,
-        None => crate::tuning::get(store, &opts.model)?,
-    };
     let sampling = tuning.profile(&opts.model);
     let mut chat_opts = ChatOptions {
         num_ctx,
@@ -1026,12 +1069,19 @@ pub async fn run_task<H: RunHooks>(
                     hooks.event("context", &reading);
                 }
             }
+            meter.tokens += reply.stats.prompt_tokens + reply.stats.completion_tokens;
+            meter.in_context = last_used;
+            meter.turns = steps;
             if cloud {
                 let usd = env
                     .config
                     .cloud
                     .cost(&opts.model, &reply.stats)
                     .unwrap_or(0.0);
+                meter.cost += usd
+                    * crate::costs::effective(store, &env.config.costs)
+                        .map(|c| c.per_usd)
+                        .unwrap_or(1.0);
                 store.add_spend(
                     Some(task.id),
                     Some(run_id),
@@ -1813,6 +1863,10 @@ pub async fn run_task<H: RunHooks>(
                 )?;
                 result.push_str("\n\n");
                 result.push_str(repeats::NUDGE);
+            }
+            if freehand {
+                result.push_str("\n\n");
+                result.push_str(&meter.line());
             }
             let mut msg = ChatMessage::tool_result(&call, result);
             if !images.is_empty() {

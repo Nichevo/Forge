@@ -28,6 +28,7 @@ pub mod everyday;
 pub mod explain;
 pub mod feedback;
 pub mod forgeignore;
+pub mod freehand;
 pub mod grading;
 pub mod health;
 pub mod history;

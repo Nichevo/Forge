@@ -88,9 +88,9 @@ const RESEARCH = [
     id: "freehand", title: "Strong models may need less harness, not more",
     sources: [["Microsoft, Freehand: the bitter lesson comes to agent harnesses (2026)", "https://arxiv.org/abs/2612.02442"], ["Freehand project page", "https://microsoft.github.io/FreeHand/"]],
     found: "A single general tool and a light loop matched or beat heavier coding-agent harnesses with strong models: much of the scaffolding mattered less as models improved.",
-    forge: "Not yet in Forge. Local models keep the full harness, which they need. A lean \"Freehand\" mode for strong or cloud models, where the model also sees and manages its own history and budget, is planned for 0.56, and only if the bench says it helps.",
-    where: [],
-    since: "planned",
+    forge: "Freehand mode: a short prompt of about 200 words, the shell as the only tool, and a meter of tokens, cost, turns and time after each step. Only cloud models and local ones of 24B or more can use it; a tuning trial on the bench tries it as one way of asking, and it is kept only if it passes more tasks. Local models keep the full guidance by default.",
+    where: [["Models › How each model is asked", "#/models"]],
+    since: "0.56",
   },
 ];
 
