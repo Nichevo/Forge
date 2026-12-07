@@ -49,15 +49,15 @@ const RESEARCH = [
     sources: [["Liu et al., Lost in the Middle (2023)", "https://arxiv.org/abs/2307.03172"]],
     found: "Models use information at the start and end of a long prompt far better than information in the middle. Long tool output and old steps push what matters into that middle.",
     forge: "When the window fills, older steps are folded into a summary with fixed parts (done so far, found, changed, decided, still to do), the files changed are shown as they are now, and the checklist is kept, so the ask and the plan stay in view. Cuts happen only when needed, so the start stays the same and the model server can reuse its work. Small-window mode holds a model to a size it handles well.",
-    where: [["Models › How each model is asked", "#/models"]],
+    where: [["Models › How each model is asked", "#/models"], ["A task's Context fit, in Deep", "#/activity"]],
     since: "0.53",
   },
   {
     id: "spotlighting", title: "Text from outside is data, not instructions",
     sources: [["Hines et al., Defending against indirect prompt injection with spotlighting (2024)", "https://arxiv.org/abs/2403.14720"]],
     found: "Web pages and documents can carry instructions aimed at the model. Marking clearly where outside text starts and ends, and saying it is information to use rather than instructions to follow, cut the success of such attacks sharply in tests.",
-    forge: "Text from web pages, searches, documents and connections is wrapped with its source and that note. A task that has read the web asks before any outward action, and risky mixes (web text then a command) are blocked.",
-    where: [["Settings › Commands that don't ask", "#/settings"]],
+    forge: "Text from web pages, searches, documents and connections is wrapped with its source and that note. A task that has read the web asks before any outward action, and risky mixes (web text then a command) are blocked. Since 0.55 a task started by an event (a webhook, a forwarded email, a GitHub issue) gets the same treatment: the event's text is marked as outside text after your standing ask.",
+    where: [["Settings › Commands that don't ask", "#/settings"], ["Schedules › Started by events", "#/schedules"]],
     since: "0.53",
   },
   {
@@ -82,7 +82,7 @@ const RESEARCH = [
 const WHY = {
   "Scoring answers": "judge", "Answer scores": "judge", "Bench": "repeats", "Two minds": "self-moa",
   "How differently your models answer": "self-moa", "Tools inside tasks": "interface", "Commands that don't ask": "spotlighting",
-  "Feedback loop": "agent-lab",
+  "Feedback loop": "agent-lab", "Started by events": "spotlighting", "Context fit": "middle",
 };
 
 async function research(arg) {
