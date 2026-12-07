@@ -17,7 +17,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::chat::ChatStats;
-use crate::store::{RunStatus, Store};
+use crate::store::{Run, RunStatus, Store};
 
 /// `[costs]` in `forge.toml`. The window's Settings page can change these;
 /// what it saves wins over the file.
@@ -271,14 +271,41 @@ pub fn runs(
     since: DateTime<Utc>,
     task: Option<i64>,
 ) -> Result<Vec<RunCost>> {
+    let list: Vec<Run> = store
+        .list_runs(task)?
+        .into_iter()
+        .filter(|r| r.status != RunStatus::Running && !r.finished_at.is_none_or_before(since))
+        .collect();
+    priced_runs(store, cfg, list)
+}
+
+/// Every finished run of these tasks, with its cost.
+pub fn runs_of_tasks(
+    store: &Store,
+    cfg: &crate::backend::ForgeConfig,
+    tasks: &std::collections::BTreeSet<i64>,
+) -> Result<Vec<RunCost>> {
+    let list: Vec<Run> = store
+        .list_runs(None)?
+        .into_iter()
+        .filter(|r| {
+            r.status != RunStatus::Running && r.finished_at.is_some() && tasks.contains(&r.task_id)
+        })
+        .collect();
+    priced_runs(store, cfg, list)
+}
+
+fn priced_runs(
+    store: &Store,
+    cfg: &crate::backend::ForgeConfig,
+    list: Vec<Run>,
+) -> Result<Vec<RunCost>> {
     let settings = effective(store, &cfg.costs)?;
-    let power = store.average_power_by_run()?;
-    let spent = store.spend_by_run()?;
+    let ids: Vec<i64> = list.iter().map(|r| r.id).collect();
+    let power = store.average_power_of(&ids)?;
+    let spent = store.spend_of(&ids)?;
     let mut out = Vec::new();
-    for r in store.list_runs(task)? {
-        if r.status == RunStatus::Running || r.finished_at.is_none_or_before(since) {
-            continue;
-        }
+    for r in list {
         let prompt_tokens = r.prompt_tokens.unwrap_or(0);
         let completion_tokens = r.completion_tokens.unwrap_or(0);
         let wall = r

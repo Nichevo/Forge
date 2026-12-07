@@ -555,6 +555,15 @@ impl Store {
                 ])?;
             }
         }
+        // The run's average power, kept on the run for costs.
+        if let Some(id) = run_id {
+            tx.execute(
+                "UPDATE runs SET avg_power_w = (SELECT AVG(power_w) FROM resource_samples
+                     WHERE run_id = ?1 AND power_w IS NOT NULL)
+                 WHERE id = ?1",
+                params![id],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
