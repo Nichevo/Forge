@@ -1071,3 +1071,5 @@ details.info > .info-panel p:last-child { margin-bottom: 0; }
 .page-head { display: flex; justify-content: flex-end; margin-bottom: -8px; }
 #main:not(.deep) .deep-only { display: none; }
 #main.deep .simple-only { display: none; }
+.cmd-run pre { max-height: 240px; overflow: auto; white-space: pre-wrap; }
+.cmd-run summary { cursor: pointer; }

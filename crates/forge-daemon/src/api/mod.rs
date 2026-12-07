@@ -147,6 +147,14 @@ pub fn router(shared: Arc<Shared>) -> Router {
             get(crate::projects_api::branches).post(crate::projects_api::clean_branches),
         )
         .route(
+            "/api/projects/:name/commands",
+            get(crate::projects_api::commands).post(crate::projects_api::save_commands),
+        )
+        .route(
+            "/api/projects/:name/commands/run",
+            post(crate::projects_api::run_command),
+        )
+        .route(
             "/api/projects/:name/ignore",
             get(crate::projects_api::ignore).post(crate::projects_api::save_ignore),
         )

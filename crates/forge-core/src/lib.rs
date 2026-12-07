@@ -14,6 +14,7 @@ pub mod chat;
 pub mod checks;
 pub mod clarify;
 pub mod cloud;
+pub mod commands;
 pub mod config;
 pub mod connections;
 pub mod containercheck;

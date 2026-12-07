@@ -416,6 +416,7 @@ async function newTaskCard(ctx) {
     !currentProject && projectCards(projects),
     tries && tries.enabled && !currentProject && tryCard(tries.examples),
     here && projectExtras(here),
+    here && here.root && await savedCommandsCard(here.name, false),
     (s.missed_schedules || []).length ? h("div", {},
       h("h2", {}, "Caught up"),
       s.missed_schedules.map((m) => h("div", { class: "card small" },

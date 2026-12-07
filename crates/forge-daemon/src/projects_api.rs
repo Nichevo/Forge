@@ -438,3 +438,119 @@ pub async fn save_ignore(
     }
     Ok(Json(json!({"saved": true, "patterns": patterns})))
 }
+
+/// The project's folder, or why it has none.
+fn folder_of(shared: &Shared, name: &str) -> anyhow::Result<std::path::PathBuf> {
+    let store = shared.store()?;
+    let p = store
+        .get_project(name)?
+        .ok_or_else(|| anyhow::anyhow!("there is no project {name}"))?;
+    let root = p
+        .root
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("{name} has no folder: set one in its settings first"))?;
+    if !root.is_dir() {
+        anyhow::bail!("{} is not a folder on this PC", root.display());
+    }
+    Ok(root)
+}
+
+/// A project's saved commands and their latest runs.
+pub async fn commands(State(shared): State<Arc<Shared>>, Path(name): Path<String>) -> ApiResult {
+    let store = shared.store()?;
+    let list = forge_core::commands::load(&store, &name)?;
+    let asks: Vec<Vec<String>> = list
+        .iter()
+        .map(|c| forge_core::commands::asks(&c.command))
+        .collect();
+    let folder = store.get_project(&name)?.and_then(|p| p.root);
+    Ok(Json(json!({
+        "commands": list,
+        "asks": asks,
+        "runs": forge_core::commands::runs(&store, &name)?,
+        "folder": folder,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct SaveCommands {
+    commands: Vec<forge_core::commands::Saved>,
+}
+
+pub async fn save_commands(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(name): Path<String>,
+    Json(b): Json<SaveCommands>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let kept = forge_core::commands::save(&store, &name, &b.commands)?;
+    Ok(Json(json!({"commands": kept})))
+}
+
+#[derive(Deserialize)]
+pub struct RunCommand {
+    name: String,
+    #[serde(default)]
+    values: HashMap<String, String>,
+}
+
+/// Run a saved command in the project's folder, in the background. Its
+/// run shows on the project page; a failure also notifies you.
+pub async fn run_command(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(name): Path<String>,
+    Json(b): Json<RunCommand>,
+) -> ApiResult {
+    require_local(&device)?;
+    let folder = folder_of(&shared, &name)?;
+    let saved = {
+        let store = shared.store()?;
+        forge_core::commands::load(&store, &name)?
+            .into_iter()
+            .find(|c| c.name == b.name)
+            .ok_or_else(|| anyhow::anyhow!("{name} has no saved command {}", b.name))?
+    };
+    let line = forge_core::commands::fill(&saved.command, &b.values)?;
+    let mut run = forge_core::commands::Run {
+        id: format!("{}", Utc::now().timestamp_millis()),
+        name: saved.name.clone(),
+        command: line.clone(),
+        started: Utc::now(),
+        finished: None,
+        state: "running".into(),
+        exit_code: None,
+        output: String::new(),
+    };
+    forge_core::commands::keep_run(&shared.store()?, &name, &run)?;
+    let sh = shared.clone();
+    let project = name.clone();
+    let id = run.id.clone();
+    tokio::spawn(async move {
+        let r = forge_core::commands::run_here(&folder, &line, saved.minutes).await;
+        match r {
+            Ok((code, output, timed_out)) => {
+                run.exit_code = code;
+                run.output = sh.env.secrets.redact(&output);
+                run.state = if timed_out {
+                    "timed out".into()
+                } else if code == Some(0) {
+                    "passed".into()
+                } else {
+                    "failed".into()
+                };
+            }
+            Err(e) => {
+                run.state = "failed".into();
+                run.output = format!("{e:#}");
+            }
+        }
+        run.finished = Some(Utc::now());
+        if let Ok(store) = sh.store() {
+            let _ = forge_core::commands::keep_run(&store, &project, &run);
+        }
+    });
+    Ok(Json(json!({"run": id})))
+}

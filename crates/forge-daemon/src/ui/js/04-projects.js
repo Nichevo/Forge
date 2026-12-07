@@ -91,10 +91,71 @@ async function projectSettings(name) {
     !isNew && h("h2", {}, "Rules"),
     !isNew && h("p", { class: "muted small" }, "Every task in this project is told to follow these."),
     !isNew && await rulesCard(p.name),
+    !isNew && p.root && h("h2", {}, "Saved commands"),
+    !isNew && p.root && await savedCommandsCard(p.name, true),
     !isNew && p.root && h("h2", {}, "Files tasks leave alone"),
     !isNew && p.root && await ignoreCard(p.name),
     !isNew && p.root && h("h2", {}, "Task branches"),
     !isNew && p.root && branchesCard(p.name));
+}
+
+// Saved commands: the commands you run again and again for a project,
+// run with a click in its folder, in the background with a time limit.
+// {ask:Name} asks for a value each time. Tasks in the project are told
+// about them. Editable on the project's settings; run from its Inbox too.
+const commandValues = {};
+async function savedCommandsCard(project, editable) {
+  const enc = encodeURIComponent(project);
+  const r = await api("GET", `/api/projects/${enc}/commands`);
+  if (!editable && !r.commands.length) return "";
+  const runRow = (c, i) => {
+    const asks = r.asks[i] || [];
+    const inputs = asks.map((a) => {
+      const k = project + ":" + c.name + ":" + a;
+      const el = h("input", { placeholder: a, "data-keep": "cmdv-" + k, style: "width:140px" });
+      el.addEventListener("input", () => { commandValues[k] = el.value; });
+      if (commandValues[k]) el.value = commandValues[k];
+      return [a, el];
+    });
+    return h("div", { class: "row", style: "gap:8px;margin:4px 0" },
+      h("button", { class: "small primary", title: c.command, onclick: act(() => api("POST", `/api/projects/${enc}/commands/run`, {
+        name: c.name, values: Object.fromEntries(inputs.map(([a, el]) => [a, el.value])) }), "Running " + c.name) }, "▶ " + c.name),
+      inputs.map(([, el]) => el),
+      h("code", { class: "small muted" }, shortText(c.command, 70)),
+      c.note && h("span", { class: "muted small" }, c.note));
+  };
+  const runs = r.runs.length ? h("div", { style: "margin-top:8px" }, r.runs.slice(0, 5).map((x) =>
+    h("details", { class: "small cmd-run", "data-keep": "cmdrun-" + x.id },
+      h("summary", {}, pill(x.state === "passed" ? "done" : x.state === "running" ? "running" : "failed"), " ", x.name, " · ", ago(x.started),
+        x.finished ? " · " + secs(new Date(x.finished) - new Date(x.started)) : "", x.state === "timed out" ? " · stopped at its time limit" : ""),
+      h("div", { class: "muted mono" }, x.command),
+      h("pre", { class: "small" }, x.output || (x.state === "running" ? "Running…" : "(no output)"))))) : null;
+  if (!editable) {
+    return h("div", { class: "card", style: "margin-top:10px" },
+      h("div", { class: "row spread" }, h("strong", {}, "Saved commands"), h("a", { class: "small", href: "#/projects/" + enc }, "Change")),
+      r.commands.map(runRow), runs);
+  }
+  // Editing: one row per command, and an empty row to add one.
+  const rows = [...r.commands, { name: "", command: "", minutes: 10, note: "" }].map((c) => ({
+    name: h("input", { value: c.name, placeholder: "Test" }),
+    command: h("input", { value: c.command, placeholder: "cargo test {ask:Which test}", class: "mono grow" }),
+    minutes: h("input", { type: "number", min: "1", max: "120", value: String(c.minutes || 10), style: "width:70px", title: "Minutes before it is stopped" }),
+    note: h("input", { value: c.note || "", placeholder: "note (optional)" }),
+  }));
+  const save = act(async () => {
+    const list = rows.filter((x) => x.name.value.trim() || x.command.value.trim())
+      .map((x) => ({ name: x.name.value, command: x.command.value, minutes: Number(x.minutes.value) || 10, note: x.note.value }));
+    const out = await api("POST", `/api/projects/${enc}/commands`, { commands: list });
+    render();
+    return out;
+  }, "Saved");
+  return h("div", { class: "card" },
+    h("p", { class: "small muted", style: "margin-top:0" }, "Run in " + (r.folder || "the project's folder") + " on this PC, in the background, stopped after its minutes. Write {ask:Name} where a value goes; it is asked for each time (values can't hold shell characters). Tasks in this project are told these too, so they use the same commands."),
+    h("table", { class: "small" }, h("tr", {}, h("th", {}, "Name"), h("th", {}, "Command"), h("th", {}, "Minutes"), h("th", {}, "Note")),
+      rows.map((x) => h("tr", {}, h("td", {}, x.name), h("td", { style: "width:50%" }, x.command), h("td", {}, x.minutes), h("td", {}, x.note)))),
+    h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "primary small", onclick: save }, "Save commands")),
+    r.commands.length > 0 && h("div", { style: "margin-top:10px" }, h("strong", { class: "small" }, "Run now"), r.commands.map(runRow)),
+    runs);
 }
 
 // The project's .forgeignore, edited in the window.
