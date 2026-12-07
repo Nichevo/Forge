@@ -329,3 +329,83 @@ pub(super) async fn run_events(
 ) -> ApiResult {
     Ok(Json(json!(shared.store()?.list_events(id)?)))
 }
+
+#[derive(Deserialize)]
+pub(super) struct Branch {
+    /// The ask, as you edited it.
+    ask: String,
+    /// A model to answer it; none: the same as the task's.
+    #[serde(default)]
+    model: Option<String>,
+}
+
+/// Edit and branch: a new task with your edited ask, set up like this
+/// one (project, kind, permissions, container, model), so both answers
+/// stay to compare. Each says where the other is.
+pub(super) async fn branch_task(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<Branch>,
+) -> ApiResult {
+    let ask = b.ask.trim();
+    if ask.is_empty() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "write the ask first".into(),
+        ));
+    }
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    let first = ask
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or(ask);
+    let title = forge_core::tools::truncate_middle(first, 120);
+    let model = b
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(String::from)
+        .or(task.model.clone());
+    let new = store.add_task(&forge_core::store::NewTask {
+        project: task.project.clone(),
+        title,
+        spec: if ask.lines().count() > 1 || ask.len() > 120 {
+            ask.to_string()
+        } else {
+            String::new()
+        },
+        kind: Some(task.kind.clone()),
+        model,
+        backend: task.backend.clone().filter(|b| b != "you"),
+        profile: task.profile.clone(),
+        reviewer: task.reviewer.clone(),
+        queued: true,
+        role: task.role.clone(),
+        after_task: None,
+        batch: None,
+        epic_id: None,
+        covers: Vec::new(),
+        sandbox: task.sandbox.clone(),
+        wait_for: Vec::new(),
+        milestone: None,
+    })?;
+    store.add_note(
+        new.id,
+        "forge",
+        "message",
+        &format!("Branched from task #{id}, with your edited ask."),
+    )?;
+    store.add_note(
+        id,
+        "forge",
+        "message",
+        &format!("You edited the ask and branched it as task #{}.", new.id),
+    )?;
+    shared.wake.notify_one();
+    Ok(Json(json!({"task": new.id})))
+}
