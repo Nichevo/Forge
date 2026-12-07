@@ -33,6 +33,7 @@ mod notices_api;
 mod pairing;
 mod plan_api;
 mod projects_api;
+mod quick_api;
 mod reading_api;
 mod review_api;
 mod sandbox_api;

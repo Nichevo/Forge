@@ -1064,3 +1064,4 @@ details.info > .info-panel p:last-child { margin-bottom: 0; }
 .maths.block { overflow-x: auto; margin: 8px 0; text-align: center; }
 .again { gap: 14px; margin-top: 4px; }
 .branch-edit textarea { width: 100%; margin-top: 6px; }
+.quick-chat { max-height: 420px; overflow-y: auto; margin-bottom: 8px; }

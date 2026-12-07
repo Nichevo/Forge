@@ -406,11 +406,11 @@ async function newTaskCard(ctx) {
   const { projects, here } = ctx;
   const setMode = (m) => () => { askMode = m; writeStore("forge-ask-mode", m); render(); };
   const modes = h("div", { class: "seg ask-modes", role: "tablist", "aria-label": "What to start" },
-    [["task", "Task", "One thing, done now or later"], ["epic", "Epic", "A big goal, planned into steps"], ["schedule", "Schedule", "Work that repeats or waits for something"]].map(([m, name, say]) =>
+    [["quick", "Quick", "A quick question, answered now: no tools, no queue"], ["task", "Task", "One thing, done now or later"], ["epic", "Epic", "A big goal, planned into steps"], ["schedule", "Schedule", "Work that repeats or waits for something"]].map(([m, name, say]) =>
       h("button", { type: "button", role: "tab", "aria-selected": askMode === m ? "true" : "false", class: askMode === m ? "on" : "", title: say, onclick: setMode(m) }, name)));
   let tries = null;
   try { tries = await api("GET", "/api/try"); } catch (e) { if (e instanceof NeedToken) throw e; }
-  const body = askMode === "epic" ? await askEpic() : askMode === "schedule" ? h("div", { class: "ask-sched" }, newScheduleForm(true)) : await askTask(here);
+  const body = askMode === "quick" ? await askQuick() : askMode === "epic" ? await askEpic() : askMode === "schedule" ? h("div", { class: "ask-sched" }, newScheduleForm(true)) : await askTask(here);
   return h("div", {},
     h("div", { class: "card ask-card" }, modes, body),
     !currentProject && projectCards(projects),
@@ -482,6 +482,56 @@ async function askTask(here) {
         location.hash = "#/tasks/" + t.id;
         return t;
       }, (t) => (t.away ? "Starts when you're away from the PC" : t.not_before ? "Starts " + localTime(t.not_before) : "Started") + (t.web_why ? "; it may read the web because " + t.web_why : "")) }, "Start")));
+}
+
+// Quick chat: a question answered now by a model, with no tools, no
+// queue and no task. The conversation stays in this window until you
+// start a new one; "Make it a task" carries it over when work is needed.
+const quick = { turns: JSON.parse(sessionStorage.getItem("forge-quick") || "[]"), busy: false, model: "" };
+function keepQuick() { sessionStorage.setItem("forge-quick", JSON.stringify(quick.turns.slice(-40))); }
+async function askQuick() {
+  const box = h("textarea", { "data-keep": "quick-prompt", rows: 2, spellcheck: "true", placeholder: "A quick question, e.g. What does HTTP 409 mean? Answered straight away; nothing runs." });
+  const model = select(await modelOptions("Forge picks (a model already loaded if there is one)"), quick.model, { title: "Which model answers" });
+  model.addEventListener("change", () => { quick.model = model.value; });
+  keyed(box, "r");
+  const send = act(async () => {
+    const text = box.value.trim();
+    if (!text) throw new Error("Ask something first.");
+    if (quick.busy) throw new Error("Still answering the last one.");
+    quick.turns.push({ role: "user", content: text });
+    box.value = "";
+    quick.busy = true; keepQuick(); render();
+    try {
+      const r = await api("POST", "/api/quick", { messages: quick.turns.map(({ role, content }) => ({ role, content })), model: quick.model || null });
+      quick.turns.push({ role: "assistant", content: r.answer, model: r.model, ms: r.ms });
+      return r;
+    } catch (e) {
+      quick.turns.push({ role: "error", content: e.message || String(e) });
+      throw e;
+    } finally { quick.busy = false; keepQuick(); render(); }
+  }, (r) => "Answered by " + r.model);
+  box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(e); } });
+  const asTask = act(async () => {
+    const said = quick.turns.filter((t) => t.role !== "error").map((t) => (t.role === "user" ? "Me: " : "Quick answer: ") + t.content).join("\n\n");
+    const first = (quick.turns.find((t) => t.role === "user") || {}).content || "From quick chat";
+    const t = await api("POST", "/api/tasks", { project: currentProject || "inbox", title: first.split("\n")[0].slice(0, 80), spec: "From a quick chat; carry on from here with the tools you need.\n\n" + said, queue: true });
+    quick.turns = []; keepQuick();
+    location.hash = "#/tasks/" + t.id;
+    return t;
+  }, "Started as a task");
+  const chat = h("div", { class: "chat quick-chat" }, quick.turns.map((t) => t.role === "user"
+    ? h("div", { class: "event msg you" }, h("div", { class: "bubble" }, t.content))
+    : t.role === "error" ? h("div", { class: "event msg error" }, h("div", { class: "who" }, "Couldn't answer"), h("div", { class: "bubble" }, t.content))
+    : h("div", { class: "event msg model" }, h("div", { class: "who" }, (t.model || "Forge") + (t.ms ? " · " + secs(t.ms) : "")), h("div", { class: "bubble" }, markdown(t.content)))),
+    quick.busy && h("div", { class: "event msg model working" }, h("div", { class: "bubble muted" }, "Thinking…")));
+  return h("div", {},
+    quick.turns.length > 0 && chat,
+    box,
+    h("div", { class: "row spread ask-foot" },
+      h("div", { class: "row small", style: "gap:10px" }, model,
+        quick.turns.length > 0 && h("button", { class: "link small", onclick: () => { quick.turns = []; keepQuick(); render(); } }, "New chat"),
+        quick.turns.some((t) => t.role === "assistant") && h("button", { class: "link small", title: "Start a task with this conversation, so a model can use tools to do the work", onclick: asTask }, "Make it a task")),
+      h("button", { class: "primary", disabled: quick.busy || null, onclick: send }, quick.busy ? "Answering…" : "Ask")));
 }
 
 // An epic from the Inbox: the goal, notes, where it works, and whether you
