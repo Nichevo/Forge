@@ -499,9 +499,9 @@ async function askTask(here) {
   const minds = select([["", "One model"], ["minds", "Two minds"], ["pair", "Research pair"]], "", { "data-keep": "new-minds",
     title: "Two minds: two models answer separately, then a merge keeps the best of both. Research pair: one model drafts, another reviews with a % complete, and they go back and forth until both rate it complete enough. Both take longer." });
   // A research pair's own bar: the % both must reach, and the most reviews.
-  const pairAt = select([["", "Agree at: as Settings"], ...PAIR_AGREE_AT.map((p) => [String(p), "Agree at " + p + "%"])], "", { "data-keep": "new-pair-at",
+  const pairAt = select([["", "Agree at: as Settings"], ...PAIR_AGREE_AT.map((p) => [String(p), "Agree at " + p + "%"])], "", { "data-keep": "new-pair-at", style: "width:auto",
     title: "The % complete both the drafter and the reviewer must give before the final answer is written. Higher: more rounds and a stricter bar." });
-  const pairRounds = select([["", "Most rounds: as Settings"], ...[1, 2, 3, 4, 5, 6, 8, 10].map((r) => [String(r), "At most " + r + (r === 1 ? " round" : " rounds")])], "", { "data-keep": "new-pair-rounds",
+  const pairRounds = select([["", "Most rounds: as Settings"], ...[1, 2, 3, 4, 5, 6, 8, 10].map((r) => [String(r), "At most " + r + (r === 1 ? " round" : " rounds")])], "", { "data-keep": "new-pair-rounds", style: "width:auto",
     title: "The most reviews before Forge writes the final answer from what there is." });
   const pairBox = h("div", { class: "row", style: "gap:8px" }, pairAt, pairRounds);
   const showPair = () => { pairBox.style.display = minds.value === "pair" ? "" : "none"; };
