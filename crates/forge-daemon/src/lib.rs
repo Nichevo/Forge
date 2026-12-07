@@ -47,6 +47,7 @@ mod try_api;
 mod tuning_api;
 mod ui;
 mod variety_api;
+mod voice_api;
 mod worker;
 
 use forge_core::Locked;

@@ -331,9 +331,35 @@ pub async fn transcribe(reader: &Reader, name: &str, bytes: &[u8]) -> Result<Rea
     })
 }
 
+/// A transcript as one line of plain words, for a spoken ask: the short
+/// times at the start of each line go.
+pub fn spoken_text(transcript: &str) -> String {
+    transcript
+        .lines()
+        .map(|l| {
+            let l = l.trim();
+            match l.strip_prefix('[').and_then(|r| r.split_once("] ")) {
+                Some((t, rest)) if t.chars().all(|c| c.is_ascii_digit() || c == ':') => rest.trim(),
+                _ => l,
+            }
+        })
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spoken_ask_is_one_line_without_times() {
+        assert_eq!(
+            spoken_text("[0:00] Check the build.\n[0:03] Then fix it."),
+            "Check the build. Then fix it."
+        );
+        assert_eq!(spoken_text("[note] stays"), "[note] stays");
+    }
 
     #[test]
     fn transcript_lines_get_short_times() {

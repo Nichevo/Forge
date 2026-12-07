@@ -79,6 +79,14 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/branch", post(task_actions::branch_task))
         .route("/api/quick", post(crate::quick_api::ask))
         .route(
+            "/api/voice",
+            get(crate::voice_api::ready)
+                .post(crate::voice_api::transcribe)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    crate::voice_api::MAX_BYTES,
+                )),
+        )
+        .route(
             "/api/events",
             get(crate::events_api::list).post(crate::events_api::save),
         )

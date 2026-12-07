@@ -171,6 +171,7 @@ function chatView(t, conv, clamp, live) {
     // another one. Your ask: edit it and branch a new task to compare.
     const finished = !["running", "checking", "queued", "waiting"].includes(t.status);
     if (finished && ["model", "error"].includes(m.who) && i === lastAnswer) el.append(againLinks(t, m));
+    if (m.who === "model" && m.body && window.speechSynthesis && !(finished && i === lastAnswer)) el.append(h("div", { class: "row small again" }, readAloud(m.body)));
     if (finished && m.who === "you" && m.kind === "ask" && !t.epic_id) el.append(editAndBranch(t, m.body));
     if (m.who === "you" && ["correction", "message", "answer"].includes(m.kind))
       el.append(h("button", { class: "link small", title: "Every task in this project, or in all projects, follows it from now on", onclick: (e) => ruleEditor(e.target, m.body, t.project) }, "Save as rule"));
@@ -209,7 +210,8 @@ function againLinks(t, m) {
     go.onclick = (e) => again(pick.value)(e);
     other.replaceWith(h("span", { class: "row", style: "gap:6px" }, pick, go));
   };
-  row.append(h("button", { class: "link small", title: "Run it again on " + ((m.run && m.run.model) || "the same model"), onclick: again(undefined) }, "Try again"), other);
+  row.append(h("button", { class: "link small", title: "Run it again on " + ((m.run && m.run.model) || "the same model"), onclick: again(undefined) }, "Try again"), other,
+    m.who === "model" && m.body ? readAloud(m.body) : "");
   return row;
 }
 
@@ -438,7 +440,7 @@ function replyBox(t) {
   }, (r) => r.remembered && r.remembered.error ? "Sent, but not remembered: " + r.remembered.error : r.remembered && r.remembered.id ? "Sent and remembered" : r.handed_to_model ? "Sent; a model takes it from here" : r.requeued ? "Sent; the task carries on" : "Sent");
   box.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(e); });
   return h("div", { class: "reply" },
-    h("div", { class: "reply-row" }, box, h("button", { class: "primary", onclick: send }, asks ? "Answer" : "Send")),
+    h("div", { class: "reply-row" }, box, micButton(box), h("button", { class: "primary", onclick: send }, asks ? "Answer" : "Send")),
     h("div", { class: "muted small" },
       asks && forYou ? "A model reads your reply, goes with what you said (defaults for anything you leave out) and finishes the step. Ctrl+Enter sends."
       : asks ? h("span", { class: "row", style: "gap:14px" },

@@ -196,6 +196,10 @@ const HELP = {
     "On a finished task: **Try again** asks the same model afresh, **Try another model…** picks another, and **Edit and branch** runs your edited ask as a new task, so both answers stay to compare.",
   ],
   // Settings
+  "Voice": [
+    "**🎤 Speak** beside the ask box, quick chat and a task's reply box: press, speak, press again. Whisper turns it into words on this PC (nothing you say leaves it) and adds them to the box, for you to check before you send. It needs speech to text set up once under Reading files below. A recording stops by itself after three minutes.",
+    "**Read aloud** under an answer reads it with a voice Windows has; code and maths are left out. Pick the voice here.",
+  ],
   "How much detail": [
     "Each page has a **Simple / Deep** switch at the top right. Simple shows what you need to decide or know. Deep adds the working underneath: tool calls, run details, raw numbers and evidence.",
     "Each page remembers its own switch. This sets what pages start as, in this window (the app and each browser keep their own).",

@@ -411,6 +411,23 @@ function detailSettings() {
   return h("div", { class: "card row" }, h("span", { class: "muted small" }, "Pages open in"), pick, clear);
 }
 
+// Speaking asks (Whisper on this PC) and reading answers aloud.
+async function voiceSettings() {
+  const st = await voiceReady();
+  voice.ready = null; // look again next time
+  const s = window.speechSynthesis;
+  const voices = s ? s.getVoices() : [];
+  const pick = select([["", "This PC's default voice"], ...voices.map((v) => [v.name, v.name + " (" + v.lang + ")"])], readStore("forge-voice") || "");
+  pick.addEventListener("change", () => { writeStore("forge-voice", pick.value); toast("Voice saved"); });
+  const hear = h("button", { class: "small", onclick: () => { if (!s) return; s.cancel(); const u = new SpeechSynthesisUtterance("This is how Forge reads an answer aloud."); const v = voices.find((x) => x.name === pick.value); if (v) u.voice = v; s.speak(u); } }, "Hear it");
+  return h("div", { class: "card" },
+    h("div", { class: "row" }, h("span", { class: "small" }, "Speaking an ask: "),
+      st.ready ? h("span", { class: "small" }, pill("done"), " ready. Press 🎤 Speak beside a box; Whisper writes it down on this PC.")
+        : h("span", { class: "small muted" }, st.why)),
+    h("div", { class: "row", style: "margin-top:8px" }, h("span", { class: "small" }, "Reading answers aloud: "),
+      s ? [pick, hear] : h("span", { class: "small muted" }, "This window has no voices to read with.")));
+}
+
 async function settings() {
   let devices = [];
   try { devices = (await api("GET", "/api/devices")).filter((d) => !d.revoked); } catch (e) { if (e instanceof NeedToken) throw e; }
@@ -422,6 +439,8 @@ async function settings() {
     h("h1", {}, "Settings"),
     h("h2", {}, "How much detail"),
     detailSettings(),
+    h("h2", {}, "Voice"),
+    await voiceSettings(),
     h("h2", {}, "Tasks"),
     await splitSettings(),
     h("h2", {}, "Commands that don't ask"),

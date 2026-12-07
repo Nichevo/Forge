@@ -1073,3 +1073,4 @@ details.info > .info-panel p:last-child { margin-bottom: 0; }
 #main.deep .simple-only { display: none; }
 .cmd-run pre { max-height: 240px; overflow: auto; white-space: pre-wrap; }
 .cmd-run summary { cursor: pointer; }
+.mic.on { background: #b3261e; color: #fff; border-color: #b3261e; }

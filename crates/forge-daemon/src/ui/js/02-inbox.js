@@ -468,7 +468,7 @@ async function askTask(here) {
     prompt,
     webNote,
     h("div", { class: "row spread ask-foot" }, options,
-      h("button", { class: "primary", onclick: act(async () => {
+      h("span", { class: "row", style: "gap:8px" }, micButton(prompt), h("button", { class: "primary", onclick: act(async () => {
         const text = prompt.value.trim();
         if (!text) throw new Error("Say what you want done first.");
         const firstLine = text.split("\n")[0].slice(0, 80);
@@ -482,7 +482,7 @@ async function askTask(here) {
         minds.checked = false;
         location.hash = "#/tasks/" + t.id;
         return t;
-      }, (t) => (t.away ? "Starts when you're away from the PC" : t.not_before ? "Starts " + localTime(t.not_before) : "Started") + (t.web_why ? "; it may read the web because " + t.web_why : "")) }, "Start")));
+      }, (t) => (t.away ? "Starts when you're away from the PC" : t.not_before ? "Starts " + localTime(t.not_before) : "Started") + (t.web_why ? "; it may read the web because " + t.web_why : "")) }, "Start"))));
 }
 
 // Quick chat: a question answered now by a model, with no tools, no
@@ -523,7 +523,7 @@ async function askQuick() {
   const chat = h("div", { class: "chat quick-chat" }, quick.turns.map((t) => t.role === "user"
     ? h("div", { class: "event msg you" }, h("div", { class: "bubble" }, t.content))
     : t.role === "error" ? h("div", { class: "event msg error" }, h("div", { class: "who" }, "Couldn't answer"), h("div", { class: "bubble" }, t.content))
-    : h("div", { class: "event msg model" }, h("div", { class: "who" }, (t.model || "Forge") + (t.ms ? " · " + secs(t.ms) : "")), h("div", { class: "bubble" }, markdown(t.content)))),
+    : h("div", { class: "event msg model" }, h("div", { class: "who" }, (t.model || "Forge") + (t.ms ? " · " + secs(t.ms) : "")), h("div", { class: "bubble" }, markdown(t.content)), readAloud(t.content))),
     quick.busy && h("div", { class: "event msg model working" }, h("div", { class: "bubble muted" }, "Thinking…")));
   return h("div", {},
     quick.turns.length > 0 && chat,
@@ -532,7 +532,8 @@ async function askQuick() {
       h("div", { class: "row small", style: "gap:10px" }, model,
         quick.turns.length > 0 && h("button", { class: "link small", onclick: () => { quick.turns = []; keepQuick(); render(); } }, "New chat"),
         quick.turns.some((t) => t.role === "assistant") && h("button", { class: "link small", title: "Start a task with this conversation, so a model can use tools to do the work", onclick: asTask }, "Make it a task")),
-      h("button", { class: "primary", disabled: quick.busy || null, onclick: send }, quick.busy ? "Answering…" : "Ask")));
+      h("span", { class: "row", style: "gap:8px" }, micButton(box),
+        h("button", { class: "primary", disabled: quick.busy || null, onclick: send }, quick.busy ? "Answering…" : "Ask"))));
 }
 
 // An epic from the Inbox: the goal, notes, where it works, and whether you
