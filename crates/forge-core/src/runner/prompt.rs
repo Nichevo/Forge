@@ -215,6 +215,11 @@ pub fn build_messages(
         system.push_str("\n\n");
         system.push_str(crate::minds::MERGE);
     }
+    // Research pair: this run writes the final answer from the rounds.
+    if task.minds == crate::pair::ON && !earlier.is_empty() {
+        system.push_str("\n\n");
+        system.push_str(crate::pair::FINISH);
+    }
     if tools {
         system.push_str("\n\n");
         system.push_str(&prompts.tools.text);

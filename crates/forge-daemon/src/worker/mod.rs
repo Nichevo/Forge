@@ -356,17 +356,14 @@ async fn start_ready(shared: &Arc<Shared>) -> Result<()> {
     Ok(())
 }
 
-/// Two minds: pick the best model and a partner far from it on the
-/// variety map, and make their two answers as child steps. True when it
-/// did (the task then waits for them).
-async fn split_minds(
+/// The best model for a task and a partner far from it on the variety map
+/// that scores about as well (for Two minds and the research pair), with
+/// why. `None` when the task goes to a person.
+async fn best_and_partner(
     shared: &Arc<Shared>,
     store: &mut forge_core::store::Store,
     task: &Task,
-) -> Result<bool> {
-    if !forge_core::minds::needs_split(store, task)? {
-        return Ok(false);
-    }
+) -> Result<Option<(String, Option<String>, String)>> {
     let role_backend = shared
         .env
         .role_for(task)
@@ -376,12 +373,12 @@ async fn split_minds(
     let pinned = task.backend.as_deref().or(role_backend.as_deref());
     let cfg = shared.env.config.pick(pinned)?.clone();
     if cfg.kind == BackendKind::Human {
-        return Ok(false);
+        return Ok(None);
     }
     let backend = Backend::connect_with(&cfg, Some(&shared.env.secrets))?;
     let Some(choice) = forge_core::router::pick_model(store, &shared.env, &backend, task).await?
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let mut candidates: Vec<String> = choice
         .ranking
@@ -408,9 +405,77 @@ async fn split_minds(
         choice.skill.clone()
     };
     let (partner, why) = forge_core::variety::partner(store, &choice.model, &candidates, &skill)?;
-    forge_core::minds::split(store, task, &choice.model, partner.as_deref(), &why)?;
+    Ok(Some((choice.model, partner, why)))
+}
+
+/// Two minds: pick the best model and a partner far from it on the
+/// variety map, and make their two answers as child steps. True when it
+/// did (the task then waits for them).
+async fn split_minds(
+    shared: &Arc<Shared>,
+    store: &mut forge_core::store::Store,
+    task: &Task,
+) -> Result<bool> {
+    if !forge_core::minds::needs_split(store, task)? {
+        return Ok(false);
+    }
+    let Some((best, partner, why)) = best_and_partner(shared, store, task).await? else {
+        return Ok(false);
+    };
+    forge_core::minds::split(store, task, &best, partner.as_deref(), &why)?;
     shared.wake.notify_one();
     Ok(true)
+}
+
+/// Research pair: add the next turn (a draft, a review or a revision) as
+/// a child step, or, when the rounds are over, let the task run as the
+/// finish. True when it added a turn or one is still going.
+async fn pair_step(
+    shared: &Arc<Shared>,
+    store: &mut forge_core::store::Store,
+    task: &Task,
+) -> Result<bool> {
+    use forge_core::pair;
+    if !pair::is_on(task) || !pair::allowed(task) {
+        return Ok(false);
+    }
+    let mut p = match pair::pair_of(store, task.id)? {
+        Some(p) => p,
+        None => {
+            let Some((best, partner, why)) = best_and_partner(shared, store, task).await? else {
+                return Ok(false);
+            };
+            // No partner close enough: the best model reviews its own
+            // draft in a fresh run, which still catches a good deal.
+            let reviewer = partner.unwrap_or_else(|| best.clone());
+            pair::start(store, task, &best, &reviewer, &why)?;
+            shared.wake.notify_one();
+            return Ok(true);
+        }
+    };
+    if p.finished.is_some() {
+        return Ok(false);
+    }
+    let turns = pair::turns(store, task)?;
+    match pair::decide(&turns, &pair::load(store)?) {
+        pair::Next::Wait => Ok(true),
+        pair::Next::Turn(who, round) => {
+            pair::add_turn(store, task, &p, who, round)?;
+            shared.wake.notify_one();
+            Ok(true)
+        }
+        pair::Next::Finish(why) => {
+            store.add_note(
+                task.id,
+                "forge",
+                "message",
+                &format!("Research pair: the rounds stopped because {why}. Writing the final answer now."),
+            )?;
+            p.finished = Some(why);
+            pair::set_pair(store, task.id, &p)?;
+            Ok(false)
+        }
+    }
 }
 
 /// The quiet hours set in the window, such as 18 to 23, if any.

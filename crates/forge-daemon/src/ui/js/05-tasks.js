@@ -530,10 +530,7 @@ async function task(id, fresh) {
       moveSelect(t),
       pythonPicker(id, t.sandbox, await pythonOptions(!!t.epic_id), !!t.epic_id),
       t.backend !== "you" && modelPicker(id, t.model, await modelOptions("Model: best for the task")),
-      t.backend !== "you" && t.minds !== 2 && !["plan", "replan", "verify"].includes(t.kind) && !(d.children || []).length && !t.parent_id &&
-        h("button", { class: "small chip-toggle" + (t.minds === 1 ? " on" : ""), title: "Two models that answer differently each answer, then a merge keeps the best of both. Applies from its next run.",
-          onclick: act(() => api("POST", `/api/tasks/${id}/minds`, { on: t.minds !== 1 }), t.minds === 1 ? "One model from now on" : "Two minds from its next run") },
-          t.minds === 1 ? "Two minds: on" : "Two minds: off"),
+      t.backend !== "you" && [0, 1, 3].includes(t.minds) && !["plan", "replan", "verify"].includes(t.kind) && !(d.children || []).length && !t.parent_id && mindsPicker(t),
       taskTotals(d.costs)),
     isLive(id) && status.running.find((r) => String(r.task_id) === String(id)).paused && h("div", { class: "banner aside", style: "margin-top:14px" },
       "Paused: Forge is stepping aside because " + status.running.find((r) => String(r.task_id) === String(id)).paused + "."),
@@ -554,7 +551,7 @@ async function task(id, fresh) {
       h("strong", {}, "Waiting to start: "), waitingReason(t), " ",
       h("a", { href: "#/system" }, "See this PC")),
     d.parent && h("div", { class: "muted small", style: "margin-top:10px" }, "Part of ", h("a", { href: "#/tasks/" + d.parent.id }, "#" + d.parent.id + " " + d.parent.title), ", which finishes up once all its parts are done."),
-    (d.minds || []).length ? mindsCard(t, d.minds) : (d.children || []).length ? childSteps(d.children) : "",
+    d.pair ? pairCard(t, d.pair) : (d.minds || []).length ? mindsCard(t, d.minds) : (d.children || []).length ? childSteps(d.children) : "",
     t.minds === 2 && d.parent && h("div", { class: "muted small", style: "margin-top:10px" }, "One of two answers for ", h("a", { href: "#/tasks/" + d.parent.id }, "#" + d.parent.id), "; it may read but not change anything."),
     !running && d.may_split && !d.proposal && !["done", "cancelled"].includes(t.status) && splitBox(t),
     !running && latest && assumptionsCard(t, latest),
@@ -801,6 +798,42 @@ function mindsCard(t, minds) {
           h("span", { class: "row" }, m.score !== null && m.score !== undefined && h("span", { class: "small" }, m.score.toFixed(1) + " / 10"), pill(m.status))),
         m.answer ? h("pre", { class: "mind-answer" }, m.answer) : h("div", { class: "muted small" }, m.status === "done" ? "No answer recorded." : "Not answered yet.")))),
       arenaVote(t, minds)));
+}
+
+// One model, Two minds or a research pair, for a task that hasn't started them.
+function mindsPicker(t) {
+  const now = t.minds === 1 ? "minds" : t.minds === 3 ? "pair" : "";
+  const pick = select([["", "One model"], ["minds", "Two minds"], ["pair", "Research pair"]], now,
+    { class: "small chip-toggle" + (now ? " on" : ""), title: "Two minds: two models answer separately, then a merge keeps the best of both. Research pair: one drafts, another reviews with a % complete, back and forth until both rate it complete enough. Applies from its next run." });
+  pick.addEventListener("change", act(() => api("POST", `/api/tasks/${t.id}/minds`, { on: !!pick.value, pair: pick.value === "pair" }),
+    () => pick.value === "pair" ? "A research pair from its next run" : pick.value ? "Two minds from its next run" : "One model from now on"));
+  return pick;
+}
+
+// Research pair: each turn with its %, newest last; the final answer is
+// this task's own answer.
+function pairCard(t, p) {
+  const s = p.settings, turns = p.turns;
+  const last = (who) => [...turns].reverse().find((x) => x.who === who && x.percent !== null && x.percent !== undefined);
+  const a = last("A"), b = last("B");
+  const reviews = turns.filter((x) => x.who === "B").length;
+  const head = p.pair && p.pair.finished ? "The rounds stopped because " + p.pair.finished + ". The final answer is this task's own answer below, with a \"What changed through review\" list."
+    : !turns.length ? "Picking the drafter and the reviewer."
+    : "Round " + Math.max(1, reviews) + " of at most " + s.max_rounds + ". They go on until both rate it at least " + s.threshold + "% complete, two rounds bring no gain, or " + s.max_minutes + " minutes are used.";
+  const meter = (label, x) => h("div", { class: "meter" },
+    h("div", { class: "row spread small" }, h("span", {}, label), h("span", { class: "muted" }, x ? x.percent + "%" : "–")),
+    h("div", { class: "bar light" }, h("div", { style: `width:${x ? x.percent : 0}%` }), h("i", { class: "pair-line", style: `left:${s.threshold}%` })));
+  const who = (x) => x.who === "A" ? (x.round === 1 ? "Draft" : "Revision " + (x.round - 1)) : "Review " + x.round;
+  return h("div", {}, h("h2", {}, "Research pair"),
+    h("div", { class: "card" },
+      h("div", { class: "muted small" }, head),
+      p.pair && h("div", { class: "small", style: "margin:6px 0" }, h("b", {}, p.pair.drafter), " drafts · ", h("b", {}, p.pair.reviewer), " reviews"),
+      h("div", { class: "row", style: "gap:16px;margin:8px 0" }, h("div", { class: "grow" }, meter("Drafter says", a)), h("div", { class: "grow" }, meter("Reviewer says", b))),
+      turns.map((x) => h("details", { class: "pair-turn", "data-keep": "pair-" + x.task_id, "data-deep-open": "1" },
+        h("summary", {}, h("span", { class: "pill " + (x.who === "A" ? "done" : "running") }, who(x)), " ",
+          x.model || "", x.percent !== null && x.percent !== undefined ? " · " + x.percent + "% complete" : "", " · ", pill(x.status),
+          " ", h("a", { href: "#/tasks/" + x.task_id, class: "small" }, "open")),
+        x.text ? h("div", { class: "bubble" }, markdown(x.text)) : h("div", { class: "muted small" }, "Not written yet.")))));
 }
 
 // Arena vote: which of the two answers was better. It counts on the

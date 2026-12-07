@@ -49,6 +49,7 @@ pub mod noticed;
 pub mod ocr;
 pub mod ollama;
 pub mod openai;
+pub mod pair;
 pub mod permissions;
 pub mod planner;
 pub mod problems;

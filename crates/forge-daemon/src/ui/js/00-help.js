@@ -204,6 +204,11 @@ const HELP = {
     "On a finished task: **Try again** asks the same model afresh, **Try another model…** picks another, and **Edit and branch** runs your edited ask as a new task, so both answers stay to compare.",
   ],
   // Settings
+  "Research pair": [
+    "A way to work on research and writing: one model (the **drafter**) researches and writes a draft; a second (the **reviewer**, picked to think differently but be about as good) checks it, lists suggestions and criticism and says how complete it is as a %. The drafter revises, answers each point (fixed, or disagree and why) and gives its own %.",
+    "They go back and forth until both rate it at your threshold (85% unless you change it), with a cap on reviews and minutes, and a stop when two rounds bring no gain. Then a finishing run writes a tidy answer with sources and a short **What changed through review** list. Every turn stays readable on the task's page.",
+    "Unlike **Two minds**, where two models answer separately and are merged once, the pair actually talks back and forth. It takes longer, so it suits questions where being right matters more than speed.",
+  ],
   "Voice": [
     "**🎤 Speak** beside the ask box, quick chat and a task's reply box: press, speak, press again. Whisper turns it into words on this PC (nothing you say leaves it) and adds them to the box, for you to check before you send. It needs speech to text set up once under Reading files below. A recording stops by itself after three minutes.",
     "**Read aloud** under an answer reads it with a voice Windows has; code and maths are left out. Pick the voice here.",

@@ -69,6 +69,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/place", post(set_task_place))
         .route("/api/tasks/:id/minds", post(set_task_minds))
         .route("/api/minds", get(minds_settings).post(save_minds_settings))
+        .route("/api/pair", get(pair_settings).post(save_pair_settings))
         .route("/api/tasks/:id/queue", post(queue_task))
         .route("/api/tasks/:id/allow-web", post(allow_web))
         .route("/api/tasks/:id/pause", post(pause_task))

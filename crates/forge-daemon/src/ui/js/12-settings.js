@@ -158,6 +158,19 @@ const SPLIT_MODES = [
   ["auto", "Split on its own", "Splits straight away and carries on; you see the parts on the task page."],
   ["never", "Never", "Models do every task in one go. You can still split one yourself on its page."],
 ];
+// Settings › Research pair: when the drafter and reviewer stop.
+async function pairSettings() {
+  const s = (await api("GET", "/api/pair")).settings;
+  const num = (v, min, max) => h("input", { type: "number", min: String(min), max: String(max), value: String(v), style: "width:5em" });
+  const th = num(s.threshold, 50, 100), rounds = num(s.max_rounds, 1, 10), mins = num(s.max_minutes, 5, 600);
+  const finish = select(await modelOptions("The drafter"), s.finish_model || "", { style: "width:auto" });
+  return h("div", { class: "card" },
+    h("div", { class: "row" }, "Stop when both rate it at least ", th, "% complete, or after ", rounds, " reviews or ", mins, " minutes."),
+    h("div", { class: "row", style: "margin-top:6px" }, "The final answer is written by ", finish),
+    h("p", { class: "muted small" }, "It also stops when two rounds go by without the reviewer's % rising. Pick Research pair under Options on the ask box, or on a task's page."),
+    h("button", { class: "small", onclick: act(() => api("POST", "/api/pair", { threshold: Number(th.value), max_rounds: Number(rounds.value), max_minutes: Number(mins.value), finish_model: finish.value || null }), "Saved") }, "Save"));
+}
+
 async function splitSettings() {
   let cur = "ask";
   try { cur = (await api("GET", "/api/settings/split")).mode; } catch (e) { if (e instanceof NeedToken) throw e; }
@@ -445,6 +458,8 @@ async function settings() {
     await voiceSettings(),
     h("h2", {}, "Tasks"),
     await splitSettings(),
+    h("h2", {}, "Research pair"),
+    await pairSettings(),
     h("h2", {}, "Commands that don't ask"),
     h("p", { class: "muted small" }, "Profiles where commands ask first still let these through, so you are not asked about every safe one. Anything naming a place outside the task's folder, anything that deletes or changes the PC, and anything using a word on your harmful list always asks."),
     await commandRulesCard(),
