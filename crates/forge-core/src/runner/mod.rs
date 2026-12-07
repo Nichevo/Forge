@@ -39,6 +39,7 @@ mod calls;
 pub use calls::*;
 mod finish;
 mod repeats;
+mod textcalls;
 pub use finish::*;
 mod window;
 pub use window::*;
@@ -346,6 +347,8 @@ pub async fn run_task<H: RunHooks>(
             }
         })
     });
+    // Small-window mode: you held this model to a smaller window.
+    let num_ctx = num_ctx.map(|n| crate::tuning::capped(store, &opts.model, n));
     // A model server of your own (SGLang, vLLM) runs with a fixed window
     // and refuses anything longer, so fold older steps before it fills.
     let num_ctx = match num_ctx {
@@ -766,10 +769,33 @@ pub async fn run_task<H: RunHooks>(
         store.add_event(run_id, "source", &json!({"from": "brief", "source": src}))?;
     }
     let mut nudged_split = false;
+    // How often older steps were cut to fit: each cut makes the server
+    // read the conversation afresh (it can't reuse its prompt cache).
+    let mut trims = 0usize;
 
     // Tool calls left without results by an earlier run (a question or an
     // approval that was waiting) are handled first.
     let mut pending: Vec<ToolCall> = unanswered_calls(&messages);
+    // Forge stopped while the run before was going (an update, a restart,
+    // a crash): calls that change things may already have happened, so
+    // they are not run again blindly, and the model is told.
+    if let Some((from, _)) = opts.resume_from {
+        if store.stopped_midway(from)? {
+            let (redo, answered) = after_stop(std::mem::take(&mut pending));
+            for m in answered {
+                store.add_event(run_id, "message", &serde_json::to_value(&m)?)?;
+                messages.push(m);
+            }
+            pending = redo;
+            if pending.is_empty() {
+                let m = ChatMessage::user(CARRY_ON_AFTER_STOP);
+                store.add_event(run_id, "message", &serde_json::to_value(&m)?)?;
+                messages.push(m);
+            }
+            store.add_event(run_id, "note", &json!({"carried_on_after_stop": from}))?;
+            hooks.event("resumed", &json!({"after_stop": from}));
+        }
+    }
 
     // Messages you send while it works are passed on at its next step.
     let mut last_note = store
@@ -867,9 +893,12 @@ pub async fn run_task<H: RunHooks>(
                         )
                         .await;
                         let n = cut.len();
-                        let note = ChatMessage::user(format!(
-                            "[Forge: to save room, {n} earlier messages were folded into this summary. Their full text is kept: \
-                             look it up with recall_steps.]\n{summary}"
+                        let note = ChatMessage::user(compaction_note(
+                            n,
+                            &summary,
+                            &messages[cut.clone()],
+                            last_checklist.as_ref(),
+                            ws.as_ref().map(|w| w.path.as_path()),
                         ));
                         store.add_event(run_id, "message", &serde_json::to_value(&note)?)?;
                         messages.splice(cut, [note]);
@@ -891,6 +920,7 @@ pub async fn run_task<H: RunHooks>(
                     .max(window as u64 / 4);
                 let shortened = fit_to_window(&mut messages, budget);
                 if shortened > 0 {
+                    trims += 1;
                     store.add_event(
                         run_id,
                         "note",
@@ -956,10 +986,25 @@ pub async fn run_task<H: RunHooks>(
                         .await;
                 }
             }
-            let reply = match result {
+            let mut reply = match result {
                 Ok(r) => r,
                 Err(e) => break LoopEnd::Failed(format!("{e:#}")),
             };
+            // A call written into the answer as text is run as a call.
+            if reply.tool_calls.is_empty() && !specs.is_empty() {
+                let offered: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+                let (calls, rest) = textcalls::rescue(&reply.content, &offered);
+                if !calls.is_empty() {
+                    store.add_event(
+                        run_id,
+                        "note",
+                        &json!({"text_tool_calls": calls.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()}),
+                    )?;
+                    reply.tool_calls = calls;
+                    reply.content = rest;
+                    reply.raw = None;
+                }
+            }
             stats.add(&reply.stats);
             got_stats = true;
             // How full the context window is, for the live view.
@@ -1774,6 +1819,7 @@ pub async fn run_task<H: RunHooks>(
             "folded": !folded.is_empty(),
             "recalled": folded.recalled,
             "brief": brief_sources.len(),
+            "trims": trims,
         }),
     )?;
 

@@ -1,5 +1,8 @@
 //! Tasks, their runs, events and notes.
 
+/// The error a run gets when Forge stopped while it was going.
+pub const STOPPED_MIDWAY: &str = "Forge stopped while this run was going";
+
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -758,10 +761,19 @@ impl Store {
     pub fn cancel_stale_runs(&self) -> Result<usize> {
         Ok(self.conn.execute(
             "UPDATE runs SET status = 'cancelled', finished_at = ?1,
-                 error = COALESCE(error, 'Forge stopped while this run was going')
+                 error = COALESCE(error, ?2)
              WHERE status = 'running'",
-            params![now()],
+            params![now(), STOPPED_MIDWAY],
         )?)
+    }
+
+    /// True when Forge stopped (a crash, an update, a restart) while this
+    /// run was going, so a run carrying on from it can't know whether its
+    /// last tool calls happened.
+    pub fn stopped_midway(&self, run_id: i64) -> Result<bool> {
+        Ok(self
+            .get_run(run_id)?
+            .is_some_and(|r| r.error.as_deref() == Some(STOPPED_MIDWAY)))
     }
 
     pub fn add_note(&self, task_id: i64, author: &str, kind: &str, body: &str) -> Result<Note> {

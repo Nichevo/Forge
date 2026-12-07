@@ -61,6 +61,24 @@ pub(super) fn read_text(p: &Path) -> Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// Lines `from` (counting from 1) on, `count` of them (or to the end),
+/// each with its number, and how many lines the file has.
+pub(super) fn some_lines(text: &str, from: u64, count: Option<u64>) -> String {
+    let total = text.lines().count();
+    let start = (from.max(1) - 1) as usize;
+    let take = count.map_or(usize::MAX, |c| c.max(1) as usize);
+    let mut out = String::new();
+    for (i, l) in text.lines().enumerate().skip(start).take(take) {
+        out.push_str(&format!("{:>6}  {l}\n", i + 1));
+    }
+    if out.is_empty() {
+        return format!("(no lines there: the file has {total} lines)");
+    }
+    let last = (start + take).min(total);
+    out.push_str(&format!("[lines {} to {last} of {total}]", start + 1));
+    out
+}
+
 pub(super) fn search_files(
     dir: &Path,
     pattern: &str,

@@ -171,7 +171,7 @@ impl Move {
 }
 
 /// The first JSON object in `text` that starts at `from`.
-fn json_at(text: &str, from: usize) -> Option<Value> {
+pub(crate) fn json_at(text: &str, from: usize) -> Option<Value> {
     let rest = &text[from..];
     let mut depth = 0i32;
     let mut in_str = false;

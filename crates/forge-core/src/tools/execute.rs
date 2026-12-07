@@ -32,7 +32,14 @@ impl Toolbox {
                 if self.reader.is_some() && p.is_file() && crate::reading::needs_reader(&p, &head) {
                     return self.read_document(&p).await;
                 }
-                Ok(local(read_text(&p)?))
+                let text = read_text(&p)?;
+                let from = call.arguments["from_line"].as_u64();
+                let count = call.arguments["lines"].as_u64();
+                Ok(local(if from.is_some() || count.is_some() {
+                    some_lines(&text, from.unwrap_or(1), count)
+                } else {
+                    text
+                }))
             }
             "read_document" => self.read_document(&self.guard.path(&s("path"))).await,
             "look_at" => {
@@ -439,21 +446,26 @@ impl Toolbox {
         self.check_no_secret(&new)?;
         let text =
             std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
-        match text.matches(old.as_str()).count() {
-            0 => bail!(
-                "the text to replace was not found in {}",
-                rel(&p, self.guard.workspace())
-            ),
-            1 => {}
-            n => {
-                bail!("the text to replace appears {n} times; include more context so it is unique")
-            }
-        }
+        let found = super::edit::find(&text, &old, &new)
+            .map_err(|why| anyhow!("{}: {}", rel(&p, self.guard.workspace()), why))?;
         self.keep_copy(&p)?;
-        std::fs::write(&p, text.replacen(&old, &new, 1))?;
+        std::fs::write(
+            &p,
+            format!(
+                "{}{}{}",
+                &text[..found.start],
+                found.new,
+                &text[found.end..]
+            ),
+        )?;
         Ok(local(format!(
-            "Updated {}.",
-            rel(&p, self.guard.workspace())
+            "Updated {}{}.",
+            rel(&p, self.guard.workspace()),
+            if found.how.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", found.how)
+            }
         )))
     }
 }

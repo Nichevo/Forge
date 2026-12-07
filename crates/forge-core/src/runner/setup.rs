@@ -158,6 +158,10 @@ pub(super) async fn set_up_tools(
                     if toolbox.contain_all {
                         toolbox.guard.set_epic(task.epic_id);
                     }
+                    if let Some(p) = &plan {
+                        toolbox.guard.set_container(&p.data_dir, &p.container);
+                        check_container(store, env, task.id, p, toolbox.contain_all).await;
+                    }
                     toolbox.sandbox = plan;
                 }
                 Err(e) => {
@@ -321,4 +325,48 @@ pub(super) async fn set_up_tools(
         cloud,
         no_sandbox,
     })
+}
+
+/// Check the task's container before its first command, where your
+/// rules would let commands there go ahead: they go ahead only once a
+/// check has passed. A failed check is put on the Problems page.
+async fn check_container(
+    store: &mut Store,
+    env: &Env,
+    task_id: i64,
+    p: &crate::sandbox::Plan,
+    contain_all: bool,
+) {
+    let rules = crate::allow::CommandRules::load(store);
+    let by_rule =
+        rules.in_container || (contain_all && p.epic_id.is_some_and(|e| rules.epic_free(e)));
+    if !by_rule || crate::containercheck::trusted(&p.data_dir, &p.container) {
+        return;
+    }
+    // Starting it runs the check; a container that won't start says so
+    // at its first command.
+    if crate::sandbox::ensure_container(p).await.is_err() {
+        return;
+    }
+    let r = crate::containercheck::record(&p.data_dir, &p.container);
+    let failed = [r.quick.as_ref(), r.full.as_ref()]
+        .into_iter()
+        .flatten()
+        .find(|c| !c.passed);
+    if let Some(c) = failed {
+        let _ = crate::problems::record(
+            store,
+            &env.secrets,
+            crate::problems::NewProblem::new(
+                crate::problems::Level::Warning,
+                "container",
+                format!(
+                    "The container check for {} failed, so its commands ask first",
+                    p.container
+                ),
+            )
+            .task(task_id, None)
+            .detail(c.failures()),
+        );
+    }
 }

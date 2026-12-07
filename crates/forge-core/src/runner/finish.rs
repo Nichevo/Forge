@@ -138,6 +138,52 @@ pub(super) fn unanswered_calls(messages: &[ChatMessage]) -> Vec<ToolCall> {
         .collect()
 }
 
+/// A call that was going when Forge stopped (an update, a restart, a
+/// crash): it may or may not have happened, so it is not run again blindly.
+pub(super) const MAY_HAVE_HAPPENED: &str = "[Forge: Forge stopped (an update, a restart or a crash) while this call was going, \
+so it may or may not have happened. Check its effect first (read the file, list the folder, look at the result) \
+and only do it again if it did not happen.]";
+
+/// What the model is told when it carries on after Forge stopped midway.
+pub(super) const CARRY_ON_AFTER_STOP: &str = "[Forge: Forge stopped (an update, a restart or a crash) while you were working \
+and has started again. Carry on from where you were. Your last step may or may not have taken effect: check before repeating it.]";
+
+/// Tools that only read, so running them again after a stop does no harm.
+pub(super) fn safe_to_redo(tool: &str) -> bool {
+    matches!(
+        tool,
+        "read_file"
+            | "read_document"
+            | "look_at"
+            | "list_dir"
+            | "search_files"
+            | "web_search"
+            | "web_fetch"
+            | "recall_steps"
+            | "search_docs"
+            | "read_doc"
+            | "current_time"
+            | "calculate"
+            | "system_info"
+            | "forge_activity"
+            | "read_connection"
+            | "more_tools"
+            | "list_schedules"
+    )
+}
+
+/// Split the calls left unanswered when Forge stopped midway: those that
+/// only read run again; the rest are answered with [`MAY_HAVE_HAPPENED`].
+pub(super) fn after_stop(pending: Vec<ToolCall>) -> (Vec<ToolCall>, Vec<ChatMessage>) {
+    let (redo, skip): (Vec<ToolCall>, Vec<ToolCall>) =
+        pending.into_iter().partition(|c| safe_to_redo(&c.name));
+    let answered = skip
+        .iter()
+        .map(|c| ChatMessage::tool_result(c, MAY_HAVE_HAPPENED))
+        .collect();
+    (redo, answered)
+}
+
 /// What the model is told when you run a task again without answering
 /// its question.
 pub(super) const NO_ANSWER: &str = "The person chose to carry on without answering. Make sensible assumptions, \

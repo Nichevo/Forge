@@ -7,6 +7,7 @@ use std::sync::Arc;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
+use forge_core::containercheck;
 use forge_core::sandbox::{self, SandboxProfile};
 use forge_core::store::Device;
 use serde::Deserialize;
@@ -43,13 +44,16 @@ pub async fn overview(State(shared): State<Arc<Shared>>) -> ApiResult {
             "memory_mb": p.memory_mb.unwrap_or(cfg.memory_mb),
         }));
     }
-    let containers = if docker.running {
+    let containers: Vec<serde_json::Value> = if docker.running {
         sandbox::containers(&cfg.docker, &shared.paths.data_dir)
             .await
             .unwrap_or_default()
     } else {
         Vec::new()
-    };
+    }
+    .into_iter()
+    .map(|c| with_check(&shared.paths.data_dir, &c))
+    .collect();
     Ok(Json(json!({
         "docker": docker,
         "enabled": cfg.enabled,
@@ -59,6 +63,69 @@ pub async fn overview(State(shared): State<Arc<Shared>>) -> ApiResult {
         "profiles": profiles,
         "containers": containers,
     })))
+}
+
+/// A container with its last checks and whether its commands may go
+/// ahead by your rules.
+fn with_check(data_dir: &std::path::Path, c: &sandbox::ContainerInfo) -> serde_json::Value {
+    let mut v = json!(c);
+    let r = containercheck::record(data_dir, &c.name);
+    v["check"] = json!({
+        "full": r.full,
+        "quick": r.quick,
+        "trusted": containercheck::trusted(data_dir, &c.name),
+        "why_not": containercheck::why_not_trusted(data_dir, &c.name),
+    });
+    v
+}
+
+/// Run a full container check now: its settings and the escape probes.
+pub async fn check_now(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(name): Path<String>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let (cfg, _) = sandbox::effective(&store, &shared.env.config.sandbox)?;
+    drop(store);
+    let list = sandbox::containers(&cfg.docker, &shared.paths.data_dir)
+        .await
+        .map_err(bad)?;
+    let c = list
+        .iter()
+        .find(|c| c.name == name && c.running)
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                format!("no running Forge container {name}"),
+            )
+        })?;
+    // The name Docker gave, not the one in the address.
+    let found = c.name.clone();
+    let check = containercheck::run(
+        &cfg.docker,
+        &shared.paths.data_dir,
+        &found,
+        containercheck::Expect::default(),
+        true,
+    )
+    .await
+    .map_err(bad)?;
+    if !check.passed {
+        let store = shared.store()?;
+        let _ = forge_core::problems::record(
+            &store,
+            &shared.env.secrets,
+            forge_core::problems::NewProblem::new(
+                forge_core::problems::Level::Warning,
+                "container",
+                format!("The container check for {found} failed, so its commands ask first"),
+            )
+            .detail(check.failures()),
+        );
+    }
+    Ok(Json(with_check(&shared.paths.data_dir, c)))
 }
 
 #[derive(Deserialize)]

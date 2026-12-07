@@ -18,6 +18,7 @@ use crate::Shared;
 pub async fn page(State(shared): State<Arc<Shared>>) -> ApiResult {
     let store = shared.store()?;
     let set = tuning::all(&store)?;
+    let small = tuning::small_windows(&store)?;
     let mut models: Vec<serde_json::Value> = store
         .list_models(None)?
         .into_iter()
@@ -32,6 +33,8 @@ pub async fn page(State(shared): State<Arc<Shared>>) -> ApiResult {
                 "thinks": m.capabilities.iter().any(|c| c == "thinking"),
                 "tuning": t,
                 "describe": t.describe(),
+                "small_window": small.get(&m.name),
+                "context_length": m.context_length,
             })
         })
         .collect();
@@ -40,8 +43,24 @@ pub async fn page(State(shared): State<Arc<Shared>>) -> ApiResult {
         "models": models,
         "trials": tuning::trials(&store)?,
         "repeats": forge_core::bench::settings(&store)?.repeats,
+        "small_windows": tuning::SMALL_WINDOWS,
         "active": forge_core::bench::tasks(&store)?.iter().filter(|t| t.active).count(),
     })))
+}
+
+#[derive(Deserialize)]
+pub struct WindowBody {
+    pub model: String,
+    /// Empty: Forge sizes the window again.
+    #[serde(default)]
+    pub window: Option<u32>,
+}
+
+/// Small-window mode for one model.
+pub async fn window(State(shared): State<Arc<Shared>>, Json(b): Json<WindowBody>) -> ApiResult {
+    tuning::set_small_window(&shared.store()?, &b.model, b.window)
+        .map_err(|e| crate::api::ApiError(axum::http::StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(json!({"ok": true})))
 }
 
 #[derive(Deserialize)]
