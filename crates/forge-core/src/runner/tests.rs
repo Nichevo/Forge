@@ -332,3 +332,17 @@ fn a_fold_keeps_files_changed_and_the_checklist() {
     assert!(note.contains("- [x] Write app.py") && note.contains("- [ ] Test it"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn garbled_tool_calls_are_told_apart() {
+    assert!(garbled_call(
+        "Ollama error: expected element type <function> but have <parameter>"
+    ));
+    assert!(garbled_call(
+        "Ollama returned 500: error parsing tool call: raw='{'"
+    ));
+    assert!(!garbled_call(
+        "Ollama returned 500 Internal Server Error: no user query found"
+    ));
+    assert!(!garbled_call("model does not support tools"));
+}
