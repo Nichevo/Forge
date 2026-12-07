@@ -58,7 +58,65 @@ async function activity() {
           : !a.approvals && h("div", { class: "muted small" }, "Nothing needs you.")),
       h("div", { class: "card" }, h("h3", {}, "Ended today"),
         ended.length ? ended.map((t) => taskLink(t, [pill(t.status), ago(t.updated_at)]))
-          : h("div", { class: "muted small" }, "Nothing has finished in the last day."))));
+          : h("div", { class: "muted small" }, "Nothing has finished in the last day."))),
+    h("h2", {}, "Your year"),
+    await yearCard());
+}
+
+// The year calendar: one square a day for the last 53 weeks, darker for
+// more runs. Fetched at most every five minutes, as the page redraws often.
+const yearCache = { key: null, at: 0, data: null };
+const YEAR_LEVELS = [0, 1, 3, 6, 11];
+function yearLevel(runs) {
+  let l = 0;
+  for (let i = 0; i < YEAR_LEVELS.length; i++) if (runs >= YEAR_LEVELS[i]) l = i;
+  return l;
+}
+// Columns of weeks (Monday first) from the first day to today.
+function yearWeeks(first, today, byDay) {
+  const day = (s) => new Date(s + "T12:00:00");
+  const iso = (d) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  const start = day(first);
+  start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+  const end = day(today);
+  const weeks = [];
+  for (const d = start; d <= end; d.setDate(d.getDate() + 1)) {
+    if (!weeks.length || weeks[weeks.length - 1].length === 7) weeks.push([]);
+    const key = iso(d);
+    weeks[weeks.length - 1].push(key < first ? null : { day: key, ...(byDay[key] || { runs: 0, done: 0, failed: 0, minutes: 0 }) });
+  }
+  return weeks;
+}
+async function yearCard() {
+  const key = currentProject || "";
+  if (yearCache.key !== key || Date.now() - yearCache.at > 300000) {
+    yearCache.data = await api("GET", "/api/activity/year?project=" + encodeURIComponent(key)).catch(() => null);
+    yearCache.key = key; yearCache.at = Date.now();
+  }
+  const y = yearCache.data;
+  if (!y) return h("div", { class: "card muted small" }, "Couldn't load the year.");
+  const byDay = Object.fromEntries(y.days.map((d) => [d.day, d]));
+  const weeks = yearWeeks(y.first, y.today, byDay);
+  const fmt = (s) => new Date(s + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+  const tip = (d) => fmt(d.day) + ": " + (d.runs ? d.runs + (d.runs === 1 ? " run" : " runs") + ", " + d.done + " done" + (d.failed ? ", " + d.failed + " failed" : "") + ", " + Math.round(d.minutes) + " min" : "nothing ran");
+  let lastMonth = -1;
+  const months = weeks.map((w) => {
+    const first = w.find(Boolean);
+    const m = first ? new Date(first.day + "T12:00:00").getMonth() : lastMonth;
+    const label = m !== lastMonth ? new Date(2000, m, 1).toLocaleDateString(undefined, { month: "short" }) : "";
+    lastMonth = m;
+    return h("span", {}, label);
+  });
+  return h("div", { class: "card" },
+    h("p", { class: "small", style: "margin-top:0" },
+      y.runs ? [y.runs + " runs on " + y.active_days + " days, " + y.done + " done, " + y.hours + " hours of model time. ",
+        y.streak > 1 ? "Busy " + y.streak + " days in a row now; " : "", "longest run of days: " + y.longest_streak + "."] : "Nothing has run yet this year."),
+    h("div", { class: "year-wrap" },
+      h("div", { class: "year-months" }, months),
+      h("div", { class: "year-grid" }, weeks.map((w) => h("div", { class: "year-week" },
+        w.map((d) => d ? h("span", { class: "year-day l" + yearLevel(d.runs) + (d.failed && !d.done ? " bad" : ""), title: tip(d), "aria-label": tip(d) }) : h("span", { class: "year-day none" })))))),
+    h("div", { class: "row small muted", style: "gap:4px;margin-top:6px" }, "Less", YEAR_LEVELS.map((_, i) => h("span", { class: "year-day l" + i })), "More",
+      h("span", { class: "year-day l2 bad", style: "margin-left:12px" }), "only failures that day"));
 }
 
 // ---------- Board ----------

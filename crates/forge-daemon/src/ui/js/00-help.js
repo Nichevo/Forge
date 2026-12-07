@@ -190,6 +190,10 @@ const HELP = {
     "Your rules that let commands in a container go ahead without asking only work while its last full check passed and is fresh. Otherwise those commands ask, with the reason, and a failed check shows on the Problems page.",
   ],
   // Task page
+  "Your year": [
+    "One square for each day of the last year, darker for more runs (each time a model worked on a task). Hover a square for that day's runs, how many were done or failed, and the minutes of model time. A red edge means that day had only failures.",
+    "The line above counts the year: runs, days with work, done, model hours, and the longest run of busy days in a row. It follows the project you have picked.",
+  ],
   "Context fit": [
     "How much of the model's context window (the text it can hold at once: your ask, its brief, tool results and its own steps) was in use at each step of the latest run. Shown in Deep.",
     "The dashed **fold line** is three quarters full: there Forge folds older steps into a summary, so a small model keeps room to think. Folding can lose detail, so a run that folds often may do better with a bigger window or split into smaller tasks.",

@@ -213,6 +213,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/resources", get(gui_api::resources))
         .route("/api/resources/history", get(gui_api::resources_history))
         .route("/api/activity", get(gui_api::activity))
+        .route("/api/activity/year", get(gui_api::year))
         .route("/api/inbox/read", post(gui_api::inbox_read))
         .route("/api/changelog", get(gui_api::changelog))
         .route("/api/sessions", get(gui_api::sessions))
