@@ -4,6 +4,16 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.55.0
+
+- **Saved commands for each project.** Project settings has **Saved commands**: tests, a build or a deploy check saved once and run with one press in the project's folder on this PC, in the background, stopped after their minutes. Write `{ask:Name}` where a value goes and Forge asks for it each time (values can't hold shell characters). The last ten runs and their output stay on the card, which also shows on the project's Inbox. Tasks in the project are told these commands, so they test and build the way you do.
+- **Tasks started by events.** Schedules › **Started by events**: a **webhook** trigger gets its own address and key, so a script, a build server or a home automation can start a task in a project. **Email** works through an email forwarding service that calls the same address with from, subject and text (Forge doesn't read a mailbox itself). A **GitHub label** trigger looks every five minutes for open issues and pull requests with the label and starts a task for each new one. Your standing ask comes first and the event's text after it, marked as outside text, so the task asks before anything that reaches outside. Each trigger has a cap per hour, a switch, a new-key button and an example `curl` to copy.
+- **Speak an ask.** **🎤 Speak** beside the ask box, quick chat and a task's reply box records what you say, and Whisper on this PC writes it into the box for you to check (it needs speech to text set up once in Settings › Reading files). Nothing you say leaves the PC.
+- **Read answers aloud.** Answers have **Read aloud**, with code and maths left out. Settings › Voice picks the voice.
+- **Context fit.** In Deep, a task's page charts how full the model's context window got at each step of its latest run, with the line where Forge folds older steps and when it did, and a plain line on what to change.
+- **Your year.** Activity ends with a square for each day of the last year, darker for more runs, with each day's runs, outcomes and minutes on hover, and the year's totals and busiest streak.
+- ⓘ help for each new card, and **Why?** links from events and context fit to the research behind them.
+
 ## 0.54.0
 
 - **Step conversations that tell the story.** A long ask, like an epic step's requirements, shows as one line with the rest a click away. As the work goes, Forge adds short notes from the model's checklist: **Progress** (a line done, with what shows it), **Found**, **Decided** (with **Correct me**) and **Stuck**, from a one-line note models can now add to `update_checklist`. The tool calls behind each note, and behind the answer, are folded under it. When a step has notes, its answer shows as the **Result**, with a link to its changes in the code view.

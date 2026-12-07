@@ -18,6 +18,7 @@ mod code_api;
 mod connections_api;
 pub mod desktop;
 pub(crate) mod docs_api;
+mod events_api;
 mod feedback_api;
 mod grading_api;
 mod gui_api;
@@ -46,6 +47,7 @@ mod try_api;
 mod tuning_api;
 mod ui;
 mod variety_api;
+mod voice_api;
 mod worker;
 
 use forge_core::Locked;
@@ -580,6 +582,7 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
         tokio::spawn(schedule_tools_api::run_practice(shared.clone())),
         tokio::spawn(memory_api::keep_in_sync(shared.clone())),
         tokio::spawn(noticed_api::watch(shared.clone())),
+        tokio::spawn(events_api::run_github(shared.clone())),
         tokio::spawn(worker::update_when_quiet(shared.clone())),
         tokio::spawn(worker::check_updates(shared)),
     ]

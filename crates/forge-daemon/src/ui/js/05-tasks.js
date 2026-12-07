@@ -171,6 +171,7 @@ function chatView(t, conv, clamp, live) {
     // another one. Your ask: edit it and branch a new task to compare.
     const finished = !["running", "checking", "queued", "waiting"].includes(t.status);
     if (finished && ["model", "error"].includes(m.who) && i === lastAnswer) el.append(againLinks(t, m));
+    if (m.who === "model" && m.body && window.speechSynthesis && !(finished && i === lastAnswer)) el.append(h("div", { class: "row small again" }, readAloud(m.body)));
     if (finished && m.who === "you" && m.kind === "ask" && !t.epic_id) el.append(editAndBranch(t, m.body));
     if (m.who === "you" && ["correction", "message", "answer"].includes(m.kind))
       el.append(h("button", { class: "link small", title: "Every task in this project, or in all projects, follows it from now on", onclick: (e) => ruleEditor(e.target, m.body, t.project) }, "Save as rule"));
@@ -209,7 +210,8 @@ function againLinks(t, m) {
     go.onclick = (e) => again(pick.value)(e);
     other.replaceWith(h("span", { class: "row", style: "gap:6px" }, pick, go));
   };
-  row.append(h("button", { class: "link small", title: "Run it again on " + ((m.run && m.run.model) || "the same model"), onclick: again(undefined) }, "Try again"), other);
+  row.append(h("button", { class: "link small", title: "Run it again on " + ((m.run && m.run.model) || "the same model"), onclick: again(undefined) }, "Try again"), other,
+    m.who === "model" && m.body ? readAloud(m.body) : "");
   return row;
 }
 
@@ -438,7 +440,7 @@ function replyBox(t) {
   }, (r) => r.remembered && r.remembered.error ? "Sent, but not remembered: " + r.remembered.error : r.remembered && r.remembered.id ? "Sent and remembered" : r.handed_to_model ? "Sent; a model takes it from here" : r.requeued ? "Sent; the task carries on" : "Sent");
   box.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(e); });
   return h("div", { class: "reply" },
-    h("div", { class: "reply-row" }, box, h("button", { class: "primary", onclick: send }, asks ? "Answer" : "Send")),
+    h("div", { class: "reply-row" }, box, micButton(box), h("button", { class: "primary", onclick: send }, asks ? "Answer" : "Send")),
     h("div", { class: "muted small" },
       asks && forYou ? "A model reads your reply, goes with what you said (defaults for anything you leave out) and finishes the step. Ctrl+Enter sends."
       : asks ? h("span", { class: "row", style: "gap:14px" },
@@ -574,11 +576,32 @@ async function task(id, fresh) {
     t.branch && !running && changesSection(t),
     !t.branch && t.workspace && await snapshotSection(t, running),
     await taskMockups(t.id),
+    d.context_fit && h("div", { class: "deep-only" }, h("h2", {}, "Context fit"), contextFitCard(d.context_fit)),
     runs.length ? h("details", { class: "runs", open: runsOpen || null, "data-deep-open": "1", ontoggle: (e) => { runsOpen = e.currentTarget.open; } },
       h("summary", {}, h("h2", { style: "display:inline" }, "Runs"), h("span", { class: "muted small" }, " " + runs.length + " · each run's steps, costs and checks")),
       runs.map((r) => runCard(r, r === latest, (d.costs || []).find((c) => c.run_id === r.id), (d.why_model || {})[r.id])))
       : null
   );
+}
+
+// How full the model's context window got at each step of the latest run,
+// with the line where Forge folds older steps and the steps it did.
+function contextFitWords(f) {
+  const pct = Math.round((100 * f.peak) / f.window);
+  const folds = f.folds.length;
+  return "At its fullest " + compact(f.peak) + " of " + compact(f.window) + " tokens (" + pct + "%) over " + f.used.length + (f.used.length === 1 ? " step" : " steps") +
+    (folds ? "; older steps were folded into a summary " + (folds === 1 ? "once" : folds + " times") + ", after step " + f.folds.join(", ") + "."
+      : pct >= 75 ? "; it reached the fold line, so older steps were about to be summarised." : "; it never needed to fold older steps.");
+}
+function contextFitCard(f) {
+  const fold = Math.round(f.window * 0.75);
+  return h("div", { class: "card" },
+    h("p", { class: "small", style: "margin-top:0" }, f.model ? f.model + ": " : "", contextFitWords(f)),
+    chart([
+      { label: "Used", color: COLORS.a, values: f.used },
+      { label: "Fold line", color: COLORS.b, dash: true, values: f.used.map(() => fold) },
+    ], f.window, compact, { legend: "peak", labels: ["step 1", "step " + f.used.length] }),
+    h("p", { class: "muted small" }, "If this often runs near the top, give the model a bigger window (Models › its window) or split the task; if it stays low, a smaller window leaves more of the GPU for the model."));
 }
 
 // A folder without git is changed in place; Forge kept copies, so the

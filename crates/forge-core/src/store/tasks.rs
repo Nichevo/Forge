@@ -221,6 +221,15 @@ pub struct Run {
     pub outcome: Option<String>,
 }
 
+/// A run in brief: task, project, started, finished and outcome.
+pub type RunBrief = (
+    i64,
+    String,
+    DateTime<Utc>,
+    Option<DateTime<Utc>>,
+    Option<String>,
+);
+
 /// Summary of the resource samples taken during a run.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ResourceSummary {
@@ -565,6 +574,30 @@ impl Store {
                 })
             },
         )?)
+    }
+
+    /// Every run since a time, briefly, for the year calendar.
+    pub fn runs_since(&self, since: DateTime<Utc>) -> Result<Vec<RunBrief>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT r.task_id, COALESCE(t.project, ''), r.started_at, r.finished_at, r.outcome
+             FROM runs r LEFT JOIN tasks t ON t.id = r.task_id
+             WHERE r.started_at >= ?1 ORDER BY r.id",
+        )?;
+        let rows = stmt.query_map(params![since.to_rfc3339()], |r| {
+            let started: String = r.get(2)?;
+            let finished: Option<String> = r.get(3)?;
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                parse_time(&started).map_err(to_sql_err)?,
+                finished
+                    .map(|f| parse_time(&f))
+                    .transpose()
+                    .map_err(to_sql_err)?,
+                r.get(4)?,
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Runs, newest first, optionally for one task.

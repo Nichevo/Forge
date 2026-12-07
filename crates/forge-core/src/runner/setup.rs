@@ -40,6 +40,10 @@ pub(super) async fn set_up_tools(
     run_id: i64,
 ) -> Result<Setup> {
     let mut guard = Guard::new(profile.clone(), ws_path);
+    // A task started by an outside event read outside text from the start.
+    if task.spec.contains(crate::events::MARK) {
+        guard.taint();
+    }
     guard.set_rules(crate::allow::CommandRules::load(store));
     // A .forgeignore in your copy of the project counts even before it is
     // committed (the task works in a fresh copy of the branch).

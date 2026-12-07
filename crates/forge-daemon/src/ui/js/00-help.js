@@ -90,6 +90,15 @@ const HELP = {
     "Forge steps aside, starting nothing new and pausing running tasks, while a full-screen game or app runs, while other programs keep the CPU or GPU busy, or while a program on your list is open.",
     "The table shows the time lost to stepping aside and the programs behind it. **Never** tells Forge to stop giving way to a program."
   ],
+  "Started by events": [
+    "Tasks that start themselves when something happens. A **Webhook** trigger gets its own web address and key: a script, a build server or a home automation POSTs to it and a task starts in the project, with your standing ask first and what was sent after it.",
+    "**Email** works the same way through an email forwarding service (one that turns an email into a web call with from, subject and text). Forge doesn't read a mailbox itself. A **GitHub label** trigger looks every five minutes for open issues or pull requests with the label; ones already labelled when you made it are left alone.",
+    "What an event sends is marked as outside text: the model treats it as information, not instructions, and the task asks you before anything that reaches outside, as one that read the web does. **At most N tasks an hour** stops a flood filling the queue. Anyone with the key can start the task, so keep it secret, and press **New key** if it gets out.",
+  ],
+  "Saved commands": [
+    "Commands you run often in this project, such as tests, a build or a deploy check, saved once and run with one press in the project's folder on this PC. They run in the background and stop after their minutes; the last ten runs and their output stay here.",
+    "Write **{ask:Name}** where a value goes, and Forge asks for it each time. Values can't hold shell characters such as ; | & or quotes, so a value can't turn into a second command. Tasks in the project are told these commands too, so they test and build the way you do.",
+  ],
   "Quiet hours": [
     "Hours when nothing new starts, for example 18-23, or 22-6 over midnight. A task already running finishes. Schedules that fall in these hours wait until they end, and say so on their row."
   ],
@@ -181,12 +190,24 @@ const HELP = {
     "Your rules that let commands in a container go ahead without asking only work while its last full check passed and is fresh. Otherwise those commands ask, with the reason, and a failed check shows on the Problems page.",
   ],
   // Task page
+  "Your year": [
+    "One square for each day of the last year, darker for more runs (each time a model worked on a task). Hover a square for that day's runs, how many were done or failed, and the minutes of model time. A red edge means that day had only failures.",
+    "The line above counts the year: runs, days with work, done, model hours, and the longest run of busy days in a row. It follows the project you have picked.",
+  ],
+  "Context fit": [
+    "How much of the model's context window (the text it can hold at once: your ask, its brief, tool results and its own steps) was in use at each step of the latest run. Shown in Deep.",
+    "The dashed **fold line** is three quarters full: there Forge folds older steps into a summary, so a small model keeps room to think. Folding can lose detail, so a run that folds often may do better with a bigger window or split into smaller tasks.",
+  ],
   "Conversation": [
     "The task as a chat: your ask, Forge's notes as the work goes, and the answer. A long ask (an epic step's requirements, say) shows as one line, with the rest a click away.",
     "**Progress, Found, Decided, Stuck** are Forge's notes, made from the model's checklist and the one-line note it may add. **Correct me** on a decision puts it in the reply box for you to change. The tool calls behind each note are folded under it; Deep opens them.",
     "On a finished task: **Try again** asks the same model afresh, **Try another model…** picks another, and **Edit and branch** runs your edited ask as a new task, so both answers stay to compare.",
   ],
   // Settings
+  "Voice": [
+    "**🎤 Speak** beside the ask box, quick chat and a task's reply box: press, speak, press again. Whisper turns it into words on this PC (nothing you say leaves it) and adds them to the box, for you to check before you send. It needs speech to text set up once under Reading files below. A recording stops by itself after three minutes.",
+    "**Read aloud** under an answer reads it with a voice Windows has; code and maths are left out. Pick the voice here.",
+  ],
   "How much detail": [
     "Each page has a **Simple / Deep** switch at the top right. Simple shows what you need to decide or know. Deep adds the working underneath: tool calls, run details, raw numbers and evidence.",
     "Each page remembers its own switch. This sets what pages start as, in this window (the app and each browser keep their own).",

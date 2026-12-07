@@ -343,3 +343,139 @@ pub async fn check_mcp_server(
 }
 
 // ---------- Inbox ----------
+
+#[derive(serde::Deserialize)]
+pub struct YearQuery {
+    #[serde(default)]
+    project: String,
+}
+
+/// The year calendar: for each day of the last 53 weeks (this PC's local
+/// days), how many runs there were, how they came out, and their minutes.
+pub async fn year(
+    State(shared): State<Arc<Shared>>,
+    axum::extract::Query(q): axum::extract::Query<YearQuery>,
+) -> ApiResult {
+    let today = chrono::Local::now().date_naive();
+    let first = today - chrono::Duration::days(370);
+    let since = first
+        .and_hms_opt(0, 0, 0)
+        .and_then(|d| d.and_local_timezone(chrono::Local).earliest())
+        .map(|d| d.with_timezone(&chrono::Utc))
+        .unwrap_or_else(chrono::Utc::now);
+    let runs = shared.store()?.runs_since(since)?;
+    Ok(Json(year_days(&runs, &q.project, first, today)))
+}
+
+use forge_core::store::RunBrief;
+
+pub(crate) fn year_days(
+    runs: &[RunBrief],
+    project: &str,
+    first: chrono::NaiveDate,
+    today: chrono::NaiveDate,
+) -> Value {
+    use std::collections::{BTreeMap, HashSet};
+    #[derive(Default)]
+    struct Day {
+        runs: u32,
+        done: u32,
+        failed: u32,
+        minutes: f64,
+        tasks: HashSet<i64>,
+    }
+    let mut days: BTreeMap<chrono::NaiveDate, Day> = BTreeMap::new();
+    for (task, proj, started, finished, outcome) in runs {
+        if !project.is_empty() && proj != project {
+            continue;
+        }
+        let day = started.with_timezone(&chrono::Local).date_naive();
+        if day < first || day > today {
+            continue;
+        }
+        let d = days.entry(day).or_default();
+        d.runs += 1;
+        d.tasks.insert(*task);
+        match outcome.as_deref() {
+            Some("done") => d.done += 1,
+            Some("failed") => d.failed += 1,
+            _ => {}
+        }
+        if let Some(f) = finished {
+            d.minutes += (*f - *started).num_seconds().max(0) as f64 / 60.0;
+        }
+    }
+    let list: Vec<Value> = days
+        .iter()
+        .map(|(day, d)| {
+            json!({"day": day.to_string(), "runs": d.runs, "done": d.done, "failed": d.failed,
+                   "minutes": (d.minutes * 10.0).round() / 10.0, "tasks": d.tasks.len()})
+        })
+        .collect();
+    // The longest run of days in a row with work, and the current one.
+    let (mut best, mut now, mut prev) = (0u32, 0u32, None::<chrono::NaiveDate>);
+    for day in days.keys() {
+        now = match prev {
+            Some(p) if *day - p == chrono::Duration::days(1) => now + 1,
+            _ => 1,
+        };
+        best = best.max(now);
+        prev = Some(*day);
+    }
+    let current = match prev {
+        Some(p) if today - p <= chrono::Duration::days(1) => now,
+        _ => 0,
+    };
+    json!({
+        "first": first.to_string(),
+        "today": today.to_string(),
+        "days": list,
+        "active_days": days.len(),
+        "runs": days.values().map(|d| d.runs).sum::<u32>(),
+        "done": days.values().map(|d| d.done).sum::<u32>(),
+        "hours": (days.values().map(|d| d.minutes).sum::<f64>() / 6.0).round() / 10.0,
+        "longest_streak": best,
+        "streak": current,
+    })
+}
+
+#[cfg(test)]
+mod year_tests {
+    use super::*;
+
+    #[test]
+    fn the_year_counts_days_outcomes_and_streaks() {
+        let today = chrono::Local::now().date_naive();
+        let at = |days_ago: i64| {
+            (today - chrono::Duration::days(days_ago))
+                .and_hms_opt(12, 0, 0)
+                .unwrap()
+                .and_local_timezone(chrono::Local)
+                .unwrap()
+                .with_timezone(&chrono::Utc)
+        };
+        let runs: Vec<RunBrief> = vec![
+            (
+                1,
+                "app".into(),
+                at(0),
+                Some(at(0) + chrono::Duration::minutes(30)),
+                Some("done".into()),
+            ),
+            (2, "app".into(), at(0), None, Some("failed".into())),
+            (3, "app".into(), at(1), None, Some("done".into())),
+            (4, "web".into(), at(5), None, None),
+        ];
+        let y = year_days(&runs, "", today - chrono::Duration::days(370), today);
+        assert_eq!(y["active_days"], 3);
+        assert_eq!(y["runs"], 4);
+        assert_eq!(y["streak"], 2);
+        assert_eq!(y["longest_streak"], 2);
+        let last = y["days"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(last["done"], 1);
+        assert_eq!(last["failed"], 1);
+        assert_eq!(last["minutes"], 30.0);
+        let app = year_days(&runs, "web", today - chrono::Duration::days(370), today);
+        assert_eq!(app["runs"], 1);
+    }
+}

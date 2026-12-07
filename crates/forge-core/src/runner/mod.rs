@@ -561,6 +561,15 @@ pub async fn run_task<H: RunHooks>(
         about.push_str("\n\n");
         about.push_str(&d.note());
     }
+    // Your saved commands for the project: the usual way to build, test
+    // or run things there, so the model uses the same ones.
+    if ws.is_some() && !specs.is_empty() {
+        let saved = crate::commands::load(store, &task.project).unwrap_or_default();
+        if let Some(note) = crate::commands::note_for_model(&saved) {
+            about.push_str("\n\n");
+            about.push_str(&note);
+        }
+    }
     // The folder's check (the project's own, else the usual one for its
     // kind of folder): the model may run it with run_check, and when it
     // says it is done Forge runs it and hands any failures back to fix in
@@ -1012,7 +1021,9 @@ pub async fn run_task<H: RunHooks>(
                 let used = reply.stats.prompt_tokens + reply.stats.completion_tokens;
                 if used > 0 {
                     last_used = used;
-                    hooks.event("context", &json!({"used": used, "window": window}));
+                    let reading = json!({"used": used, "window": window});
+                    store.add_event(run_id, "context", &reading)?;
+                    hooks.event("context", &reading);
                 }
             }
             if cloud {

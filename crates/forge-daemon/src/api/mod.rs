@@ -78,6 +78,22 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/notes", post(add_note))
         .route("/api/tasks/:id/branch", post(task_actions::branch_task))
         .route("/api/quick", post(crate::quick_api::ask))
+        .route(
+            "/api/voice",
+            get(crate::voice_api::ready)
+                .post(crate::voice_api::transcribe)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    crate::voice_api::MAX_BYTES,
+                )),
+        )
+        .route(
+            "/api/events",
+            get(crate::events_api::list).post(crate::events_api::save),
+        )
+        .route(
+            "/api/events/:id",
+            axum::routing::delete(crate::events_api::remove),
+        )
         .route("/api/tasks/:id/stop", post(stop_task))
         .route("/api/tasks/:id/drop", post(drop_task))
         .route("/api/tasks/:id/done", post(done_task))
@@ -147,6 +163,14 @@ pub fn router(shared: Arc<Shared>) -> Router {
             get(crate::projects_api::branches).post(crate::projects_api::clean_branches),
         )
         .route(
+            "/api/projects/:name/commands",
+            get(crate::projects_api::commands).post(crate::projects_api::save_commands),
+        )
+        .route(
+            "/api/projects/:name/commands/run",
+            post(crate::projects_api::run_command),
+        )
+        .route(
             "/api/projects/:name/ignore",
             get(crate::projects_api::ignore).post(crate::projects_api::save_ignore),
         )
@@ -189,6 +213,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/resources", get(gui_api::resources))
         .route("/api/resources/history", get(gui_api::resources_history))
         .route("/api/activity", get(gui_api::activity))
+        .route("/api/activity/year", get(gui_api::year))
         .route("/api/inbox/read", post(gui_api::inbox_read))
         .route("/api/changelog", get(gui_api::changelog))
         .route("/api/sessions", get(gui_api::sessions))
@@ -516,6 +541,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         // Memory keys, not device tokens, open these.
         .route("/mcp/memory", post(crate::memory_api::mcp))
         .route("/metrics", get(crate::metrics::metrics))
+        // An event trigger's own key opens its webhook.
+        .route("/hook/:id", post(crate::events_api::hook))
         .route(
             "/memory/sync",
             get(crate::memory_api::sync_list).post(crate::memory_api::sync_take),
