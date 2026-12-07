@@ -528,7 +528,6 @@ async function render(fresh) {
     const deep = isDeep(view.name);
     if (tabs) { tabs.append(detailSwitch(view.name)); node = h("div", {}, tabs, node); }
     else node = h("div", {}, h("div", { class: "page-head" }, detailSwitch(view.name)), node);
-    if (deep) for (const d of node.querySelectorAll("details[data-deep-open]")) d.open = true;
     const main = document.getElementById("main");
     main.classList.toggle("deep", deep);
     // Keep what the person is typing when the page refreshes itself.
@@ -543,6 +542,11 @@ async function render(fresh) {
       else if (el && v) el.value = v;
     }
     putPlace(main, before);
+    // Deep opens its sections when the page or the switch changes; after
+    // that, what you open or close stays as you left it.
+    const deepKey = view.name + "/" + view.arg + "/" + deep;
+    if (deep && deepKey !== lastDeepKey) for (const d of main.querySelectorAll("details[data-deep-open]")) d.open = true;
+    lastDeepKey = deepKey;
     if (focused) { const el = main.querySelector(`[data-keep="${focused}"]`); if (el) el.focus({ preventScroll: true }); }
   } catch (e) {
     handleError(e);
@@ -556,6 +560,7 @@ async function render(fresh) {
 // per page and remembered; Settings sets what pages start as. Parts of a
 // page marked .deep-only show only in Deep; <details data-deep-open> open
 // by themselves in Deep.
+let lastDeepKey = "";
 function detailPage(name) { return PAGE_OF[name] || name; }
 function isDeep(name) {
   const own = readStore("forge-detail:" + detailPage(name));

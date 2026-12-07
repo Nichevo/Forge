@@ -467,7 +467,7 @@ async function health() {
     h("p", { class: "small" }, rep.this_week.runs + " runs in the last 7 days, " + rep.last_week.runs + " the week before." + (rep.bench ? " Last bench round: " + rep.bench[0] + " of " + rep.bench[1] + " passed." : "")),
     h("div", { class: "scroll-x deep-only" }, table),
     h("p", { class: "muted small simple-only" }, "Week by week and release by release: switch to Deep."),
-    h("details", { class: "health-more", "data-deep-open": "" }, h("summary", {}, h("b", {}, "Tool and feature use"), " · last 30 days · " + unused.length + " of " + rep.tools.length + " tools unused"),
+    h("details", { class: "health-more", "data-deep-open": "1" }, h("summary", {}, h("b", {}, "Tool and feature use"), " · last 30 days · " + unused.length + " of " + rep.tools.length + " tools unused"),
       h("p", { class: "muted small" }, "Calls are what models used; offered is how many runs had the tool. The reason for a tool not being used is Forge's best guess."),
       h("div", { class: "scroll-x" }, tools),
       rep.pages.length ? h("p", { class: "small" }, h("b", {}, "Pages you opened: "), rep.pages.map(([p, n]) => p + " " + n).join(" · ")) : null),
