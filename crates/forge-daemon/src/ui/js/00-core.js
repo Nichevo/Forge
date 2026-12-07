@@ -525,8 +525,12 @@ async function render(fresh) {
     let node = await fn(view.arg, fresh);
     if (seq !== renderSeq || !node) return;
     const tabs = pageTabs(view.name);
-    if (tabs) node = h("div", {}, tabs, node);
+    const deep = isDeep(view.name);
+    if (tabs) { tabs.append(detailSwitch(view.name)); node = h("div", {}, tabs, node); }
+    else node = h("div", {}, h("div", { class: "page-head" }, detailSwitch(view.name)), node);
+    if (deep) for (const d of node.querySelectorAll("details[data-deep-open]")) d.open = true;
     const main = document.getElementById("main");
+    main.classList.toggle("deep", deep);
     // Keep what the person is typing when the page refreshes itself.
     const keep = [...main.querySelectorAll("[data-keep]")].map((el) => [el.dataset.keep, el.type === "checkbox" ? el.checked : el.value]);
     const focused = document.activeElement && document.activeElement.dataset.keep;
@@ -543,6 +547,26 @@ async function render(fresh) {
   } catch (e) {
     handleError(e);
   }
+}
+
+// ---------- Simple / Deep ----------
+
+// Each page opens Simple (what you need to decide or know) or Deep (the
+// working underneath: tool calls, raw numbers, evidence). The switch is
+// per page and remembered; Settings sets what pages start as. Parts of a
+// page marked .deep-only show only in Deep; <details data-deep-open> open
+// by themselves in Deep.
+function detailPage(name) { return PAGE_OF[name] || name; }
+function isDeep(name) {
+  const own = readStore("forge-detail:" + detailPage(name));
+  return (own || readStore("forge-detail-default") || "simple") === "deep";
+}
+function detailSwitch(name) {
+  const deep = isDeep(name);
+  const set = (m) => () => { writeStore("forge-detail:" + detailPage(name), m); render(); };
+  return h("div", { class: "seg detail-switch", role: "group", "aria-label": "How much detail" },
+    h("button", { type: "button", class: deep ? "" : "on", "aria-pressed": deep ? "false" : "true", title: "What you need to decide or know", onclick: set("simple") }, "Simple"),
+    h("button", { type: "button", class: deep ? "on" : "", "aria-pressed": deep ? "true" : "false", title: "Also the working underneath: tool calls, raw numbers, evidence", onclick: set("deep") }, "Deep"));
 }
 
 // ---------- keeping your place when a page redraws ----------

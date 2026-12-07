@@ -29,7 +29,7 @@ function modelCardView(c, kinds) {
   return h("div", { class: "model-card" },
     h("h3", { style: "margin:0 0 6px;font-size:1em" }, "Model card"),
     h("table", { class: "kv" }, ...rows, h("tr", {}, h("th", {}, "As a specialist"), h("td", {}, c.kind, c.kind_yours && h("span", { class: "pill", style: "margin-left:6px" }, "yours")))),
-    c.evidence.length > 0 && h("details", {}, h("summary", { class: "small" }, "Based on (" + c.evidence.length + ")"), h("ul", { class: "small" }, c.evidence.map((e) => h("li", {}, e)))),
+    c.evidence.length > 0 && h("details", { "data-deep-open": "" }, h("summary", { class: "small" }, "Based on (" + c.evidence.length + ")"), h("ul", { class: "small" }, c.evidence.map((e) => h("li", {}, e)))),
     h("details", {}, h("summary", { class: "small" }, "Write your own lines"),
       h("p", { class: "muted small" }, "Your words win over Forge's. Leave a box empty to keep Forge's line."),
       ...CARD_LINES.map(([k, label]) => h("label", { class: "row small", style: "gap:6px" }, h("span", { style: "min-width:110px" }, label), boxes[k])),

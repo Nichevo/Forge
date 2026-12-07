@@ -147,8 +147,8 @@ function chatView(t, conv, clamp, live) {
     const el = h("div", { class: "event msg " + m.who + (folded ? " clamp" : "") },
       h("div", { class: "who" }, who + (m.at ? " · " + ago(m.at) : "")),
       m.who === "ask" && !clamp ? askContext(t, m.asked) : null,
-      m.run && m.run.read && m.run.read.length ? readStep(m.run.read) : null, bubble,
-      m.who === "model" && m.run ? seenLine(m.run) : null,
+      m.run && m.run.read && m.run.read.length ? h("div", { class: "deep-only" }, readStep(m.run.read)) : null, bubble,
+      m.who === "model" && m.run ? h("div", { class: "deep-only" }, seenLine(m.run)) : null,
       m.tools && toolsFolded(m.tools),
       m.who === "model" && stepped && t.workspace ? h("button", { class: "link small", onclick: () => (location.hash = "#/code/" + t.id) }, "See the changes in the code view ›") : null);
     const links = h("div", { class: "msg-links" });
@@ -165,7 +165,7 @@ function chatView(t, conv, clamp, live) {
         r.why && h("div", {}, h("b", {}, "Why this model: "), r.why),
         h("a", { href: "#/tasks/" + t.id, class: "small" }, "Run " + r.run_id + " in full"));
       // A real <details>, so it stays open when the page redraws.
-      el.append(links, h("details", { class: "msg-more" }, h("summary", { class: "link" }, "Details"), stats));
+      el.append(links, h("details", { class: "msg-more", "data-deep-open": "" }, h("summary", { class: "link" }, "Details"), stats));
     } else if (long) el.append(links);
     // The last answer of a finished task: ask again, of the same model or
     // another one. Your ask: edit it and branch a new task to compare.
@@ -256,7 +256,7 @@ function stepNote(t, m) {
 function toolsFolded(tools) {
   const names = [];
   for (const c of tools) if (names[names.length - 1] !== c.name) names.push(c.name);
-  return h("details", { class: "msg-more small step-tools" },
+  return h("details", { class: "msg-more small step-tools", "data-deep-open": "" },
     h("summary", { class: "link" }, tools.length === 1 ? "1 tool call: " + names[0] : tools.length + " tool calls: " + shortText(names.join(", "), 90)),
     h("ol", { class: "small" }, tools.map((c) => h("li", {},
       h("code", {}, c.name), c.args ? h("span", { class: "muted" }, " " + shortText(String(c.args), 140)) : "",
@@ -574,7 +574,7 @@ async function task(id, fresh) {
     t.branch && !running && changesSection(t),
     !t.branch && t.workspace && await snapshotSection(t, running),
     await taskMockups(t.id),
-    runs.length ? h("details", { class: "runs", open: runsOpen || null, ontoggle: (e) => { runsOpen = e.currentTarget.open; } },
+    runs.length ? h("details", { class: "runs", open: runsOpen || null, "data-deep-open": "", ontoggle: (e) => { runsOpen = e.currentTarget.open; } },
       h("summary", {}, h("h2", { style: "display:inline" }, "Runs"), h("span", { class: "muted small" }, " " + runs.length + " · each run's steps, costs and checks")),
       runs.map((r) => runCard(r, r === latest, (d.costs || []).find((c) => c.run_id === r.id), (d.why_model || {})[r.id])))
       : null
