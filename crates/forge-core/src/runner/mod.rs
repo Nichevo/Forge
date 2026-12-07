@@ -1615,12 +1615,32 @@ pub async fn run_task<H: RunHooks>(
                             Ok(()) if call.name == "update_checklist" => {
                                 match checklist_from_call(&call) {
                                     Ok(items) => {
+                                        // The list before, from this or an earlier run.
+                                        let before: Option<Value> = store
+                                            .list_notes(task.id)?
+                                            .into_iter()
+                                            .rev()
+                                            .find(|n| n.kind == "checklist")
+                                            .and_then(|n| serde_json::from_str(&n.body).ok());
                                         store.add_note(
                                             task.id,
                                             &opts.model,
                                             "checklist",
                                             &items.to_string(),
                                         )?;
+                                        let own = crate::stepnotes::note_of(&call.arguments);
+                                        for n in crate::stepnotes::from_checklist(
+                                            before.as_ref(),
+                                            &items,
+                                            own.as_ref().map(|(k, t)| (k.as_str(), t.as_str())),
+                                        ) {
+                                            store.add_note(
+                                                task.id,
+                                                &opts.model,
+                                                crate::stepnotes::NOTE,
+                                                &n.to_string(),
+                                            )?;
+                                        }
                                         hooks.event("checklist", &items);
                                         last_checklist = Some(items.clone());
                                         "Checklist updated; the person sees it live.".to_string()
@@ -1742,7 +1762,7 @@ pub async fn run_task<H: RunHooks>(
             };
             hooks.event(
                 "tool-result",
-                &json!({"name": call.name, "result": crate::tools::truncate_middle(&result, 400)}),
+                &json!({"name": call.name, "args": crate::tools::truncate_middle(&call.arguments.to_string(), 200), "result": crate::tools::truncate_middle(&result, 400)}),
             );
             if fb.tool_gaps {
                 note_gaps(

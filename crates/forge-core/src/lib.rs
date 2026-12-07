@@ -77,6 +77,7 @@ pub mod sessions;
 pub mod snapshot;
 pub mod space;
 pub mod specialist;
+pub mod stepnotes;
 pub mod steps;
 pub mod store;
 pub mod tasks_md;
