@@ -4,6 +4,15 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.56.0
+
+- **Research pair.** A third choice on the ask box's Options, next to Two minds. One model drafts; a second reviews it with concrete suggestions, criticism and a **% complete**; the first revises and answers each point (fixed, or disagree and why). They go back and forth until both rate it at the threshold (85% by default), after four reviews, at the time budget, or when two rounds bring no gain. Then a finishing model writes the tidy final answer, with sources and a **What changed through review** list. Every round stays on the task page with both models' % meters. Settings › Research pair sets the threshold, rounds, minutes and finishing model.
+- **Look-back fixes on trial.** A fix that adds a rule, sends a kind of work to the cloud or avoids a model is now tried on a held-back half of your past good tasks (none of them the ones that suggested it). Once those are scored, or after three days, it is kept if they score about the same or better and taken back if they get worse. Look back › **Fixes on trial** shows each one and how it went.
+- **Playbooks from good runs.** A task that went well after being split into steps with roles comes back from the look back as a playbook draft, its steps shown with their roles. **Keep it as a playbook** adds it to Playbooks, ready to start on a new goal.
+- **Freehand for strong models.** Cloud models and local ones of 24B or more can run freehand: a prompt of about 200 words, the shell as the only tool, and a meter of tokens, cost, turns and time after each step. Local models keep the full guidance by default. **Try on the bench** now tries freehand as one way of asking for a strong model, and it is kept only if it passes more tasks. Tick it yourself on Models › How each model is asked, and let cloud models run freehand with one switch there.
+- **Models that manage their own context.** A new tool, my_context, lets a strong model list its conversation with each message's size, fold a stretch into its own summary, drop what it no longer needs, and read its meter and the epic's budget. Folded steps stay findable with recall_steps. Freehand runs have it; for other strong models the bench tries it.
+- ⓘ help for the new cards, and **Why?** entries for the research pair, held-back trials, freehand and models managing their own context.
+
 ## 0.55.0
 
 - **Saved commands for each project.** Project settings has **Saved commands**: tests, a build or a deploy check saved once and run with one press in the project's folder on this PC, in the background, stopped after their minutes. Write `{ask:Name}` where a value goes and Forge asks for it each time (values can't hold shell characters). The last ten runs and their output stay on the card, which also shows on the project's Inbox. Tasks in the project are told these commands, so they test and build the way you do.
