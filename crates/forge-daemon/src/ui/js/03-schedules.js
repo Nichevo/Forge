@@ -428,15 +428,18 @@ function eventsCard() {
       const repo = h("input", { value: f.repo || "", placeholder: "owner/name" });
       const label = h("input", { value: f.label || "", placeholder: "forge" });
       const perHour = h("input", { type: "number", min: "1", max: "60", value: String(f.per_hour || 6), style: "width:70px" });
-      const ghRow = h("div", { class: "row", style: "gap:8px" }, "Repository ", repo, " Label ", label);
+      const cell = (label, input, grow) => h("div", { style: "flex:" + (grow || 1) + ";min-width:140px" }, field(label, input));
+      const ghRow = h("div", { style: "margin-top:6px" }, h("div", { class: "row", style: "gap:12px" }, cell("Repository (owner/name)", repo, 2), cell("Label to watch", label)),
+        !r.github_key && h("p", { class: "small muted", style: "margin:4px 0 0" }, "No GitHub key is set, so only public repositories can be watched (and GitHub allows fewer looks). Add a Bitwarden item called github, or FORGE_SECRET_GITHUB."),
+        h("p", { class: "small muted", style: "margin:4px 0 0" }, "Issues and pull requests that already have the label when you save are left alone; ones labelled from now on each start a task."));
       const showGh = () => { ghRow.style.display = kind.value === "github_label" ? "" : "none"; };
       kind.addEventListener("change", showGh);
       showGh();
-      form = h("div", { class: "card", style: "margin-bottom:10px" },
-        h("div", { class: "row", style: "gap:8px" }, "When ", kind, " call it ", name, " start a task in ", project),
-        h("div", { style: "margin:6px 0" }, h("div", { class: "small muted" }, "What to do with each event"), ask),
+      form = h("div", { class: "card", style: "margin:10px 0" },
+        h("div", { class: "row", style: "gap:12px" }, cell("When this happens", kind), cell("Call it", name, 2), cell("Start a task in", project)),
+        h("div", { style: "margin-top:6px" }, field("What to do with each event", ask)),
         ghRow,
-        h("div", { class: "row", style: "gap:8px;margin-top:6px" }, "At most ", perHour, " tasks an hour",
+        h("div", { class: "row", style: "gap:8px;margin-top:8px" }, h("span", { class: "small" }, "At most"), perHour, h("span", { class: "small" }, "tasks an hour"),
           h("span", { class: "grow" }),
           h("button", { class: "small", onclick: () => { eventForm = null; render(); } }, "Cancel"),
           h("button", { class: "primary small", onclick: act(async () => {
@@ -444,16 +447,15 @@ function eventsCard() {
               repo: repo.value, label: label.value, per_hour: Number(perHour.value) || 6, enabled: f.enabled !== false, profile: f.profile || "" });
             eventForm = null;
             return out;
-          }, "Trigger saved") }, "Save")),
-        kind.value === "github_label" && !r.github_key && h("p", { class: "small muted" }, "No GitHub key is set, so only public repositories can be watched (and GitHub allows fewer looks). Add a Bitwarden item called github, or FORGE_SECRET_GITHUB."));
+          }, "Trigger saved") }, "Save")));
     }
-    box.replaceChildren(
-      h("div", { class: "row spread" },
-        h("p", { class: "small muted", style: "margin:0" }, "Tasks that start when something happens: a script or service calls Forge's web address, an email is forwarded to it, or a GitHub issue gets a label (checked every five minutes). The event's text goes into the task as outside text, so the task asks you before anything that reaches outside."),
+    box.replaceChildren(h("div", {},
+      h("div", { class: "row spread", style: "align-items:flex-start;gap:12px" },
+        h("p", { class: "small muted", style: "margin:0;flex:1" }, "Tasks that start when something happens: a script or service calls Forge's web address, an email is forwarded to it, or a GitHub issue gets a label (checked every five minutes). The event's text goes into the task as outside text, so the task asks you before anything that reaches outside."),
         !f && h("button", { class: "small", onclick: () => { eventForm = { kind: "webhook", per_hour: 6, enabled: true }; render(); } }, "New trigger")),
       form,
       list.length ? list.map(row) : !f && h("div", { class: "muted small", style: "margin-top:6px" }, "No triggers yet."),
-      list.some((t) => t.kind !== "github_label") && h("p", { class: "muted small" }, "The address works from this PC. To reach it from outside, share Forge through Tailscale (Settings › Devices); keep the key secret, as anyone with it can start the task."));
+      list.some((t) => t.kind !== "github_label") && h("p", { class: "muted small" }, "The address works from this PC. To reach it from outside, share Forge through Tailscale (Settings › Devices); keep the key secret, as anyone with it can start the task.")));
   }).catch((e) => box.replaceChildren(h("div", { class: "muted small" }, "Couldn't load triggers: " + e.message)));
   return box;
 }
