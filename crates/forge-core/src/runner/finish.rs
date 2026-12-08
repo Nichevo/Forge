@@ -190,6 +190,12 @@ pub(super) const NO_ANSWER: &str = "The person chose to carry on without answeri
 list them at the start of your answer under \"Assumptions:\" (one per line starting with \"- \") so they can \
 correct them, and carry on. Do not ask again.";
 
+/// A turn that may not ask the person (a research pair's) asked anyway.
+pub(super) const NO_ASKING: &str = "Nobody can answer questions in this step: your answer goes straight to \
+another model, not to the person. Do not ask again and do not save files. Go with your recommended answer \
+(or a sensible assumption), say in one line what you assumed, and finish by writing your whole answer as \
+your reply. Your recommended answers, if any:";
+
 /// Carrying on without an answer when the question had recommended answers.
 pub(super) const NO_ANSWER_RECOMMENDED: &str = "The person chose to carry on without answering, so go with the answers \
 you recommended (and where you recommended none, make a sensible assumption), list them at the start of your answer under \"Assumptions:\" (one per line starting with \"- \") \

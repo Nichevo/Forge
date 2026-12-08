@@ -192,6 +192,11 @@ fn pair_turns(
 ) -> anyhow::Result<Vec<(chrono::DateTime<chrono::Utc>, Value)>> {
     use forge_core::pair;
     let mut out = Vec::new();
+    // Which turns came to nothing and were tried again, and why.
+    let marks: std::collections::HashMap<i64, (bool, Option<String>)> = pair::turns(store, task)?
+        .into_iter()
+        .map(|t| (t.task_id, (t.redone, t.broken)))
+        .collect();
     for c in store.children_of(task.id)? {
         let Some((who, round)) = pair::turn_of(&c) else {
             continue;
@@ -221,6 +226,11 @@ fn pair_turns(
             "label": pair::label(who, round), "task_id": c.id, "status": c.status,
             "model": c.model,
         });
+        let mut base = base;
+        if let Some((redone, broken)) = marks.get(&c.id) {
+            base["redone"] = json!(redone);
+            base["broken"] = json!(broken);
+        }
         // The run that answered, else the latest one.
         let Some(r) = runs
             .iter()
@@ -360,7 +370,7 @@ fn pair_now(store: &Store, task: &Task) -> anyhow::Result<Value> {
         "turn": pair::label(last.who, last.round),
         "status": last.status,
         "model": last.model,
-        "reviews": turns.iter().filter(|t| t.who == pair::Who::B).count(),
+        "reviews": pair::reviews(&turns),
         "percent": last.percent,
     }))
 }
@@ -845,7 +855,7 @@ pub(super) fn pair_of(store: &forge_core::store::Store, task: &Task) -> anyhow::
         .map(|t| {
             json!({"who": t.who, "round": t.round, "task_id": t.task_id, "status": t.status,
                    "model": t.model, "percent": t.percent, "minutes": (t.minutes * 10.0).round() / 10.0,
-                   "used": t.used,
+                   "used": t.used, "redone": t.redone, "broken": t.broken,
                    "text": forge_core::tools::truncate_middle(
                        forge_core::variety::strip_thinking(&t.output), 3000)})
         })

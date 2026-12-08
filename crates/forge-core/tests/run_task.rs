@@ -1623,3 +1623,56 @@ async fn out_of_turns_it_is_warned_then_writes_up_what_it_has() {
     assert!(seen[12].contains("used all your model turns"));
     assert!(!seen[12].contains("\"tools\""));
 }
+
+#[tokio::test]
+async fn a_research_pair_turn_never_stops_to_ask_you() {
+    let (url, seen) = scripted_server(vec![
+        (
+            "application/x-ndjson",
+            tool_chunk(
+                "ask_human",
+                serde_json::json!({"question":"Save it to a file, or is this message enough?",
+                    "options":[{"answer":"This message is enough"},{"answer":"Save it to a file"}],
+                    "recommended":0,"recommended_why":"The draft is the deliverable"}),
+            ),
+        ),
+        (
+            "application/x-ndjson",
+            final_chunk("The whole revised draft.\nComplete: 80% ok"),
+        ),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let env = Env::ephemeral();
+    let mut store = Store::open_in_memory().unwrap();
+    let parent = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: "Best country".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    store
+        .set_task_minds(parent.id, forge_core::pair::ON)
+        .unwrap();
+    let parent = store.get_task(parent.id).unwrap().unwrap();
+    let a1 = forge_core::pair::start(&store, &parent, "m", "r", "why").unwrap();
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        a1.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(report.outcome, Outcome::Done), "{report:?}");
+    let requests = seen.lock().unwrap().clone();
+    // It was not offered ask_human, and asking anyway got its own pick back.
+    assert!(!requests[0].contains("\"ask_human\""));
+    assert!(requests[1].contains("Nobody can answer questions"));
+    assert!(requests[1].contains("This message is enough"));
+    let notes = store.list_notes(a1.id).unwrap();
+    assert!(notes.iter().all(|n| n.kind != "question"));
+}

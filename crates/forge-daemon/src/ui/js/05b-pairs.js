@@ -158,7 +158,7 @@ function pairControls(t, p) {
   dModel.addEventListener("change", act(saveModels, p.pair ? "The next drafts use it" : "The pair starts with it"));
   rModel.addEventListener("change", act(saveModels, p.pair ? "The next reviews use it" : "The pair starts with it"));
   const finished = p.pair && p.pair.finished;
-  const reviews = p.turns.filter((x) => x.who === "B").length;
+  const reviews = p.turns.filter((x) => x.who === "B" && !x.redone).length;
   const extra = select([1, 2, 3, 4, 5].map((v) => [String(v), "+" + v]), "2", { class: "small", "aria-label": "How many more rounds" });
   const canMore = finished && t.status !== "running" && reviews < most;
   return h("div", {},

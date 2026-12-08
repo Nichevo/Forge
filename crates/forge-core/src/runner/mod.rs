@@ -1407,6 +1407,12 @@ pub async fn run_task<H: RunHooks>(
             } else {
                 match toolbox.plan(&call) {
                     Err(e) => format!("Error: {e:#}"),
+                    // A turn that may not ask (a research pair's) and asked
+                    // anyway, in text say: it goes on with its own pick.
+                    Ok(Plan::AskHuman(asked)) if !toolbox.may_ask_human => {
+                        let picks = asked.recommended_reply().unwrap_or_default();
+                        format!("{NO_ASKING}\n{picks}").trim_end().to_string()
+                    }
                     Ok(Plan::AskHuman(asked)) => {
                         let mut q = asked.text();
                         // Asked for space before, in other words: the same ask.

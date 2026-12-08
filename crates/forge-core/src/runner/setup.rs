@@ -82,6 +82,15 @@ pub(super) async fn set_up_tools(
         toolbox.can_make_epic = false;
         toolbox.can_queue = false;
     }
+    // A research pair's turn hands its words to the other model: it never
+    // stops to ask you, asks for a folder, splits or files follow-ups.
+    if crate::pair::is_turn(task) {
+        toolbox.may_ask_human = false;
+        toolbox.may_ask_space = false;
+        toolbox.can_split = false;
+        toolbox.can_make_epic = false;
+        toolbox.can_queue = false;
+    }
     toolbox.roles = crate::roles::all_roles(&env.config.roles)
         .into_iter()
         .map(|r| r.name)
