@@ -57,6 +57,7 @@ pub mod ollama;
 pub mod openai;
 pub mod pair;
 pub mod pair_stats;
+pub mod pair_sub;
 pub mod permissions;
 pub mod planner;
 pub mod problems;
