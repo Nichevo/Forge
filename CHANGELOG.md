@@ -11,6 +11,10 @@ file, so every pull request adds its lines under the version it will ship in.
 - **The final answer is handed everything.** The finishing run now gets each turn by name and model (Draft, Review 1, Revision 1…), with cut-short ones marked, and is told it is all there, so it no longer goes looking in the task folder for the pair's notes. With no draft at all, it is told to answer the task itself. When the rounds stopped because a turn did not finish, the note under the debate points to **Go more rounds**, which tries the rounds again.
 - "Stopped after 40 model turns" now says what to do next: try again, try another model, or ask for less at once.
 
+## 0.59.2
+
+- **The notification history reads properly again.** The bell's Notifications panel showed "nullnull[object HTMLDivElement],…" instead of the list. Every page that redraws part of itself now goes through one helper that leaves out empty parts and lists rows as rows, so the same slip can't show up elsewhere (the schedule form's "In plain words" box could also show a stray "null").
+
 ## 0.59.1
 
 - **Research pair is one press on Home.** "Forge will" gains a **Research pair** chip beside Answer now, Do it as a task, Plan it as an epic and Repeat it. It starts the ask as a task with the drafter and reviewer going back and forth, and Agree at and Most rounds are under Options. Picking Research pair in Options lights the chip too. Forge never guesses it: you pick it.
