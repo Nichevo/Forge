@@ -114,6 +114,37 @@ fn runs_count_attempts_and_store_stats() {
 }
 
 #[test]
+fn old_pc_readings_go_and_runs_keep_their_power() {
+    let mut store = Store::open_in_memory().unwrap();
+    let t = store
+        .add_task(&NewTask {
+            project: "forge".into(),
+            title: "t".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let r = store.start_run(t.id, "local", "m", None).unwrap();
+    let mut old: Vec<Sample> = (0..6_000).map(|_| sample(1, 1)).collect();
+    for s in &mut old {
+        s.taken_at = Utc::now() - chrono::Duration::days(200);
+    }
+    store.add_samples(Some(r), &old).unwrap();
+    store.add_samples(Some(r), &[sample(2, 2)]).unwrap();
+    let gone = store
+        .prune_samples(Utc::now() - chrono::Duration::days(180))
+        .unwrap();
+    assert_eq!(gone, 6_000, "removed in batches until none are left");
+    assert_eq!(store.resource_summary(r).unwrap().samples, 1);
+    let power: Option<f64> = store
+        .conn
+        .query_row("SELECT avg_power_w FROM runs WHERE id = ?1", [r], |x| {
+            x.get(0)
+        })
+        .unwrap();
+    assert_eq!(power, Some(300.0), "the run's average power stays");
+}
+
+#[test]
 fn upgrades_a_version_1_database() {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(MIGRATION_1).unwrap();

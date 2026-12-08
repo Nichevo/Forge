@@ -51,6 +51,10 @@ pub struct LimitsConfig {
     pub min_schedule_minutes: u64,
     /// The service log is started afresh when it grows past this.
     pub max_log_mb: u64,
+    /// PC readings taken during runs (power, VRAM, heat) are kept this
+    /// many days; 0 keeps them for good. Each run keeps its average power,
+    /// so costs are not affected.
+    pub keep_samples_days: u64,
     /// Remove a finished task's worktree folder after this many days. Its
     /// branch stays in your repository.
     pub keep_worktrees_days: u64,
@@ -95,6 +99,7 @@ impl Default for LimitsConfig {
             max_web_mb_per_task: 200,
             min_schedule_minutes: 5,
             max_log_mb: 10,
+            keep_samples_days: 180,
             keep_worktrees_days: 7,
             step_aside: true,
             step_aside_for: Vec::new(),

@@ -7,6 +7,7 @@ pub(crate) async fn run_schedules(shared: Arc<Shared>) {
     let started = Utc::now();
     let mut worktrees_tidied: Option<std::time::Instant> = None;
     let mut trials_checked: Option<std::time::Instant> = None;
+    let mut samples_pruned: Option<std::time::Instant> = None;
     loop {
         if let Err(e) = fire_due(&shared).await {
             shared.error("schedules", &e);
@@ -32,6 +33,11 @@ pub(crate) async fn run_schedules(shared: Arc<Shared>) {
                 shared.error("model trials", &e);
             }
         }
+        // PC readings past `[limits] keep_samples_days`, once a day.
+        if samples_pruned.is_none_or(|t| t.elapsed() > Duration::from_secs(24 * 3600)) {
+            samples_pruned = Some(std::time::Instant::now());
+            prune_samples(&shared);
+        }
         // Forge noticed: the nightly look, once you are away.
         if let Err(e) = crate::noticed_api::look_if_due(&shared).await {
             shared.error("noticed", &e);
@@ -51,6 +57,20 @@ pub(crate) async fn run_schedules(shared: Arc<Shared>) {
             }
         }
         tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+}
+
+/// Forget PC readings older than `[limits] keep_samples_days` (0: keep).
+fn prune_samples(shared: &Shared) {
+    let days = shared.env.config.limits.keep_samples_days;
+    if days == 0 {
+        return;
+    }
+    let before = Utc::now() - chrono::Duration::days(days as i64);
+    match shared.store().and_then(|s| s.prune_samples(before)) {
+        Ok(0) => {}
+        Ok(n) => forge_core::log_out!("removed {n} PC readings older than {days} days"),
+        Err(e) => shared.error("pruning PC readings", &e),
     }
 }
 

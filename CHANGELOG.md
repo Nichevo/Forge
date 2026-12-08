@@ -14,6 +14,7 @@ file, so every pull request adds its lines under the version it will ship in.
 - **A schedule's check that keeps failing stops waking the model.** When Forge's own check (a page, a command or a file) fails, the model runs once to say what's wrong; while it keeps failing it no longer runs on every look. The schedule shows the error, and the model runs again as soon as the check works and sees a change.
 - **Docs vectors wait while a task needs the GPU.** Filling in the docs library's search by meaning now waits while a task runs and the GPU has less than 3 GB free, so the embedding model never pushes the task's model out of VRAM. Searching by meaning reads stored vectors off the service's main threads.
 - **Important results behave.** A starred result you had read came back as unread after four days; read marks are now kept as long as a result can show. Making a schedule or project important no longer brings back every old unread result in it: its results from then on are kept, for up to 30 days.
+- **PC readings are kept for 180 days.** The power, VRAM and heat readings taken during runs (about 30 MB a week) were never cleared. Once a day, readings older than 180 days are now removed; each run keeps its average power, so costs don't change. Set `keep_samples_days` under `[limits]` in forge.toml (0 keeps them for good); This PC › Limits shows it.
 - Home asks for the Try Forge examples once a minute instead of every two seconds.
 
 ## 0.61.0
