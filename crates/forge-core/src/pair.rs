@@ -48,6 +48,12 @@ pub struct Settings {
     /// How hard the reviewer pushes, 1 (gentle) to 5 (harsh); 3 is a fair
     /// expert.
     pub toughness: u32,
+    /// May the two split off a sub-question they must agree on first (how
+    /// to judge "best", what a term means, the scope) into a short side
+    /// debate? See `pair_sub.rs`.
+    pub subquestions: bool,
+    /// The most reviews one side debate gets.
+    pub sub_rounds: u32,
 }
 
 impl Default for Settings {
@@ -59,6 +65,8 @@ impl Default for Settings {
             finish_model: None,
             creativity: 3,
             toughness: 3,
+            subquestions: true,
+            sub_rounds: 2,
         }
     }
 }
@@ -83,6 +91,8 @@ pub fn save(store: &Store, s: &Settings) -> Result<Settings> {
             .map(str::to_string),
         creativity: s.creativity.clamp(1, 5),
         toughness: s.toughness.clamp(1, 5),
+        subquestions: s.subquestions,
+        sub_rounds: s.sub_rounds.clamp(1, crate::pair_sub::MOST_SUB_ROUNDS),
     };
     store.set_setting(SETTING, &json!(s))?;
     Ok(s)
@@ -102,6 +112,8 @@ pub struct Style {
     pub toughness: Option<u32>,
     pub threshold: Option<u32>,
     pub max_rounds: Option<u32>,
+    /// May this pair split off sub-questions; unset: as Settings.
+    pub subquestions: Option<bool>,
 }
 
 /// The most reviews one task may have, counting Go more rounds.
@@ -120,6 +132,7 @@ pub fn set_style(store: &Store, task_id: i64, s: &Style) -> Result<Style> {
         toughness: s.toughness.map(|t| t.clamp(1, 5)),
         threshold: s.threshold.map(|t| t.clamp(50, 100)),
         max_rounds: s.max_rounds.map(|r| r.clamp(1, MOST_ROUNDS)),
+        subquestions: s.subquestions,
     };
     store.set_setting(&style_key(task_id), &json!(s))?;
     Ok(s)
@@ -136,6 +149,7 @@ fn merge(s: Settings, own: Style) -> Settings {
         toughness: own.toughness.unwrap_or(s.toughness).clamp(1, 5),
         threshold: own.threshold.unwrap_or(s.threshold).clamp(50, 100),
         max_rounds: own.max_rounds.unwrap_or(s.max_rounds).clamp(1, MOST_ROUNDS),
+        subquestions: own.subquestions.unwrap_or(s.subquestions),
         ..s
     }
 }
@@ -349,7 +363,7 @@ pub fn turn_of(task: &Task) -> Option<(Who, u32)> {
 
 /// Strip a pair marker from a title, for scores and matching.
 pub fn strip_mark(t: &str) -> &str {
-    if parse_title(t).is_some() {
+    if parse_title(t).is_some() || crate::pair_sub::parse_title(t).is_some() {
         t.split_once("] ").map_or(t, |x| x.1)
     } else {
         t
@@ -378,14 +392,24 @@ pub fn percent(text: &str) -> Option<u32> {
     })
 }
 
-/// The turns so far, in order.
+/// The turns so far, in order: the main debate's (sub-questions' side
+/// debates are in `pair_sub`).
 pub fn turns(store: &Store, parent: &Task) -> Result<Vec<Turn>> {
+    turns_where(store, parent, parse_title)
+}
+
+/// The turns whose title `pick` reads as a turn, in order, marked.
+pub(crate) fn turns_where(
+    store: &Store,
+    parent: &Task,
+    pick: impl Fn(&str) -> Option<(Who, u32)>,
+) -> Result<Vec<Turn>> {
     let mut out = Vec::new();
     for c in store.children_of(parent.id)? {
         if c.minds != ROUND {
             continue;
         }
-        let Some((who, round)) = parse_title(&c.title) else {
+        let Some((who, round)) = pick(&c.title) else {
             continue;
         };
         let runs = store.list_runs(Some(c.id))?;
@@ -557,7 +581,7 @@ pub enum Next {
     Finish(String),
 }
 
-fn ended(s: TaskStatus) -> bool {
+pub(crate) fn ended(s: TaskStatus) -> bool {
     matches!(
         s,
         TaskStatus::Done | TaskStatus::Failed | TaskStatus::Cancelled
@@ -706,13 +730,15 @@ complete, with its sources linked. If a draft was cut short, fill its gaps brief
 still unchecked. If the pair left no draft at all, answer the task yourself: research it briefly and \
 write the answer. If the task needs files changed, make the changes now. Then end with a short \
 \"What changed through review\" list: the main things the review changed, and any point the two \
-still disagree on (skip it when there was no review).";
+still disagree on (skip it when there was no review). If the pair settled a sub-question first (how \
+to judge or measure, what a term means, the scope), follow their agreed answer and say briefly in the \
+answer how it was settled.";
 
 /// What the finishing run is handed: each turn that left words, by name
 /// and model, marking any cut short; or, with none, a plain note that
 /// there is no draft so the run does not go looking for one.
 pub fn finish_material(store: &Store, task: &Task) -> Result<Vec<(String, String)>> {
-    let mut out = Vec::new();
+    let mut out = crate::pair_sub::finish_material(store, task.id)?;
     for t in turns(store, task)? {
         if !t.has_text() || (t.redone && t.broken.is_some()) {
             continue;
@@ -735,7 +761,7 @@ pub fn finish_material(store: &Store, task: &Task) -> Result<Vec<(String, String
             crate::tools::truncate_middle(crate::variety::strip_thinking(&t.output).trim(), 12_000),
         ));
     }
-    if out.is_empty() {
+    if !out.iter().any(|(k, _)| !k.starts_with("Sub-question")) {
         out.push((
             "No draft".into(),
             "Every turn of the pair stopped before writing anything, so there is no draft or review. \
@@ -753,11 +779,17 @@ fn turn_spec(
     round: u32,
     turns: &[Turn],
     (creativity, toughness): (u32, u32),
+    settled: &str,
+    split: &str,
 ) -> String {
-    let draft = format!("{DRAFT}{}", creativity_words(creativity));
-    let revise = format!("{REVISE}{}", creativity_words(creativity));
-    let review = format!("{REVIEW}{}", toughness_words(toughness));
-    let task = format!("The task:\n{}\n{}", parent.title.trim(), parent.spec.trim());
+    let draft = format!("{DRAFT}{}{split}", creativity_words(creativity));
+    let revise = format!("{REVISE}{}{split}", creativity_words(creativity));
+    let review = format!("{REVIEW}{}{split}", toughness_words(toughness));
+    let task = format!(
+        "The task:\n{}\n{}{settled}",
+        parent.title.trim(),
+        parent.spec.trim()
+    );
     let cut = |s: &str| crate::tools::truncate_middle(s.trim(), 12_000);
     // The latest whole draft, and a later revision that sent only its
     // list of changes (kept so its notes are not lost).
@@ -859,11 +891,11 @@ fn turn_spec(
 }
 
 /// Every turn: its reply is the hand-over.
-const ALONE: &str = "\n\nOnly the other model reads this turn, and nobody can answer questions during it: \
+pub(crate) const ALONE: &str = "\n\nOnly the other model reads this turn, and nobody can answer questions during it: \
 do not ask the person anything and do not save the answer to a file. Write your whole answer as your reply.";
 
 /// Added to a turn whose last try ran out of turns with nothing written.
-const RETRY: &str = "\n\nThe last try at this turn used up all its model turns looking things up and \
+pub(crate) const RETRY: &str = "\n\nThe last try at this turn used up all its model turns looking things up and \
 wrote nothing. This time keep it short: no more than six searches or page reads, then write. A shorter \
 answer that is written beats a thorough one that is not; say what you could not check.";
 
@@ -889,18 +921,41 @@ pub fn add_turn(store: &Store, parent: &Task, pair: &Pair, who: Who, round: u32)
     } else {
         &pair.reviewer
     };
+    let spec = turn_spec(
+        parent,
+        who,
+        round,
+        &turns,
+        (settings.creativity, settings.toughness),
+        &crate::pair_sub::settled_text(store, parent.id)?,
+        crate::pair_sub::split_words(store, parent.id, &settings, round)?,
+    );
+    add_child(
+        store,
+        parent,
+        model,
+        title(who, round, &parent.title),
+        spec,
+        &settings,
+    )
+}
+
+/// Add one turn (of the main debate or a side debate) as a child step
+/// the task waits for.
+pub(crate) fn add_child(
+    store: &Store,
+    parent: &Task,
+    model: &str,
+    title: String,
+    spec: String,
+    settings: &Settings,
+) -> Result<Task> {
     let child = store.add_task(&NewTask {
         project: parent.project.clone(),
-        title: title(who, round, &parent.title),
-        spec: turn_spec(
-            parent,
-            who,
-            round,
-            &turns,
-            (settings.creativity, settings.toughness),
-        ),
+        title,
+        spec,
         kind: Some(parent.kind.clone()),
-        model: Some(model.clone()),
+        model: Some(model.to_string()),
         backend: parent.backend.clone(),
         profile: Some("research".into()),
         queued: true,
@@ -910,7 +965,7 @@ pub fn add_turn(store: &Store, parent: &Task, pair: &Pair, who: Who, round: u32)
     })?;
     store.set_parent(child.id, parent.id)?;
     store.set_task_minds(child.id, ROUND)?;
-    store.set_setting(&used_key(child.id), &json!(Used::from(&settings)))?;
+    store.set_setting(&used_key(child.id), &json!(Used::from(settings)))?;
     let mut wait = parent.wait_for.clone();
     wait.push(child.id);
     store.set_wait_for(parent.id, &wait)?;
@@ -1304,12 +1359,12 @@ mod tests {
             title: "Q".into(),
             ..turn_task()
         };
-        let a3 = turn_spec(&parent, Who::A, 3, &t, (3, 3));
+        let a3 = turn_spec(&parent, Who::A, 3, &t, (3, 3), "", "");
         assert!(a3.contains("drifting apart") && a3.contains("gap 20 → 45"));
         let mut t = t;
         t[3].output = "1. Polls are unsourced.\nComplete: 40%".into();
         t.push(turn(Who::A, 3, 82, Done));
-        let b3 = turn_spec(&parent, Who::B, 3, &t, (3, 3));
+        let b3 = turn_spec(&parent, Who::B, 3, &t, (3, 3), "", "");
         assert!(b3.contains("Do not raise new minor points"));
         assert!(b3.contains("Your last review (round 2)") && b3.contains("Polls are unsourced"));
         t.push(turn(Who::B, 3, 40, Done));
@@ -1328,7 +1383,7 @@ mod tests {
             turn(Who::B, 2, 70, Done),
         ];
         assert_eq!(drifting(&t), None);
-        assert!(!turn_spec(&parent, Who::A, 3, &t, (3, 3)).contains("drifting"));
+        assert!(!turn_spec(&parent, Who::A, 3, &t, (3, 3), "", "").contains("drifting"));
     }
 
     fn turn_task() -> Task {

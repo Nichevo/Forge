@@ -462,7 +462,19 @@ async fn pair_step(
         return Ok(false);
     }
     let turns = pair::turns(store, task)?;
-    match pair::decide_from(&turns, &pair::effective(store, task.id)?, p.more_from) {
+    let settings = pair::effective(store, task.id)?;
+    let next = pair::decide_from(&turns, &settings, p.more_from);
+    // A sub-question the two must settle first: its side debate goes
+    // before the main debate's next turn.
+    match forge_core::pair_sub::step(store, task, &p, &settings, &turns, &next)? {
+        forge_core::pair_sub::Step::Wait => return Ok(true),
+        forge_core::pair_sub::Step::Added => {
+            shared.wake.notify_one();
+            return Ok(true);
+        }
+        forge_core::pair_sub::Step::Carry => {}
+    }
+    match next {
         pair::Next::Wait => Ok(true),
         pair::Next::Turn(who, round) => {
             pair::add_turn(store, task, &p, who, round)?;
