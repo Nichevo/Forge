@@ -4,6 +4,11 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.62.0
+
+- **Push a model up or down.** Each model under Models › Installed models now has **How often to use it**: **Use less**, **Normal**, **Use more** or **Use a lot**. Use more gives it about 1 in 7 of your everyday tasks that it is reasonably good at, even when another model ranks first; Use a lot about 1 in 3; Use less hands about half of its picks to the next best model. This replaces the **Give it a turn** box, which did nothing unless you had also set a share per kind of work; ticked boxes become Use more. The per-kind share is now **Extra for Use more**, on top. Epic steps, split parts, bench and builder tasks still always get the best pick.
+- **Installed models' columns say what they are.** Each number now carries its unit ("4 runs, last 6 d ago", "64.3 tokens/s"), the GPU column is **Fits the GPU?**, an empty Best at reads "not first pick yet", and the ⓘ explains every column.
+
 ## 0.61.2
 
 - **PC readings are kept for 180 days.** The power, VRAM and heat readings taken during runs (about 30 MB a week) were never cleared. Once a day, readings older than 180 days are now removed; each run keeps its average power, so costs don't change. Set `keep_samples_days` under `[limits]` in forge.toml (0 keeps them for good); This PC › Limits shows it.
