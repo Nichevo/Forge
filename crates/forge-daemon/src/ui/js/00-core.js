@@ -265,10 +265,16 @@ async function checkNotices() {
 }
 
 // The sort of notification in plain words (the service says the same).
-const NOTICE_TOPICS = { approval: "Approvals", "task-waiting": "Tasks waiting for you", "task-done": "Tasks done", "task-failed": "Tasks that failed", "your-step": "Steps for you",
+const NOTICE_TOPICS = { approval: "Approvals", "task-waiting": "Tasks waiting for you", "task-done": "Tasks done", "task-important": "Important results", "task-failed": "Tasks that failed", "your-step": "Steps for you",
   "epic-done": "Epics done", "epic-stuck": "Epics stuck", "epic-review": "Epic plans to approve", "epic-milestone": "Epic milestones", "epic-budget": "Epic budgets", bench: "Bench rounds", scout: "Model scout",
   "model-trial": "Model trials", report: "Morning report", memory: "Memory tidying", update: "Forge updates" };
 function noticeTopicWords(t) { return NOTICE_TOPICS[t] || t; }
+
+// A bell drawn as a line icon, for the notification history button.
+function BELL_ICON() {
+  return svgEl("svg", { width: "16", height: "16", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "aria-hidden": "true" },
+    svgEl("path", { d: "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" }), svgEl("path", { d: "M10.3 21a1.94 1.94 0 0 0 3.4 0" }));
+}
 
 // The bell: every notification Forge sent, newest first, so one that
 // vanished can be found again, each with "Didn't need this" and "Unclear"
@@ -401,7 +407,7 @@ function drawSidebar() {
     const a = document.querySelector(sel);
     if (a) a.replaceChildren(label, n ? h("span", { class: "count", title }, n) : "");
   };
-  badge('#nav a[data-view="home"]', "Inbox", waiting, "Waiting for you");
+  badge('#nav a[data-view="home"]', "Home", waiting, "Waiting for you");
   badge('#nav a[data-view="settings"]', "Settings", status.problems_unseen || 0, "New problems: Settings › Problems");
   const working = (status.running || []).length;
   const tasksLink = document.querySelector('#nav a[data-view="tasks"]');
@@ -409,8 +415,10 @@ function drawSidebar() {
   document.title = waiting ? `(${waiting}) Forge` : "Forge";
   const bell = document.getElementById("bell");
   if (bell) {
-    const unseen = (status.latest_notice || 0) > Number(readStore("forge-bell-seen") || 0);
-    bell.replaceChildren(h("span", {}, "Notifications"), unseen ? h("span", { class: "count quiet", title: "New since you last looked" }, "new") : "");
+    const seen = Number(readStore("forge-bell-seen") || 0);
+    const unseen = (status.notice_recent || []).filter((id) => id > seen).length;
+    bell.setAttribute("aria-label", "Notifications" + (unseen ? ", " + unseen + " new" : ""));
+    bell.replaceChildren(BELL_ICON(), unseen ? h("span", { class: "count", title: "New since you last looked" }, unseen > 98 ? "99+" : String(unseen)) : "");
   }
 }
 
@@ -419,7 +427,7 @@ function drawSidebar() {
 // The sidebar has five places plus Settings. Pages that used to have their
 // own sidebar link are tabs inside one of them; their old links still work.
 const PAGE_GROUPS = [
-  { nav: "home", tabs: [["home", "#/", "Inbox"], ["noticed", "#/noticed", "Noticed"]] },
+  { nav: "home", tabs: [["home", "#/", "Home"], ["inbox", "#/inbox", "Inbox"], ["noticed", "#/noticed", "Noticed"]] },
   { nav: "tasks", tabs: [["tasks", "#/tasks", "List"], ["board", "#/board", "Board"], ["epics", "#/epics", "Epics"], ["activity", "#/activity", "Activity"]] },
   { nav: "schedules", tabs: [] },
   { nav: "library", tabs: [["memory", "#/memory", "Memory"], ["docs", "#/docs", "Docs"], ["mockups", "#/mockups", "Mockups"], ["playbooks", "#/playbooks", "Playbooks"], ["research", "#/research", "Why Forge does this"]] },
@@ -444,13 +452,13 @@ function pageTabs(name) {
 // ---------- jump anywhere (Ctrl+K) ----------
 
 const JUMP_PAGES = [
-  ["Inbox", "#/", "What needs you, results to read, what's running"], ["Noticed", "#/noticed", "Inbox"],
+  ["Home", "#/", "Ask, what needs you, what's running, what to read"], ["Inbox", "#/inbox", "Every item in one list, with a reading pane and keys"], ["Noticed", "#/noticed", "Home"], ["New ask", "#/", "Press N"],
   ["Tasks", "#/tasks", "Tasks"], ["Board", "#/board", "Tasks: where work runs"], ["Epics", "#/epics", "Tasks"], ["Activity", "#/activity", "Tasks"],
   ["Schedules", "#/schedules", "Day, week and list"], ["Quiet hours", "#/schedules", "Schedules"],
   ["Memory", "#/memory", "Library"], ["Docs", "#/docs", "Library"], ["Mockups", "#/mockups", "Library"], ["Playbooks", "#/playbooks", "Library"], ["Why Forge does this", "#/research", "Library: the research behind Forge's choices"],
   ["This PC", "#/system", "Live use"], ["Models", "#/models", "This PC"], ["Health", "#/health", "This PC: how Forge is doing, tool use"], ["Containers", "#/containers", "This PC"],
   ["Settings", "#/settings", "General"], ["Updates", "#/updates", "Settings"], ["Check for updates", "#/updates", "Settings"], ["Connections", "#/connections", "Settings"], ["Look back", "#/lookback", "Settings"], ["Problems", "#/problems", "Settings"],
-  ["Morning report", "#/report", "Inbox"], ["New project", "#/projects/new", "Projects"], ["Quick capture", "#/capture", "Press N"],
+  ["Morning report", "#/report", "Home"], ["New project", "#/projects/new", "Projects"], ["Quick capture", "#/capture", "Press N"],
 ];
 let jumpTasks = null;
 function openJump() {
@@ -519,7 +527,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { research, home, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, health, system, problems, settings, updates: updatesPage, schedules, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
+  const views = { research, home, inbox, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, health, system, problems, settings, updates: updatesPage, schedules, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
   const fn = views[view.name] || home;
   try {
     let node = await fn(view.arg, fresh);
