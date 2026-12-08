@@ -625,9 +625,15 @@ CREATE TABLE ai_callers (
 );
 "#;
 
+/// Schema 32 (0.64.0): more about each call an app's own AI activity
+/// log records (kind of job, tokens, error, source), as JSON.
+pub(super) const MIGRATION_32: &str = r#"
+ALTER TABLE ai_runs ADD COLUMN detail TEXT NOT NULL DEFAULT '';
+"#;
+
 /// Every migration in order; the schema version is how many have run.
 /// Add a new one at the end.
-pub(super) const MIGRATIONS: [&str; 31] = [
+pub(super) const MIGRATIONS: [&str; 32] = [
     MIGRATION_1,
     MIGRATION_2,
     MIGRATION_3,
@@ -659,4 +665,5 @@ pub(super) const MIGRATIONS: [&str; 31] = [
     MIGRATION_29,
     MIGRATION_30,
     MIGRATION_31,
+    MIGRATION_32,
 ];
