@@ -630,6 +630,17 @@ impl Backend {
         }
     }
 
+    /// Unload one model from memory now, to free the GPU.
+    pub async fn unload(&self, model: &str) -> Result<()> {
+        match &self.client {
+            Client::Ollama(c) => c.unload(model).await,
+            _ => bail!(
+                "Forge can only unload models from Ollama; '{}' manages its own memory",
+                self.config.name
+            ),
+        }
+    }
+
     /// Unload every model this backend has in memory, to free the GPU.
     pub async fn unload_all(&self) -> Result<usize> {
         match &self.client {

@@ -18,3 +18,13 @@ test("AI time and power read plainly", () => {
   assert.equal(kwh(42.4), "42 Wh");
   assert.equal(kwh(0), "–");
 });
+
+test("an idle loaded model says when Ollama lets it go", () => {
+  const { freesIn } = load(["freesIn"]);
+  const now = Date.parse("2026-12-08T08:00:00Z");
+  assert.equal(freesIn("2026-12-08T08:04:00Z", now), "Loaded, idle — frees in 4 min");
+  assert.equal(freesIn("2026-12-08T08:00:30Z", now), "Loaded, idle — frees in under a minute");
+  assert.equal(freesIn("2026-12-08T09:30:00Z", now), "Loaded, idle — frees in 1 h 30 min");
+  assert.equal(freesIn("2318-01-01T00:00:00Z", now), "Loaded, idle — stays until freed");
+  assert.equal(freesIn(null, now), "Loaded, idle");
+});

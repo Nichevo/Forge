@@ -4,6 +4,12 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.60.2
+
+- **Using the GPU right now tells work from waiting.** An app that stays connected to Ollama without asking for anything (one that checks in every few minutes, say) no longer shows as using the GPU because something else keeps the GPU busy: a busy GPU only counts as an app's work while one of its models is loaded. An app that went quiet shows as **Connected, idle** with when it last worked, and one that never asked for a model isn't listed at all.
+- **Loaded models say when they free up, and Free memory lets them go now.** A model that only sits loaded reads **Loaded, idle — frees in 4 min** (from Ollama's keep-alive), under the app that last used it. **Free memory** unloads it at once; it is not offered while a running Forge task uses that model.
+- **Who else holds VRAM.** Programs other than Ollama that hold VRAM are listed where Windows names them, and VRAM nobody can be named for shows as **Other programs**, so a full GPU with no model loaded isn't a mystery.
+
 ## 0.60.1
 
 - **Set the research pair's style from Home.** With Research pair picked, Options on the ask box now has **Drafter** (Careful to Wild) and **Reviewer** (Gentle to Harsh) beside Agree at and Most rounds, for that pair only. Left as Settings, they follow Settings › Research pair as before.
