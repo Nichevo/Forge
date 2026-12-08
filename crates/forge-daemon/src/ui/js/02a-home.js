@@ -10,6 +10,7 @@
 const ASK_KINDS = [
   ["quick", "Answer now", "A quick answer straight away: no tools, no queue"],
   ["task", "Do it as a task", "A model does the work with tools, now or later"],
+  ["pair", "Research pair", "Two models go back and forth: one drafts, one reviews, until both rate it complete enough"],
   ["epic", "Plan it as an epic", "A big goal, planned into small steps first"],
   ["schedule", "Repeat it", "Work that repeats: Forge drafts a schedule and you confirm it"],
 ];
@@ -120,6 +121,9 @@ async function taskOptions(here, prompt) {
       pair_rounds: minds.value === "pair" && pairRounds.value ? Number(pairRounds.value) : null,
     }),
     reset: () => { minds.value = ""; showPair(); say(); },
+    // The Research pair chip sets the pair here; picking it here lights the chip.
+    setPair: (on) => { if (on) minds.value = "pair"; else if (minds.value === "pair") minds.value = ""; showPair(); say(); },
+    onMinds: (fn) => minds.addEventListener("change", () => fn(minds.value)),
     role,
   };
 }
@@ -141,6 +145,7 @@ async function homeAskCard(here) {
   const panels = {
     quick: h("div", { class: "row small", style: "gap:10px" }, quickModel),
     task: task.el,
+    pair: null,
     epic: h("div", {},
       h("label", { class: "row small", style: "gap:6px;margin:0" }, review, "Let me review the plan first"),
       h("details", { class: "ask-options" }, h("summary", { class: "small" }, h("span", { class: "muted" }, "Where it works: "), "its own folder and container (change)"), where.el)),
@@ -161,17 +166,21 @@ async function homeAskCard(here) {
   function update() {
     const k = kindNow();
     for (const c of chips) { const on = c.dataset.kind === k; c.classList.toggle("on", on); c.setAttribute("aria-pressed", on ? "true" : "false"); }
-    for (const [name, el] of Object.entries(panels)) el.style.display = name === k ? "" : "none";
-    webNote.style.display = k === "task" || k === "schedule" ? "" : "none";
-    laterBtn.style.display = k === "task" ? "" : "none";
-    star.style.display = k === "task" || k === "schedule" ? "" : "none";
-    startBtn.textContent = { quick: "Ask", task: "Start", epic: "Start planning", schedule: "Set it up" }[k];
+    // A research pair is a task with the pair picked, so it shows the task's options.
+    const shown = k === "pair" ? "task" : k;
+    for (const [name, el] of Object.entries(panels)) if (el) el.style.display = name === shown ? "" : "none";
+    task.setPair(k === "pair");
+    webNote.style.display = shown === "task" || k === "schedule" ? "" : "none";
+    laterBtn.style.display = shown === "task" ? "" : "none";
+    star.style.display = shown === "task" || k === "schedule" ? "" : "none";
+    startBtn.textContent = { quick: "Ask", task: "Start", pair: "Start the pair", epic: "Start planning", schedule: "Set it up" }[k];
     const g = guessKind(box.value);
     why.replaceChildren(homeKind
       ? h("span", {}, "You picked this. ", h("button", { type: "button", class: "link small", onclick: () => { homeKind = ""; update(); } }, "Let Forge pick"))
       : box.value.trim() && g.why ? "Forge's guess: " + g.why + "." : "");
   }
   box.addEventListener("input", update);
+  task.onMinds((v) => { if (v === "pair") homeKind = "pair"; else if (kindNow() === "pair") homeKind = "task"; update(); });
   const start = (queue) => act(async () => {
     const text = box.value.trim();
     const k = kindNow();
@@ -188,7 +197,7 @@ async function homeAskCard(here) {
       location.hash = "#/epics/" + r.epic.id;
       return { said: "Planning" };
     } else {
-      r = await api("POST", "/api/tasks", Object.assign({ project: currentProject || "inbox", title, spec: text, queue, important: askImportant }, k === "task" ? task.values() : {}));
+      r = await api("POST", "/api/tasks", Object.assign({ project: currentProject || "inbox", title, spec: text, queue, important: askImportant }, k === "task" || k === "pair" ? task.values() : {}));
       box.value = ""; homeKind = ""; task.reset(); askImportant = false;
       if (queue) location.hash = "#/tasks/" + r.id;
       else render();
@@ -209,7 +218,7 @@ async function homeAskCard(here) {
       infoTip("home-ask", "What the ask box does",
         h("p", {}, "One box for everything. Type what you want and Forge guesses the kind of ask; press another under the box to change it."),
         h("p", {}, h("b", {}, "Answer now"), ": a quick answer with no tools. ", h("b", {}, "Do it as a task"), ": a model does the work with tools, now or later. ",
-          h("b", {}, "Plan it as an epic"), ": a big goal planned into steps first. ", h("b", {}, "Repeat it"), ": Forge drafts a schedule and you confirm it."),
+          h("b", {}, "Research pair"), ": two models go back and forth, one drafting and one reviewing, until both rate it complete enough (Agree at and Most rounds are under Options). Forge never picks this by itself. ", h("b", {}, "Plan it as an epic"), ": a big goal planned into steps first. ", h("b", {}, "Repeat it"), ": Forge drafts a schedule and you confirm it."),
         h("p", {}, h("b", {}, "Your usual"), " keeps asks you run often: press one to put it in the box. Asks you typed more than once lately are offered with a +. Ctrl+Enter starts; N or + New brings you here from any page."))),
     box, webNote,
     h("div", { class: "row spread ask-kinds" },
