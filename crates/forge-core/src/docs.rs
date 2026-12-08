@@ -234,6 +234,16 @@ impl Library {
         self.pack_dir(slug).join("index.db")
     }
 
+    /// A pack's folder, for what is kept beside its index.
+    pub(crate) fn pack_path(&self, slug: &str) -> PathBuf {
+        self.pack_dir(slug)
+    }
+
+    /// A pack's word index.
+    pub(crate) fn index_file(&self, slug: &str) -> PathBuf {
+        self.index_path(slug)
+    }
+
     pub fn list(&self) -> Result<Vec<Pack>> {
         let mut out = Vec::new();
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
@@ -433,17 +443,13 @@ impl Library {
                             );
                         }
                         match read_file(f, self.reader.as_ref()).await {
-                            Ok(Some(d)) => docs.push(d),
-                            Ok(None) => {}
+                            Ok(d) => docs.extend(d),
                             Err(e) => skipped.push(format!("{}: {e:#}", f.display())),
                         }
                     }
                 }
                 SourceKind::File => {
-                    if let Some(d) = read_file(Path::new(&s.location), self.reader.as_ref()).await?
-                    {
-                        docs.push(d);
-                    }
+                    docs.extend(read_file(Path::new(&s.location), self.reader.as_ref()).await?);
                 }
                 SourceKind::Url => {
                     self.progress(slug, &format!("fetching {}", s.location));
@@ -593,6 +599,20 @@ impl Hit {
         format!("{}#{}", self.pack, self.id)
     }
 
+    /// The file or page it came from, with the page of a PDF in words:
+    /// `guide.pdf, page 12`.
+    pub fn where_from(&self) -> String {
+        match page_of(&self.location) {
+            Some((file, page)) => format!("{file}, page {page}"),
+            None => self.location.clone(),
+        }
+    }
+
+    /// The page of a PDF it is on, when known.
+    pub fn page(&self) -> Option<u32> {
+        page_of(&self.location).map(|(_, p)| p)
+    }
+
     /// Where it is, for citing: `Title › Heading`.
     pub fn place(&self) -> String {
         if self.heading.is_empty() || self.heading == self.title {
@@ -601,6 +621,12 @@ impl Hit {
             format!("{} › {}", self.title, self.heading)
         }
     }
+}
+
+/// `file.pdf#page=12` as the file and the page.
+pub fn page_of(location: &str) -> Option<(&str, u32)> {
+    let (file, page) = location.rsplit_once("#page=")?;
+    Some((file, page.parse().ok()?))
 }
 
 fn search_one(db: &Connection, slug: &str, q: &str, limit: usize) -> Result<Vec<Hit>> {
@@ -804,12 +830,11 @@ fn is_doc_file(p: &Path) -> bool {
 /// Read one file as a document. `None` for a file that is not a document.
 /// Word, PowerPoint and other office files, and scanned PDFs, need a
 /// reader.
-async fn read_file(
-    path: &Path,
-    reader: Option<&crate::reading::Reader>,
-) -> Result<Option<Document>> {
+/// A file as documents: one, or one a page for a PDF with text inside, so
+/// a section found in it can say its page (`file.pdf#page=12`).
+async fn read_file(path: &Path, reader: Option<&crate::reading::Reader>) -> Result<Vec<Document>> {
     if !is_doc_file(path) {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let meta = std::fs::metadata(path).with_context(|| format!("reading {}", path.display()))?;
     if meta.len() > MAX_FILE_BYTES {
@@ -829,10 +854,25 @@ async fn read_file(
         "html" | "htm" => html_to_text(&String::from_utf8_lossy(&bytes)),
         "pdf" => {
             let b = bytes.clone();
-            let text = tokio::task::spawn_blocking(move || forge_files::pdf::text(&b))
+            let pages = tokio::task::spawn_blocking(move || forge_files::pdf::text_pages(&b))
                 .await
                 .map_err(|_| anyhow!("this PDF could not be read"))?
                 .unwrap_or_default();
+            let text = pages.join("\n\n");
+            if text.split_whitespace().count() >= 20 {
+                let title = first_heading(&text).unwrap_or(stem);
+                let at = path.display().to_string();
+                return Ok(pages
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(_, t)| !t.trim().is_empty())
+                    .map(|(i, t)| Document {
+                        title: title.clone(),
+                        location: format!("{at}#page={}", i + 1),
+                        text: t,
+                    })
+                    .collect());
+            }
             // Little or no text inside: a scan, read with OCR.
             if text.split_whitespace().count() < 20 {
                 match reader {
@@ -874,11 +914,11 @@ async fn read_file(
     } else {
         title
     };
-    Ok(Some(Document {
+    Ok(vec![Document {
         title,
         location: path.display().to_string(),
         text,
-    }))
+    }])
 }
 
 fn first_heading(text: &str) -> Option<String> {
@@ -1185,6 +1225,8 @@ pub struct Attached {
     pub library: Library,
     /// (slug, name, description) of each ready pack.
     pub packs: Vec<(String, String, String)>,
+    /// Search by meaning and re-rank, when set up (see `docs_meaning.rs`).
+    pub meaning: Option<crate::docs_meaning::Meaning>,
 }
 
 impl Attached {
@@ -1202,7 +1244,11 @@ impl Attached {
             .filter(|p| !(cloud && p.private()))
             .map(|p| (p.slug, p.name, p.description))
             .collect();
-        (!packs.is_empty()).then_some(Self { library, packs })
+        (!packs.is_empty()).then_some(Self {
+            library,
+            packs,
+            meaning: None,
+        })
     }
 
     pub fn slugs(&self) -> Vec<String> {
@@ -1218,15 +1264,15 @@ impl Attached {
             .collect();
         format!(
             "Reference docs you can search with search_docs: {}. Look things up there \
-             rather than guessing at an API, and cite the section you used.",
+             rather than guessing at an API, and cite each section you used by its reference \
+             in brackets, right after the claim it supports, e.g. [python#120].",
             names.join(", ")
         )
     }
 
-    /// The `search_docs` answer: the best sections, each with where it is
-    /// from, cut short so a few fit.
-    pub fn search_text(&self, query: &str, pack: Option<&str>) -> Result<String> {
-        let slugs = match pack.map(str::trim).filter(|p| !p.is_empty()) {
+    /// The packs a search covers: the one asked for, or all of them.
+    fn search_slugs(&self, pack: Option<&str>) -> Result<Vec<String>> {
+        Ok(match pack.map(str::trim).filter(|p| !p.is_empty()) {
             Some(p) => {
                 if !self.packs.iter().any(|x| x.0 == p) {
                     bail!(
@@ -1237,29 +1283,29 @@ impl Attached {
                 vec![p.to_string()]
             }
             None => self.slugs(),
-        };
+        })
+    }
+
+    /// The `search_docs` answer by words alone: the best sections, each
+    /// with where it is from, cut short so a few fit.
+    pub fn search_text(&self, query: &str, pack: Option<&str>) -> Result<String> {
+        let slugs = self.search_slugs(pack)?;
         let hits = self.library.search(&slugs, query, 5)?;
-        if hits.is_empty() {
-            return Ok(format!(
-                "Nothing in {} matched \"{query}\". Try other words, such as a module or function name.",
-                slugs.join(", ")
-            ));
-        }
-        let mut out = String::new();
-        for (i, h) in hits.iter().enumerate() {
-            let limit = if i < 2 { 1500 } else { 600 };
-            out.push_str(&format!(
-                "[{}] {}\n{}\n{}\n\n",
-                h.reference(),
-                h.place(),
-                h.location,
-                cut(&h.text, limit)
-            ));
-        }
-        out.push_str("Use read_doc with a reference, e.g. read_doc(ref=\"");
-        out.push_str(&hits[0].reference());
-        out.push_str("\"), to read a section in full and what follows it.");
-        Ok(out)
+        Ok(hits_text(&hits, &slugs, query))
+    }
+
+    /// The `search_docs` answer: by words and meaning, re-ranked when a
+    /// re-rank model is set, and how the passages were found.
+    pub async fn search_text_ranked(
+        &self,
+        query: &str,
+        pack: Option<&str>,
+    ) -> Result<(String, crate::docs_meaning::HowFound)> {
+        let slugs = self.search_slugs(pack)?;
+        let (hits, how) =
+            crate::docs_meaning::search(&self.library, &slugs, query, 5, self.meaning.as_ref())
+                .await?;
+        Ok((hits_text(&hits, &slugs, query), how))
     }
 
     pub fn read_text(&self, reference: &str) -> Result<String> {
@@ -1287,6 +1333,35 @@ impl Attached {
         }
         Ok(cut(&out, 8000))
     }
+}
+
+/// Found sections for the model, the first two longer. Each starts with
+/// its reference in brackets, the way the answer should cite it, and says
+/// the page of a PDF when it is known.
+fn hits_text(hits: &[Hit], slugs: &[String], query: &str) -> String {
+    if hits.is_empty() {
+        return format!(
+            "Nothing in {} matched \"{query}\". Try other words, such as a module or function name.",
+            slugs.join(", ")
+        );
+    }
+    let mut out = String::new();
+    for (i, h) in hits.iter().enumerate() {
+        let limit = if i < 2 { 1500 } else { 600 };
+        out.push_str(&format!(
+            "[{}] {}\n{}\n{}\n\n",
+            h.reference(),
+            h.place(),
+            h.where_from(),
+            cut(&h.text, limit)
+        ));
+    }
+    out.push_str("Cite a section where you use it by its reference in brackets, e.g. [");
+    out.push_str(&hits[0].reference());
+    out.push_str("]. Use read_doc with a reference, e.g. read_doc(ref=\"");
+    out.push_str(&hits[0].reference());
+    out.push_str("\"), to read a section in full and what follows it.");
+    out
 }
 
 fn cut(s: &str, n: usize) -> String {

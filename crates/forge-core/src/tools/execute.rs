@@ -64,7 +64,20 @@ impl Toolbox {
             }
             "write_file" => self.tool_write_file(call).await,
             "replace_in_file" => self.tool_replace_in_file(call).await,
+            "run_command" if a.get("background").and_then(Value::as_bool) == Some(true) => {
+                Ok(local(self.run_command_background(&s("command"))?))
+            }
             "run_command" => Ok(local(self.run_command(&s("command")).await?)),
+            "check_command" => Ok(local(
+                self.check_background(
+                    a.get("id").and_then(Value::as_u64).unwrap_or(0),
+                    a.get("wait_seconds").and_then(Value::as_u64).unwrap_or(0),
+                )
+                .await?,
+            )),
+            "stop_command" => Ok(local(
+                self.stop_background(a.get("id").and_then(Value::as_u64).unwrap_or(0))?,
+            )),
             "git" => {
                 let args: Vec<String> = a["args"]
                     .as_array()
@@ -164,22 +177,19 @@ impl Toolbox {
             .docs
             .clone()
             .ok_or_else(|| anyhow!("no reference docs are attached to this task"))?;
-        let (name, args) = (call.name.clone(), a.clone());
-        let text = tokio::task::spawn_blocking(move || {
-            let s = |k: &str| {
-                args.get(k)
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string()
-            };
-            if name == "search_docs" {
-                let pack = s("pack");
-                d.search_text(&s("query"), Some(pack.as_str()))
-            } else {
-                d.read_text(&s("ref"))
+        let s = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        if call.name == "search_docs" {
+            let pack = s("pack");
+            let (text, how) = d
+                .search_text_ranked(&s("query"), Some(pack.as_str()))
+                .await?;
+            if !how.by_meaning.is_empty() || how.reranked {
+                self.docs_found.locked().push(how);
             }
-        })
-        .await??;
+            return Ok(local(text));
+        }
+        let reference = s("ref");
+        let text = tokio::task::spawn_blocking(move || d.read_text(&reference)).await??;
         Ok(local(text))
     }
 
@@ -397,6 +407,13 @@ impl Toolbox {
             .ok_or_else(|| anyhow!("memory is not available"))?;
         let tainted = self.guard.is_tainted();
         let ask = self.guard.profile().memory == Mode::Ask;
+        // Kept to this project: asked for, a project fact, or a project
+        // that keeps to its own memory.
+        let project = match &m.view {
+            Some(v) if v.only_own || s("for") == "this_project" => v.project.clone(),
+            Some(v) if s("type") == "project" && s("for") != "every_task" => v.project.clone(),
+            _ => String::new(),
+        };
         let f = m.add(
             &crate::memory::NewFact {
                 body: s("fact"),
@@ -407,14 +424,20 @@ impl Toolbox {
                     .map(|t| format!("task:{t}"))
                     .unwrap_or_else(|| "task".into()),
                 pending: tainted || ask,
+                project,
                 ..Default::default()
             },
             &self.secrets,
         )?;
-        Ok(local(if f.status == crate::memory::Status::Pending {
-            format!("Saved as {} for the person to approve (this task read web content, or the profile asks first).", f.id)
+        let kept = if f.project.is_empty() {
+            String::new()
         } else {
-            format!("Remembered as {}.", f.id)
+            format!(" Only tasks in project {} will be given it.", f.project)
+        };
+        Ok(local(if f.status == crate::memory::Status::Pending {
+            format!("Saved as {} for the person to approve (this task read web content, or the profile asks first).{kept}", f.id)
+        } else {
+            format!("Remembered as {}.{kept}", f.id)
         }))
     }
 

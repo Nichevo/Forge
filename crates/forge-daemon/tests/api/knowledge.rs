@@ -55,7 +55,8 @@ async fn doc_packs_are_built_linked_and_searched_by_tasks() {
     assert_eq!(ready["sections"], 2, "{ready}");
     assert_eq!(ready["private"], true);
 
-    let (_, hits) = c.get("/api/docs/search?q=left%20merge").await;
+    let (_, found) = c.get("/api/docs/search?q=left%20merge").await;
+    let hits = &found["hits"];
     assert_eq!(hits[0]["ref"], "notes#2", "{hits}");
     assert_eq!(hits[0]["place"], "Merging tables › Keeping every row");
 

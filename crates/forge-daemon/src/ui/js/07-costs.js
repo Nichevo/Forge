@@ -229,7 +229,15 @@ async function loadWalkthrough(r, into) {
 // pictures, **bold** and `code`.
 // `taskId`: a file:line in the text (such as src/importer.py:42) opens
 // that task's code view at the line.
-function markdown(text, runId, taskId) {
+// `sources`: the run's numbered sources, so a [2] in the answer opens what
+// it cites. A docs reference such as [python#120] always does.
+let mdSources = null;
+function markdown(text, runId, taskId, sources) {
+  const prev = mdSources;
+  mdSources = sources || null;
+  try { return markdownInner(text, runId, taskId); } finally { mdSources = prev; }
+}
+function markdownInner(text, runId, taskId) {
   const out = h("div", { class: "md" });
   const lines = text.split("\n");
   let list = null;
@@ -320,8 +328,11 @@ function inline(text, taskId) {
   // ends and no figure after it (so "$5 and $10" stays money).
   const re = /(\*\*[^*]+\*\*|`[^`]+`|\\\(.+?\\\)|\$(?=[^\s\d$])[^$\n]*?[^\s$\\]\$(?!\d)|\$[a-zA-Z]\$)/g;
   const plain = (t) => {
-    if (!taskId) return parts.push(t);
-    for (const p of fileLinePieces(t)) parts.push(typeof p === "string" ? p : fileLineLink(taskId, p, false));
+    for (const c of citePieces(t, mdSources)) {
+      if (typeof c !== "string") { parts.push(citeChip(c)); continue; }
+      if (!taskId) { parts.push(c); continue; }
+      for (const p of fileLinePieces(c)) parts.push(typeof p === "string" ? p : fileLineLink(taskId, p, false));
+    }
   };
   let last = 0, m;
   while ((m = re.exec(text))) {
@@ -339,6 +350,84 @@ function inline(text, taskId) {
   }
   if (last < text.length) plain(text.slice(last));
   return parts;
+}
+
+// ---------- Citations ----------
+
+// A docs reference ([python#120]) or a numbered source ([2]) the run was
+// given. A number with no source of that number stays text.
+const CITE = /\[([a-z0-9][a-z0-9._-]*#\d+)\]|\[(\d{1,2})\]/g;
+function citePieces(text, sources) {
+  const out = [];
+  let last = 0, m;
+  CITE.lastIndex = 0;
+  while ((m = CITE.exec(text))) {
+    let c = null;
+    if (m[1]) c = { ref: m[1], text: m[0] };
+    else if (sources) {
+      const src = sources.find((x) => x.n === +m[2]);
+      if (src) c = { n: +m[2], src, ref: src.cite || null, text: m[0] };
+    }
+    if (!c) continue;
+    if (m.index > last) out.push(text.slice(last, m.index));
+    out.push(c);
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+function citeChip(c) {
+  const label = c.n ? String(c.n) : c.ref;
+  const tip = c.src ? [SOURCE_KIND[c.src.kind] || c.src.kind, c.src.label].filter(Boolean).join(": ") : "Open the passage this cites";
+  return h("button", { class: "cite-chip", title: tip, onclick: (e) => { e.preventDefault(); openCitation(c.ref, c.src); } }, label);
+}
+
+// The passage a citation points to, in a panel beside the answer: its
+// text, where it is from, and a button to open the file (a PDF at its page)
+// or the web page.
+async function openCitation(ref, src) {
+  const old = document.getElementById("cite-panel");
+  if (old) old.remove();
+  const close = () => { panel.remove(); document.removeEventListener("keydown", esc); };
+  const esc = (e) => { if (e.key === "Escape") close(); };
+  const body = h("div", { class: "cite-body" }, h("p", { class: "muted small" }, "Loading…"));
+  const panel = h("div", { id: "cite-panel", class: "card cite-panel", role: "dialog", "aria-label": "Cited passage" },
+    h("div", { class: "row spread" }, h("strong", {}, "Cited passage"), h("button", { class: "small", onclick: close, "aria-label": "Close" }, "✕")), body);
+  document.body.append(panel);
+  document.addEventListener("keydown", esc);
+  if (!ref) {
+    const link = src && typeof src.link === "string" && /^(#\/|https?:\/\/)/.test(src.link) ? src.link : null;
+    refill(body,
+      h("div", {}, h("b", {}, SOURCE_KIND[src.kind] || src.kind), " " + (src.label || "")),
+      src.date ? h("div", { class: "muted small" }, src.date) : null,
+      src.detail ? h("div", { class: "small doc-text cite-text" }, src.detail) : null,
+      src.flag ? h("div", { class: "small warn-text" }, "Careful: " + src.flag) : null,
+      link ? h("a", { href: link, target: link.startsWith("http") ? "_blank" : null, rel: "noopener" }, "Open") : null);
+    return;
+  }
+  try {
+    const d = await api("GET", "/api/docs/section?ref=" + encodeURIComponent(ref));
+    refill(body,
+      h("div", {}, h("b", {}, d.place), " ", h("code", { class: "small muted" }, d.ref)),
+      h("div", { class: "muted small path" }, d.where),
+      h("div", { class: "small doc-text cite-text" }, d.text),
+      h("div", { class: "row", style: "margin-top:8px" },
+        d.web ? h("a", { href: d.location, target: "_blank", rel: "noopener" }, "Open the page")
+          : d.can_open ? h("button", { class: "small", onclick: act(() => openDocSource(d.ref, d.page), d.page ? "Opened at page " + d.page : "Opened") }, d.page ? "Open the PDF at page " + d.page : "Open the file")
+            : h("span", { class: "muted small" }, "The file is not on this PC any more.")));
+  } catch (e) {
+    refill(body, h("p", { class: "bad small" }, e.message));
+  }
+}
+
+// Open a pack's source file in a new tab, a PDF at its page.
+async function openDocSource(ref, page) {
+  const res = await fetch("/api/docs/source?ref=" + encodeURIComponent(ref), { headers: { Authorization: "Bearer " + token } });
+  if (!res.ok) throw new Error((await res.text()) || "Could not open the file");
+  const url = URL.createObjectURL(await res.blob());
+  window.open(url + (page ? "#page=" + page : ""), "_blank", "noopener");
+  return null;
 }
 
 // ---------- Maths ----------

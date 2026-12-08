@@ -1013,6 +1013,37 @@ pub async fn run_python(p: &Plan, code: &str) -> Result<Ran> {
 /// Every command of a task that has a container runs here, never on the
 /// PC: the container has no network and sees only the task's folder.
 /// `env` is passed in by name, so a key never shows in the command line.
+/// The shell line for background command `id` in a container: the
+/// command (in `FORGE_BG_CMD`) runs as its own process group, whose number
+/// is kept in `/tmp` so [`kill_background`] can end it and what it started.
+pub fn background_wrapper(id: u64) -> String {
+    format!(
+        "setsid sh -c \"$FORGE_BG_CMD\" & echo $! > /tmp/forge-bg-{id}; wait $!; s=$?; rm -f /tmp/forge-bg-{id}; exit $s"
+    )
+}
+
+/// End background command `id` in the plan's container, with everything
+/// it started. Runs on its own thread; nothing waits for it.
+pub fn kill_background(p: &Plan, id: u64) {
+    use crate::quiet::NoWindow;
+    let (docker, container) = (p.docker.clone(), p.container.clone());
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new(docker)
+            .no_window()
+            .args([
+                "exec",
+                &container,
+                "sh",
+                "-c",
+                &format!("kill -KILL -- -$(cat /tmp/forge-bg-{id}) 2>/dev/null; rm -f /tmp/forge-bg-{id}"),
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    });
+}
+
 pub async fn run_shell(
     p: &Plan,
     command: &str,

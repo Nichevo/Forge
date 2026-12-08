@@ -500,6 +500,12 @@ label.q-opt:hover { border-color: var(--accent); }
 .source-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .source-chip { border: 1px solid var(--line); border-radius: 999px; padding: 1px 10px; font-size: 12.5px; background: var(--panel); color: var(--text); text-decoration: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .source-chip b { color: var(--accent); font-weight: 600; }
+button.source-chip { cursor: pointer; font: inherit; font-size: 12.5px; }
+/* A citation in an answer, [2] or [python#120], and the passage it opens. */
+.cite-chip { display: inline; border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; margin: 0 1px; font-size: 0.8em; line-height: 1.4; vertical-align: super; background: var(--panel); color: var(--accent); cursor: pointer; }
+.cite-chip:hover, .cite-chip:focus-visible { border-color: var(--accent); }
+.cite-panel { position: fixed; right: 18px; bottom: 18px; width: min(460px, calc(100vw - 36px)); max-height: 60vh; overflow: auto; z-index: 60; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.25); }
+.cite-text { white-space: pre-wrap; margin-top: 8px; padding: 8px 10px; border-left: 3px solid var(--accent); background: var(--panel); }
 a.source-chip:hover { border-color: var(--accent); }
 .source-chip.flagged { border-color: var(--warn); }
 .source-chip[hidden] { display: none; }

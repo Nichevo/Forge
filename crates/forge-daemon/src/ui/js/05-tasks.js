@@ -175,7 +175,7 @@ function chatView(t, conv, clamp, live) {
     const long = clamp && m.who === "model" && m.body.length > 420;
     const folded = long && !shownInFull.has(fullKey);
     const asPlan = m.who === "model" && ["plan", "replan"].includes(t.kind) ? planFromText(m.body) : null;
-    const bubble = h("div", { class: "bubble" }, asPlan ? planView(asPlan, t.epic_id) : m.who === "model" ? markdown(m.body, null, t.workspace ? t.id : null) : m.body);
+    const bubble = h("div", { class: "bubble" }, asPlan ? planView(asPlan, t.epic_id) : m.who === "model" ? markdown(m.body, null, t.workspace ? t.id : null, m.run && m.run.sources) : m.body);
     const el = h("div", { class: "event msg " + m.who + (folded ? " clamp" : "") },
       h("div", { class: "who" }, who + (m.at ? " · " + ago(m.at) : "")),
       m.who === "ask" && !clamp ? askContext(t, m.asked) : null,
@@ -463,6 +463,7 @@ function seenLine(r) {
     const tip = [x.date, x.detail, x.flag && "Careful: " + x.flag].filter(Boolean).join("\n");
     const safe = typeof x.link === "string" && (x.link.startsWith("#/") || x.link.startsWith("https://") || x.link.startsWith("http://"));
     const body = [x.n ? h("span", { class: "muted" }, "[" + x.n + "] ") : null, h("b", {}, kind), " " + (x.label || "")];
+    if (x.cite) return h("button", { class: "source-chip", title: tip || null, onclick: () => openCitation(x.cite, x) }, body);
     return safe ? h("a", { class: "source-chip" + (x.flag ? " flagged" : ""), href: x.link, title: tip || null }, body)
       : h("span", { class: "source-chip" + (x.flag ? " flagged" : ""), title: tip || null }, body);
   };

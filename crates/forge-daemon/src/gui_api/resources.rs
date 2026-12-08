@@ -371,3 +371,34 @@ pub async fn notices(
             .map(|r| r.batch),
     })))
 }
+
+/// Commands tasks run in the background, running or ended in the last day,
+/// with each task's title.
+pub async fn background_commands(State(shared): State<Arc<Shared>>) -> ApiResult {
+    let store = shared.store()?;
+    let jobs: Vec<Value> = forge_core::background::list()
+        .into_iter()
+        .map(|j| {
+            let title = j
+                .task_id
+                .and_then(|id| store.get_task(id).ok().flatten())
+                .map(|t| t.title)
+                .unwrap_or_default();
+            let mut v = serde_json::to_value(&j).unwrap_or_default();
+            v["seconds"] = json!(j.seconds());
+            v["task_title"] = json!(title);
+            v
+        })
+        .collect();
+    Ok(Json(json!({ "commands": jobs })))
+}
+
+/// Stop a background command and the programs it started.
+pub async fn stop_background_command(Path(id): Path<u64>) -> ApiResult {
+    if !forge_core::background::stop(id, "you stopped it") {
+        return Err(
+            anyhow::anyhow!("Command #{id} is not running any more; refresh the list").into(),
+        );
+    }
+    Ok(Json(json!({"ok": true})))
+}

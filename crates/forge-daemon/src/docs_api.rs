@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use crate::api::ApiResult;
 use crate::Shared;
+use forge_core::Locked;
 
 fn library(shared: &Shared) -> Library {
     let lib = Library::new(&shared.env.data_dir);
@@ -49,11 +50,57 @@ pub(crate) fn start_build(shared: &Arc<Shared>, slug: &str) -> anyhow::Result<()
     let lib = library(shared);
     lib.start_build(slug)?;
     let slug = slug.to_string();
+    let shared = shared.clone();
     tokio::spawn(async move {
         // A failed build is recorded on the pack, for the window.
         let _ = lib.build(&slug, &http()).await;
+        embed_in_background(&shared).await;
     });
     Ok(())
+}
+
+/// Give packs their vectors a few minutes after start-up, then every half
+/// hour (a pack built while the embedding model was missing, or a pass
+/// paused while Forge stepped aside, catches up).
+pub(crate) async fn embed_loop(shared: Arc<Shared>) {
+    tokio::time::sleep(Duration::from_secs(180)).await;
+    loop {
+        embed_in_background(&shared).await;
+        tokio::time::sleep(Duration::from_secs(30 * 60)).await;
+    }
+}
+
+/// The models a docs search uses, connected, from the settings.
+async fn meaning(shared: &Shared) -> Option<forge_core::docs_meaning::Meaning> {
+    let settings = shared
+        .store()
+        .ok()
+        .and_then(|s| forge_core::docs_meaning::load(&s).ok())
+        .unwrap_or_default();
+    forge_core::docs_meaning::Meaning::connect(
+        &settings,
+        &shared.env.config,
+        Some(&shared.env.secrets),
+    )
+    .await
+}
+
+/// Make the vectors packs are missing, so they can be searched by meaning.
+/// Runs after a build, at start-up and when the settings change; one pass
+/// at a time.
+pub(crate) async fn embed_in_background(shared: &Arc<Shared>) {
+    static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    if let Some(m) = meaning(shared).await {
+        // Not while Forge steps aside for something important, or is held.
+        let pause = || shared.stepping_aside.locked().is_some() || *shared.on_hold.locked();
+        if let Err(e) = forge_core::docs_meaning::embed_all(&library(shared), &m, &pause).await {
+            shared.error("making vectors for the docs library", &e);
+        }
+    }
+    RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Every pack, what it is used for, and the ready-made list.
@@ -70,6 +117,24 @@ pub async fn list(State(shared): State<Arc<Shared>>) -> ApiResult {
             v
         })
         .collect();
+    let lib = library(&shared);
+    let settings = forge_core::docs_meaning::load(&store)?;
+    drop(store);
+    // Which packs can be searched by meaning yet.
+    let m = meaning(&shared).await;
+    let embed_model = m
+        .as_ref()
+        .map(|m| m.embed_model.clone())
+        .unwrap_or_default();
+    let out: Vec<Value> = out
+        .into_iter()
+        .map(|mut v| {
+            let slug = v["slug"].as_str().unwrap_or("").to_string();
+            v["by_meaning"] = json!(forge_core::docs_meaning::ready(&lib, &slug, &embed_model));
+            v
+        })
+        .collect();
+    let store = shared.store()?;
     let catalog: Vec<Value> = docs::CATALOG
         .iter()
         .map(|c| {
@@ -85,6 +150,11 @@ pub async fn list(State(shared): State<Arc<Shared>>) -> ApiResult {
         .collect();
     Ok(Json(json!({
         "packs": out,
+        "search": {
+            "settings": settings,
+            "embed_model": embed_model,
+            "rerank_model": m.as_ref().and_then(|m| m.rerank_model.clone()),
+        },
         "catalog": catalog,
         "projects": projects,
         "roles": roles,
@@ -215,9 +285,8 @@ pub async fn search(State(shared): State<Arc<Shared>>, Query(q): Query<SearchQue
         Some(p) => p.split(',').map(|s| s.trim().to_string()).collect(),
         None => lib.list()?.into_iter().map(|p| p.slug).collect(),
     };
-    let hits = tokio::task::spawn_blocking(move || lib.search(&slugs, &q.q, 8))
-        .await
-        .map_err(|e| anyhow::anyhow!("{e}"))??;
+    let m = meaning(&shared).await;
+    let (hits, how) = forge_core::docs_meaning::search(&lib, &slugs, &q.q, 8, m.as_ref()).await?;
     let out: Vec<Value> = hits
         .iter()
         .map(|h| {
@@ -225,11 +294,103 @@ pub async fn search(State(shared): State<Arc<Shared>>, Query(q): Query<SearchQue
                 "ref": h.reference(),
                 "place": h.place(),
                 "location": h.location,
+                "where": h.where_from(),
+                "page": h.page(),
                 "text": h.text,
             })
         })
         .collect();
-    Ok(Json(json!(out)))
+    Ok(Json(json!({"hits": out, "how": how})))
+}
+
+/// How the docs library searches: by meaning (and with which embedding
+/// model), and the re-rank model.
+pub async fn save_search_settings(
+    State(shared): State<Arc<Shared>>,
+    Json(b): Json<forge_core::docs_meaning::Settings>,
+) -> ApiResult {
+    forge_core::docs_meaning::save(&shared.store()?, &b)?;
+    let s2 = shared.clone();
+    tokio::spawn(async move { embed_in_background(&s2).await });
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+pub struct SectionQuery {
+    #[serde(rename = "ref")]
+    reference: String,
+}
+
+/// One section a task cited (`python#120`): its text, where it is from and
+/// its page, for the passage view behind a citation.
+pub async fn section(
+    State(shared): State<Arc<Shared>>,
+    Query(q): Query<SectionQuery>,
+) -> ApiResult {
+    let lib = library(&shared);
+    let r = q.reference.clone();
+    let hits = tokio::task::spawn_blocking(move || lib.read_section(&r, 0))
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))??;
+    let h = hits.into_iter().next().ok_or_else(|| {
+        anyhow::anyhow!(
+            "{} was not found; the pack may have been rebuilt",
+            q.reference
+        )
+    })?;
+    let (file, page) = match docs::page_of(&h.location) {
+        Some((f, p)) => (f.to_string(), Some(p)),
+        None => (h.location.clone(), None),
+    };
+    let local_file = !file.starts_with("http://") && !file.starts_with("https://");
+    Ok(Json(json!({
+        "ref": h.reference(),
+        "pack": h.pack,
+        "place": h.place(),
+        "where": h.where_from(),
+        "location": file,
+        "page": page,
+        "web": !local_file,
+        "can_open": local_file && std::path::Path::new(&file).is_file(),
+        "text": h.text,
+    })))
+}
+
+/// Open the file a cited section came from (a PDF opens at its page),
+/// only for a file inside a built pack.
+pub async fn open_source(
+    State(shared): State<Arc<Shared>>,
+    Query(q): Query<SectionQuery>,
+) -> Result<axum::response::Response, crate::api::ApiError> {
+    use axum::response::IntoResponse;
+    let lib = library(&shared);
+    let r = q.reference.clone();
+    let h = tokio::task::spawn_blocking(move || lib.read_section(&r, 0))
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))??
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("{} was not found", q.reference))?;
+    let file = docs::page_of(&h.location)
+        .map(|(f, _)| f.to_string())
+        .unwrap_or(h.location);
+    let path = std::path::PathBuf::from(&file);
+    if !path.is_file() {
+        return Err(anyhow::anyhow!("{file} is not on this PC any more").into());
+    }
+    let bytes = std::fs::read(&path).map_err(anyhow::Error::from)?;
+    let kind = match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("pdf") => "application/pdf",
+        Some("md" | "txt" | "rst" | "markdown") => "text/plain; charset=utf-8",
+        Some("html" | "htm") => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    };
+    Ok(([(axum::http::header::CONTENT_TYPE, kind)], bytes).into_response())
 }
 
 #[derive(Deserialize)]

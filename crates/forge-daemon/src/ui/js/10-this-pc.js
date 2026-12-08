@@ -320,6 +320,28 @@ function aiMoney(v, cur) {
   return v < 1 ? (v * 100).toFixed(v < 0.1 ? 1 : 0) + "c" : "$" + v.toFixed(2) + (cur ? " " + cur : "");
 }
 
+// Commands tasks started in the background (builds, test runs, servers),
+// with a Stop button for each one still running.
+const BG_STATE = { running: "Running", finished: "Finished", failed: "Failed", stopped: "Stopped" };
+function secsText(s) { return s < 90 ? s + " s" : hm(s); }
+function backgroundCard(list) {
+  if (!list || !list.length) return null;
+  const running = list.filter((j) => j.state === "running").length;
+  return h("div", { class: "card", style: "margin-top:12px" },
+    h("div", { class: "row spread" }, h("h3", { style: "margin-top:0" }, "Running commands"), running ? h("span", { class: "muted small" }, running + " running") : ""),
+    h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, "Command"), h("th", {}, "Task"), h("th", {}, "State"), h("th", { class: "num" }, "Time"), h("th", {}, "")),
+      list.map((j) => h("tr", {},
+        h("td", {}, h("code", {}, "#" + j.id + " " + j.command), j.contained ? h("span", { class: "muted small" }, " in its container") : ""),
+        h("td", {}, j.task_id ? h("a", { href: "#/tasks/" + j.task_id }, j.task_title || "Task " + j.task_id) : "–"),
+        h("td", { title: j.stopped_why || "" }, BG_STATE[j.state] || j.state, j.ended ? h("span", { class: "muted small" }, " " + ago(j.ended)) : ""),
+        h("td", { class: "num" }, secsText(j.seconds)),
+        h("td", {}, j.state === "running" ? h("button", { class: "small", onclick: async () => {
+          try { await api("POST", "/api/commands/background/" + j.id + "/stop"); toast("Stopped command #" + j.id); render(); } catch (e) { toast(e.message, true); }
+        } }, "Stop") : ""))))),
+    h("p", { class: "muted small", style: "margin-bottom:0" }, "A task starts these with run_command in the background and keeps working; the output goes back to the task when it ends. Stop ends the command and the programs it started. Commands also stop when their task's run ends, and after an hour."));
+}
+
 // When Ollama lets an idle model go, in words. Ollama keeps a model loaded
 // for a while after its last ask (5 minutes unless the app asked for more),
 // and a keep-alive of "forever" shows as a date centuries ahead.
@@ -380,7 +402,8 @@ function gpuNowCard(list) {
 }
 
 async function system() {
-  const [d, spend, aside, today] = await Promise.all([api("GET", "/api/resources?minutes=" + recentMinutes), api("GET", "/api/spend"), api("GET", "/api/step-aside"), aiToday()]);
+  const [d, spend, aside, today, bg] = await Promise.all([api("GET", "/api/resources?minutes=" + recentMinutes), api("GET", "/api/spend"), api("GET", "/api/step-aside"), aiToday(),
+    api("GET", "/api/commands/background").catch(() => ({ commands: [] }))]);
   const r = d.now;
   const lim = d.limits;
   const hist = d.history || [];
@@ -414,6 +437,7 @@ async function system() {
           + (today.total.problems ? " · " : ""), today.total.problems ? h("span", { class: "bad-text" }, today.total.problems + (today.total.problems === 1 ? " problem" : " problems")) : ""))),
     aside.now && h("div", { class: "banner aside", style: "margin-top:12px" }, "Forge is stepping aside: " + aside.now + "."),
     gpuNowCard(d.gpu_now),
+    backgroundCard(bg.commands),
     h("div", { class: "row spread", style: "margin-top:8px" }, h("h2", {}, "Recent use"),
       h("div", { class: "chip-row", style: "margin-top:0" }, RECENT_RANGES.map(([m, label]) =>
         h("button", { class: "small" + (m === recentMinutes ? " primary" : ""), onclick: () => {

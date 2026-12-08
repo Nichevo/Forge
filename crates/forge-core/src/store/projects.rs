@@ -29,6 +29,10 @@ pub struct ProjectDefaults {
     pub backend: Option<String>,
     /// Python choice, as on a task ("shared", "own:data", "off").
     pub python: Option<String>,
+    /// Its tasks are given only facts kept to this project, not those for
+    /// every task.
+    #[serde(default)]
+    pub memory_only_own: bool,
 }
 
 pub(super) fn project_from_row(r: &Row<'_>) -> rusqlite::Result<Project> {

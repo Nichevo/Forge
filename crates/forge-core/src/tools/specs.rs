@@ -270,8 +270,18 @@ impl Toolbox {
             };
             out.push(spec(
                 "run_command",
-                &format!("Run a command in the workspace and return its output. Windows uses cmd.exe. Run programs by name (python, git, npm), not by their full path.{secrets}"),
-                json!({"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}),
+                &format!("Run a command in the workspace and return its output. Windows uses cmd.exe. Run programs by name (python, git, npm), not by their full path. For a long build, test run or server, set background to true: it returns at once and the output comes back to you when it ends, so you can keep working.{secrets}"),
+                json!({"type":"object","properties":{"command":{"type":"string"},"background":{"type":"boolean","description":"Run it in the background and carry on; its output comes back when it ends."}},"required":["command"]}),
+            ));
+            out.push(spec(
+                "check_command",
+                "Wait for a command you started in the background, or see whether it is still running.",
+                json!({"type":"object","properties":{"id":{"type":"integer","description":"The command's number."},"wait_seconds":{"type":"integer","description":"How long to wait for it to end, at most 120. 0 just looks."}},"required":["id"]}),
+            ));
+            out.push(spec(
+                "stop_command",
+                "Stop a command you started in the background, and the programs it started.",
+                json!({"type":"object","properties":{"id":{"type":"integer","description":"The command's number."}},"required":["id"]}),
             ));
         }
         if p.git != Mode::Off {
@@ -365,7 +375,8 @@ impl Toolbox {
                 json!({"type":"object","properties":{
                     "fact":{"type":"string"},
                     "type":{"type":"string","enum":["user","preference","project","reference","fact"]},
-                    "confidence":{"type":"string","enum":["high","medium","low"]}},"required":["fact"]}),
+                    "confidence":{"type":"string","enum":["high","medium","low"]},
+                    "for":{"type":"string","enum":["this_project","every_task"],"description":"this_project keeps it to this project's tasks (its conventions, its folders); every_task for things true everywhere. Type project defaults to this_project."}},"required":["fact"]}),
             ));
         }
         if !self.connections.is_empty() {

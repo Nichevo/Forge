@@ -281,9 +281,52 @@ pub(super) async fn tidy_memory_if_due(
     Ok(())
 }
 
+/// Forge's own checks for the schedules due now that have one: what each
+/// saw, by schedule id. The looks run with the store unlocked.
+async fn probe_due(shared: &Arc<Shared>) -> std::collections::HashMap<i64, Result<String>> {
+    use forge_core::schedule_plan::{is_due, look, needs_probe};
+    let mut todo = Vec::new();
+    if let Ok(store) = shared.store() {
+        let now = Utc::now();
+        let min_gap =
+            chrono::Duration::minutes(shared.env.config.limits.min_schedule_minutes as i64);
+        for s in store.list_schedules().unwrap_or_default() {
+            if !needs_probe(&s.plan, &s.state) || !is_due(&store, &s, now, min_gap).unwrap_or(false)
+            {
+                continue;
+            }
+            let folder = store
+                .get_project(&s.template.project)
+                .ok()
+                .flatten()
+                .and_then(|p| p.root)
+                .map(std::path::PathBuf::from);
+            if let Some(p) = s.plan.probe.clone() {
+                todo.push((s.id, p, folder));
+            }
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    if todo.is_empty() {
+        return out;
+    }
+    let http = reqwest::Client::builder()
+        .user_agent(concat!("Forge/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .build()
+        .unwrap_or_default();
+    for (id, p, folder) in todo {
+        let seen = look(&p, folder.as_deref(), &http, &shared.env.secrets).await;
+        out.insert(id, seen);
+    }
+    out
+}
+
 pub(crate) async fn fire_due(shared: &Arc<Shared>) -> Result<Vec<i64>> {
     let mut notices = Vec::new();
     let mut created = Vec::new();
+    let mut probes = probe_due(shared).await;
     {
         let store = shared.store()?;
         let now = Utc::now();
@@ -295,6 +338,17 @@ pub(crate) async fn fire_due(shared: &Arc<Shared>) -> Result<Vec<i64>> {
                 Ok(Some(n)) => notices.push(n),
                 Ok(None) => {}
                 Err(e) => shared.error(&format!("settling schedule '{}'", s.name), &e),
+            }
+            // Forge looked first: nothing changed, so no model run.
+            if let Some(seen) = probes.remove(&s.id) {
+                match forge_core::schedule_plan::settle_probe(&store, &mut s, now, seen) {
+                    Ok(false) => continue,
+                    Ok(true) => {}
+                    Err(e) => shared.error(&format!("checking schedule '{}'", s.name), &e),
+                }
+            } else if forge_core::schedule_plan::needs_probe(&s.plan, &s.state) {
+                // Became due since the looks ran: look on the next pass.
+                continue;
             }
             let fired = match forge_core::schedule_plan::fire(&store, &mut s, now, min_gap) {
                 Ok(f) => f,

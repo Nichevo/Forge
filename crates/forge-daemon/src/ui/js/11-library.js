@@ -21,7 +21,8 @@ async function docsPage() {
   const q = h("input", { "data-keep": "doc-q", placeholder: "Try a search, e.g. read a csv file", value: docsSearch.q });
   const runSearch = act(async () => {
     if (!q.value.trim()) throw new Error("Type what to look for.");
-    docsSearch = { q: q.value, hits: await api("GET", "/api/docs/search?q=" + encodeURIComponent(q.value)) };
+    const r = await api("GET", "/api/docs/search?q=" + encodeURIComponent(q.value));
+    docsSearch = { q: q.value, hits: r.hits, how: r.how };
   });
   q.addEventListener("keydown", (e) => { if (e.key === "Enter") runSearch(e); });
   const notAdded = d.catalog.filter((c) => !c.added);
@@ -39,6 +40,7 @@ async function docsPage() {
         h("div", { class: "row spread" },
           h("span", { class: "muted small" }, "Fetched once from " + new URL(c.url).host + (c.roles.length ? " · used by the " + c.roles.join(", ") + " role" : "")),
           h("button", { class: "primary small", onclick: act(() => api("POST", "/api/docs/catalog/" + c.slug), "Fetching " + c.name) }, "Add")))))) : null,
+    docsSearchSettings(d.search),
     h("h2", {}, "Add your own"),
     h("div", { class: "card" },
       h("div", { class: "row" }, h("div", { class: "grow" }, field("Name", name))),
@@ -52,16 +54,47 @@ async function docsPage() {
           name.value = ""; sources.value = "";
           return r;
         }, (r) => "Building " + r.name) }, "Add and build")),
-      h("p", { class: "muted small", style: "margin-bottom:0" }, "Reads Markdown, text, reStructuredText, HTML and PDF files. Build again after the files change.")),
+      h("p", { class: "muted small", style: "margin-bottom:0" }, "Reads Markdown, text, reStructuredText, HTML and PDF files (each PDF page is kept, so a citation can open it at the right page). Build again after the files change.")),
     d.packs.some((p) => p.state === "ready") && h("div", {},
       h("h2", {}, "Try a search"),
       h("div", { class: "card" },
         h("div", { class: "row" }, h("div", { class: "grow" }, q), h("button", { onclick: runSearch }, "Search")),
+        docsSearch.how && h("p", { class: "muted small" }, searchHowWords(docsSearch.how)),
         docsSearch.hits && (docsSearch.hits.length ? h("div", { class: "doc-hits" }, docsSearch.hits.map((x) => h("div", { class: "doc-hit" },
-          h("div", { class: "row spread" }, h("strong", {}, x.place), h("code", { class: "small" }, x.ref)),
-          h("div", { class: "muted small path" }, x.location),
+          h("div", { class: "row spread" }, h("strong", {}, x.place), h("span", {}, h("code", { class: "small" }, x.ref), " ",
+            h("button", { class: "small", onclick: () => openCitation(x.ref) }, "Open"))),
+          h("div", { class: "muted small path" }, x.where || x.location),
           h("div", { class: "small doc-text" }, x.text.length > 500 ? x.text.slice(0, 500) + "…" : x.text))))
           : h("p", { class: "muted" }, "Nothing matched. Try a module or function name.")))));
+}
+
+// How a search found its passages, in a line.
+function searchHowWords(how) {
+  const bits = [];
+  bits.push(how.by_meaning && how.by_meaning.length ? "Found by words and by meaning" : "Found by words");
+  if (how.reranked) bits.push("re-ranked" + (how.dropped ? ", " + how.dropped + " weak " + (how.dropped === 1 ? "passage" : "passages") + " left out" : ""));
+  return bits.join(", ") + ".";
+}
+
+// Library › Docs: search by meaning (which embedding model) and re-ranking.
+function docsSearchSettings(sr) {
+  if (!sr) return null;
+  const st = sr.settings || {};
+  const meaning = h("input", { type: "checkbox", checked: st.meaning ? true : null, id: "docs-meaning" });
+  const embed = h("input", { "data-keep": "docs-embed", value: st.embed_model || "", placeholder: "found by itself, e.g. nomic-embed-text", style: "width:18em" });
+  const rerank = h("input", { "data-keep": "docs-rerank", value: st.rerank_model || "", placeholder: "none, e.g. qwen3:4b", style: "width:14em" });
+  const status = !st.meaning ? "Searching by words only."
+    : sr.embed_model ? "Searching by meaning with " + sr.embed_model + " on this PC, as well as by words."
+      : "No embedding model is installed, so searches go by words only. Download one on Models (nomic-embed-text or embeddinggemma are small), then save here.";
+  return h("div", {},
+    h("h2", {}, "How searching works"),
+    h("div", { class: "card form" },
+      h("p", { class: "small", style: "margin-top:0" }, status, sr.rerank_model ? " " + sr.rerank_model + " re-ranks what is found." : ""),
+      h("label", { class: "row small", for: "docs-meaning", style: "gap:6px" }, meaning, "Search by meaning as well as by words"),
+      h("div", { class: "row", style: "gap:16px;flex-wrap:wrap;margin-top:8px" },
+        field("Embedding model", embed), field("Re-rank model (optional)", rerank)),
+      h("p", { class: "muted small" }, "Search by meaning finds a section that says the same thing in other words. Each pack's sections get a vector once, in the background; a pack marked \"by meaning\" is ready. A re-rank model reads the best passages for each search, scores them for the question and leaves weak ones out, so a task reads less that doesn't help. It costs one short model call a search."),
+      h("button", { class: "primary small", onclick: act(() => api("POST", "/api/docs/search-settings", { meaning: meaning.checked, embed_model: embed.value.trim(), rerank_model: rerank.value.trim() }), "Saved; packs get their vectors in the background") }, "Save")));
 }
 
 function docPackCard(p, d) {
@@ -72,7 +105,8 @@ function docPackCard(p, d) {
   const flip = (list, x) => list.includes(x) ? list.filter((y) => y !== x) : [...list, x];
   return h("div", { class: "card doc-pack" },
     h("div", { class: "row spread" },
-      h("div", {}, h("h3", { style: "display:inline" }, p.name), " ", h("code", { class: "small muted" }, p.slug), p.private ? h("span", { class: "pill private", style: "margin-left:8px" }, "private") : null),
+      h("div", {}, h("h3", { style: "display:inline" }, p.name), " ", h("code", { class: "small muted" }, p.slug), p.private ? h("span", { class: "pill private", style: "margin-left:8px" }, "private") : null,
+        p.by_meaning ? h("span", { class: "pill", style: "margin-left:8px", title: "Its sections have vectors: it is searched by meaning as well as by words" }, "by meaning") : null),
       state),
     p.description && h("div", { class: "muted small" }, p.description),
     h("div", { class: "small", style: "margin-top:6px" },
@@ -104,6 +138,11 @@ async function memory() {
   const body = h("textarea", { "data-keep": "mem-new", placeholder: "Something Forge should remember, e.g. Builds run on the 5090 PC" });
   const kind = select([["fact", "Fact"], ["preference", "Preference"], ["user", "About you"], ["project", "Project"], ["reference", "Reference"]], "fact");
   const priv = select(PRIVACY, "", { "aria-label": "Who may use it", style: "width:auto" });
+  const projectNames = (d.projects || []).map((p) => p.name);
+  const forProject = select([["", "Every task"], ...projectNames.map((n) => [n, "Only project " + n])], "", { "aria-label": "Which tasks get it", style: "width:auto" });
+  // Which tasks are given a fact: every task, or one project's.
+  const projectPicker = (f) => select([["", "Every task"], ...projectNames.map((n) => [n, "Only " + n])], f.project || "",
+    { "aria-label": "Which tasks get it", style: "width:auto", title: "Which tasks are given this fact", onchange: act((e) => api("POST", `/api/memory/${f.id}/project`, { project: e.target.value }), "Saved") });
   const factCard = (f) => {
     const hist = h("div", { class: "fact-history" });
     const showHistory = async () => {
@@ -126,11 +165,13 @@ async function memory() {
       h("div", { class: "row spread", style: "margin-top:6px;flex-wrap:wrap" },
         h("span", { class: "muted small" },
           privacyPill(f.privacy), " ",
+          f.project ? h("span", { class: "pill", title: "Only tasks in this project are given it" }, "only " + f.project) : null, f.project ? " " : null,
           [f.type, "from " + f.source, f.date, ...(f.tags || []).filter((t) => t !== "suggest-archive")].join(" · ")),
         h("div", { class: "row" },
           f.status === "pending" && h("button", { class: "primary", onclick: act(() => api("POST", `/api/memory/${f.id}/approve`), f.replaces ? "Merged; the old facts are archived" : "Approved") }, f.replaces ? "Approve merge" : "Approve"),
           f.status !== "pending" && (f.tags || []).includes("suggest-archive") && h("button", { onclick: act(() => api("POST", `/api/memory/${f.id}/keep`), "Kept") }, "Keep"),
           f.status !== "pending" && privacyPicker(f),
+          f.status !== "pending" && projectNames.length > 0 && projectPicker(f),
           d.history && h("button", { onclick: showHistory }, "History"),
           h("button", { onclick: act(() => api("POST", `/api/memory/${f.id}/archive`), "Archived") }, f.status === "pending" ? "Reject" : (f.tags || []).includes("suggest-archive") ? "Archive" : "Forget"))),
       hist);
@@ -139,7 +180,8 @@ async function memory() {
     h("h1", {}, "Memory"),
     h("p", { class: "muted small" }, "Kept on this PC in ", h("code", {}, d.folder), ". Facts marked ", privacyPill("private"),
       " (facts about you, and any you choose) are used only by models on your own PCs and your other PCs that sync: never by other tools, and never in an export. ",
-      privacyPill("local"), " facts never leave this PC at all. Cloud models never get memory."),
+      privacyPill("local"), " facts never leave this PC at all. Cloud models never get memory. A fact kept to one project (",
+      h("span", { class: "pill" }, "only shop"), ") is given only to that project's tasks; a project can also keep to its own facts alone, in its settings."),
     h("div", { class: "row" }, h("div", { class: "grow" }, search),
       h("button", { onclick: () => { memoryQuery = search.value.trim(); render(); } }, "Search")),
     pending.length ? h("div", {}, h("h2", {}, "Waiting for your approval"), pending.map(factCard)) : "",
@@ -159,8 +201,9 @@ async function memory() {
     h("div", { class: "card" }, body,
       h("div", { class: "row", style: "margin-top:8px;flex-wrap:wrap" }, h("div", {}, kind),
         h("div", {}, priv),
+        projectNames.length > 0 && h("div", {}, forProject),
         h("button", { class: "primary", onclick: act(async () => {
-          const r = await api("POST", "/api/memory", { body: body.value, kind: kind.value, privacy: priv.value || undefined });
+          const r = await api("POST", "/api/memory", { body: body.value, kind: kind.value, privacy: priv.value || undefined, project: forProject.value || "" });
           body.value = "";
           return r;
         }, "Remembered") }, "Remember"))),

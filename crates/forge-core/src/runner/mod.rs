@@ -824,6 +824,8 @@ pub async fn run_task<H: RunHooks>(
     // reminded to. check_back_later: when to pick the task up again.
     let mut reported = false;
     let mut outcome_nudged = false;
+    // Told once to wait for or stop its background commands before finishing.
+    let mut background_nudged = false;
     let mut check_back: Option<(chrono::DateTime<chrono::Utc>, String)> = None;
     let mut tool_errors: std::collections::HashMap<String, usize> = Default::default();
     let mut repeats = repeats::Repeats::default();
@@ -1035,6 +1037,19 @@ pub async fn run_task<H: RunHooks>(
                     hooks.event("message", &json!({"from": "you"}));
                     messages.push(m);
                 }
+            }
+            // Background commands that ended since the last turn: their
+            // output comes back without being asked for.
+            for job in crate::background::take_ended(Some(task.id)) {
+                let m = ChatMessage::user(format!("[Forge: {}]", job.report()));
+                store.add_event(run_id, "message", &serde_json::to_value(&m)?)?;
+                store.add_event(
+                    run_id,
+                    "note",
+                    &json!({"background_ended": {"id": job.id, "command": job.command, "state": job.state, "seconds": job.seconds()}}),
+                )?;
+                hooks.event("background", &json!({"id": job.id, "state": job.state}));
+                messages.push(m);
             }
             // Folded steps that match what the model is doing now come
             // back on their own, a few at a time.
@@ -1296,6 +1311,30 @@ pub async fn run_task<H: RunHooks>(
                             continue;
                         }
                     }
+                }
+                // Finishing with commands still running in the background:
+                // say so once, so it can wait for their result.
+                if !background_nudged && crate::background::running_for(Some(task.id)) > 0 {
+                    background_nudged = true;
+                    let running: Vec<String> = crate::background::for_task(task.id)
+                        .into_iter()
+                        .filter(|j| j.state == crate::background::State::Running)
+                        .map(|j| format!("#{} `{}`", j.id, j.command))
+                        .collect();
+                    store.add_event(
+                        run_id,
+                        "nudge",
+                        &json!({"why": "background commands running"}),
+                    )?;
+                    hooks.event("nudge", &json!({"why": "background commands running"}));
+                    let ask = ChatMessage::user(format!(
+                        "[Forge: still running in the background: {}. They are stopped when you finish. \
+                         If your answer depends on them, wait with check_command; otherwise finish again.]",
+                        running.join(", ")
+                    ));
+                    store.add_event(run_id, "message", &serde_json::to_value(&ask)?)?;
+                    messages.push(ask);
+                    continue;
                 }
                 break LoopEnd::Finished(reply.content);
             }
@@ -1877,6 +1916,10 @@ pub async fn run_task<H: RunHooks>(
                                 for r in &read {
                                     store.add_event(run_id, "read", r)?;
                                 }
+                                let found: Vec<_> = toolbox.docs_found.locked().drain(..).collect();
+                                for f in &found {
+                                    store.add_event(run_id, "note", &json!({"docs_search": f}))?;
+                                }
                                 let used: Vec<_> =
                                     toolbox.connection_log.locked().drain(..).collect();
                                 for (name, what, r) in used {
@@ -1967,6 +2010,11 @@ pub async fn run_task<H: RunHooks>(
             }
         }
     };
+    // Background commands end with the run that started them.
+    let stopped = crate::background::stop_task(Some(task.id), "the task's run ended");
+    if stopped > 0 {
+        store.add_event(run_id, "note", &json!({"background_stopped": stopped}))?;
+    }
 
     // What the model saw: how much of the task it read on its last turn,
     // against the whole task, and what recall and the brief added.

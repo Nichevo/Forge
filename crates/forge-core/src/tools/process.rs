@@ -211,51 +211,92 @@ impl Toolbox {
         self.sandbox.is_some() && (self.contain_all || crate::explain::python_only(command))
     }
 
+    /// What a command needs to run, owned, so a background command can
+    /// outlive the call that started it.
+    pub(super) fn command_runner(&self, command: &str) -> CommandRunner {
+        CommandRunner {
+            sandbox: self.sandbox.clone().filter(|_| self.contained(command)),
+            secrets: self.secrets.clone(),
+            workspace: self.guard.workspace().to_path_buf(),
+        }
+    }
+
     pub(super) async fn run_command(&self, command: &str) -> Result<String> {
         // A key typed out in full is refused; {{secret:NAME}} is the way.
         self.check_no_secret(command)?;
-        // A task with a container runs every command inside it, whatever
-        // the model asked for: no network, only the task's folder.
-        if let Some(plan) = self.sandbox.as_ref().filter(|_| self.contained(command)) {
-            let (command, env) = place_secrets(command, &self.secrets, false)?;
-            self.keep_folder()?;
-            let r = crate::sandbox::run_shell(plan, &command, &env, self.command_timeout).await?;
-            let mut text = match (r.timed_out, r.exit_code) {
-                (true, _) => format!(
-                    "Stopped after {} seconds.\n",
-                    self.command_timeout.as_secs()
-                ),
-                (_, Some(0)) => String::new(),
-                (_, Some(127)) => {
-                    "Exit code 127: not found in the task's container (Linux, no internet). \
-                     Programs on the PC can't be used from here, and nothing can be installed.\n"
-                        .into()
-                }
-                (_, Some(c)) => format!("Exit code {c}.\n"),
-                (_, None) => "The command ended without an exit code.\n".into(),
-            };
-            text.push_str(&r.stdout);
-            if !r.stderr.trim().is_empty() {
-                text.push_str(&format!("\n[stderr]\n{}", r.stderr));
-            }
-            if text.trim().is_empty() {
-                text = "(no output)".into();
-            }
-            return Ok(self.secrets.redact(&text));
-        }
-        let (command, env) = place_secrets(command, &self.secrets, cfg!(windows))?;
         self.keep_folder()?;
-        let command = command.as_str();
-        let cmd = if cfg!(windows) {
-            let mut c = tokio::process::Command::new("cmd");
-            c.no_window().arg("/C").arg(command);
-            c
+        self.command_runner(command)
+            .run(command.to_string(), self.command_timeout, None)
+            .await
+    }
+
+    /// Start a command in the background and return at once; its output
+    /// comes back to the task when it ends (see `background.rs`).
+    pub(super) fn run_command_background(&self, command: &str) -> Result<String> {
+        self.check_no_secret(command)?;
+        let running = crate::background::running_for(self.task_id);
+        if running >= crate::background::MAX_PER_TASK {
+            bail!(
+                "this task already has {running} commands running in the background; \
+                 wait for one with check_command or end one with stop_command first"
+            );
+        }
+        self.keep_folder()?;
+        let runner = self.command_runner(command);
+        let id = crate::background::reserve();
+        let contained = runner.sandbox.is_some();
+        let on_stop: Option<crate::background::StopHook> = runner.sandbox.clone().map(|p| {
+            Box::new(move || crate::sandbox::kill_background(&p, id)) as crate::background::StopHook
+        });
+        crate::background::start(
+            id,
+            self.task_id,
+            command,
+            contained,
+            on_stop,
+            runner.run(command.to_string(), self.background_timeout, Some(id)),
+        );
+        Ok(format!(
+            "Started in the background as command #{id}{}. Carry on with other work: its output comes back \
+             to you here when it ends (at most {} minutes). Use check_command to wait for it or see how it \
+             is going, and stop_command to end it.",
+            if contained { ", in the task's container" } else { "" },
+            self.background_timeout.as_secs() / 60
+        ))
+    }
+
+    /// The `check_command` tool: wait for a background command, or say
+    /// how it is going.
+    pub(super) async fn check_background(&self, id: u64, wait_seconds: u64) -> Result<String> {
+        let job = crate::background::get(id)
+            .filter(|j| j.task_id == self.task_id)
+            .ok_or_else(|| anyhow!("this task has no background command #{id}"))?;
+        let job = if job.state == crate::background::State::Running && wait_seconds > 0 {
+            crate::background::wait(id, Duration::from_secs(wait_seconds.min(120)))
+                .await
+                .unwrap_or(job)
         } else {
-            let mut c = tokio::process::Command::new("sh");
-            c.no_window().arg("-c").arg(command);
-            c
+            job
         };
-        self.run_process(cmd, &env, self.command_timeout).await
+        crate::background::mark_told(id);
+        Ok(job.report())
+    }
+
+    /// The `stop_command` tool.
+    pub(super) fn stop_background(&self, id: u64) -> Result<String> {
+        let job = crate::background::get(id)
+            .filter(|j| j.task_id == self.task_id)
+            .ok_or_else(|| anyhow!("this task has no background command #{id}"))?;
+        if crate::background::stop(id, "the model stopped it") {
+            crate::background::mark_told(id);
+            Ok(format!(
+                "Stopped background command #{id} (`{}`).",
+                job.command
+            ))
+        } else {
+            crate::background::mark_told(id);
+            Ok(format!("Command #{id} had already ended. {}", job.report()))
+        }
     }
 
     /// Hand a job to a coding agent. The instructions are one argument,
@@ -298,54 +339,200 @@ impl Toolbox {
     /// secrets removed, and return what it printed.
     pub(super) async fn run_process(
         &self,
-        mut cmd: tokio::process::Command,
+        cmd: tokio::process::Command,
         env: &[(String, String)],
         timeout: Duration,
     ) -> Result<String> {
-        cmd.current_dir(self.guard.workspace()).kill_on_drop(true);
-        // Below-normal priority and no window, so your PC stays responsive.
-        #[cfg(windows)]
-        {
-            const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW);
-        }
-        // Commands do not inherit Forge's secret variables.
-        for (k, _) in std::env::vars() {
-            if k.starts_with("FORGE_SECRET_") || k == "BW_SESSION" || k == "BWS_ACCESS_TOKEN" {
-                cmd.env_remove(k);
-            }
-        }
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-        cmd.stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        let mut child = cmd.spawn().context("starting the command")?;
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        // Keep at most MAX_COMMAND_OUTPUT of what the command prints, so a
-        // command that prints without end cannot fill Forge's memory.
-        let work = async {
-            let (o, e, status) =
-                tokio::join!(read_capped(stdout), read_capped(stderr), child.wait());
-            Ok::<_, std::io::Error>(std::process::Output {
-                status: status?,
-                stdout: o,
-                stderr: e,
-            })
-        };
-        let out = tokio::time::timeout(timeout, work)
-            .await
-            .map_err(|_| {
-                anyhow!(
-                    "the command took longer than {}s and was stopped",
-                    timeout.as_secs()
-                )
-            })?
-            .context("running the command")?;
-        // A command may print the key it was given; it never reaches the model.
-        Ok(self.secrets.redact(&format_process_output(&out)))
+        run_process_in(self.guard.workspace(), &self.secrets, cmd, env, timeout).await
     }
+}
+
+/// A command's owned setting: where it runs and the keys it may name.
+#[derive(Clone)]
+pub(super) struct CommandRunner {
+    /// The task's container, when this command runs there.
+    sandbox: Option<crate::sandbox::Plan>,
+    secrets: Arc<Secrets>,
+    workspace: PathBuf,
+}
+
+impl CommandRunner {
+    /// Run a command and return what it printed. `job` is the background
+    /// command's number, so a container command can be stopped by it.
+    pub(super) async fn run(
+        self,
+        command: String,
+        timeout: Duration,
+        job: Option<u64>,
+    ) -> Result<String> {
+        // A task with a container runs every command inside it, whatever
+        // the model asked for: no network, only the task's folder.
+        if let Some(plan) = self.sandbox.as_ref() {
+            let (placed, mut env) = place_secrets(&command, &self.secrets, false)?;
+            let shell = match job {
+                Some(id) => {
+                    env.push(("FORGE_BG_CMD".into(), placed));
+                    crate::sandbox::background_wrapper(id)
+                }
+                None => placed,
+            };
+            let r = crate::sandbox::run_shell(plan, &shell, &env, timeout).await?;
+            let mut text = match (r.timed_out, r.exit_code) {
+                (true, _) => format!("Stopped after {} seconds.\n", timeout.as_secs()),
+                (_, Some(0)) => String::new(),
+                (_, Some(127)) => {
+                    "Exit code 127: not found in the task's container (Linux, no internet). \
+                     Programs on the PC can't be used from here, and nothing can be installed.\n"
+                        .into()
+                }
+                (_, Some(c)) => format!("Exit code {c}.\n"),
+                (_, None) => "The command ended without an exit code.\n".into(),
+            };
+            text.push_str(&r.stdout);
+            if !r.stderr.trim().is_empty() {
+                text.push_str(&format!("\n[stderr]\n{}", r.stderr));
+            }
+            if text.trim().is_empty() {
+                text = "(no output)".into();
+            }
+            return Ok(self.secrets.redact(&text));
+        }
+        let (command, env) = place_secrets(&command, &self.secrets, cfg!(windows))?;
+        let cmd = if cfg!(windows) {
+            let mut c = tokio::process::Command::new("cmd");
+            c.no_window().arg("/C").arg(&command);
+            c
+        } else {
+            let mut c = tokio::process::Command::new("sh");
+            c.no_window().arg("-c").arg(&command);
+            c
+        };
+        run_process_in(&self.workspace, &self.secrets, cmd, &env, timeout).await
+    }
+}
+
+/// Ends a program and every program it started, when dropped armed: a
+/// command that runs out of time, or a background command you stop.
+/// Ending only `cmd.exe` would leave a build or a server it started
+/// running on its own.
+struct TreeKill(Option<u32>);
+
+impl TreeKill {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TreeKill {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0.take() {
+            std::thread::spawn(move || kill_tree(pid));
+        }
+    }
+}
+
+/// End a process and its children: `taskkill /T` on Windows, the process
+/// group elsewhere (commands start in a group of their own).
+pub(crate) fn kill_tree(pid: u32) {
+    use crate::quiet::NoWindow;
+    let mut c = if cfg!(windows) {
+        let mut c = std::process::Command::new("taskkill");
+        c.args(["/PID", &pid.to_string(), "/T", "/F"]);
+        c
+    } else {
+        let mut c = std::process::Command::new("kill");
+        c.args(["-KILL", "--", &format!("-{pid}")]);
+        c
+    };
+    let _ = c
+        .no_window()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+/// Run a program in `workspace` at low priority, with Forge's own secrets
+/// removed, and return what it printed.
+pub(super) async fn run_process_in(
+    workspace: &Path,
+    secrets: &Secrets,
+    mut cmd: tokio::process::Command,
+    env: &[(String, String)],
+    timeout: Duration,
+) -> Result<String> {
+    cmd.current_dir(workspace).kill_on_drop(true);
+    // Below-normal priority and no window, so your PC stays responsive.
+    #[cfg(windows)]
+    {
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW);
+    }
+    // Its own process group, so a stop ends what it started too.
+    #[cfg(unix)]
+    cmd.process_group(0);
+    // Commands do not inherit Forge's secret variables.
+    for (k, _) in std::env::vars() {
+        if k.starts_with("FORGE_SECRET_") || k == "BW_SESSION" || k == "BWS_ACCESS_TOKEN" {
+            cmd.env_remove(k);
+        }
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().context("starting the command")?;
+    let mut tree = TreeKill(child.id());
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    // Keep at most MAX_COMMAND_OUTPUT of what the command prints, so a
+    // command that prints without end cannot fill Forge's memory.
+    let work = async {
+        let (o, e, status) = tokio::join!(read_capped(stdout), read_capped(stderr), child.wait());
+        Ok::<_, std::io::Error>(std::process::Output {
+            status: status?,
+            stdout: o,
+            stderr: e,
+        })
+    };
+    let out = tokio::time::timeout(timeout, work)
+        .await
+        .map_err(|_| {
+            anyhow!(
+                "the command took longer than {}s and was stopped, with the programs it started",
+                timeout.as_secs()
+            )
+        })?
+        .context("running the command")?;
+    // It ended on its own: leave alone anything it meant to keep running.
+    tree.disarm();
+    // A command may print the key it was given; it never reaches the model.
+    Ok(secrets.redact(&format_process_output(&out)))
+}
+
+/// Run the command of a schedule's own check (one you typed on the
+/// Schedules page) in `dir`, the way task commands run on this PC: low
+/// priority, no window, no Forge secrets, a minute at most.
+pub async fn run_probe_command(dir: &Path, command: &str, secrets: &Secrets) -> Result<String> {
+    use crate::quiet::NoWindow;
+    let cmd = if cfg!(windows) {
+        let mut c = tokio::process::Command::new("cmd");
+        c.no_window().arg("/C").arg(command);
+        c
+    } else {
+        let mut c = tokio::process::Command::new("sh");
+        c.no_window().arg("-c").arg(command);
+        c
+    };
+    run_process_in(
+        dir,
+        secrets,
+        cmd,
+        &[],
+        Duration::from_secs(crate::schedule_plan::PROBE_SECONDS),
+    )
+    .await
 }

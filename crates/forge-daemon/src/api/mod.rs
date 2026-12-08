@@ -222,6 +222,14 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/resources", get(gui_api::resources))
         .route("/api/resources/history", get(gui_api::resources_history))
         .route("/api/resources/free-model", post(gui_api::free_model))
+        .route(
+            "/api/commands/background",
+            get(gui_api::background_commands),
+        )
+        .route(
+            "/api/commands/background/:id/stop",
+            post(gui_api::stop_background_command),
+        )
         .route("/api/ai-use", get(gui_api::ai_use))
         .route("/api/ai-use/name", post(gui_api::ai_use_name))
         .route("/api/ai-use/runs.csv", get(gui_api::ai_use_csv))
@@ -484,6 +492,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/memory/:id/approve", post(gui_api::memory_approve))
         .route("/api/memory/:id/archive", post(gui_api::memory_archive))
         .route("/api/memory/:id/privacy", post(gui_api::memory_privacy))
+        .route("/api/memory/:id/project", post(gui_api::memory_project))
         .route("/api/memory/:id/history", get(gui_api::memory_history))
         .route("/api/memory/:id/restore", post(gui_api::memory_restore))
         .route("/api/memory/:id/keep", post(gui_api::memory_keep))
@@ -521,6 +530,12 @@ pub fn router(shared: Arc<Shared>) -> Router {
             get(crate::docs_api::list).post(crate::docs_api::add),
         )
         .route("/api/docs/search", get(crate::docs_api::search))
+        .route(
+            "/api/docs/search-settings",
+            post(crate::docs_api::save_search_settings),
+        )
+        .route("/api/docs/section", get(crate::docs_api::section))
+        .route("/api/docs/source", get(crate::docs_api::open_source))
         .route(
             "/api/docs/catalog/:slug",
             post(crate::docs_api::add_catalog),

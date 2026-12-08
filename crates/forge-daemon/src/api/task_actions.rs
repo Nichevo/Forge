@@ -73,6 +73,7 @@ pub(super) async fn add_note(
                     tags: vec![forge_core::runner::ABOUT_YOU_TAG.into()],
                     pending: false,
                     privacy: None,
+                    project: String::new(),
                 },
                 &shared.env.secrets,
             )

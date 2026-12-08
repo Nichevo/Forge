@@ -46,6 +46,7 @@ async function projectSettings(name) {
   const role = select(await roleOptions(), p.defaults.role || "");
   const backend = select([["", "Wherever there is room"], ...(status.backends || []).map((b) => [b.name, b.name + (b.cloud ? " (cloud)" : "")])], p.defaults.backend || "");
   const python = select(await pythonOptions(), p.defaults.python || "");
+  const ownFacts = h("input", { type: "checkbox", style: "width:auto", checked: p.defaults.memory_only_own ? "checked" : null });
   return h("div", {},
     h("h1", {}, isNew ? "New project" : "Project settings"),
     h("div", { class: "card form" },
@@ -64,11 +65,13 @@ async function projectSettings(name) {
         h("div", { class: "grow" }, field("Role", role)),
         h("div", { class: "grow" }, field("Where it runs", backend)),
         h("div", { class: "grow" }, field("Python", python))),
+      h("label", { class: "row small", style: "gap:6px;margin:8px 0 0" }, ownFacts,
+        "Memory: give its tasks only facts kept to this project, not the facts for every task"),
       h("div", { class: "row", style: "margin-top:12px" },
         h("button", { class: "primary", onclick: act(async () => {
           const r = await api("POST", "/api/projects", {
             name: nameIn.value, root: root.value, check: check.value, color: color.value, priority: prio.value,
-            defaults: { role: role.value || null, backend: backend.value || null, python: python.value || null },
+            defaults: { role: role.value || null, backend: backend.value || null, python: python.value || null, profile: p.defaults.profile || null, memory_only_own: ownFacts.checked },
           });
           await loadProjects(true);
           setProject(r.name);

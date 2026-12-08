@@ -46,6 +46,27 @@ pub struct State {
     pub last_outcome: Option<Outcome>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub last_note: String,
+    /// Forge's own check: what it saw last (a fingerprint and the text),
+    /// when it looked and when that last changed, how many looks and how
+    /// many model runs it saved, and what changed for the run it started.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub probe_hash: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub probe_value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_seen_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_changed_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub probe_checks: u32,
+    #[serde(default)]
+    pub probe_skipped: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub probe_change: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub probe_error: String,
 }
 
 /// How one run of a schedule went.

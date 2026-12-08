@@ -254,7 +254,17 @@ pub(super) async fn set_up_tools(
     // Memory is private: it never goes to a cloud model.
     let cloud = backend.config().cloud;
     if profile.memory != crate::permissions::Mode::Off && !cloud {
-        match env.memory(store) {
+        // Facts kept to other projects are left out, and all but this
+        // project's own when the project keeps to its own memory.
+        let only_own = store
+            .get_project(&task.project)
+            .ok()
+            .flatten()
+            .is_some_and(|p| p.defaults.memory_only_own);
+        match env
+            .memory(store)
+            .map(|m| m.for_project(&task.project, only_own))
+        {
             // A model on your second PC never sees facts kept to this one.
             Ok(m) if backend.config().is_local() => toolbox.memory = Some(m),
             Ok(m) => toolbox.memory = Some(m.reached_by(crate::memory::Reach::OwnPcs)),
@@ -269,6 +279,20 @@ pub(super) async fn set_up_tools(
         Ok(links) => {
             let slugs = links.for_task(task.id, &task.project, task.role.as_deref());
             toolbox.docs = crate::docs::Attached::for_task(&env.data_dir, &slugs, cloud);
+            // Search by meaning and re-rank on this PC's models, if set up.
+            if toolbox.docs.is_some() {
+                if let Ok(settings) = crate::docs_meaning::load(store) {
+                    let meaning = crate::docs_meaning::Meaning::connect(
+                        &settings,
+                        &env.config,
+                        Some(toolbox.secrets()),
+                    )
+                    .await;
+                    if let Some(d) = toolbox.docs.as_mut() {
+                        d.meaning = meaning;
+                    }
+                }
+            }
         }
         Err(e) => {
             store.add_event(run_id, "note", &json!({"docs": format!("{e:#}")}))?;
