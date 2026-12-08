@@ -406,6 +406,11 @@ pub(super) struct AddTask {
     pair_creativity: Option<u32>,
     #[serde(default)]
     pair_toughness: Option<u32>,
+    /// With `pair`: the drafter and reviewer models (null: Forge picks).
+    #[serde(default)]
+    pair_drafter: Option<String>,
+    #[serde(default)]
+    pair_reviewer: Option<String>,
     /// Its result is important: kept at the top of To read until read,
     /// and it pings your phone when it finishes.
     #[serde(default)]
@@ -529,6 +534,16 @@ pub(super) async fn add_task(
             threshold: b.pair_threshold,
             max_rounds: b.pair_rounds,
         };
+        if b.pair_drafter.is_some() || b.pair_reviewer.is_some() {
+            forge_core::pair::set_picks(
+                &store,
+                &task,
+                &forge_core::pair::Picks {
+                    drafter: b.pair_drafter.clone(),
+                    reviewer: b.pair_reviewer.clone(),
+                },
+            )?;
+        }
         if style != forge_core::pair::Style::default() {
             forge_core::pair::set_style(&store, task.id, &style)?;
         }
@@ -848,6 +863,8 @@ pub(super) fn pair_of(store: &forge_core::store::Store, task: &Task) -> anyhow::
         // This task's own creativity and toughness (null: as Settings),
         // and the ones its next turns use.
         "style": pair::style_of(store, task.id)?,
+        // The drafter and reviewer models you picked (null: Forge picks).
+        "picks": pair::picks_of(store, task.id)?,
         "creativity": creativity,
         "toughness": toughness,
         "creativity_words": pair::CREATIVITY,
@@ -867,6 +884,29 @@ pub(super) async fn save_pair_style(
         .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
     Ok(Json(
         json!({"style": forge_core::pair::set_style(&store, id, &s)?}),
+    ))
+}
+
+/// A research pair's drafter and reviewer models: before it starts, the
+/// ones it starts with; after, the ones its next turns use.
+pub(super) async fn save_pair_models(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(p): Json<forge_core::pair::Picks>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let task = store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    if !forge_core::pair::is_on(&task) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "this task is not a research pair".into(),
+        ));
+    }
+    let picks = forge_core::pair::set_picks(&store, &task, &p)?;
+    Ok(Json(
+        json!({"picks": picks, "pair": forge_core::pair::pair_of(&store, id)?}),
     ))
 }
 

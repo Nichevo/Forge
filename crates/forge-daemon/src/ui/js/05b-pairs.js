@@ -146,6 +146,17 @@ function pairControls(t, p) {
   rounds.addEventListener("change", act(save, "Saved for this task"));
   creative.addEventListener("change", act(save, "The drafter's next turns follow it"));
   tough.addEventListener("change", act(save, "The reviewer's next turns follow it"));
+  // Which models draft and review: before it starts, the ones it starts
+  // with; after, the ones its next turns use.
+  const picks = p.picks || {};
+  const cur = { drafter: (p.pair && p.pair.drafter) || picks.drafter || "", reviewer: (p.pair && p.pair.reviewer) || picks.reviewer || "" };
+  if (!modelsCache) modelOptions().catch(() => {});
+  const names = [...new Set([...(modelsCache || []).map((m) => m.name), cur.drafter, cur.reviewer].filter(Boolean))].sort();
+  const modelPick = (who, label) => select([...(p.pair ? [] : [["", "Forge picks"]]), ...names.map((n) => [n, n])], cur[who], { class: "small", "aria-label": label + " model", title: label === "Drafter" ? "The model that researches and writes each draft" : "The model that reviews each draft and gives it a % complete" });
+  const dModel = modelPick("drafter", "Drafter"), rModel = modelPick("reviewer", "Reviewer");
+  const saveModels = () => api("POST", `/api/tasks/${t.id}/pair-models`, { drafter: dModel.value || null, reviewer: rModel.value || null });
+  dModel.addEventListener("change", act(saveModels, p.pair ? "The next drafts use it" : "The pair starts with it"));
+  rModel.addEventListener("change", act(saveModels, p.pair ? "The next reviews use it" : "The pair starts with it"));
   const finished = p.pair && p.pair.finished;
   const reviews = p.turns.filter((x) => x.who === "B").length;
   const extra = select([1, 2, 3, 4, 5].map((v) => [String(v), "+" + v]), "2", { class: "small", "aria-label": "How many more rounds" });
@@ -155,11 +166,13 @@ function pairControls(t, p) {
       h("label", {}, "Agree at ", at), h("label", {}, "Most rounds ", rounds),
       h("span", { class: "pa-sep" }),
       h("label", {}, "Drafter ", creative), h("label", {}, "Reviewer ", tough),
+      h("span", { class: "pa-sep" }),
+      h("label", {}, "Drafter model ", dModel), h("label", {}, "Reviewer model ", rModel),
       canMore && h("span", { class: "row", style: "gap:6px;margin-left:auto" }, extra,
-        h("button", { class: "small", onclick: act(async () => { await save(); return api("POST", `/api/tasks/${t.id}/pair-more`, { extra: Number(extra.value) }); },
+        h("button", { class: "small", onclick: act(async () => { await save(); await saveModels(); return api("POST", `/api/tasks/${t.id}/pair-more`, { extra: Number(extra.value) }); },
           (r) => "Going on, up to " + r.max_rounds + " reviews, then a new final answer") }, "Go more rounds"))),
     h("div", { class: "small muted" }, "For this task only, from its next turn. Defaults for new pairs are in ", h("a", { href: "#/settings" }, "Settings › Research pair"), "." +
-      (canMore ? " Go more rounds carries it on with these settings (raise Agree at first for a stricter bar), then writes the final answer again." : "")));
+      (canMore ? " Go more rounds carries it on with these settings and models (raise Agree at first for a stricter bar, or swap in a different model), then writes the final answer again." : "")));
 }
 
 // A tiny line of the reviewer's % for the folded debate's summary.

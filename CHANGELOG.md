@@ -12,6 +12,10 @@ file, so every pull request adds its lines under the version it will ship in.
 - **Citations go to the exact passage.** Answers that used the docs library mark claims with [1], [2] and so on. Click a number, or a source chip under the answer, to read that section, with **Open** to show the file itself (a PDF opens at its page).
 - **Memory facts for one project.** A fact can be kept to one project: the model can choose "this project" when it remembers something, and the Memory page has a picker on each fact. Other projects' tasks don't see it. A project's settings can also say its tasks get only its own facts, not the ones for every task.
 
+## 0.60.3
+
+- **Pick the research pair's models.** With Research pair picked, Options on the Home ask box has **Drafter model** and **Reviewer model** (Forge picks, as before, unless you choose). On a pair task's page, the Research pair card can swap either model: before it starts, it starts with them; once going, its next turns use them, and Go more rounds carries on with the models shown.
+
 ## 0.60.2
 
 - **Using the GPU right now tells work from waiting.** An app that stays connected to Ollama without asking for anything (one that checks in every few minutes, say) no longer shows as using the GPU because something else keeps the GPU busy: a busy GPU only counts as an app's work while one of its models is loaded. An app that went quiet shows as **Connected, idle** with when it last worked, and one that never asked for a model isn't listed at all.

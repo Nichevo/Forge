@@ -657,6 +657,15 @@ async fn a_research_pair_drafts_reviews_revises_then_finishes() {
     assert_eq!(turns[0]["used"]["max_rounds"], 3, "{t}");
     assert_eq!(turns[0]["used"]["creativity"], 4, "{t}");
     assert_eq!(turns[1]["used"]["toughness"], 5, "{t}");
+    // Swap the drafter on the finished pair: its next turns use it.
+    let (_, r) = c
+        .post(
+            &format!("/api/tasks/{id}/pair-models"),
+            json!({"drafter": "m2"}),
+        )
+        .await;
+    assert_eq!(r["pair"]["drafter"], "m2", "{r}");
+    assert_eq!(r["picks"]["reviewer"], Value::Null, "{r}");
     // How fast they agreed.
     let a = &t["pair"]["agreement"];
     assert_eq!(a["agreed"], true, "{a}");
