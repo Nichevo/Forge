@@ -58,7 +58,20 @@ pub(crate) fn all_runs(shared: &Shared, since: DateTime<Utc>) -> anyhow::Result<
         .filter(|r| r.source.is_empty() || local.contains(r.source.as_str()))
         .collect();
     runs.extend(store.ai_runs_since(since)?);
-    runs.extend(shared.ai_now.locked().runs.iter().cloned());
+    // A program going now that is an app with its own log: the log has
+    // its calls already.
+    let now = shared.ai_now.locked();
+    runs.extend(
+        now.runs
+            .iter()
+            .filter(|r| {
+                now.log_links
+                    .get(&r.app)
+                    .is_none_or(|log| !now.log_busy.iter().any(|(b, _)| &b.app == log))
+            })
+            .cloned(),
+    );
+    drop(now);
     runs.sort_by_key(|r| std::cmp::Reverse(r.started_at));
     Ok(runs)
 }
@@ -199,6 +212,8 @@ pub async fn ai_use(State(shared): State<Arc<Shared>>, Query(q): Query<AiUseRang
         ];
     }
 
+    let app_logs = app_logs_section(&shared, &runs, &names, rate);
+
     let total_wh: f64 = runs.iter().map(|r| r.energy_wh).sum();
     let list: Vec<Value> = runs
         .iter()
@@ -236,7 +251,134 @@ pub async fn ai_use(State(shared): State<Arc<Shared>>, Query(q): Query<AiUseRang
         "containers": containers,
         "vram_programs": vram_programs,
         "sources": sources,
+        "app_logs": app_logs,
     })))
+}
+
+/// Each app that keeps its own AI activity log: where it is, how the
+/// last read went, and what its calls in the range add up to.
+fn app_logs_section(
+    shared: &Shared,
+    runs: &[AiRun],
+    names: &BTreeMap<String, String>,
+    rate: f64,
+) -> Vec<Value> {
+    let now = shared.ai_now.locked().clone();
+    crate::worker::app_logs(shared)
+        .into_iter()
+        .map(|(cfg, from_window)| {
+            let key = cfg.key();
+            let mine: Vec<&AiRun> = runs.iter().filter(|r| r.app == key).collect();
+            let sum = ai_use::applog::summarise(&mine);
+            let src = now.sources.get(&format!("applog:{}", cfg.name.trim()));
+            let n = ai_use::app_name(&key, names);
+            let linked: Vec<String> = now
+                .log_links
+                .iter()
+                .filter(|(_, l)| **l == key)
+                .map(|(c, _)| c.strip_prefix("proc:").unwrap_or(c).to_string())
+                .collect();
+            json!({
+                "key": key, "name": n, "color": ai_use::app_color(&key, &n),
+                "folder": cfg.folder, "path": ai_use::applog::expand(&cfg.folder),
+                "step_aside": cfg.step_aside, "from_window": from_window,
+                "ok": src.map(|s| s.ok), "note": src.map(|s| s.note.clone()),
+                "busy": now.log_busy.iter().any(|(r, _)| r.app == key),
+                "linked": linked,
+                "cost": sum.wh / 1000.0 * rate,
+                "summary": sum,
+            })
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+pub struct AppLogBody {
+    name: String,
+    #[serde(default)]
+    folder: String,
+    #[serde(default = "yes")]
+    step_aside: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn window_logs(
+    store: &forge_core::store::Store,
+) -> anyhow::Result<Vec<ai_use::applog::AppLogConfig>> {
+    Ok(store
+        .get_setting(crate::worker::APP_LOGS_KEY)?
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default())
+}
+
+/// Add an app's AI activity log, or change one added here.
+pub async fn ai_use_log_add(
+    State(shared): State<Arc<Shared>>,
+    Json(b): Json<AppLogBody>,
+) -> ApiResult {
+    let name = b.name.trim().to_string();
+    let folder = b.folder.trim().trim_matches('"').to_string();
+    if name.is_empty() || folder.is_empty() {
+        return Err(anyhow::anyhow!("Give the app a name and the folder its AI log is in").into());
+    }
+    if shared
+        .env
+        .config
+        .ai_use
+        .app_logs
+        .iter()
+        .any(|l| l.key() == ai_use::applog::app_key(&name))
+    {
+        return Err(anyhow::anyhow!(
+            "{name} is set in forge.toml under [[ai_use.app_logs]]: change it there"
+        )
+        .into());
+    }
+    let store = shared.store()?;
+    let mut list = window_logs(&store)?;
+    list.retain(|l| l.key() != ai_use::applog::app_key(&name));
+    let cfg = ai_use::applog::AppLogConfig {
+        name,
+        folder,
+        step_aside: b.step_aside,
+    };
+    let path = ai_use::applog::expand(&cfg.folder);
+    list.push(cfg);
+    store.set_setting(crate::worker::APP_LOGS_KEY, &json!(list))?;
+    shared.ai_now.locked().reload_logs = true;
+    Ok(Json(json!({
+        "ok": true,
+        "path": path,
+        "found": path.exists(),
+        "note": if path.exists() {
+            "Forge reads it within 10 seconds.".to_string()
+        } else {
+            format!("{} isn't there yet. Forge keeps looking, so if the app makes it at its first AI call, that's fine.", path.display())
+        },
+    })))
+}
+
+/// Stop reading an app log added here. Its calls already kept stay.
+pub async fn ai_use_log_remove(
+    State(shared): State<Arc<Shared>>,
+    Json(b): Json<AppLogBody>,
+) -> ApiResult {
+    let store = shared.store()?;
+    let mut list = window_logs(&store)?;
+    let key = ai_use::applog::app_key(&b.name);
+    let before = list.len();
+    list.retain(|l| l.key() != key);
+    if list.len() == before {
+        return Err(
+            anyhow::anyhow!("No app log named {} was added in the window", b.name.trim()).into(),
+        );
+    }
+    store.set_setting(crate::worker::APP_LOGS_KEY, &json!(list))?;
+    shared.ai_now.locked().reload_logs = true;
+    Ok(Json(json!({"ok": true})))
 }
 
 #[derive(Deserialize)]

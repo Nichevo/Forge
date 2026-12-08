@@ -813,6 +813,7 @@ async fn demo_window_for_screenshots() {
     let (code, epic) = demo_049(&shared).await;
     demo_bench(&shared);
     demo_ai_use(&shared);
+    demo_app_log(&shared);
     let token = read_local_token(&paths.data_dir).unwrap();
     println!("DEMO {base}/#token={token} task {id} brief {brief} code {code} epic {epic}");
     let secs: u64 = std::env::var("FORGE_DEMO_SECS")
@@ -2182,6 +2183,215 @@ fn demo_ai_use(shared: &Shared) {
     ] {
         store.add_ai_event(&e).unwrap();
     }
+}
+
+/// An app that keeps its own AI log: calls this morning and yesterday,
+/// one that ran out of memory, and the runs Forge saw from the same
+/// program through Ollama.
+fn demo_app_log(shared: &Arc<Shared>) {
+    use chrono::{Duration, SecondsFormat, Utc};
+    use forge_core::ai_use::AiRun;
+    let dir = shared.paths.data_dir.join("app-ai-log");
+    std::fs::create_dir_all(&dir).unwrap();
+    let now = Utc::now();
+    let mut lines = String::new();
+    let store = shared.store().unwrap();
+    let call = |start: chrono::DateTime<Utc>,
+                secs: f64,
+                kind: &str,
+                model: &str,
+                ok: bool,
+                err: &str,
+                toks: i64,
+                title: &str,
+                src: &str| {
+        let end = start + Duration::milliseconds((secs * 1000.0) as i64);
+        let line = json!({
+            "v": 1, "ts": end.to_rfc3339_opts(SecondsFormat::Millis, true),
+            "start": start.to_rfc3339_opts(SecondsFormat::Millis, true), "host": "PC", "helper": "1.0",
+            "kind": kind, "provider": "ollama", "model": model, "ok": ok,
+            "error": if ok { Value::Null } else { json!(err) }, "seconds": secs,
+            "gpu_watts": 410.0, "energy_wh": 410.0 * secs / 3600.0,
+            "prompt_tokens": 2000, "output_tokens": if kind == "embed" { Value::Null } else { json!(toks) },
+            "input_chars": 8000, "output_chars": 1200, "items": if kind == "embed" { 16 } else { 1 },
+            "item_id": format!("{}", start.timestamp()), "title": title, "source": src,
+        });
+        format!("{line}\n")
+    };
+    let feeds = ["Morning brief", "Science weekly", "Local news"];
+    for day in [0i64, 1] {
+        let base = now - Duration::days(day) - Duration::minutes(50);
+        for i in 0..12i64 {
+            let at = base + Duration::seconds(i * 30);
+            let fail = i == 7;
+            lines.push_str(&call(
+                at,
+                14.0 + (i % 4) as f64 * 3.0,
+                if i % 3 == 2 { "key_points" } else { "summary" },
+                "devstral:24b",
+                !fail,
+                "timed out after 120 s",
+                320 + i * 10,
+                &format!("Article {}", i + 1),
+                feeds[(i % 3) as usize],
+            ));
+        }
+        lines.push_str(&call(
+            base + Duration::minutes(7),
+            3.0,
+            "embed",
+            "nomic-embed-text",
+            true,
+            "",
+            0,
+            "",
+            "",
+        ));
+        lines.push_str(&call(
+            base + Duration::minutes(8),
+            40.0,
+            "review",
+            "qwen3:32b",
+            day == 1,
+            "CUDA error: out of memory",
+            900,
+            "Weekly review",
+            "",
+        ));
+        // Forge saw the same program through Ollama.
+        store
+            .add_ai_run(&AiRun {
+                app: "proc:helper.exe".into(),
+                model: "devstral:24b".into(),
+                source: "Ollama".into(),
+                started_at: base,
+                ended_at: base + Duration::minutes(6),
+                requests: 12,
+                energy_wh: 30.0,
+                outcome: "done".into(),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    std::fs::write(
+        dir.join(format!("ai-activity-{}.jsonl", now.format("%Y-%m-%d"))),
+        lines,
+    )
+    .unwrap();
+    store
+        .set_setting(
+            "ai_use_app_logs",
+            &json!([{"name": "Newsletter", "folder": dir.to_string_lossy(), "step_aside": true}]),
+        )
+        .unwrap();
+    shared.read_app_logs_once();
+}
+
+#[tokio::test]
+async fn an_apps_own_ai_log_shows_each_call() {
+    let paths = temp_paths("ai-log");
+    let (base, shared) = start(paths.clone()).await;
+    demo_app_log(&shared);
+    let token = read_local_token(&paths.data_dir).unwrap();
+    let c = reqwest::Client::new();
+    let get = |path: &str| c.get(format!("{base}{path}")).bearer_auth(&token).send();
+    let d: Value = get("/api/ai-use?range=7d")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let log = &d["app_logs"][0];
+    assert_eq!(log["name"], "Newsletter", "{log}");
+    assert_eq!(log["ok"], true, "{log}");
+    assert_eq!(log["summary"]["calls"], 28, "{log}");
+    assert_eq!(log["summary"]["failed"], 3, "{log}");
+    assert_eq!(log["summary"]["by_model"][0]["name"], "devstral:24b");
+    assert!(
+        log["summary"]["by_model"][0]["tokens_per_s"]
+            .as_f64()
+            .unwrap()
+            > 10.0
+    );
+    assert!(log["summary"]["failures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["name"] == "timed out after 120 s" && f["calls"] == 2));
+    // The program Forge saw is the same app: it takes the app's name, and
+    // its guessed runs give way to the log's calls.
+    assert_eq!(log["linked"][0], "helper.exe", "{log}");
+    let apps: Vec<&str> = d["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["key"].as_str().unwrap())
+        .collect();
+    assert!(
+        apps.contains(&"log:Newsletter") && !apps.contains(&"proc:helper.exe"),
+        "{apps:?}"
+    );
+    assert!(d["runs"].as_array().unwrap().iter().any(|r| r["what"]
+        .as_str()
+        .is_some_and(|w| w.starts_with("Summary: Article"))));
+    // Running out of memory is a problem.
+    assert!(
+        d["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "out_of_vram" && e["source"] == "Newsletter's AI activity log"),
+        "{}",
+        d["events"]
+    );
+    // Reading again keeps nothing twice.
+    shared.read_app_logs_once();
+    let d: Value = get("/api/ai-use?range=7d")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(d["app_logs"][0]["summary"]["calls"], 28);
+    // Add and remove one in the window.
+    let post = |path: &str, body: Value| {
+        c.post(format!("{base}{path}"))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+    };
+    let r: Value = post(
+        "/api/ai-use/logs",
+        json!({"name": "Other", "folder": "%NO_SUCH_VAR%/nowhere"}),
+    )
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(r["found"], false, "{r}");
+    let r = post("/api/ai-use/logs", json!({"name": " ", "folder": "x"}))
+        .await
+        .unwrap();
+    assert!(r.status().is_client_error() || r.status().is_server_error());
+    let d: Value = get("/api/ai-use?range=today")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(d["app_logs"].as_array().unwrap().len(), 2);
+    let r = post("/api/ai-use/logs/remove", json!({"name": "Other"}))
+        .await
+        .unwrap();
+    assert!(r.status().is_success());
+    let d: Value = get("/api/ai-use?range=today")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(d["app_logs"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]

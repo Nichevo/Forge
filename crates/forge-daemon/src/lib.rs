@@ -416,6 +416,12 @@ impl Shared {
         self.ai_now.locked().runs = runs;
     }
 
+    /// Read every app's own AI log once, as the AI use watcher does every
+    /// 10 s: for tests and the screenshot demo.
+    pub fn read_app_logs_once(self: &Arc<Self>) {
+        worker::read_app_logs_once(self);
+    }
+
     /// Add a reading of this PC, as the sampler does: for tests and the
     /// screenshot demo.
     pub fn add_reading(&self, r: forge_core::resources::Reading) {
