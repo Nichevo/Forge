@@ -754,11 +754,7 @@ fn pair_summary(store: &forge_core::store::Store, task: &Task) -> Option<String>
     if !pair::is_on(task) {
         return None;
     }
-    let reviews = pair::turns(store, task)
-        .ok()?
-        .iter()
-        .filter(|t| t.who == pair::Who::B)
-        .count();
+    let reviews = pair::reviews(&pair::turns(store, task).ok()?);
     let why = pair::pair_of(store, task.id).ok()??.finished?;
     Some(format!(
         "Research pair: {reviews} review{}; the rounds stopped because {why}.",

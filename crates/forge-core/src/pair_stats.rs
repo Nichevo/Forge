@@ -48,7 +48,7 @@ pub struct Agreement {
 pub fn of_turns(turns: &[Turn], threshold: u32) -> Agreement {
     let done: Vec<&Turn> = turns
         .iter()
-        .filter(|t| t.status == TaskStatus::Done)
+        .filter(|t| t.status == TaskStatus::Done && !t.redone)
         .collect();
     let rounds = done.iter().map(|t| t.round).max().unwrap_or(0) as usize;
     let mut drafter = vec![None; rounds];
@@ -352,6 +352,8 @@ mod tests {
             minutes: 4.0,
             used: None,
             error: None,
+            broken: None,
+            redone: false,
         }
     }
 
