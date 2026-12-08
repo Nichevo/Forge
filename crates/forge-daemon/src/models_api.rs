@@ -260,7 +260,13 @@ pub async fn remove(
     be.delete_model(&b.model)
         .await
         .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
-    shared.store()?.forget_model(&b.backend, &b.model)?;
+    let store = shared.store()?;
+    store.forget_model(&b.backend, &b.model)?;
+    // Gone from this backend: it leaves the line-up unless another still has it.
+    if !store.list_models(None)?.iter().any(|m| m.name == b.model) {
+        forge_core::lineup::forget(&store, &b.model)?;
+        crate::lineup_api::forget_cards();
+    }
     shared.store()?.forget_variety_model(&b.model)?;
     Ok(Json(json!({"removed": b.model, "backend": b.backend})))
 }

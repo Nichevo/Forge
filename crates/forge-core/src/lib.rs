@@ -94,6 +94,7 @@ pub mod tuning;
 pub mod update;
 pub mod usage;
 pub mod variety;
+pub mod verdict;
 pub mod waiting;
 pub mod walkthrough;
 pub mod workspace;

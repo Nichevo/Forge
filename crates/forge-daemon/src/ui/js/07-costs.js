@@ -520,20 +520,22 @@ async function benchSection() {
   const backendBox = backends.length > 1 ? select([["", "where it's installed"], ...backends.map((n) => [n, "on " + n])], "", { "data-keep": "bench-backend", style: "width:auto", "aria-label": "Backend" }) : null;
   const lean = h("input", { type: "checkbox", checked: b.lean.on });
   lean.addEventListener("change", act(() => api("POST", "/api/bench/lean", { on: lean.checked }), lean.checked ? "Lean tools on" : "Lean tools off: every step sees every tool"));
-  const nightly = h("input", { type: "checkbox", checked: b.settings.nightly });
-  nightly.addEventListener("change", act(() => api("POST", "/api/bench", { nightly: nightly.checked }), nightly.checked ? "The bench runs each night" : "Nightly bench off"));
+  const verdictOf = Object.fromEntries((b.verdicts || []).map((v) => [v.model, v]));
+  // The newest round of each model gets its answer.
+  const newest = {};
+  for (const r of rounds) if (r.round.model && !r.round.tuning && r.done && !newest[r.round.model]) newest[r.round.model] = r.round.batch;
   const roundRow = (r) => {
     const o = r.round;
     const key = o.batch;
     const open = benchOpen === key;
     return [h("tr", { class: "clickable", onclick: () => { benchOpen = open ? null : key; render(); } },
       h("td", {}, new Date(o.started_at).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })),
-      h("td", {}, o.label + (o.model ? " · " + o.model : "")),
+      h("td", {}, (ROUND_LABEL[o.label] || o.label) + (o.model ? " · " + o.model : "")),
       h("td", { class: "num" }, r.done ? r.passed + " / " + r.judged + (r.repeats > 1 ? " (all " + r.repeats + " runs: " + r.passed_every + ")" : "") : "running " + r.round.outcomes.filter((x) => x.settled).length + " / " + r.total),
       h("td", { class: "muted small" }, "Forge " + o.version + (r.version ? " · bench " + r.version + (r.version !== b.version ? " (older bench)" : "") : ""),
-        // A round on one model: promote it straight from its result.
-        r.done && o.model && !o.tuning && h("span", { onclick: (e) => e.stopPropagation(), style: "margin-left:8px" },
-          promotePicker(o.model, Object.keys(SKILL_TEXT), "general", "Promote for")))),
+        // A model's newest round: the bench's answer for it (actions are
+        // under Should you use it?).
+        newest[o.model] === key && verdictOf[o.model] && h("span", { style: "margin-left:8px", title: verdictOf[o.model].why }, answerPill(verdictOf[o.model].answer)))),
       open && h("tr", {}, h("td", { colspan: 4 }, h("div", { class: "table-wrap" }, h("table", { class: "small" },
         o.outcomes.map((x) => {
           const t = b.tasks.find((y) => y.task.key === x.key);
@@ -545,11 +547,11 @@ async function benchSection() {
             h("td", { class: "muted" }, x.detail));
         })))))];
   };
-  return h("div", { class: "card bench" },
-    h("div", { class: "row spread" },
+  return [h("div", { class: "card bench" },
+    h("div", { class: "row spread", style: "flex-wrap:wrap;gap:8px" },
       h("h2", { style: "margin:0" }, "Bench"),
-      h("span", { class: "row small" },
-        h("label", { class: "row", style: "gap:6px" }, nightly, "Run each night (" + b.hours + " h) while you are away"))),
+      benchSwitch(b.mode)),
+    h("div", { class: "bench-next " + b.mode }, h("b", {}, BENCH_MODES.find((m) => m[0] === b.mode)[2] + " "), b.next),
     h("p", { class: "muted small" }, "Your fixed test set: " + active + " tasks, each with its own pass check. Bench tasks never ask you, split or use the cloud, so a task that stops to ask counts as a fail. A task counts as passed when it passes in most of its runs."),
     benchControls(b),
     benchCandidates(b),
@@ -561,6 +563,7 @@ async function benchSection() {
         h("div", { class: "row", style: "margin-top:10px" },
           running
             ? h("button", { class: "danger small", onclick: act(() => api("POST", "/api/bench/stop", { batch: running.round.batch }), "Round stopped") }, "Stop this round")
+            : b.mode === "off" ? h("span", { class: "muted small" }, "The bench is off: switch it on to run a round.")
             : [h("button", { class: "primary", onclick: act(() => api("POST", "/api/bench/run", { model: modelBox.value, backend: backendBox ? backendBox.value : "" }), (r) => "Bench round started: " + r.round.outcomes.length + " tasks queued") }, "Run bench now"), modelBox, backendBox])),
       benchBars(b.trend || [])),
     h("label", { class: "row small", style: "gap:6px;margin-bottom:8px", title: "Each step sees the tools that do the work plus the ones its words, role or profile call for; the rest stay one more_tools call away. Turn it off and run the bench to compare." }, lean, "Lean tools: show each step only the tools it needs"),
@@ -578,7 +581,21 @@ async function benchSection() {
             h("td", {}, t.task.skill),
             h("td", { class: "muted" }, t.checks.join("; ")),
             h("td", {}, !t.task.built_in && !b.settings.locked && h("button", { class: "small", onclick: act(() => api("DELETE", "/api/bench/tasks/" + encodeURIComponent(t.task.key)), "Removed from the bench") }, "Remove")));
-        })))));
+        }))))),
+  verdictSection(b)];
+}
+
+// The bench's one switch: what may run it.
+const BENCH_MODES = [
+  ["on", "On", "On.", "The bench runs by itself: tonight's round, model and tuning trials, second looks and check-ups"],
+  ["manual", "Only when I press Run", "Only when you press Run.", "Nothing runs by itself; Run bench now still works"],
+  ["off", "Off", "Off.", "The bench never runs"],
+];
+const ROUND_LABEL = { nightly: "nightly", manual: "you ran it", model: "you tried a model", scout: "scout trial", "second-look": "second look", "check-up": "check-up" };
+function benchSwitch(mode) {
+  return h("div", { class: "switch3", role: "group", "aria-label": "Bench on or off" }, BENCH_MODES.map(([m, label, , title]) =>
+    h("button", { class: m === mode ? "sel" : "", "aria-pressed": m === mode ? "true" : "false", title,
+      onclick: act(() => api("POST", "/api/bench", { mode: m }), "Bench: " + label) }, label)));
 }
 
 // The lock, the bench version and how often each task runs.

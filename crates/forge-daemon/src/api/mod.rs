@@ -339,6 +339,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/models/avoid", post(models_api::set_avoid))
         .route("/api/lineup", get(crate::lineup_api::page))
         .route("/api/lineup/place", post(crate::lineup_api::place))
+        .route("/api/lineup/unpromote", post(crate::lineup_api::unpromote))
         .route("/api/lineup/turn", post(crate::lineup_api::turn))
         .route("/api/lineup/snooze", post(crate::lineup_api::snooze))
         .route(

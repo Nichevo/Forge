@@ -9,15 +9,25 @@ const HELP = {
   // Models
   "Bench": [
     "A fixed set of test tasks, each with its own pass check, run the same way again and again. It is the one number that says whether Forge, its prompts or your models are really getting better at your work.",
-    "**Run bench now** runs every task; type a model next to it to try that model alone. **Run each night** runs a round in the night hours while you are away.",
+    "**The switch:** **On** lets the bench run by itself in the night hours while you are away: the nightly round, the model scout's trials, tuning trials, a second round for a close call and a weekly check-up of each promoted model. **Only when I press Run** stops all of that; Run bench now and Try now still work. **Off** stops the bench altogether. The line under it says what runs next. **Skip tonight** (in the tray and the Inbox) pauses it for one night.",
+    "**Run bench now** runs every task; type a model next to it to try that model alone. Each model's newest round shows the bench's answer for it: see **Should you use it?**",
     "**Runs of each task:** one lucky run proves little, so rounds you start and model trials run each task several times (3 by default). A task passes when most of its runs pass. The nightly round runs each task once so it fits the night.",
     "**Locked:** while locked, the tasks can't change, so every round is comparable. New tasks wait to join the next **bench version**; rounds run on an older version are marked.",
     "**Your recent tasks** lists your own finished work that passed its check or that you scored 8 or more. **Add to bench** makes it a bench task, judged by the review model.",
     "**Lean tools** shows each step only the tools it needs (the rest are one `more_tools` call away). Turn it off and run the bench to compare.",
   ],
+  "Should you use it?": [
+    "The bench's plain answer for every model it ran on its own, compared with the newest round of your usual line-up (Forge choosing models as for real work) on the same bench version.",
+    "**Yes**: ahead by at least one task in each of its last two rounds, or by at least two tasks in one round that ran each task 3 times. It names the kind of work it did best at; **Promote** makes Forge pick it first for that work. **No**: behind by as much, or its test didn't finish. **Not sure**: one close round, rounds that disagree, or rounds on an older bench version. While the bench is On, Forge runs a second round of a close call by itself and then answers.",
+    "**Keep promoted** / **Undo?**: a promoted model gets a check-up round each week. Behind twice, and the answer turns to Undo? with a card in the Inbox. Forge never moves a model by itself.",
+  ],
+  "Picked first for each kind of work": [
+    "The model promoted for each kind of work. Forge picks it first for that work while it fits the PC and isn't avoided; anything else is left to Forge's usual choice.",
+    "Only one model is promoted for each kind of work: promoting another one replaces it, and the bench and the Inbox say which before you press. **Undo** keeps the model in use, Forge just stops picking it first. A model removed from the PC loses its promotion.",
+  ],
   "Model scout": [
     "Once a month the scout reads Ollama's library for new models with tools that fit your GPU and fill gaps on the variety map. It picks up to two, downloads them at night and runs the bench on each.",
-    "Each result shows how it did against your current models, with **Keep** or **Remove**. Nothing stays on your PC unless you press Keep. **Add a model to try** puts one you name (for example an hf.co GGUF) on the list.",
+    "Each result shows how it did against your current models, with the bench's Yes, No or Not sure and **Keep** or **Remove**. Until you answer, a tried model stays On trial: only the bench uses it. Promoting it also keeps it. Nothing stays on your PC unless you press Keep or Promote. The scout only tries models while the bench is On; Try now works any time it isn't Off. **Add a model to try** puts one you name (for example an hf.co GGUF) on the list.",
   ],
   "How differently your models answer": [
     "A map of your chat models: dots close together answer alike, far apart ones give genuinely different answers. Built from the same small questions asked of each model.",
@@ -29,7 +39,7 @@ const HELP = {
   ],
   "Line-up": [
     "Which models Forge uses. **In use**: Forge may pick it. **Specialists**: other models hand it one job (a hard web page, a picture). **On trial**: the scout is testing it; only the bench uses it. **Reserve**: kept on the PC, not used. **Retired**: not used and ready to remove.",
-    "Click a model to move it, **Promote** it for a kind of work (picked first for that work while it fits), or add a note. Forge suggests moves in the Inbox but never moves a model itself, and never deletes one unless you press Remove under Installed models.",
+    "Click a model to move it, **Promote** it for a kind of work (picked first for that work while it fits; one model per kind of work), or add a note. Forge suggests moves in the Inbox but never moves a model itself, and never deletes one unless you press Remove under Installed models.",
     "The **model card** says what a model is good for and not, its special skill and limits, and what each line is based on. Lines you write win over Forge's. **Votes** are your picks between Two minds answers: better / worse / same.",
   ],
   "Model card": [

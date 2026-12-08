@@ -21,7 +21,7 @@ fn bad(e: anyhow::Error) -> ApiError {
 }
 
 /// Installed chat models, by name, once each.
-fn installed(store: &Store) -> anyhow::Result<Vec<forge_core::store::ModelRecord>> {
+pub(crate) fn installed(store: &Store) -> anyhow::Result<Vec<forge_core::store::ModelRecord>> {
     let mut list = store.list_models(None)?;
     list.sort_by(|a, b| a.name.cmp(&b.name));
     list.dedup_by(|a, b| a.name == b.name);
@@ -41,7 +41,33 @@ pub async fn page(State(shared): State<Arc<Shared>>) -> ApiResult {
         "cards": fresh_cards(&store)?,
         "votes": modelcards::tally(&modelcards::load_votes(&store)?),
         "kinds": modelcards::KINDS,
+        "promotions": promotions_view(&store, &l, &models)?,
     })))
+}
+
+/// Which model is picked first for each kind of work, with how it did at
+/// its last bench check-up.
+fn promotions_view(
+    store: &Store,
+    l: &lineup::Lineup,
+    models: &[forge_core::store::ModelRecord],
+) -> anyhow::Result<serde_json::Value> {
+    let p = lineup::promotions(l);
+    if p.is_empty() {
+        return Ok(json!({}));
+    }
+    let verdicts = forge_core::verdict::all(store, models)?;
+    let mut out = serde_json::Map::new();
+    for (skill, (model, at)) in p {
+        let v = verdicts.iter().find(|v| v.model == model);
+        out.insert(
+            skill,
+            json!({"model": model, "since": at, "answer": v.map(|v| v.answer),
+                   "why": v.map(|v| v.why.clone()), "last_round": v.and_then(|v| v.last_round),
+                   "rounds": v.map(|v| v.rounds.clone())}),
+        );
+    }
+    Ok(serde_json::Value::Object(out))
 }
 
 /// The cards, worked out at most once a minute: they read the bench, the
@@ -64,7 +90,7 @@ fn fresh_cards(store: &Store) -> anyhow::Result<Vec<Card>> {
 }
 
 /// After a move, the cards are worked out again.
-fn forget_cards() {
+pub(crate) fn forget_cards() {
     if let Some(cell) = CARDS.get() {
         if let Ok(mut c) = cell.lock() {
             *c = None;
@@ -97,16 +123,54 @@ pub async fn place(
 ) -> ApiResult {
     require_local(&device)?;
     let store = shared.store()?;
+    let replaced = lineup::replaces(&lineup::load(&store)?, &b.model, &b.promoted_for);
     match b.group {
-        Some(g) => lineup::place(&store, &b.model, g, b.promoted_for, &b.note).map_err(bad)?,
-        None => lineup::unplace(&store, &b.model).map_err(bad)?,
-    };
+        Some(g) => {
+            lineup::place(&store, &b.model, g, b.promoted_for, &b.note).map_err(bad)?;
+            // A model you place yourself is decided: its scout trial, if
+            // it waits for Keep or Remove, ends as kept.
+            let undecided = forge_core::scout::load(&store)?
+                .trials
+                .iter()
+                .any(|t| t.model == b.model && t.undecided());
+            if undecided {
+                forge_core::scout::decide(&store, &b.model, true)?;
+            }
+        }
+        None => {
+            lineup::unplace(&store, &b.model).map_err(bad)?;
+        }
+    }
     forget_cards();
     let models = installed(&store)?;
     let st = lineup::all(&store, &models)?
         .into_iter()
         .find(|s| s.model == b.model);
-    Ok(Json(json!({"standing": st})))
+    let replaced: Vec<serde_json::Value> = replaced
+        .into_iter()
+        .map(|(skill, model)| json!({"skill": skill, "model": model}))
+        .collect();
+    Ok(Json(json!({"standing": st, "replaced": replaced})))
+}
+
+#[derive(Deserialize)]
+pub struct UnpromoteBody {
+    pub model: String,
+    /// Empty: every kind of work it is promoted for.
+    #[serde(default)]
+    pub skill: String,
+}
+
+/// Take back a promotion; the model stays In use.
+pub async fn unpromote(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Json(b): Json<UnpromoteBody>,
+) -> ApiResult {
+    require_local(&device)?;
+    lineup::unpromote(&shared.store()?, &b.model, &b.skill).map_err(bad)?;
+    forget_cards();
+    Ok(Json(json!({"ok": true})))
 }
 
 #[derive(Deserialize)]

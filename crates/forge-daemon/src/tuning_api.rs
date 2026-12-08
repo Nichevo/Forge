@@ -173,6 +173,12 @@ pub(crate) async fn tick(shared: &Arc<Shared>) -> anyhow::Result<bool> {
         // A trial whose last round still runs holds the bench too.
         return Ok(tuning::open_trial(&store)?.is_some());
     };
+    // The bench's switch: Off holds every trial; Only when I press Run
+    // holds the ones waiting for the night.
+    let bench = forge_core::bench::settings(&store)?;
+    if !bench.may_run() || (!now && !bench.runs_by_itself()) {
+        return Ok(false);
+    }
     if busy(shared) {
         return Ok(true);
     }

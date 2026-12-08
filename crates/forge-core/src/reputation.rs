@@ -22,6 +22,19 @@ pub const SKILLS: [&str; 6] = [
     "general",
 ];
 
+/// A kind of work in plain words, as the window shows it.
+pub fn skill_label(skill: &str) -> &str {
+    match skill {
+        "coding" => "coding",
+        "reasoning" => "planning and reasoning",
+        "writing" => "writing",
+        "research" => "research",
+        "vision" => "pictures",
+        "general" => "everything else",
+        other => other,
+    }
+}
+
 /// A starting estimate counts as "well regarded" from this value: such
 /// models are worth trying when it is not yet clear which is best.
 pub const WELL_REGARDED: f64 = 0.6;

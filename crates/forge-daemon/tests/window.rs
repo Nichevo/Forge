@@ -811,6 +811,7 @@ async fn demo_window_for_screenshots() {
     let id = task_that_read_files(&shared);
     let brief = task_with_a_brief(&shared);
     let (code, epic) = demo_049(&shared).await;
+    demo_bench(&shared);
     let token = read_local_token(&paths.data_dir).unwrap();
     println!("DEMO {base}/#token={token} task {id} brief {brief} code {code} epic {epic}");
     let secs: u64 = std::env::var("FORGE_DEMO_SECS")
@@ -818,6 +819,104 @@ async fn demo_window_for_screenshots() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(5);
     tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+}
+
+/// The bench's answers, for screenshots: a usual round, models ahead,
+/// behind and close, a promoted one and a scout trial waiting for you.
+fn demo_bench(shared: &Shared) {
+    use chrono::{Duration, Utc};
+    use forge_core::bench::{self, Outcome, Round};
+    let store = shared.store().unwrap();
+    let tasks = bench::tasks(&store).unwrap();
+    let version = bench::version_of(&tasks);
+    let keys: Vec<(String, String)> = tasks
+        .iter()
+        .filter(|t| t.active)
+        .map(|t| (t.key.clone(), t.skill.clone()))
+        .collect();
+    let round =
+        |model: Option<&str>, label: &str, pass: &dyn Fn(usize, &str) -> bool, days: i64| {
+            let at = Utc::now() - Duration::days(days) - Duration::hours(3);
+            Round {
+                batch: format!(
+                    "bench-demo-{}-{days}",
+                    model.unwrap_or("usual").replace(':', "-")
+                ),
+                label: label.into(),
+                model: model.map(str::to_string),
+                version: env!("CARGO_PKG_VERSION").into(),
+                started_at: at,
+                finished_at: Some(at + Duration::hours(1)),
+                outcomes: keys
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (k, skill))| Outcome {
+                        key: k.clone(),
+                        task_id: 1,
+                        attempt: 0,
+                        passed: Some(pass(i, skill)),
+                        detail: String::new(),
+                        model: None,
+                        seconds: Some(40.0),
+                        settled: true,
+                    })
+                    .collect(),
+                repeats: if model.is_some() { 3 } else { 1 },
+                bench_version: version.clone(),
+                tuning: None,
+            }
+        };
+    let usual = |i: usize, skill: &str| skill != "coding" || i.is_multiple_of(2);
+    let rounds = vec![
+        round(None, "nightly", &usual, 0),
+        round(Some("qwen3.8:27b"), "scout", &|_, _| true, 1),
+        round(
+            Some("gemma3:27b"),
+            "model",
+            &|i, s| usual(i, s) && i % 3 != 0,
+            1,
+        ),
+        round(
+            Some("gemma3:27b"),
+            "model",
+            &|i, s| usual(i, s) && i % 4 != 0,
+            3,
+        ),
+        round(
+            Some("qwen2.5vl:32b"),
+            "model",
+            &|i, s| usual(i, s) || i == 1,
+            2,
+        ),
+        round(
+            Some("qwen3-coder:30b"),
+            "check-up",
+            &|_, s| s == "coding" || s == "general",
+            9,
+        ),
+    ];
+    store
+        .set_setting("bench_rounds", &serde_json::to_value(&rounds).unwrap())
+        .unwrap();
+    for m in ["qwen3.8:27b", "qwen3-coder:30b"] {
+        store.upsert_model("local", m, Some(18_000), None).unwrap();
+    }
+    forge_core::lineup::place(
+        &store,
+        "qwen3-coder:30b",
+        forge_core::lineup::Group::InUse,
+        vec!["coding".into()],
+        "",
+    )
+    .unwrap();
+    let mut s = forge_core::scout::load(&store).unwrap();
+    let mut t = forge_core::scout::Trial::new("qwen3.8:27b", Some(17.0), "fills the coding gap");
+    t.state = "tried".into();
+    t.passed = Some(10);
+    t.judged = Some(10);
+    t.tried_at = Some(Utc::now() - Duration::days(1));
+    s.trials.push(t);
+    forge_core::scout::save(&store, &s).unwrap();
 }
 
 /// What 0.49 adds, for screenshots: a coded task with two runs, a review
