@@ -87,7 +87,13 @@ async function taskOptions(here, prompt) {
   // How bold the drafter is and how tough the reviewer is, for this pair only.
   const pairCreative = select([["", "Drafter: as Settings"], ...PAIR_CREATIVITY.map((w, i) => [String(i + 1), "Drafter: " + w])], "", { "data-keep": "new-pair-creativity", style: "width:auto", "aria-label": "Drafter", title: PAIR_STYLE_HELP.creativity });
   const pairTough = select([["", "Reviewer: as Settings"], ...PAIR_TOUGHNESS.map((w, i) => [String(i + 1), "Reviewer: " + w])], "", { "data-keep": "new-pair-toughness", style: "width:auto", "aria-label": "Reviewer", title: PAIR_STYLE_HELP.toughness });
-  const pairBox = h("div", { class: "row", style: "gap:8px" }, pairAt, pairRounds, pairCreative, pairTough);
+  // Which models draft and review; Forge picks two that differ unless you choose.
+  const names = (await modelOptions()).slice(1);
+  const pairDrafter = select([["", "Drafter model: Forge picks"], ...names.map(([v, n]) => [v, "Drafter model: " + n])], "", { "data-keep": "new-pair-drafter", style: "width:auto", "aria-label": "Drafter model",
+    title: "The model that researches and writes each draft. Forge picks: the best model for this kind of work." });
+  const pairReviewer = select([["", "Reviewer model: Forge picks"], ...names.map(([v, n]) => [v, "Reviewer model: " + n])], "", { "data-keep": "new-pair-reviewer", style: "width:auto", "aria-label": "Reviewer model",
+    title: "The model that reviews each draft and gives it a % complete. Forge picks: a capable model that differs from the drafter, so it catches more." });
+  const pairBox = h("div", { class: "row", style: "gap:8px;flex-wrap:wrap" }, pairAt, pairRounds, pairCreative, pairTough, pairDrafter, pairReviewer);
   const showPair = () => { pairBox.style.display = minds.value === "pair" ? "" : "none"; };
   minds.addEventListener("change", showPair);
   showPair();
@@ -103,10 +109,11 @@ async function taskOptions(here, prompt) {
       python.value ? "Python: " + pickText(python) : "",
       docsPick && docsPick.value ? pickText(docsPick) : "",
       minds.value === "minds" ? "two minds" : minds.value === "pair" ? "research pair" + (pairAt.value ? " at " + pairAt.value + "%" : "") + (pairRounds.value ? ", at most " + pairRounds.value + " rounds" : "") +
+        (pairDrafter.value ? ", " + pairDrafter.value + " drafts" : "") + (pairReviewer.value ? ", " + pairReviewer.value + " reviews" : "") +
         (pairCreative.value ? ", " + PAIR_CREATIVITY[pairCreative.value - 1].toLowerCase() + " drafter" : "") + (pairTough.value ? ", " + PAIR_TOUGHNESS[pairTough.value - 1].toLowerCase() + " reviewer" : "") : "",
     ].filter(Boolean).join(" · ");
   };
-  for (const el of [role, model, when, python, docsPick, minds, pairAt, pairRounds, pairCreative, pairTough]) if (el) {
+  for (const el of [role, model, when, python, docsPick, minds, pairAt, pairRounds, pairCreative, pairTough, pairDrafter, pairReviewer]) if (el) {
     // Start from what was picked before a redraw, so the summary line says it.
     const was = document.querySelector(`#main [data-keep="${el.dataset.keep}"]`);
     if (was && was.value && [...el.options].some((o) => o.value === was.value)) el.value = was.value;
@@ -131,6 +138,8 @@ async function taskOptions(here, prompt) {
       pair_rounds: minds.value === "pair" && pairRounds.value ? Number(pairRounds.value) : null,
       pair_creativity: minds.value === "pair" && pairCreative.value ? Number(pairCreative.value) : null,
       pair_toughness: minds.value === "pair" && pairTough.value ? Number(pairTough.value) : null,
+      pair_drafter: minds.value === "pair" && pairDrafter.value ? pairDrafter.value : null,
+      pair_reviewer: minds.value === "pair" && pairReviewer.value ? pairReviewer.value : null,
     }),
     reset: () => { minds.value = ""; showPair(); say(); },
     // The Research pair chip sets the pair here; picking it here lights the chip.
@@ -230,7 +239,7 @@ async function homeAskCard(here) {
       infoTip("home-ask", "What the ask box does",
         h("p", {}, "One box for everything. Type what you want and Forge guesses the kind of ask; press another under the box to change it."),
         h("p", {}, h("b", {}, "Answer now"), ": a quick answer with no tools. ", h("b", {}, "Do it as a task"), ": a model does the work with tools, now or later. ",
-          h("b", {}, "Research pair"), ": two models go back and forth, one drafting and one reviewing, until both rate it complete enough (Agree at, Most rounds, and how bold the drafter and how tough the reviewer are, are under Options). Forge never picks this by itself. ", h("b", {}, "Plan it as an epic"), ": a big goal planned into steps first. ", h("b", {}, "Repeat it"), ": Forge drafts a schedule and you confirm it."),
+          h("b", {}, "Research pair"), ": two models go back and forth, one drafting and one reviewing, until both rate it complete enough (under Options: Agree at, Most rounds, how bold the drafter and how tough the reviewer are, and which models draft and review). Forge never picks this by itself. ", h("b", {}, "Plan it as an epic"), ": a big goal planned into steps first. ", h("b", {}, "Repeat it"), ": Forge drafts a schedule and you confirm it."),
         h("p", {}, h("b", {}, "Your usual"), " keeps asks you run often: press one to put it in the box. Asks you typed more than once lately are offered with a +. Ctrl+Enter starts; N or + New brings you here from any page."))),
     box, webNote,
     h("div", { class: "row spread ask-kinds" },

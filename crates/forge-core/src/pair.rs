@@ -677,6 +677,80 @@ pub fn add_turn(store: &Store, parent: &Task, pair: &Pair, who: Who, round: u32)
     Ok(store.get_task(child.id)?.unwrap_or(child))
 }
 
+fn picks_key(id: i64) -> String {
+    format!("research_pair_models:{id}")
+}
+
+/// The drafter and reviewer you picked for one task; unset: Forge picks.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Picks {
+    pub drafter: Option<String>,
+    pub reviewer: Option<String>,
+}
+
+fn clean(m: &Option<String>) -> Option<String> {
+    m.as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
+}
+
+pub fn picks_of(store: &Store, task_id: i64) -> Result<Picks> {
+    Ok(store
+        .get_setting(&picks_key(task_id))?
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default())
+}
+
+/// Pick the drafter and reviewer for one task. Before the pair starts,
+/// it starts with them (an unset one: Forge picks). Once started, its next
+/// turns use them (an unset one: the model it has now).
+pub fn set_picks(store: &Store, task: &Task, p: &Picks) -> Result<Picks> {
+    let p = Picks {
+        drafter: clean(&p.drafter),
+        reviewer: clean(&p.reviewer),
+    };
+    store.set_setting(&picks_key(task.id), &json!(p))?;
+    if let Some(mut pair) = pair_of(store, task.id)? {
+        let (d, r) = (
+            p.drafter.clone().unwrap_or_else(|| pair.drafter.clone()),
+            p.reviewer.clone().unwrap_or_else(|| pair.reviewer.clone()),
+        );
+        if (d.as_str(), r.as_str()) != (pair.drafter.as_str(), pair.reviewer.as_str()) {
+            pair.drafter = d;
+            pair.reviewer = r;
+            set_pair(store, task.id, &pair)?;
+            store.add_note(
+                task.id,
+                "forge",
+                "message",
+                &format!(
+                    "Research pair: from the next turn, {} drafts and {} reviews.",
+                    pair.drafter, pair.reviewer
+                ),
+            )?;
+        }
+    }
+    Ok(p)
+}
+
+/// The two models a pair starts with: the ones you picked, else Forge's.
+pub fn starting_models(
+    store: &Store,
+    task_id: i64,
+    best: &str,
+    partner: &str,
+) -> Result<(String, String, bool)> {
+    let p = picks_of(store, task_id)?;
+    let picked = p.drafter.is_some() || p.reviewer.is_some();
+    Ok((
+        p.drafter.unwrap_or_else(|| best.to_string()),
+        p.reviewer.unwrap_or_else(|| partner.to_string()),
+        picked,
+    ))
+}
+
 /// Start the pair on a task: remember its two models and add the first
 /// draft.
 pub fn start(
@@ -934,6 +1008,50 @@ mod tests {
         let p = pair_of(&store, t.id).unwrap().unwrap();
         assert_eq!((p.finished, p.more_from), (None, 1));
         assert_eq!(effective(&store, t.id).unwrap().max_rounds, 2);
+    }
+
+    #[test]
+    fn picked_models_start_the_pair_and_can_change_its_next_turns() {
+        let store = Store::open_in_memory().unwrap();
+        let t = store
+            .add_task(&NewTask {
+                project: "p".into(),
+                title: "Q".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store.set_task_minds(t.id, ON).unwrap();
+        let t = store.get_task(t.id).unwrap().unwrap();
+        // Nothing picked: Forge's two.
+        assert_eq!(
+            starting_models(&store, t.id, "best", "partner").unwrap(),
+            ("best".into(), "partner".into(), false)
+        );
+        let only_reviewer = Picks {
+            drafter: Some("  ".into()),
+            reviewer: Some("rev".into()),
+        };
+        set_picks(&store, &t, &only_reviewer).unwrap();
+        assert_eq!(
+            starting_models(&store, t.id, "best", "partner").unwrap(),
+            ("best".into(), "rev".into(), true)
+        );
+        start(&store, &t, "best", "rev", "why").unwrap();
+        // Once started: a new drafter, the reviewer kept.
+        set_picks(
+            &store,
+            &t,
+            &Picks {
+                drafter: Some("d2".into()),
+                reviewer: None,
+            },
+        )
+        .unwrap();
+        let p = pair_of(&store, t.id).unwrap().unwrap();
+        assert_eq!((p.drafter.as_str(), p.reviewer.as_str()), ("d2", "rev"));
+        let t = store.get_task(t.id).unwrap().unwrap();
+        let next = add_turn(&store, &t, &p, Who::A, 2).unwrap();
+        assert_eq!(next.model.as_deref(), Some("d2"));
     }
 
     #[test]

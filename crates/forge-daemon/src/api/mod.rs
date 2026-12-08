@@ -72,6 +72,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/pair", get(pair_settings).post(save_pair_settings))
         .route("/api/tasks/:id/pair-style", post(save_pair_style))
         .route("/api/tasks/:id/pair-more", post(pair_more))
+        .route("/api/tasks/:id/pair-models", post(save_pair_models))
         .route("/api/pairs/agreement", get(pair_agreement))
         .route("/api/tasks/:id/queue", post(queue_task))
         .route("/api/tasks/:id/allow-web", post(allow_web))
