@@ -204,6 +204,9 @@ pub struct Toolbox {
     pub epic_id: Option<i64>,
     /// It works in a scratch folder and may ask for a real one.
     pub may_ask_space: bool,
+    /// It may stop to ask the person (`ask_human`). Off for a research
+    /// pair's turns: their answer goes to the other model, not to you.
+    pub may_ask_human: bool,
     /// The model can look at images (screenshots are shown to it).
     pub vision: bool,
     /// The task may be split into child steps (see `steps::model_may_split`).
@@ -303,6 +306,7 @@ impl Toolbox {
             task_id: None,
             epic_id: None,
             may_ask_space: false,
+            may_ask_human: true,
             vision: false,
             can_split: false,
             can_make_epic: false,

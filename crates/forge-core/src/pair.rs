@@ -855,8 +855,12 @@ fn turn_spec(
             last_review.map_or(String::new(), |t| cut(&t.output))
         ),
     };
-    format!("{ask}{again}")
+    format!("{ask}{again}{ALONE}")
 }
+
+/// Every turn: its reply is the hand-over.
+const ALONE: &str = "\n\nOnly the other model reads this turn, and nobody can answer questions during it: \
+do not ask the person anything and do not save the answer to a file. Write your whole answer as your reply.";
 
 /// Added to a turn whose last try ran out of turns with nothing written.
 const RETRY: &str = "\n\nThe last try at this turn used up all its model turns looking things up and \

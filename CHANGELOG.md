@@ -4,6 +4,13 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.61.3
+
+- **A research pair turn that comes to nothing is tried again.** A revision that sent only its list of changes ("all five points addressed") left the reviewer nothing to review, so it scored 0% and the round counted toward the cap. Forge now spots a revision much shorter than the last whole draft once its answers to the points are taken out, and a review that says there is no draft, comes back empty or gives no "Complete: NN%" line. Each is asked once more, told why, and the failed try does not count as a round. The debate marks such a turn "Not counted as a round".
+- **The reviewer always gets the whole draft.** Reviews and revisions are handed the latest whole draft; if a revision still sends only its changes, they come after that draft, marked as changes to it. The drafter's ask now says the reviewer sees only what it writes in that turn.
+- **A research pair turn never stops to ask you.** A revision once asked "save it to a file, or is this message enough?" and sat waiting. A pair's turns are no longer offered `ask_human`, `ask_for_space`, splitting or follow-up tasks, and are told their reply goes to the other model; one that asks anyway is told to go with its own recommended answer and write the whole reply. A turn already waiting on such a question can be moved on with **Use the recommended answer**.
+- **Pairs that drift apart are steered, and say so.** When the drafter's and reviewer's % move apart (say 20, then 45 points), the drafter is told to change the draft or disagree rather than mark the same point fixed again, and the reviewer to check off its earlier points and name what would reach the bar. Every review after the first now sees its own last review. A pair that stops apart says it drifted apart, with the gaps, and its note offers Go more rounds or another drafter or reviewer.
+
 ## 0.61.2
 
 - **PC readings are kept for 180 days.** The power, VRAM and heat readings taken during runs (about 30 MB a week) were never cleared. Once a day, readings older than 180 days are now removed; each run keeps its average power, so costs don't change. Set `keep_samples_days` under `[limits]` in forge.toml (0 keeps them for good); This PC › Limits shows it.
