@@ -4,6 +4,10 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.59.1
+
+- **Research pair is one press on Home.** "Forge will" gains a **Research pair** chip beside Answer now, Do it as a task, Plan it as an epic and Repeat it. It starts the ask as a task with the drafter and reviewer going back and forth, and Agree at and Most rounds are under Options. Picking Research pair in Options lights the chip too. Forge never guesses it: you pick it.
+
 ## 0.59.0
 
 - **The bench says Yes or No.** Models › Bench gains **Should you use it?**: every model the bench ran on its own gets one answer against your usual line-up. **Yes** (ahead by a task or more in both of its last rounds, or by two or more in one round of 3 runs each) comes with the kind of work it did best at and a **Promote for …** button. **No** offers Move to Reserve, or Remove for a scout trial. **Not sure** says why (a close round, rounds that disagree, an older bench version). The newest round of each model in the rounds table shows its answer. The Inbox and the model scout now give the same answer, with the same rules, and only compare rounds on today's bench version.
