@@ -410,6 +410,22 @@ impl Shared {
         self.readings.locked().back().cloned()
     }
 
+    /// Set the runs other apps have going now, as the AI use watcher does:
+    /// for tests and the screenshot demo.
+    pub fn set_ai_runs_now(&self, runs: Vec<forge_core::ai_use::AiRun>) {
+        self.ai_now.locked().runs = runs;
+    }
+
+    /// Add a reading of this PC, as the sampler does: for tests and the
+    /// screenshot demo.
+    pub fn add_reading(&self, r: forge_core::resources::Reading) {
+        let mut list = self.readings.locked();
+        list.push_back(r);
+        while list.len() > READINGS_KEPT {
+            list.pop_front();
+        }
+    }
+
     /// Write a problem to the service's log and the failure log.
     pub(crate) fn problem(&self, p: forge_core::problems::NewProblem) {
         let store = self.store().ok();

@@ -812,6 +812,7 @@ async fn demo_window_for_screenshots() {
     let brief = task_with_a_brief(&shared);
     let (code, epic) = demo_049(&shared).await;
     demo_bench(&shared);
+    demo_ai_use(&shared);
     let token = read_local_token(&paths.data_dir).unwrap();
     println!("DEMO {base}/#token={token} task {id} brief {brief} code {code} epic {epic}");
     let secs: u64 = std::env::var("FORGE_DEMO_SECS")
@@ -1969,4 +1970,312 @@ async fn demo_pairs_for_screenshots() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(5);
     tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+}
+
+/// Other apps' AI use, for screenshots: Open WebUI and InvokeAI today, a
+/// newsletter script every morning, GPU work nobody owned up to, and the
+/// problems that came with them.
+fn demo_ai_use(shared: &Shared) {
+    use chrono::{Duration, Utc};
+    use forge_core::ai_use::{AiEvent, AiRun};
+    let store = shared.store().unwrap();
+    let now = Utc::now();
+    let run = |app: &str,
+               model: &str,
+               source: &str,
+               ago_min: i64,
+               mins: i64,
+               what: &str,
+               wh: f64,
+               outcome: &str| AiRun {
+        app: app.into(),
+        model: model.into(),
+        source: source.into(),
+        started_at: now - Duration::minutes(ago_min),
+        ended_at: now - Duration::minutes(ago_min - mins),
+        requests: if source == "Ollama" { 3 + mins } else { 1 },
+        what: what.into(),
+        energy_wh: wh,
+        outcome: outcome.into(),
+        ..Default::default()
+    };
+    for r in [
+        run(
+            "docker:open-webui",
+            "gemma3:27b",
+            "Ollama",
+            14,
+            3,
+            "",
+            18.0,
+            "done",
+        ),
+        run(
+            "docker:open-webui",
+            "gemma3:27b",
+            "Ollama",
+            95,
+            12,
+            "",
+            61.0,
+            "done",
+        ),
+        run(
+            "invokeai",
+            "FLUX.1 schnell",
+            "InvokeAI",
+            9,
+            2,
+            "Image generation",
+            14.0,
+            "done",
+        ),
+        run(
+            "invokeai",
+            "SDXL base 1.0",
+            "InvokeAI",
+            70,
+            1,
+            "Image generation: CUDA out of memory. Tried to allocate 2.60 GiB",
+            2.0,
+            "failed",
+        ),
+        run(
+            "gpu",
+            "",
+            "GPU",
+            130,
+            6,
+            "GPU busy; vmmem held the most VRAM",
+            40.0,
+            "done",
+        ),
+        run(
+            "proc:python main.py",
+            "qwen3:8b",
+            "Ollama",
+            60 * 12,
+            4,
+            "",
+            20.0,
+            "done",
+        ),
+        run(
+            "proc:python main.py",
+            "qwen3:8b",
+            "Ollama",
+            60 * 36,
+            5,
+            "",
+            22.0,
+            "done",
+        ),
+        run(
+            "proc:python main.py",
+            "qwen3:8b",
+            "Ollama",
+            60 * 60,
+            4,
+            "",
+            19.0,
+            "done",
+        ),
+        run(
+            "proc:python main.py",
+            "qwen3:8b",
+            "Ollama",
+            60 * 84,
+            4,
+            "",
+            21.0,
+            "done",
+        ),
+    ] {
+        store.add_ai_run(&r).unwrap();
+    }
+    shared.set_ai_runs_now(vec![AiRun {
+        app: "docker:open-webui".into(),
+        model: "gemma3:27b".into(),
+        source: "Ollama".into(),
+        started_at: now - Duration::seconds(40),
+        ended_at: now,
+        requests: 2,
+        outcome: "running".into(),
+        ..Default::default()
+    }]);
+    for (key, hint, ago_h) in [
+        ("docker:open-webui", "172.17.0.2", 0),
+        ("invokeai", "http://127.0.0.1:9090", 0),
+        ("proc:python main.py", "C:\\Python312\\python.exe", 12),
+    ] {
+        store
+            .see_caller(key, hint, now - Duration::days(4))
+            .unwrap();
+        store
+            .see_caller(key, "", now - Duration::hours(ago_h))
+            .unwrap();
+    }
+    let ev = |kind: &str,
+              source: &str,
+              ago_min: i64,
+              summary: &str,
+              detail: &str,
+              ctx: serde_json::Value| AiEvent {
+        at: now - Duration::minutes(ago_min),
+        kind: kind.into(),
+        source: source.into(),
+        summary: summary.into(),
+        detail: detail.into(),
+        context: ctx,
+        ext_key: format!("demo:{kind}:{ago_min}"),
+        ..Default::default()
+    };
+    // Half an hour of readings with a 5090 at work, for Live use.
+    for i in 0..900i64 {
+        let at = now - Duration::seconds(1800 - i * 2);
+        let mins_ago = (1800 - i * 2) / 60;
+        let busy = match mins_ago {
+            11..=14 => 72,
+            7..=9 => 96,
+            0 => 70,
+            _ => 3,
+        } + (i % 7) as u32;
+        shared.add_reading(forge_core::resources::Reading {
+            at,
+            cpu_percent: 12.0 + (i % 9) as f32,
+            ram_used_mb: 41_000 + (i % 13) as u64 * 40,
+            ram_total_mb: 96_000,
+            net_down_kbps: 20.0 + (i % 5) as f64 * 30.0,
+            net_up_kbps: 8.0,
+            disk_free_mb: Some(812_000),
+            gpus: vec![forge_core::monitor::GpuSnapshot {
+                index: 0,
+                name: "NVIDIA GeForce RTX 5090".into(),
+                vram_used_mb: if (7..=9).contains(&mins_ago) {
+                    31_400
+                } else {
+                    24_100
+                } + (i % 5) as u64 * 30,
+                vram_total_mb: 32_607,
+                util_percent: Some(busy),
+                temperature_c: Some(50 + busy / 3),
+                power_w: Some(45.0 + busy as f64 * 5.3),
+            }],
+            forge: Default::default(),
+            model_server: forge_core::resources::ProcessUse {
+                processes: 2,
+                ram_mb: 9_800,
+                cpu_percent: 4.0,
+            },
+            others: Default::default(),
+        });
+    }
+    for e in [
+        ev("driver_reset", "Windows event log (System: nvlddmkm 153)", 4, "The NVIDIA driver reset the GPU after it stopped responding.", "Error occurred on GPUID: 100",
+            json!({"running": ["InvokeAI on FLUX.1 schnell", "Open WebUI on gemma3:27b"], "vram_used_mb": 31_400, "vram_total_mb": 32_607, "gpu_temp_c": 81, "power_w": 571})),
+        ev("driver_reset", "Windows event log (System: Display 4101)", 60 * 26, "The display driver stopped responding and Windows restarted it (a TDR).", "Display driver nvlddmkm stopped responding and has successfully recovered.",
+            json!({"running": ["InvokeAI on FLUX.1 schnell"], "vram_used_mb": 31_900, "vram_total_mb": 32_607, "gpu_temp_c": 79, "power_w": 560})),
+        ev("out_of_vram", "InvokeAI's queue", 69, "InvokeAI ran out of VRAM with SDXL base 1.0.", "CUDA out of memory. Tried to allocate 2.60 GiB",
+            json!({"running": ["Forge task #3 on qwen3.8:27b", "Open WebUI on gemma3:27b"], "vram_used_mb": 31_200, "vram_total_mb": 32_607})),
+        ev("model_crash", "Ollama's log", 60 * 20, "Ollama: llama runner terminated: exit status 0xc0000409", "time=... level=ERROR msg=\"llama runner terminated\" error=\"exit status 0xc0000409\"", json!({})),
+        ev("container_stopped", "Docker", 60 * 70, "The invokeai container was killed for using too much memory (exit code 137), and Docker started it again.", "image ghcr.io/invoke-ai/invokeai · restarted 1 times", json!({})),
+    ] {
+        store.add_ai_event(&e).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn ai_use_shows_every_app_and_names_them() {
+    let paths = temp_paths("ai-use");
+    let (base, shared) = start(paths.clone()).await;
+    demo_ai_use(&shared);
+    let token = read_local_token(&paths.data_dir).unwrap();
+    let c = reqwest::Client::new();
+    let get = |path: &str| c.get(format!("{base}{path}")).bearer_auth(&token).send();
+    let d: Value = get("/api/ai-use?range=7d")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let apps: Vec<&str> = d["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        apps.contains(&"Open WebUI")
+            && apps.contains(&"InvokeAI")
+            && apps.contains(&"python main.py"),
+        "{apps:?}"
+    );
+    assert!(
+        d["total"]["problems"].as_i64().unwrap() >= 4,
+        "{}",
+        d["total"]
+    );
+    assert!(d["events"][0]["tips"]
+        .as_array()
+        .is_some_and(|t| !t.is_empty()));
+    let found = d["found"].as_array().unwrap();
+    let script = found
+        .iter()
+        .find(|f| f["key"] == "proc:python main.py")
+        .unwrap();
+    assert!(
+        script["usual"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("on 4 days")),
+        "{script}"
+    );
+    // Name the script; it shows by that name.
+    let r = c
+        .post(format!("{base}/api/ai-use/name"))
+        .bearer_auth(&token)
+        .json(&json!({"key": "proc:python main.py", "name": "Newsletter"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success());
+    let d: Value = get("/api/ai-use?range=7d")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(d["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|a| a["name"] == "Newsletter"));
+    let csv = get("/api/ai-use/runs.csv?range=7d")
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        csv.starts_with("started,ended,app,model") && csv.contains("Newsletter,qwen3:8b"),
+        "{csv}"
+    );
+    // The recent charts: any span from 5 minutes to 2 hours, with who was at work.
+    let r: Value = get("/api/resources?minutes=30")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r["minutes"], 30);
+    assert!(r["who"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w["name"] == "InvokeAI"));
+    assert_eq!(r["marks"].as_array().unwrap().len(), 1);
+    assert!(r["gpu_now"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|g| g["name"] == "Open WebUI"));
 }
