@@ -285,10 +285,10 @@ function bestFor(r, lu) {
   const turns = (lu && lu.turns) || {};
   const turnBox = (skill) => {
     const now = turns[skill] || 0;
-    const opts = [0, 0.1, 0.2, 0.3, 0.5].map((v) => [String(v), v ? Math.round(v * 100) + "%" : "Off"]);
-    const pick = select(opts, String(now), { "aria-label": "Share of " + skill + " work for other models", style: "width:auto" });
+    const opts = [0, 0.1, 0.2, 0.3, 0.5].map((v) => [String(v), v ? "+" + Math.round(v * 100) + "%" : "None"]);
+    const pick = select(opts, String(now), { "aria-label": "Extra share of " + skill + " work for models set to Use more", style: "width:auto" });
     pick.addEventListener("change", act(() => api("POST", "/api/lineup/turn", { skill, share: Number(pick.value) }),
-      Number(pick.value) ? Math.round(Number(pick.value) * 100) + "% of this work goes to models you switch on below" : "Turns off for this kind of work"));
+      Number(pick.value) ? "Up to " + Math.round(Number(pick.value) * 100) + "% more of this work goes to models set to Use more" : "No extra turns for this kind of work"));
     return pick;
   };
   if (!pcs.length) return null;
@@ -299,7 +299,7 @@ function bestFor(r, lu) {
       pcs.length > 1 && h("h3", { style: "margin-top:0" }, pc),
       h("div", { class: "table-wrap" }, h("table", {},
         h("tr", {}, h("th", {}, "Kind of work"), h("th", {}, "Forge picks"), h("th", {}, "Why"), h("th", {}, "Next best"),
-          h("th", { title: "A share of your own low-risk tasks of this kind (never epic steps) goes to the models you switched on with Give it a turn" }, "Others' turn")),
+          h("th", { title: "Extra share of your everyday tasks of this kind for the models you set to Use more or Use a lot under Installed models (never epic steps)" }, "Extra for Use more")),
         picks.map((p) => h("tr", {},
           h("td", {}, SKILL_TEXT[p.skill] || p.skill),
           h("td", {}, p.model ? h("strong", {}, p.model) : h("span", { class: "muted" }, "none")),
@@ -359,6 +359,21 @@ const FIT_TIP = {
   unknown: "Forge does not know this GPU's size or the model's.",
 };
 
+// How often Forge uses a model (lineup.rs Usage).
+const USAGE_OPTS = [["less", "Use less"], ["normal", "Normal"], ["more", "Use more"], ["lots", "Use a lot"]];
+const USAGE_HINT = {
+  less: "Passed to the next best about half the time",
+  normal: "Picked when it is the best fit",
+  more: "Also gets about 1 in 7 everyday tasks it is good at",
+  lots: "Also gets about 1 in 3 everyday tasks it is good at",
+};
+const USAGE_SAID = {
+  less: "Forge picks the next best model about half the time it would have picked this one",
+  normal: "Forge picks it when it is the best fit",
+  more: "it now also gets about 1 in 7 of your everyday tasks it is good at",
+  lots: "it now also gets about 1 in 3 of your everyday tasks it is good at",
+};
+
 // Each PC's installed models, loaded after the rest of the page because it
 // asks every model server.
 function installedSection() {
@@ -376,12 +391,17 @@ function installedSection() {
 }
 
 function backendModels(b, pulls, lu) {
-  const turnsOn = new Set(((lu && lu.models) || []).filter((m) => m.takes_turns).map((m) => m.model));
-  const turnSwitch = (model) => {
-    const box = h("input", { type: "checkbox", checked: turnsOn.has(model), "aria-label": "Give " + model + " a turn" });
-    box.addEventListener("change", act(() => api("POST", "/api/lineup/turn", { model, on: box.checked }),
-      box.checked ? model + " gets a turn at the kinds of work you set a share for" : model + " no longer takes turns"));
-    return h("label", { class: "row small muted", style: "gap:4px", title: "Let this model take a share of your low-risk tasks, set per kind of work under Best model for each kind of work" }, box, "Give it a turn");
+  const usageOf = new Map(((lu && lu.models) || []).map((m) => [m.model, m.usage || "normal"]));
+  const usageBox = (model) => {
+    const now = usageOf.get(model) || "normal";
+    const pick = select(USAGE_OPTS.map(([v, t]) => [v, t]), now,
+      { "aria-label": "How often Forge uses " + model, class: "usage usage-" + now, style: "width:auto" });
+    pick.addEventListener("change", act(async () => {
+      const r = await api("POST", "/api/lineup/turn", { model, usage: pick.value });
+      pick.className = "usage usage-" + pick.value;
+      return r;
+    }, () => model + ": " + USAGE_SAID[pick.value]));
+    return h("div", {}, pick, h("div", { class: "muted small", style: "margin-top:2px" }, USAGE_HINT[now]));
   };
   const name = h("input", { placeholder: "model name, e.g. qwen3:30b", "data-keep": "pull-" + b.backend, style: "width:240px" });
   const ref = (m) => ({ backend: b.backend, model: m });
@@ -402,7 +422,8 @@ function backendModels(b, pulls, lu) {
         h("span", { class: "muted" }, p.total ? gb(p.completed / 1048576) + " of " + gb(p.total / 1048576) + " GB" : "")),
       !p.done && h("div", { class: "track" }, h("div", { style: `width:${p.total ? (100 * p.completed) / p.total : 3}%` })))),
     b.reachable && (b.models.length ? h("div", { class: "table-wrap", style: "margin-top:10px" }, h("table", {},
-      h("tr", {}, h("th", {}, "Model"), h("th", { class: "num" }, "Size"), h("th", {}, "GPU"), h("th", { class: "num" }, "Runs"), h("th", {}, "Best at"), h("th", { class: "num" }, "Tokens/s"), h("th", {}, "")),
+      h("tr", {}, h("th", {}, "Model"), h("th", { class: "num" }, "Size"), h("th", {}, "Fits the GPU?"), h("th", { class: "num" }, "Runs"), h("th", {}, "Best at"), h("th", { class: "num" }, "Speed"),
+        b.manages && h("th", { title: "How often Forge picks this model when a task names none" }, "How often to use it"), h("th", {}, "")),
       b.models.map((m) => h("tr", { class: m.remove ? "suggest" : "" },
         h("td", {}, h("strong", {}, m.name), m.loaded && h("span", { class: "pill running", style: "margin-left:6px" }, "loaded"),
           h("div", { class: "muted small" }, [m.parameter_size, m.quantization, m.context_length && compact(m.context_length) + " context"].filter(Boolean).join(" · ")),
@@ -412,11 +433,12 @@ function backendModels(b, pulls, lu) {
         h("td", {}, h("span", { class: "pill fit-" + m.fit, title: FIT_TIP[m.fit] }, FIT_TEXT[m.fit]),
           m.needs_mb && h("div", { class: "muted small", title: "The model plus room for the context window Forge gives it on this PC." }, "needs " + gb(m.needs_mb) + " GB at " + compact(m.fit_ctx) + " context"),
           m.fit === "spills" && m.moe && h("div", { class: "small ok-text" }, "MoE: runs well from RAM")),
-        h("td", { class: "num" }, m.runs, h("div", { class: "muted small" }, m.last_used ? ago(m.last_used) : "never")),
-        h("td", { class: "small" }, m.leads.join(", ") || h("span", { class: "muted" }, "–")),
-        h("td", { class: "num" }, m.tokens_per_second ? m.tokens_per_second.toFixed(1) : "–"),
+        h("td", { class: "num", title: "Finished runs on this PC, and when it last ran" }, m.runs + (m.runs === 1 ? " run" : " runs"),
+          h("div", { class: "muted small" }, m.last_used ? "last " + ago(m.last_used) : "never used")),
+        h("td", { class: "small", title: "Kinds of work where it is Forge's first pick" }, m.leads.join(", ") || h("span", { class: "muted" }, "not first pick yet")),
+        h("td", { class: "num", title: "How fast it writes on this PC, in tokens (about ¾ of a word) per second" }, m.tokens_per_second ? m.tokens_per_second.toFixed(1) + " tokens/s" : h("span", { class: "muted small" }, "not measured")),
+        b.manages && h("td", {}, usageBox(m.name)),
         h("td", {}, b.manages && h("div", { class: "row", style: "justify-content:flex-end" },
-          turnSwitch(m.name),
           h("button", { class: "small", title: "Run a few of your past tasks with this model now", onclick: act(() => api("POST", "/api/models/trial", ref(m.name)), (r) => "Queued " + r.queued + " past tasks") }, "Try"),
           h("button", { class: "small danger", disabled: m.loaded ? "" : null, title: m.in_use ? "The default, a role's model, or pinned to a waiting task" : "Delete it from " + b.backend, onclick: act(async () => {
             const warn = m.in_use ? " It is the default, a role's model, or pinned to a waiting task." : "";
