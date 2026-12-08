@@ -400,6 +400,12 @@ pub(super) struct AddTask {
     pair_threshold: Option<u32>,
     #[serde(default)]
     pair_rounds: Option<u32>,
+    /// With `pair`: how bold the drafter is and how tough the reviewer
+    /// is, 1 to 5 (null: as Settings).
+    #[serde(default)]
+    pair_creativity: Option<u32>,
+    #[serde(default)]
+    pair_toughness: Option<u32>,
     /// Its result is important: kept at the top of To read until read,
     /// and it pings your phone when it finishes.
     #[serde(default)]
@@ -517,16 +523,14 @@ pub(super) async fn add_task(
     if b.pair && forge_core::pair::allowed(&task) {
         store.set_task_minds(task.id, forge_core::pair::ON)?;
         task.minds = forge_core::pair::ON;
-        if b.pair_threshold.is_some() || b.pair_rounds.is_some() {
-            forge_core::pair::set_style(
-                &store,
-                task.id,
-                &forge_core::pair::Style {
-                    threshold: b.pair_threshold,
-                    max_rounds: b.pair_rounds,
-                    ..Default::default()
-                },
-            )?;
+        let style = forge_core::pair::Style {
+            creativity: b.pair_creativity,
+            toughness: b.pair_toughness,
+            threshold: b.pair_threshold,
+            max_rounds: b.pair_rounds,
+        };
+        if style != forge_core::pair::Style::default() {
+            forge_core::pair::set_style(&store, task.id, &style)?;
         }
     } else if b.minds && forge_core::minds::allowed(&task) {
         store.set_task_minds(task.id, 1)?;
