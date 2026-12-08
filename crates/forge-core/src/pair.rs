@@ -286,6 +286,13 @@ pub struct Turn {
     pub used: Option<Used>,
     /// Why it did not finish, when it did not.
     pub error: Option<String>,
+    /// Why this turn is no use as it stands, when it finished but is not:
+    /// a revision that sent only its list of changes and not the whole
+    /// draft, or a review that could not review. Such a turn is tried
+    /// once more and does not count as a round.
+    pub broken: Option<String>,
+    /// A later try of this same turn replaced it.
+    pub redone: bool,
 }
 
 impl Turn {
@@ -408,10 +415,136 @@ pub fn turns(store: &Store, parent: &Task) -> Result<Vec<Turn>> {
             minutes,
             used: used_of(store, c.id)?,
             error,
+            broken: None,
+            redone: false,
         });
     }
     out.sort_by_key(|t| t.task_id);
+    mark(&mut out);
     Ok(out)
+}
+
+/// The words of a draft without its answers to the review points
+/// ("3. fixed: ...") and its "Complete: NN%" line: how much draft there is.
+fn draft_body(text: &str) -> usize {
+    crate::variety::strip_thinking(text)
+        .lines()
+        .filter(|l| {
+            let t = l.trim().trim_start_matches(['*', '-', '#', ' ']);
+            let lower = t.to_ascii_lowercase();
+            let digits = lower.chars().take_while(char::is_ascii_digit).count();
+            let rest = lower[digits..].trim_start_matches(['.', ')', ':', ' ', '*']);
+            let point = digits > 0 && (rest.starts_with("fixed") || rest.starts_with("disagree"));
+            !point && percent(t).is_none()
+        })
+        .map(|l| l.trim().chars().count())
+        .sum()
+}
+
+/// A draft at least this long (in characters) that a revision cut to
+/// under two fifths was most likely replaced by a list of changes.
+const WHOLE_DRAFT: usize = 1500;
+
+/// Why a finished turn is no use as it stands, if it is not. `prev_draft`
+/// is the size of the last whole draft before it.
+fn broken_why(t: &Turn, prev_draft: Option<usize>) -> Option<String> {
+    if t.status != TaskStatus::Done {
+        return None;
+    }
+    match t.who {
+        Who::A => {
+            let prev = prev_draft.filter(|n| *n >= WHOLE_DRAFT)?;
+            (t.round > 1 && t.has_text() && draft_body(&t.output) * 5 < prev * 2)
+                .then(|| "it sent only a list of changes, not the whole revised draft".to_string())
+        }
+        Who::B => {
+            if !t.has_text() {
+                return Some("the review came back empty".into());
+            }
+            let lower = crate::variety::strip_thinking(&t.output).to_ascii_lowercase();
+            const MISSING: [&str; 8] = [
+                "draft is missing",
+                "draft was missing",
+                "no draft",
+                "draft was not provided",
+                "draft is not provided",
+                "draft itself is missing",
+                "nothing to review",
+                "not the research draft",
+            ];
+            if t.percent.is_none_or(|p| p <= 10) && MISSING.iter().any(|m| lower.contains(m)) {
+                return Some("the reviewer said it was not given a draft to review".into());
+            }
+            t.percent
+                .is_none()
+                .then(|| "the review gave no \"Complete: NN%\" line".to_string())
+        }
+    }
+}
+
+/// Mark turns that are no use as they stand, and turns a later try
+/// replaced.
+fn mark(turns: &mut [Turn]) {
+    let mut prev_draft = None;
+    for t in turns.iter_mut() {
+        let why = broken_why(t, prev_draft);
+        if t.who == Who::A && t.has_text() && why.is_none() {
+            prev_draft = Some(draft_body(&t.output));
+        }
+        t.broken = why;
+    }
+    for i in 0..turns.len() {
+        let (who, round) = (turns[i].who, turns[i].round);
+        turns[i].redone = turns[i + 1..]
+            .iter()
+            .any(|t| t.who == who && t.round == round);
+    }
+}
+
+/// The turns that count: each turn's last try.
+pub fn counted(turns: &[Turn]) -> impl Iterator<Item = &Turn> {
+    turns.iter().filter(|t| !t.redone)
+}
+
+/// How many reviews there have been, each review counted once however
+/// many tries it took.
+pub fn reviews(turns: &[Turn]) -> usize {
+    counted(turns).filter(|t| t.who == Who::B).count()
+}
+
+/// Each review's (drafter %, reviewer %) at that review: the drafter's
+/// from the draft it reviewed.
+pub fn scores(turns: &[Turn]) -> Vec<(u32, u32)> {
+    let mut a = None;
+    let mut out = Vec::new();
+    for t in counted(turns) {
+        match t.who {
+            Who::A => a = t.percent.or(a),
+            Who::B => {
+                if let (Some(ap), Some(bp)) = (a, t.percent) {
+                    out.push((ap, bp));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Are the two drifting apart: the gap between them wider at the last
+/// review than at the one before, by at least 5 points, and at least 15
+/// points wide? Gives the gaps so far.
+pub fn drifting(turns: &[Turn]) -> Option<Vec<u32>> {
+    let gaps: Vec<u32> = scores(turns).iter().map(|(a, b)| a.abs_diff(*b)).collect();
+    let n = gaps.len();
+    (n >= 2 && gaps[n - 1] >= 15 && (gaps[n - 1] >= gaps[n - 2] + 5 || gaps[n - 1] > gaps[0] + 10))
+        .then_some(gaps)
+}
+
+fn gap_words(gaps: &[u32]) -> String {
+    gaps.iter()
+        .map(|g| g.to_string())
+        .collect::<Vec<_>>()
+        .join(" → ")
 }
 
 /// What comes next.
@@ -467,10 +600,22 @@ pub fn decide_from(turns: &[Turn], s: &Settings, from: usize) -> Next {
             if tries >= 2 { " in two tries" } else { "" }
         ));
     }
+    // A turn that finished but is no use (a revision with only its list
+    // of changes, a review that could not review): one more try, which
+    // does not count as a round.
+    if last.broken.is_some() {
+        let tries = turns
+            .iter()
+            .filter(|t| t.who == last.who && t.round == last.round)
+            .count();
+        if tries < 2 {
+            return Next::Turn(last.who, last.round);
+        }
+    }
     let since = turns.get(from.min(turns.len())..).unwrap_or_default();
     let minutes: f64 = since.iter().map(|t| t.minutes).sum();
-    let all_reviews = turns.iter().filter(|t| t.who == Who::B).count();
-    let reviews: Vec<&Turn> = since.iter().filter(|t| t.who == Who::B).collect();
+    let all_reviews = reviews(turns);
+    let reviews: Vec<&Turn> = counted(since).filter(|t| t.who == Who::B).collect();
     match last.who {
         // A draft or revision came back: the reviewer looks at it.
         Who::A => {
@@ -484,7 +629,7 @@ pub fn decide_from(turns: &[Turn], s: &Settings, from: usize) -> Next {
             let ap = turns
                 .iter()
                 .rev()
-                .find(|t| t.who == Who::A)
+                .find(|t| t.who == Who::A && !t.redone)
                 .and_then(|t| t.percent)
                 .unwrap_or(0);
             let bp = last.percent.unwrap_or(0);
@@ -494,9 +639,16 @@ pub fn decide_from(turns: &[Turn], s: &Settings, from: usize) -> Next {
                     s.threshold
                 ));
             }
+            // When they stop apart and the gap has been growing, say so.
+            let apart = drifting(turns).map_or(String::new(), |g| {
+                format!(
+                    "; they drifted apart (gap {} points), so the final answer lists what they still disagree on",
+                    gap_words(&g)
+                )
+            });
             if all_reviews as u32 >= s.max_rounds {
                 return Next::Finish(format!(
-                    "it reached the cap of {} reviews (reviewer {bp}%, drafter {ap}%)",
+                    "it reached the cap of {} reviews (reviewer {bp}%, drafter {ap}%){apart}",
                     s.max_rounds
                 ));
             }
@@ -508,7 +660,7 @@ pub fn decide_from(turns: &[Turn], s: &Settings, from: usize) -> Next {
             let n = ps.len();
             if n >= 3 && ps[n - 1].max(ps[n - 2]) <= ps[n - 3] {
                 return Next::Finish(format!(
-                    "two rounds went by without the reviewer's % rising ({}% → {}% → {}%)",
+                    "two rounds went by without the reviewer's % rising ({}% → {}% → {}%){apart}",
                     ps[n - 3],
                     ps[n - 2],
                     ps[n - 1]
@@ -541,8 +693,8 @@ where NN is how complete and well-supported the draft is now.";
 
 const REVISE: &str = "You are the drafter in a research pair. Below is your latest draft and the \
 reviewer's points. Revise the draft. First answer each numbered point on its own line: \"N. fixed: what \
-you changed\" or \"N. disagree: why\". Then give the whole revised draft (not just the changes). \
-Change no files or settings outside your own notes. End with one line: \"Complete: NN%\" and a short \
+you changed\" or \"N. disagree: why\". Then give the whole revised draft (not just the changes): the reviewer sees only what you write \
+in this turn, so a list of changes alone leaves it nothing to review. Change no files or settings outside your own notes. End with one line: \"Complete: NN%\" and a short \
 reason.";
 
 /// Added to the finishing run's instructions.
@@ -562,7 +714,7 @@ still disagree on (skip it when there was no review).";
 pub fn finish_material(store: &Store, task: &Task) -> Result<Vec<(String, String)>> {
     let mut out = Vec::new();
     for t in turns(store, task)? {
-        if !t.has_text() {
+        if !t.has_text() || (t.redone && t.broken.is_some()) {
             continue;
         }
         let model = t.model.as_deref().unwrap_or("?");
@@ -571,10 +723,12 @@ pub fn finish_material(store: &Store, task: &Task) -> Result<Vec<(String, String
         } else {
             "reviewer"
         };
-        let cut = if t.status == TaskStatus::Done {
-            ""
+        let cut = if let Some(why) = &t.broken {
+            format!(", not used as it stands: {why}")
+        } else if t.status == TaskStatus::Done {
+            String::new()
         } else {
-            ", cut short: it ran out of turns and wrote up what it had"
+            ", cut short: it ran out of turns and wrote up what it had".into()
         };
         out.push((
             format!("{} ({role}, {model}{cut})", label(t.who, t.round)),
@@ -605,37 +759,123 @@ fn turn_spec(
     let review = format!("{REVIEW}{}", toughness_words(toughness));
     let task = format!("The task:\n{}\n{}", parent.title.trim(), parent.spec.trim());
     let cut = |s: &str| crate::tools::truncate_middle(s.trim(), 12_000);
-    let last_draft = turns.iter().rev().find(|t| t.who == Who::A && t.has_text());
-    let last_review = turns.iter().rev().find(|t| t.who == Who::B && t.has_text());
-    // A try of this same turn that ended with nothing: keep this one short.
-    let again = if turns
+    // The latest whole draft, and a later revision that sent only its
+    // list of changes (kept so its notes are not lost).
+    let whole = turns
         .iter()
-        .any(|t| t.who == who && t.round == round && !t.has_text())
+        .rev()
+        .find(|t| t.who == Who::A && t.has_text() && t.broken.is_none());
+    let changes_only = turns
+        .iter()
+        .rev()
+        .find(|t| t.who == Who::A && t.has_text())
+        .filter(|t| t.broken.is_some() && !t.redone);
+    let last_review = turns
+        .iter()
+        .rev()
+        .find(|t| t.who == Who::B && t.has_text() && t.broken.is_none())
+        .or_else(|| turns.iter().rev().find(|t| t.who == Who::B && t.has_text()));
+    let draft_text = |label: &str| {
+        let mut d = whole.map_or(String::new(), |t| cut(&t.output));
+        if let Some(c) = changes_only {
+            d = format!(
+                "{d}\n\n--- {label} (round {}): much shorter than the draft above, so most likely only a list \
+                 of changes; take them as made to the draft above ---\n{}",
+                c.round,
+                cut(&c.output)
+            );
+        }
+        d
+    };
+    // A try of this same turn that came to nothing: say why, and keep this
+    // one on track.
+    let tries: Vec<&Turn> = turns
+        .iter()
+        .filter(|t| t.who == who && t.round == round)
+        .collect();
+    let again = if tries
+        .iter()
+        .any(|t| !t.has_text() && t.status != TaskStatus::Done)
     {
         RETRY
+    } else if tries.iter().any(|t| t.broken.is_some()) {
+        if who == Who::A {
+            RETRY_WHOLE
+        } else {
+            RETRY_REVIEW
+        }
     } else {
         ""
     };
+    // Drifting apart: tell both plainly, with the numbers.
+    let apart = drifting(turns).map(|g| {
+        let (ap, bp) = scores(turns).last().copied().unwrap_or_default();
+        (gap_words(&g), ap, bp)
+    });
+    let stalemate = match (&apart, who) {
+        (Some((g, ap, bp)), Who::A) => format!(
+            "\n\nYou two are drifting apart: you rate the draft {ap}% and the reviewer {bp}% (gap {g} points \
+             over the reviews). Marking a point \"fixed\" has not satisfied the reviewer. For each point it \
+             raises again, either change the draft properly (show the evidence or source in the draft itself) \
+             or answer \"disagree\" with your reason; do not call it fixed again. Rate the draft as a strict \
+             reviewer would."
+        ),
+        (Some((g, ap, bp)), Who::B) => format!(
+            "\n\nYou two are drifting apart: the drafter rates it {ap}% and you {bp}% (gap {g} points). Be \
+             specific so the gap can close: for each of your earlier points, say whether it is now dealt with \
+             (drop it if so) or what exactly is still wrong, and name the few changes that would get the draft \
+             to the bar. Do not raise new minor points now."
+        ),
+        _ => String::new(),
+    };
+    // The reviewer's own last review, so it checks its points off rather
+    // than starting afresh.
+    let own_last = (who == Who::B && round > 1)
+        .then(|| last_review.filter(|t| t.round < round))
+        .flatten()
+        .map_or(String::new(), |t| {
+            format!(
+                "\n\n--- Your last review (round {}): first say for each point whether the draft now deals \
+                 with it ---\n{}",
+                t.round,
+                cut(&t.output)
+            )
+        });
     let ask = match (who, round) {
         (Who::A, 1) => format!("{task}\n\n{draft}"),
         (Who::B, _) => format!(
-            "{task}\n\n{review}\n\n--- The drafter's latest draft (round {round}) ---\n{}",
-            last_draft.map_or(String::new(), |t| cut(&t.output))
+            "{task}\n\n{review}{stalemate}\n\n--- The drafter's latest draft (round {}) ---\n{}{own_last}",
+            whole.map_or(round, |t| t.round),
+            draft_text("The drafter's latest notes")
         ),
         (Who::A, _) => format!(
-            "{task}\n\n{revise}\n\n--- Your latest draft ---\n{}\n\n--- The reviewer's points (round {}) ---\n{}",
-            last_draft.map_or(String::new(), |t| cut(&t.output)),
+            "{task}\n\n{revise}{stalemate}\n\n--- Your latest draft ---\n{}\n\n--- The reviewer's points (round {}) ---\n{}",
+            draft_text("Your last notes"),
             round - 1,
             last_review.map_or(String::new(), |t| cut(&t.output))
         ),
     };
-    format!("{ask}{again}")
+    format!("{ask}{again}{ALONE}")
 }
+
+/// Every turn: its reply is the hand-over.
+const ALONE: &str = "\n\nOnly the other model reads this turn, and nobody can answer questions during it: \
+do not ask the person anything and do not save the answer to a file. Write your whole answer as your reply.";
 
 /// Added to a turn whose last try ran out of turns with nothing written.
 const RETRY: &str = "\n\nThe last try at this turn used up all its model turns looking things up and \
 wrote nothing. This time keep it short: no more than six searches or page reads, then write. A shorter \
 answer that is written beats a thorough one that is not; say what you could not check.";
+
+/// Added to a revision whose last try sent only its list of changes.
+const RETRY_WHOLE: &str = "\n\nYour last try at this revision sent only the list of changes, not the \
+draft. The reviewer sees only what you write in this turn, so this time give the whole revised draft, \
+start to finish, after your answers to the points.";
+
+/// Added to a review whose last try could not review.
+const RETRY_REVIEW: &str = "\n\nThe last try at this review could not review (it found no draft, or gave \
+no \"Complete: NN%\" line). The drafter's draft is above, with any notes it added after: review that, \
+and end with the Complete line.";
 
 /// Add the next turn as a child step; the task waits for it.
 pub fn add_turn(store: &Store, parent: &Task, pair: &Pair, who: Who, round: u32) -> Result<Task> {
@@ -799,7 +1039,7 @@ pub fn more_rounds(store: &Store, task: &Task, extra: u32) -> Result<u32> {
         bail!("the rounds are still going; change Most rounds instead");
     }
     let turns = turns(store, task)?;
-    let reviews = turns.iter().filter(|t| t.who == Who::B).count() as u32;
+    let reviews = reviews(&turns) as u32;
     if reviews >= MOST_ROUNDS {
         bail!("this pair already had {reviews} reviews, the most one task may have");
     }
@@ -851,6 +1091,8 @@ mod tests {
             minutes: 5.0,
             used: None,
             error: None,
+            broken: None,
+            redone: false,
         }
     }
     use TaskStatus::Done;
@@ -1008,6 +1250,192 @@ mod tests {
         let p = pair_of(&store, t.id).unwrap().unwrap();
         assert_eq!((p.finished, p.more_from), (None, 1));
         assert_eq!(effective(&store, t.id).unwrap().max_rounds, 2);
+    }
+
+    #[test]
+    fn a_turn_that_came_to_nothing_is_tried_again_and_not_counted() {
+        let s = Settings {
+            max_rounds: 2,
+            ..Default::default()
+        };
+        let mut t = vec![
+            turn(Who::A, 1, 60, Done),
+            turn(Who::B, 1, 50, Done),
+            turn(Who::A, 2, 85, Done),
+        ];
+        // Revision 1 sent only its changes: asked again.
+        t[2].broken = Some("only changes".into());
+        assert_eq!(decide(&t, &s), Next::Turn(Who::A, 2));
+        // Its second try is the same: the review goes ahead anyway.
+        t[2].redone = true;
+        let mut again = turn(Who::A, 2, 85, Done);
+        again.task_id = 10;
+        again.broken = Some("only changes".into());
+        t.push(again);
+        assert_eq!(decide(&t, &s), Next::Turn(Who::B, 2));
+        // The review says the draft is missing: asked again, and the cap
+        // of 2 reviews does not stop it.
+        let mut b = turn(Who::B, 2, 0, Done);
+        b.task_id = 11;
+        b.broken = Some("no draft".into());
+        t.push(b);
+        assert_eq!(decide(&t, &s), Next::Turn(Who::B, 2));
+        t.last_mut().unwrap().redone = true;
+        let mut b = turn(Who::B, 2, 70, Done);
+        b.task_id = 12;
+        t.push(b);
+        assert_eq!(reviews(&t), 2);
+        assert!(matches!(decide(&t, &s), Next::Finish(w) if w.contains("cap of 2 reviews")));
+    }
+
+    #[test]
+    fn drifting_apart_is_named_and_both_are_told() {
+        let s = Settings::default();
+        // As seen: drafter 80, 85, 82; reviewer 60, 40, 40.
+        let t = vec![
+            turn(Who::A, 1, 80, Done),
+            turn(Who::B, 1, 60, Done),
+            turn(Who::A, 2, 85, Done),
+            turn(Who::B, 2, 40, Done),
+        ];
+        assert_eq!(drifting(&t), Some(vec![20, 45]));
+        assert_eq!(decide(&t, &s), Next::Turn(Who::A, 3));
+        let parent = Task {
+            title: "Q".into(),
+            ..turn_task()
+        };
+        let a3 = turn_spec(&parent, Who::A, 3, &t, (3, 3));
+        assert!(a3.contains("drifting apart") && a3.contains("gap 20 → 45"));
+        let mut t = t;
+        t[3].output = "1. Polls are unsourced.\nComplete: 40%".into();
+        t.push(turn(Who::A, 3, 82, Done));
+        let b3 = turn_spec(&parent, Who::B, 3, &t, (3, 3));
+        assert!(b3.contains("Do not raise new minor points"));
+        assert!(b3.contains("Your last review (round 2)") && b3.contains("Polls are unsourced"));
+        t.push(turn(Who::B, 3, 40, Done));
+        let Next::Finish(why) = decide(&t, &s) else {
+            panic!()
+        };
+        assert!(
+            why.contains("drifted apart (gap 20 → 45 → 42 points)"),
+            "{why}"
+        );
+        // Coming together is not drifting.
+        let t = vec![
+            turn(Who::A, 1, 80, Done),
+            turn(Who::B, 1, 50, Done),
+            turn(Who::A, 2, 85, Done),
+            turn(Who::B, 2, 70, Done),
+        ];
+        assert_eq!(drifting(&t), None);
+        assert!(!turn_spec(&parent, Who::A, 3, &t, (3, 3)).contains("drifting"));
+    }
+
+    fn turn_task() -> Task {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .add_task(&NewTask {
+                project: "p".into(),
+                title: "Q".into(),
+                ..Default::default()
+            })
+            .unwrap()
+    }
+
+    fn answer(store: &Store, task: &Task, text: &str) {
+        let run = store.start_run(task.id, "local", "m", None).unwrap();
+        store
+            .finish_run(run, crate::store::RunStatus::Succeeded, text, None, None)
+            .unwrap();
+        store.set_task_status(task.id, Done).unwrap();
+    }
+
+    #[test]
+    fn a_revision_with_only_its_changes_is_asked_again_and_the_reviewer_gets_the_whole_draft() {
+        let store = Store::open_in_memory().unwrap();
+        let t = store
+            .add_task(&NewTask {
+                project: "p".into(),
+                title: "The 2026 election".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store.set_task_minds(t.id, ON).unwrap();
+        let t = store.get_task(t.id).unwrap().unwrap();
+        let draft = format!(
+            "# The 2026 election\n{}\nComplete: 60% thin on polls",
+            "The fiscal gap and the polling both matter here. ".repeat(60)
+        );
+        let a1 = start(&store, &t, "flint:40b", "gemma4:31b", "far apart").unwrap();
+        answer(&store, &a1, &draft);
+        let p = pair_of(&store, t.id).unwrap().unwrap();
+        let b1 = add_turn(&store, &t, &p, Who::B, 1).unwrap();
+        answer(
+            &store,
+            &b1,
+            "1. Add the 2026 results.\n2. Cite Ipsos.\nComplete: 55% gaps",
+        );
+        let a2 = add_turn(&store, &t, &p, Who::A, 2).unwrap();
+        assert!(a2.spec.contains("the reviewer sees only what you write"));
+        let changes = "1. fixed: removed the 13.3% gap\n2. fixed: streamlined Ipsos polling\n\
+                       All five points addressed.\nComplete: 85% - all five reviewer points addressed";
+        answer(&store, &a2, changes);
+        let ts = turns(&store, &t).unwrap();
+        assert!(ts[2].broken.as_deref().unwrap().contains("list of changes"));
+        assert!(ts[0].broken.is_none() && ts[1].broken.is_none());
+        assert_eq!(decide(&ts, &load(&store).unwrap()), Next::Turn(Who::A, 2));
+        let a2b = add_turn(&store, &t, &p, Who::A, 2).unwrap();
+        assert!(a2b.spec.contains("sent only the list of changes"));
+        // Its latest draft is still the whole first draft, with the notes.
+        assert!(a2b.spec.contains("The fiscal gap and the polling"));
+        assert!(a2b.spec.contains("streamlined Ipsos"));
+        answer(&store, &a2b, changes);
+        let ts = turns(&store, &t).unwrap();
+        assert!(ts[2].redone && !ts[3].redone && ts[3].broken.is_some());
+        assert_eq!(decide(&ts, &load(&store).unwrap()), Next::Turn(Who::B, 2));
+        // The reviewer gets the whole draft and the changes made to it.
+        let b2 = add_turn(&store, &t, &p, Who::B, 2).unwrap();
+        assert!(b2.spec.contains("The fiscal gap and the polling"));
+        assert!(b2.spec.contains("streamlined Ipsos"));
+        assert!(!b2.spec.contains("could not review"));
+        // A review that says there is no draft is tried again.
+        answer(
+            &store,
+            &b2,
+            "1. **Critical Failure: The draft is missing.** Only a log of changes.\nComplete: 0% - no draft",
+        );
+        let ts = turns(&store, &t).unwrap();
+        assert!(ts[4]
+            .broken
+            .as_deref()
+            .unwrap()
+            .contains("not given a draft"));
+        assert_eq!(reviews(&ts), 2);
+        assert_eq!(decide(&ts, &load(&store).unwrap()), Next::Turn(Who::B, 2));
+        let b2b = add_turn(&store, &t, &p, Who::B, 2).unwrap();
+        assert!(b2b.spec.contains("could not review"));
+        answer(&store, &b2b, "1. Fine.\nComplete: 90% good");
+        let ts = turns(&store, &t).unwrap();
+        assert_eq!(reviews(&ts), 2);
+        // The finish is not handed the tries that were replaced.
+        let m = finish_material(&store, &t).unwrap();
+        assert_eq!(m.len(), 4, "{m:?}");
+        assert!(m[2].0.contains("not used as it stands"));
+    }
+
+    #[test]
+    fn a_real_revision_or_review_is_not_marked() {
+        let long = format!("{}\nComplete: 70%", "Words of a real draft. ".repeat(100));
+        let mut a = turn(Who::A, 2, 80, Done);
+        a.output = format!("1. fixed: tightened\n{}", "Shorter but whole. ".repeat(50));
+        assert!(broken_why(&a, Some(draft_body(&long))).is_none());
+        let mut b = turn(Who::B, 1, 40, Done);
+        b.output = "1. There is no draft section on costs.\nComplete: 40% thin".into();
+        b.percent = percent(&b.output);
+        assert!(broken_why(&b, None).is_none());
+        b.output = "1. Weak.".into();
+        b.percent = None;
+        assert!(broken_why(&b, None).unwrap().contains("Complete"));
     }
 
     #[test]

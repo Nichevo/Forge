@@ -225,7 +225,7 @@ function pairDebate(t, turns) {
   const going = turns.find((m) => m.working);
   const next = turns.find((m) => m.pending);
   const done = turns.filter((m) => !m.working && !m.pending);
-  const reviews = done.filter((m) => m.pair_who === "B").length;
+  const reviews = done.filter((m) => m.pair_who === "B" && !m.redone).length;
   const lastPct = (who) => { const x = [...done].reverse().find((m) => m.pair_who === who && m.percent != null); return x ? x.percent + "%" : null; };
   const where = going ? going.label + " by " + (going.model || "the " + going.role) + " is being written now"
     : next ? next.label + " is next"
@@ -243,9 +243,12 @@ function pairDebate(t, turns) {
         : m.working ? liveReply(m.live || "")
         : m.failed ? h("span", {}, h("b", {}, "This turn did not finish: "), m.body || "no answer")
         : markdown(m.body);
+      // A turn that finished but was no use: tried once more, not counted.
+      const why = m.broken && h("div", { class: "small muted", style: "margin-top:6px" },
+        "Not counted as a round: " + m.broken + (m.redone ? ". Forge asked for it again." : "."));
       return h("div", { class: "event msg model pair-" + (m.pair_who === "A" ? "a" : "b"), "data-turn": m.task_id },
         h("div", { class: "who" }, head),
-        h("div", { class: "bubble" }, body),
+        h("div", { class: "bubble" }, body, why),
         m.tools && toolsFolded(m.tools),
         m.run && h("div", { class: "pair-stats small muted" },
           [m.run.model + (m.run.backend ? " on " + m.run.backend : ""), m.run.total_ms ? "took " + secs(m.run.total_ms) : "",

@@ -492,7 +492,9 @@ impl Toolbox {
         if self.can_check_back {
             out.push(check_back_spec());
         }
-        out.push(ask_human_spec());
+        if self.may_ask_human {
+            out.push(ask_human_spec());
+        }
         if self.may_ask_space {
             out.push(spec(
                 "ask_for_space",
