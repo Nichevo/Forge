@@ -305,14 +305,27 @@ pub fn settle_probe(
     let words = s.plan.probe.as_ref().map(Probe::words).unwrap_or_default();
     s.state.probe_checks += 1;
     s.state.probe_at = Some(now);
+    let mut failed_again = false;
+    let looked = seen.is_ok();
     let fire = match seen {
         Err(e) => {
+            // The first failure runs the model, which can say what is
+            // wrong. While it keeps failing, it doesn't run again each
+            // time: a page that is down for a day would otherwise cost a
+            // model run on every look.
+            let again = !s.state.probe_error.is_empty();
             s.state.probe_error = format!("{e:#}");
-            s.state.probe_change = format!(
-                "Forge's own check of {words} failed ({}), so it could not tell whether anything changed.",
-                s.state.probe_error
-            );
-            true
+            if again {
+                s.state.probe_change.clear();
+                failed_again = true;
+                false
+            } else {
+                s.state.probe_change = format!(
+                    "Forge's own check of {words} failed ({}), so it could not tell whether anything changed.",
+                    s.state.probe_error
+                );
+                true
+            }
         }
         Ok(text) => {
             s.state.probe_error.clear();
@@ -344,16 +357,20 @@ pub fn settle_probe(
             }
         }
     };
-    s.state.probe_seen_at = Some(now);
+    // "Changed since" counts from the last look that worked.
+    if looked {
+        s.state.probe_seen_at = Some(now);
+    }
     if !fire {
-        store.add_schedule_run(
-            s.id,
-            None,
-            s.state.runs,
-            "check",
-            Outcome::Skipped,
-            &format!("No change in {words}, so no model run."),
-        )?;
+        let note = if failed_again {
+            format!(
+                "Forge's own check of {words} failed again ({}), so no model run until it works.",
+                s.state.probe_error
+            )
+        } else {
+            format!("No change in {words}, so no model run.")
+        };
+        store.add_schedule_run(s.id, None, s.state.runs, "check", Outcome::Skipped, &note)?;
         store.set_schedule_fired(s.id, now)?;
         if s.plan.kind == Kind::Watch {
             s.state.next_at = None;
@@ -472,6 +489,15 @@ mod tests {
         assert!(s.state.probe_change.contains("+ $99"));
         assert!(settle_probe(&store, &mut s, now, Err(anyhow::anyhow!("timed out"))).unwrap());
         assert!(s.state.probe_change.contains("could not tell"));
+        assert!(
+            !settle_probe(&store, &mut s, now, Err(anyhow::anyhow!("timed out"))).unwrap(),
+            "failing again: no run"
+        );
+        assert!(
+            !settle_probe(&store, &mut s, now, Ok("$99".into())).unwrap(),
+            "working again and unchanged since the last good look: no run"
+        );
+        assert!(s.state.probe_error.is_empty());
         let runs = store.schedule_runs(s.id, 10).unwrap();
         assert!(runs
             .iter()
