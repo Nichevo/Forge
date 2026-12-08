@@ -490,6 +490,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/memory/:id/approve", post(gui_api::memory_approve))
         .route("/api/memory/:id/archive", post(gui_api::memory_archive))
         .route("/api/memory/:id/privacy", post(gui_api::memory_privacy))
+        .route("/api/memory/:id/project", post(gui_api::memory_project))
         .route("/api/memory/:id/history", get(gui_api::memory_history))
         .route("/api/memory/:id/restore", post(gui_api::memory_restore))
         .route("/api/memory/:id/keep", post(gui_api::memory_keep))

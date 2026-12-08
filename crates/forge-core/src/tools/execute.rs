@@ -407,6 +407,13 @@ impl Toolbox {
             .ok_or_else(|| anyhow!("memory is not available"))?;
         let tainted = self.guard.is_tainted();
         let ask = self.guard.profile().memory == Mode::Ask;
+        // Kept to this project: asked for, a project fact, or a project
+        // that keeps to its own memory.
+        let project = match &m.view {
+            Some(v) if v.only_own || s("for") == "this_project" => v.project.clone(),
+            Some(v) if s("type") == "project" && s("for") != "every_task" => v.project.clone(),
+            _ => String::new(),
+        };
         let f = m.add(
             &crate::memory::NewFact {
                 body: s("fact"),
@@ -417,14 +424,20 @@ impl Toolbox {
                     .map(|t| format!("task:{t}"))
                     .unwrap_or_else(|| "task".into()),
                 pending: tainted || ask,
+                project,
                 ..Default::default()
             },
             &self.secrets,
         )?;
-        Ok(local(if f.status == crate::memory::Status::Pending {
-            format!("Saved as {} for the person to approve (this task read web content, or the profile asks first).", f.id)
+        let kept = if f.project.is_empty() {
+            String::new()
         } else {
-            format!("Remembered as {}.", f.id)
+            format!(" Only tasks in project {} will be given it.", f.project)
+        };
+        Ok(local(if f.status == crate::memory::Status::Pending {
+            format!("Saved as {} for the person to approve (this task read web content, or the profile asks first).{kept}", f.id)
+        } else {
+            format!("Remembered as {}.{kept}", f.id)
         }))
     }
 

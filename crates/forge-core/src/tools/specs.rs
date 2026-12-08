@@ -375,7 +375,8 @@ impl Toolbox {
                 json!({"type":"object","properties":{
                     "fact":{"type":"string"},
                     "type":{"type":"string","enum":["user","preference","project","reference","fact"]},
-                    "confidence":{"type":"string","enum":["high","medium","low"]}},"required":["fact"]}),
+                    "confidence":{"type":"string","enum":["high","medium","low"]},
+                    "for":{"type":"string","enum":["this_project","every_task"],"description":"this_project keeps it to this project's tasks (its conventions, its folders); every_task for things true everywhere. Type project defaults to this_project."}},"required":["fact"]}),
             ));
         }
         if !self.connections.is_empty() {

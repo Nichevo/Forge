@@ -62,6 +62,7 @@ pub fn about_person(env: &Env, store: &Store, zone: chrono_tz::Tz, cloud: bool) 
                 .iter()
                 .filter(|f| {
                     f.status == crate::memory::Status::Active
+                        && f.project.is_empty()
                         && f.tags.iter().any(|t| t == ABOUT_YOU_TAG)
                 })
                 .take(20)

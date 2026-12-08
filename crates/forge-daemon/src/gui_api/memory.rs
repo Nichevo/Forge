@@ -77,6 +77,9 @@ pub async fn memory_list(
         "suggested_rules": forge_core::rules::suggestions(&store)?,
         "added_since_tidy": memory.added_since_tidy(),
         "tidy_after_new": shared.env.config.memory.tidy_after_new,
+        "projects": store.list_projects()?.into_iter().map(|p| json!({
+            "name": p.name, "only_own": p.defaults.memory_only_own,
+        })).collect::<Vec<_>>(),
     })))
 }
 
@@ -89,6 +92,9 @@ pub struct AddFact {
     tags: Vec<String>,
     /// `private` or `shared`; the default for its kind if unset.
     privacy: Option<forge_core::memory::Privacy>,
+    /// Keep it to one project's tasks; empty for every task.
+    #[serde(default)]
+    project: String,
 }
 
 pub(super) fn fact() -> String {
@@ -112,6 +118,7 @@ pub async fn memory_add(
             tags: b.tags,
             pending: false,
             privacy: b.privacy,
+            project: b.project,
         },
         &shared.env.secrets,
     )?;
@@ -157,6 +164,30 @@ pub async fn memory_privacy(
     require_local(&device)?;
     let store = shared.store()?;
     let f = shared.env.memory(&store)?.set_privacy(&id, b.privacy)?;
+    Ok(Json(fact_json(&f)))
+}
+
+#[derive(Deserialize)]
+pub struct SetProject {
+    /// The project's name; empty for every task.
+    #[serde(default)]
+    project: String,
+}
+
+/// Keep a fact to one project's tasks, or give it to every task.
+pub async fn memory_project(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(id): Path<String>,
+    Json(b): Json<SetProject>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let project = b.project.trim();
+    if !project.is_empty() && store.get_project(project)?.is_none() {
+        return Err(anyhow::anyhow!("there is no project called '{project}'").into());
+    }
+    let f = shared.env.memory(&store)?.set_project(&id, project)?;
     Ok(Json(fact_json(&f)))
 }
 

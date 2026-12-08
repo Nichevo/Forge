@@ -201,6 +201,13 @@ const HELP = {
   "Using the GPU right now": [
     "Who has work on the GPU this moment: Forge's tasks, other apps using Ollama, InvokeAI's queue, and models that only sit loaded (they hold VRAM but do no work). Other apps are found by who is connected to Ollama and which model it was last asked for.",
   ],
+  "How searching works": [
+    "Docs are found two ways: by the words in your search, and by meaning (a small embedding model reads each section once, in the background, when the PC is free). The two lists are merged, then a chat model reads the best few and drops ones that don't answer the question.",
+    "A pack shows **by meaning** once its sections are ready. Turn meaning search off to use words only.",
+  ],
+  "Remembered": [
+    "Facts kept for every task, or only for one project. Pick a project on a fact to keep it there. In a project's settings you can also say its tasks get only that project's facts.",
+  ],
   "Running commands": [
     "Builds, test runs and servers that tasks started in the background. The task keeps working meanwhile, and the output goes back to it at its next step when the command ends, so it never has to sit and wait.",
     "**Stop** ends the command and every program it started (on Windows, the whole tree under cmd.exe). A task's commands also stop when its run ends, and any command stops after an hour. Ended commands stay listed for a day.",

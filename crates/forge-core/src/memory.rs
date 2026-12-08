@@ -158,6 +158,10 @@ pub struct Fact {
     /// When you last said it is still true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed: Option<NaiveDate>,
+    /// The project it belongs to: only that project's tasks are given it.
+    /// Empty for a fact every task may use.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project: String,
     #[serde(skip)]
     pub body: String,
 }
@@ -212,7 +216,7 @@ fn mentioned_models(body: &str) -> Vec<String> {
 impl Fact {
     pub fn render(&self) -> String {
         format!(
-            "---\nid: {}\ntype: {}\nsource: {}\ndate: {}\n{}confidence: {}\nstatus: {}\nprivacy: {}\ntags: [{}]\n---\n\n{}\n",
+            "---\nid: {}\ntype: {}\nsource: {}\ndate: {}\n{}{}confidence: {}\nstatus: {}\nprivacy: {}\ntags: [{}]\n---\n\n{}\n",
             self.id,
             self.kind,
             self.source.replace('\n', " "),
@@ -220,6 +224,11 @@ impl Fact {
             self.confirmed
                 .map(|d| format!("confirmed: {d}\n"))
                 .unwrap_or_default(),
+            if self.project.trim().is_empty() {
+                String::new()
+            } else {
+                format!("project: {}\n", self.project.replace('\n', " ").trim())
+            },
             self.confidence,
             self.status.as_str(),
             self.privacy.as_str(),
@@ -282,6 +291,7 @@ impl Fact {
             tags: Vec::new(),
             privacy: Privacy::Shared,
             confirmed: None,
+            project: String::new(),
             body: body.trim_start_matches('-').trim().to_string(),
         };
         let mut privacy = None;
@@ -297,6 +307,7 @@ impl Fact {
                 "date" => f.date = v.parse().context("date must look like 2026-11-30")?,
                 "confidence" => f.confidence = v.into(),
                 "confirmed" => f.confirmed = v.parse().ok(),
+                "project" => f.project = v.to_string(),
                 "status" => {
                     f.status = match v {
                         "pending" => Status::Pending,
@@ -343,6 +354,28 @@ pub struct NewFact {
     pub pending: bool,
     /// Who may see it; the default for its kind if unset.
     pub privacy: Option<Privacy>,
+    /// The project it belongs to; empty for every task.
+    pub project: String,
+}
+
+/// Which project is reading memory: facts kept to other projects are left
+/// out, and with `only_own` (a project set to keep to its own memory) so
+/// are facts for every task.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProjectView {
+    pub project: String,
+    pub only_own: bool,
+}
+
+impl ProjectView {
+    pub fn sees(&self, fact_project: &str) -> bool {
+        let p = fact_project.trim();
+        if p.is_empty() {
+            !self.only_own
+        } else {
+            p.eq_ignore_ascii_case(self.project.trim())
+        }
+    }
 }
 
 /// Who is reading memory, which decides the facts they see.
@@ -374,6 +407,9 @@ pub struct Memory {
     pub dir: PathBuf,
     /// Who is reading: facts they may not see are left out.
     pub reach: Reach,
+    /// The project reading, for a task: facts kept to other projects are
+    /// left out. None (the window, the memory server) sees them all.
+    pub view: Option<ProjectView>,
 }
 
 /// One fact as sent between your PCs: its file and when it last changed.
@@ -442,6 +478,7 @@ impl Memory {
         let m = Self {
             dir: resolved,
             reach: Reach::ThisPc,
+            view: None,
         };
         m.start_history();
         Ok(m)
@@ -456,6 +493,19 @@ impl Memory {
     pub fn reached_by(mut self, reach: Reach) -> Self {
         self.reach = reach;
         self
+    }
+
+    /// The same memory, as a task in `project` sees it.
+    pub fn for_project(mut self, project: &str, only_own: bool) -> Self {
+        self.view = Some(ProjectView {
+            project: project.to_string(),
+            only_own,
+        });
+        self
+    }
+
+    fn visible(&self, f: &Fact) -> bool {
+        self.reach.sees(f.privacy) && self.view.as_ref().is_none_or(|v| v.sees(&f.project))
     }
 
     fn git(&self, args: &[&str]) -> Option<std::process::Output> {
@@ -587,6 +637,19 @@ impl Memory {
         Ok(self.facts_dir().join(format!("{id}.md")))
     }
 
+    /// Keep a fact to one project's tasks; empty gives it to every task.
+    pub fn set_project(&self, id: &str, project: &str) -> Result<Fact> {
+        let mut f = self.get(id)?;
+        f.project = project.trim().to_string();
+        let what = if f.project.is_empty() {
+            "every task".to_string()
+        } else {
+            format!("project {}", f.project)
+        };
+        self.write(&f, &format!("Kept {id} to {what}"))?;
+        Ok(f)
+    }
+
     /// Every fact, newest first.
     pub fn all(&self) -> Result<Vec<Fact>> {
         let mut out = Vec::new();
@@ -597,7 +660,7 @@ impl Memory {
             }
             if let Ok(text) = std::fs::read_to_string(&p) {
                 match Fact::parse(&text) {
-                    Ok(f) if !self.reach.sees(f.privacy) => {}
+                    Ok(f) if !self.visible(&f) => {}
                     Ok(f) => out.push(f),
                     Err(e) => eprintln!("skipping {}: {e:#}", p.display()),
                 }
@@ -611,7 +674,7 @@ impl Memory {
         let p = self.path_of(id)?;
         let text = std::fs::read_to_string(&p).with_context(|| format!("no fact '{id}'"))?;
         let f = Fact::parse(&text)?;
-        if !self.reach.sees(f.privacy) {
+        if !self.visible(&f) {
             bail!("no fact '{id}'");
         }
         Ok(f)
@@ -668,6 +731,7 @@ impl Memory {
                 .privacy
                 .unwrap_or_else(|| Privacy::default_for(&new.kind, &new.tags)),
             confirmed: None,
+            project: new.project.trim().to_string(),
             body: body.to_string(),
         };
         self.write(
@@ -1725,5 +1789,40 @@ mod tests {
         assert!(std::fs::read_to_string(m.dir.join(".gitignore"))
             .unwrap()
             .contains(".tidy-count"));
+    }
+
+    #[test]
+    fn project_facts_stay_with_their_project() {
+        let m = mem("projects");
+        let secrets = Secrets::fixed(&[]);
+        let everywhere = m.add(&fact("Costs show in NZD everywhere"), &secrets).unwrap();
+        let shop = m
+            .add(
+                &NewFact {
+                    project: "shop".into(),
+                    ..fact("The shop's prices live in prices.csv")
+                },
+                &secrets,
+            )
+            .unwrap();
+        assert_eq!(shop.project, "shop");
+        let read_back = m.get(&shop.id).unwrap();
+        assert_eq!(read_back.project, "shop", "kept in the file");
+        // The window sees everything.
+        assert_eq!(m.all().unwrap().len(), 2);
+        // Another project's task sees only facts for every task.
+        let other = m.clone().for_project("blog", false);
+        let ids: Vec<String> = other.all().unwrap().into_iter().map(|f| f.id).collect();
+        assert_eq!(ids, vec![everywhere.id.clone()]);
+        assert!(other.get(&shop.id).is_err());
+        assert!(other.search("prices csv", 5).unwrap().is_empty());
+        // The shop's tasks see both; kept to its own, only its own.
+        assert_eq!(m.clone().for_project("shop", false).all().unwrap().len(), 2);
+        let own = m.clone().for_project("shop", true);
+        let ids: Vec<String> = own.all().unwrap().into_iter().map(|f| f.id).collect();
+        assert_eq!(ids, vec![shop.id.clone()]);
+        // Given to every task again.
+        m.set_project(&shop.id, "").unwrap();
+        assert_eq!(other.all().unwrap().len(), 2);
     }
 }

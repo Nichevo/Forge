@@ -254,7 +254,17 @@ pub(super) async fn set_up_tools(
     // Memory is private: it never goes to a cloud model.
     let cloud = backend.config().cloud;
     if profile.memory != crate::permissions::Mode::Off && !cloud {
-        match env.memory(store) {
+        // Facts kept to other projects are left out, and all but this
+        // project's own when the project keeps to its own memory.
+        let only_own = store
+            .get_project(&task.project)
+            .ok()
+            .flatten()
+            .is_some_and(|p| p.defaults.memory_only_own);
+        match env
+            .memory(store)
+            .map(|m| m.for_project(&task.project, only_own))
+        {
             // A model on your second PC never sees facts kept to this one.
             Ok(m) if backend.config().is_local() => toolbox.memory = Some(m),
             Ok(m) => toolbox.memory = Some(m.reached_by(crate::memory::Reach::OwnPcs)),

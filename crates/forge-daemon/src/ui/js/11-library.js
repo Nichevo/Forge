@@ -138,6 +138,11 @@ async function memory() {
   const body = h("textarea", { "data-keep": "mem-new", placeholder: "Something Forge should remember, e.g. Builds run on the 5090 PC" });
   const kind = select([["fact", "Fact"], ["preference", "Preference"], ["user", "About you"], ["project", "Project"], ["reference", "Reference"]], "fact");
   const priv = select(PRIVACY, "", { "aria-label": "Who may use it", style: "width:auto" });
+  const projectNames = (d.projects || []).map((p) => p.name);
+  const forProject = select([["", "Every task"], ...projectNames.map((n) => [n, "Only project " + n])], "", { "aria-label": "Which tasks get it", style: "width:auto" });
+  // Which tasks are given a fact: every task, or one project's.
+  const projectPicker = (f) => select([["", "Every task"], ...projectNames.map((n) => [n, "Only " + n])], f.project || "",
+    { "aria-label": "Which tasks get it", style: "width:auto", title: "Which tasks are given this fact", onchange: act((e) => api("POST", `/api/memory/${f.id}/project`, { project: e.target.value }), "Saved") });
   const factCard = (f) => {
     const hist = h("div", { class: "fact-history" });
     const showHistory = async () => {
@@ -160,11 +165,13 @@ async function memory() {
       h("div", { class: "row spread", style: "margin-top:6px;flex-wrap:wrap" },
         h("span", { class: "muted small" },
           privacyPill(f.privacy), " ",
+          f.project ? h("span", { class: "pill", title: "Only tasks in this project are given it" }, "only " + f.project) : null, f.project ? " " : null,
           [f.type, "from " + f.source, f.date, ...(f.tags || []).filter((t) => t !== "suggest-archive")].join(" · ")),
         h("div", { class: "row" },
           f.status === "pending" && h("button", { class: "primary", onclick: act(() => api("POST", `/api/memory/${f.id}/approve`), f.replaces ? "Merged; the old facts are archived" : "Approved") }, f.replaces ? "Approve merge" : "Approve"),
           f.status !== "pending" && (f.tags || []).includes("suggest-archive") && h("button", { onclick: act(() => api("POST", `/api/memory/${f.id}/keep`), "Kept") }, "Keep"),
           f.status !== "pending" && privacyPicker(f),
+          f.status !== "pending" && projectNames.length > 0 && projectPicker(f),
           d.history && h("button", { onclick: showHistory }, "History"),
           h("button", { onclick: act(() => api("POST", `/api/memory/${f.id}/archive`), "Archived") }, f.status === "pending" ? "Reject" : (f.tags || []).includes("suggest-archive") ? "Archive" : "Forget"))),
       hist);
@@ -173,7 +180,8 @@ async function memory() {
     h("h1", {}, "Memory"),
     h("p", { class: "muted small" }, "Kept on this PC in ", h("code", {}, d.folder), ". Facts marked ", privacyPill("private"),
       " (facts about you, and any you choose) are used only by models on your own PCs and your other PCs that sync: never by other tools, and never in an export. ",
-      privacyPill("local"), " facts never leave this PC at all. Cloud models never get memory."),
+      privacyPill("local"), " facts never leave this PC at all. Cloud models never get memory. A fact kept to one project (",
+      h("span", { class: "pill" }, "only shop"), ") is given only to that project's tasks; a project can also keep to its own facts alone, in its settings."),
     h("div", { class: "row" }, h("div", { class: "grow" }, search),
       h("button", { onclick: () => { memoryQuery = search.value.trim(); render(); } }, "Search")),
     pending.length ? h("div", {}, h("h2", {}, "Waiting for your approval"), pending.map(factCard)) : "",
@@ -193,8 +201,9 @@ async function memory() {
     h("div", { class: "card" }, body,
       h("div", { class: "row", style: "margin-top:8px;flex-wrap:wrap" }, h("div", {}, kind),
         h("div", {}, priv),
+        projectNames.length > 0 && h("div", {}, forProject),
         h("button", { class: "primary", onclick: act(async () => {
-          const r = await api("POST", "/api/memory", { body: body.value, kind: kind.value, privacy: priv.value || undefined });
+          const r = await api("POST", "/api/memory", { body: body.value, kind: kind.value, privacy: priv.value || undefined, project: forProject.value || "" });
           body.value = "";
           return r;
         }, "Remembered") }, "Remember"))),
