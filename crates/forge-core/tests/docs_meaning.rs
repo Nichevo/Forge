@@ -180,10 +180,14 @@ async fn a_paused_pass_stops_and_the_next_carries_on() {
     assert!(docs_meaning::ready(&lib, &p.slug, &m.embed_model));
 }
 
+/// A fresh folder for each test. The counter keeps tests that run at once
+/// apart: Windows' clock can give two of them the same time.
 fn tempfile_dir() -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let d = std::env::temp_dir().join(format!(
-        "forge-docs-meaning-{}-{}",
+        "forge-docs-meaning-{}-{}-{}",
         std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
