@@ -641,12 +641,14 @@ impl Memory {
     pub fn set_project(&self, id: &str, project: &str) -> Result<Fact> {
         let mut f = self.get(id)?;
         f.project = project.trim().to_string();
+        // The project's name stays out of the commit message: it is typed
+        // text, and the fact file already records it.
         let what = if f.project.is_empty() {
-            "every task".to_string()
+            "every task"
         } else {
-            format!("project {}", f.project)
+            "one project"
         };
-        self.write(&f, &format!("Kept {id} to {what}"))?;
+        self.write(&f, &format!("Kept {} to {what}", f.id))?;
         Ok(f)
     }
 
