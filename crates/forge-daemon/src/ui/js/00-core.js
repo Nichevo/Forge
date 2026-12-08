@@ -169,7 +169,7 @@ async function tick() {
   try {
     await refreshStatus();
     if (busyOnPage()) return;
-    if (view.name === "home" || view.name === "activity" || view.name === "board" || view.name === "system" || (view.name === "task" && (isLive(view.arg) || pairWatch === String(view.arg)))) render();
+    if (view.name === "home" || view.name === "activity" || view.name === "board" || view.name === "system" || (view.name === "ai-use" && ++aiTicks % 10 === 0) || (view.name === "task" && (isLive(view.arg) || pairWatch === String(view.arg)))) render();
     else if (view.name === "noticed" && noticedLooking) render();
     else if (view.name === "epic" && (status.running || []).length) render();
   } catch (e) {
@@ -431,7 +431,7 @@ const PAGE_GROUPS = [
   { nav: "tasks", tabs: [["tasks", "#/tasks", "List"], ["board", "#/board", "Board"], ["epics", "#/epics", "Epics"], ["activity", "#/activity", "Activity"]] },
   { nav: "schedules", tabs: [] },
   { nav: "library", tabs: [["memory", "#/memory", "Memory"], ["docs", "#/docs", "Docs"], ["mockups", "#/mockups", "Mockups"], ["playbooks", "#/playbooks", "Playbooks"], ["research", "#/research", "Why Forge does this"]] },
-  { nav: "system", tabs: [["system", "#/system", "Live use"], ["models", "#/models", "Models"], ["health", "#/health", "Health"], ["containers", "#/containers", "Containers"]] },
+  { nav: "system", tabs: [["system", "#/system", "Live use"], ["ai-use", "#/ai-use", "AI use"], ["models", "#/models", "Models"], ["health", "#/health", "Health"], ["containers", "#/containers", "Containers"]] },
   { nav: "settings", tabs: [["settings", "#/settings", "General"], ["updates", "#/updates", "Updates"], ["connections", "#/connections", "Connections"], ["lookback", "#/lookback", "Look back"], ["problems", "#/problems", "Problems"]] },
 ];
 // Detail pages and the tab they belong under.
@@ -456,7 +456,7 @@ const JUMP_PAGES = [
   ["Tasks", "#/tasks", "Tasks"], ["Board", "#/board", "Tasks: where work runs"], ["Epics", "#/epics", "Tasks"], ["Activity", "#/activity", "Tasks"],
   ["Schedules", "#/schedules", "Day, week and list"], ["Quiet hours", "#/schedules", "Schedules"],
   ["Memory", "#/memory", "Library"], ["Docs", "#/docs", "Library"], ["Mockups", "#/mockups", "Library"], ["Playbooks", "#/playbooks", "Library"], ["Why Forge does this", "#/research", "Library: the research behind Forge's choices"],
-  ["This PC", "#/system", "Live use"], ["Models", "#/models", "This PC"], ["Health", "#/health", "This PC: how Forge is doing, tool use"], ["Containers", "#/containers", "This PC"],
+  ["This PC", "#/system", "Live use"], ["AI use", "#/ai-use", "This PC: every app's model use, driver resets and crashes"], ["Models", "#/models", "This PC"], ["Health", "#/health", "This PC: how Forge is doing, tool use"], ["Containers", "#/containers", "This PC"],
   ["Settings", "#/settings", "General"], ["Updates", "#/updates", "Settings"], ["Check for updates", "#/updates", "Settings"], ["Connections", "#/connections", "Settings"], ["Look back", "#/lookback", "Settings"], ["Problems", "#/problems", "Settings"],
   ["Morning report", "#/report", "Home"], ["New project", "#/projects/new", "Projects"], ["Quick capture", "#/capture", "Press N"],
 ];
@@ -527,7 +527,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { research, home, inbox, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, health, system, problems, settings, updates: updatesPage, schedules, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
+  const views = { research, home, inbox, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, playbooks, models, memory, docs: docsPage, containers, health, system, "ai-use": aiUsePage, problems, settings, updates: updatesPage, schedules, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
   const fn = views[view.name] || home;
   try {
     let node = await fn(view.arg, fresh);

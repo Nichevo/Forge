@@ -132,7 +132,9 @@ function drawMeters() {
 
 // A line chart on a canvas. `series` is [{label, color, values}]; nulls are gaps.
 // opts: { legend: "peak" to show each line's highest value instead of its
-// last, labels: [left, right] under the graph }. A series with dash: true
+// last, labels: [left, right] under the graph, marks: [{f, color, title}]
+// red lines at a fraction of the way across, band: an element drawn under
+// the graph }. A series with dash: true
 // is drawn dashed (an average under its peak).
 function chart(series, max, format, opts) {
   opts = opts || {};
@@ -171,8 +173,49 @@ function chart(series, max, format, opts) {
       c.stroke();
       c.setLineDash([]); c.globalAlpha = 1;
     }
+    for (const m of opts.marks || []) {
+      const x = Math.max(1, Math.min(w - 1, w * m.f));
+      c.strokeStyle = m.color || "#c0392b"; c.lineWidth = 2;
+      c.beginPath(); c.moveTo(x, 0); c.lineTo(x, hgt); c.stroke();
+    }
   });
-  return h("div", {}, canvas, legend);
+  if ((opts.marks || []).length) canvas.title = opts.marks.map((m) => m.title).join("\n");
+  return h("div", {}, canvas, opts.band || "", legend);
+}
+
+// Who was using models over a stretch of time: one thin lane per app,
+// under a chart (or on its own, taller, on the AI use tab).
+function whoBand(who, since, until, opts) {
+  opts = opts || {};
+  const t0 = new Date(since).getTime(), span = Math.max(1, new Date(until).getTime() - t0);
+  const lanes = [];
+  for (const r of who) {
+    let lane = lanes.find((l) => l.app === r.app);
+    if (!lane) { lane = { app: r.app, name: r.name, color: r.color, runs: [] }; lanes.push(lane); }
+    lane.runs.push(r);
+  }
+  const seg = (r) => {
+    const a = Math.max(0, (new Date(r.start || r.started_at).getTime() - t0) / span);
+    const b = Math.min(1, (new Date(r.end || r.ended_at).getTime() - t0) / span);
+    return h("b", { style: "left:" + (100 * a).toFixed(2) + "%;width:" + Math.max(0.4, 100 * (b - a)).toFixed(2) + "%;background:" + r.color,
+      title: r.name + (r.model ? " · " + r.model : "") + " · " + new Date(r.start || r.started_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + (r.running ? " to now" : "–" + new Date(r.end || r.ended_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })) });
+  };
+  const marks = (opts.marks || []).map((m) => h("span", { class: "who-mark", style: "left:" + (100 * Math.max(0, Math.min(1, (new Date(m.at).getTime() - t0) / span))).toFixed(2) + "%", title: m.words + ": " + m.summary }));
+  if (opts.tall) {
+    return h("div", { class: "who-lanes" }, lanes.map((l) => [
+      h("span", { class: "who small" }, h("i", { style: "background:" + l.color }), l.name),
+      h("div", { class: "who-lane" }, l.runs.map(seg), marks)]));
+  }
+  if (!lanes.length) return h("div", { class: "who-band empty-band", title: "No app used a model in this time" });
+  return h("div", { class: "who-band", style: "height:" + (lanes.length * 5) + "px" },
+    lanes.map((l, i) => h("div", { class: "who-row", style: "top:" + (i * 5) + "px" }, l.runs.map(seg))));
+}
+
+// The apps in a who band, as a key.
+function whoKey(who) {
+  const seen = new Map();
+  for (const r of who) if (!seen.has(r.app)) seen.set(r.app, r);
+  return [...seen.values()].map((r) => h("span", { class: "who" }, h("i", { style: "background:" + r.color }), r.name));
 }
 
 const COLORS = { a: "#d9661f", b: "#2f6fb0", c: "#2f8a4c", d: "#8e5bb5" };
@@ -256,19 +299,62 @@ async function usageOverTime(g) {
       strip("VRAM", "vram_mb", o.vram_total_mb, (v) => gb(v) + " GB")));
 }
 
+// The recent charts: 10 minutes to 2 hours of the 2-second readings.
+const RECENT_RANGES = [[10, "10 min"], [20, "20 min"], [30, "30 min"], [60, "1 hour"], [120, "2 hours"]];
+let recentMinutes = 10;
+try { recentMinutes = Number(localStorage.getItem("forge-recent-minutes")) || 10; } catch (e) { /* private window */ }
+// Today's AI use for the tile, fetched every 30 s rather than every 2 s.
+let aiTodayCache = null;
+async function aiToday() {
+  if (!aiTodayCache || Date.now() - aiTodayCache.got > 30000) {
+    aiTodayCache = { got: Date.now(), data: await api("GET", "/api/ai-use?range=today").catch(() => null) };
+  }
+  return aiTodayCache.data;
+}
+function hm(secs) {
+  const m = Math.round(secs / 60);
+  return m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min";
+}
+function aiMoney(v, cur) {
+  if (v === null || v === undefined || v === 0) return "–";
+  return v < 1 ? (v * 100).toFixed(v < 0.1 ? 1 : 0) + "c" : "$" + v.toFixed(2) + (cur ? " " + cur : "");
+}
+
+// Using the GPU right now: Forge's tasks, other apps, models only loaded.
+function gpuNowCard(list) {
+  if (!list || !list.length) return null;
+  return h("div", { class: "card", style: "margin-top:12px" },
+    h("h3", { style: "margin-top:0" }, "Using the GPU right now"),
+    h("div", { class: "table-wrap" }, h("table", {},
+      h("tr", {}, h("th", {}, "Who"), h("th", {}, "Model"), h("th", {}, "Since"), h("th", { class: "num" }, "VRAM")),
+      list.map((g) => h("tr", g.task_id ? { class: "clickable", onclick: () => (location.hash = "#/tasks/" + g.task_id) } : {},
+        h("td", {}, g.name ? h("span", { class: "who" }, h("i", { style: "background:" + g.color }), g.name) : h("span", { class: "muted" }, "Nobody"),
+          g.detail ? h("span", { class: "muted small" }, " " + g.detail) : ""),
+        h("td", {}, g.model || h("span", { class: "muted" }, "not known"), g.where ? h("span", { class: "muted small" }, " " + g.where) : ""),
+        h("td", {}, g.since ? ago(g.since) : "–"),
+        h("td", { class: "num" }, g.vram_mb != null ? mb(g.vram_mb) : "–"))))),
+    h("p", { class: "muted small", style: "margin-bottom:0" }, "Every app's use is on the ", h("a", { href: "#/ai-use" }, "AI use"), " tab. A model that is only loaded holds VRAM but does no work."));
+}
+
 async function system() {
-  const [d, spend, aside] = await Promise.all([api("GET", "/api/resources"), api("GET", "/api/spend"), api("GET", "/api/step-aside")]);
+  const [d, spend, aside, today] = await Promise.all([api("GET", "/api/resources?minutes=" + recentMinutes), api("GET", "/api/spend"), api("GET", "/api/step-aside"), aiToday()]);
   const r = d.now;
   const lim = d.limits;
   const hist = d.history || [];
   if (!r) return h("div", {}, h("h1", {}, "This PC"), empty("The first reading comes a few seconds after Forge starts."));
   const g = biggestGpu(r);
   const col = (k) => hist.map((x) => x[k]);
+  const until = hist.length ? hist[hist.length - 1].at : new Date().toISOString();
+  const t0 = new Date(d.since).getTime(), span = Math.max(1, new Date(until).getTime() - t0);
+  const marks = (d.marks || []).map((m) => ({ f: (new Date(m.at).getTime() - t0) / span, title: m.words + ", " + new Date(m.at).toLocaleTimeString() + ": " + m.summary })).filter((m) => m.f >= 0 && m.f <= 1);
+  // Each chart gets its own band: one element can't sit in two places.
+  const recentOpts = { marks, labels: [new Date(d.since).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }), "now"] };
+  Object.defineProperty(recentOpts, "band", { get: () => whoBand(d.who, d.since, until) });
   const tile = (name, value, sub) => h("div", { class: "card tile" },
     h("div", { class: "muted small" }, name), h("div", { class: "big" }, value), h("div", { class: "muted small" }, sub || ""));
   return h("div", {},
     h("h1", {}, "This PC"),
-    h("p", { class: "muted" }, "What this PC is doing now, over the last ten minutes and over up to 30 days (with its peaks and busiest hours), what Forge itself uses, and the limits Forge keeps to. A task waits rather than start when starting it would cross a limit."),
+    h("p", { class: "muted" }, "What this PC is doing now, over the last 10 minutes to 2 hours and over up to 30 days (with its peaks and busiest hours), what Forge itself uses, and the limits Forge keeps to. A task waits rather than start when starting it would cross a limit."),
     h("div", { class: "grid tiles" },
       tile("CPU, whole PC", Math.round(r.cpu_percent) + "%", "Forge " + r.forge.cpu_percent.toFixed(1) + "% · models " + r.model_server.cpu_percent.toFixed(1) + "%"),
       tile("RAM, whole PC", gb(r.ram_used_mb) + " / " + gb(r.ram_total_mb) + " GB", "Forge " + mb(r.forge.ram_mb) + " · models " + mb(r.model_server.ram_mb)),
@@ -278,18 +364,32 @@ async function system() {
       tile("Network, whole PC", "↓ " + rate(r.net_down_kbps), "↑ " + rate(r.net_up_kbps)),
       tile("Cloud spend this month", "$" + spend.summary.month_usd.toFixed(2) + " / $" + spend.summary.monthly_cap_usd.toFixed(0),
         spend.backend ? "today $" + spend.summary.today_usd.toFixed(2) + " · at most $" + spend.summary.task_cap_usd.toFixed(2) + " a task" : "no cloud backend set"),
-      tile("Free disk", r.disk_free_mb === null || r.disk_free_mb === undefined ? "–" : gb(r.disk_free_mb) + " GB", "where Forge keeps its data")),
+      tile("Free disk", r.disk_free_mb === null || r.disk_free_mb === undefined ? "–" : gb(r.disk_free_mb) + " GB", "where Forge keeps its data"),
+      today && h("a", { class: "card tile clickable", href: "#/ai-use", style: "text-decoration:none;color:inherit" },
+        h("div", { class: "muted small" }, "AI use today, every app"), h("div", { class: "big" }, hm(today.total.seconds)),
+        h("div", { class: "muted small" }, today.total.apps + (today.total.apps === 1 ? " app" : " apps") + " · " + (today.total.wh / 1000).toFixed(2) + " kWh · " + aiMoney(today.total.cost, today.currency)
+          + (today.total.problems ? " · " : ""), today.total.problems ? h("span", { class: "bad-text" }, today.total.problems + (today.total.problems === 1 ? " problem" : " problems")) : ""))),
     aside.now && h("div", { class: "banner aside", style: "margin-top:12px" }, "Forge is stepping aside: " + aside.now + "."),
-    h("h2", {}, "Last ten minutes"),
+    gpuNowCard(d.gpu_now),
+    h("div", { class: "row spread", style: "margin-top:8px" }, h("h2", {}, "Recent use"),
+      h("div", { class: "chip-row", style: "margin-top:0" }, RECENT_RANGES.map(([m, label]) =>
+        h("button", { class: "small" + (m === recentMinutes ? " primary" : ""), onclick: () => {
+          recentMinutes = m; try { localStorage.setItem("forge-recent-minutes", String(m)); } catch (e) { /* fine */ }
+          render();
+        } }, label)))),
+    h("p", { class: "muted small" }, "The last " + RECENT_RANGES.find((x) => x[0] === recentMinutes)[1] + ", a reading every 2 seconds" + (recentMinutes > 10 ? " (the highest in each step, so peaks still show)" : "") + ". The coloured lanes under a chart are the apps using models; a red line is a problem.",
+      d.who.length ? [" ", whoKey(d.who)] : ""),
     h("div", { class: "grid charts" },
-      h("div", { class: "card" }, h("h3", {}, "CPU"), chart([{ label: "PC", color: COLORS.a, values: col("cpu") }], 100, (v) => Math.round(v) + "%")),
+      g && hist.some((x) => x.gpu_util !== null && x.gpu_util !== undefined) && h("div", { class: "card" }, h("h3", {}, "GPU busy"),
+        chart([{ label: "Busy", color: COLORS.b, values: col("gpu_util") }], 100, (v) => Math.round(v) + "%", recentOpts)),
+      g && hist.some((x) => x.power_w !== null && x.power_w !== undefined) && h("div", { class: "card" }, h("h3", {}, "GPU power"),
+        chart([{ label: "Power", color: COLORS.a, values: col("power_w") }], 0, (v) => Math.round(v) + " W", recentOpts)),
+      g && h("div", { class: "card" }, h("h3", {}, "VRAM"), chart([{ label: "Used", color: COLORS.a, values: col("vram_used_mb") }], g.vram_total_mb, mb, recentOpts)),
+      h("div", { class: "card" }, h("h3", {}, "CPU"), chart([{ label: "PC", color: COLORS.a, values: col("cpu") }], 100, (v) => Math.round(v) + "%", recentOpts)),
       h("div", { class: "card" }, h("h3", {}, "RAM"), chart([
         { label: "PC", color: COLORS.a, values: col("ram_used_mb") },
         { label: "Models", color: COLORS.b, values: col("model_ram_mb") },
         { label: "Forge", color: COLORS.c, values: col("forge_ram_mb") }], r.ram_total_mb, mb)),
-      g && h("div", { class: "card" }, h("h3", {}, "VRAM"), chart([{ label: "Used", color: COLORS.a, values: col("vram_used_mb") }], g.vram_total_mb, mb)),
-      g && hist.some((x) => x.gpu_util !== null && x.gpu_util !== undefined) && h("div", { class: "card" }, h("h3", {}, "GPU busy"),
-        chart([{ label: "Busy", color: COLORS.b, values: col("gpu_util") }], 100, (v) => Math.round(v) + "%")),
       h("div", { class: "card" }, h("h3", {}, "Network"), chart([
         { label: "Down", color: COLORS.b, values: col("net_down_kbps") },
         { label: "Up", color: COLORS.d, values: col("net_up_kbps") }], 0, rate))),
