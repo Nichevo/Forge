@@ -548,3 +548,54 @@ async fn a_models_tuning_is_set_by_hand_or_tried_on_the_bench() {
     let (_, t) = c.get("/api/tuning").await;
     assert!(t["trials"][0]["finished_at"].is_string(), "{t}");
 }
+
+#[tokio::test]
+async fn how_often_to_use_a_model_is_set_per_model() {
+    let ollama = fake_ollama_models(vec![("small:7b", 5), ("mid:14b", 9)]).await;
+    let paths = temp_paths("usage");
+    let data = paths.data_dir.clone();
+    let config = format!(
+        "default_model='small:7b'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\nvram_gb=32\n[models]\ntrials=false\n"
+    );
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (code, r) = c
+        .post(
+            "/api/lineup/turn",
+            json!({"model": "mid:14b", "usage": "lots"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["usage"]["mid:14b"], "lots");
+    // The line-up lists models once Forge has asked the PC for them.
+    c.get("/api/models/installed").await;
+    let (_, lu) = c.get("/api/lineup").await;
+    let mid = lu["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["model"] == "mid:14b")
+        .cloned()
+        .unwrap();
+    assert_eq!(mid["usage"], "lots");
+    assert_eq!(mid["takes_turns"], true);
+    // Back to normal; a word Forge doesn't know is refused.
+    let (_, r) = c
+        .post(
+            "/api/lineup/turn",
+            json!({"model": "mid:14b", "usage": "normal"}),
+        )
+        .await;
+    assert!(r["usage"].as_object().unwrap().is_empty(), "{r}");
+    let (code, _) = c
+        .post(
+            "/api/lineup/turn",
+            json!({"model": "mid:14b", "usage": "always"}),
+        )
+        .await;
+    assert_eq!(code, 400);
+}

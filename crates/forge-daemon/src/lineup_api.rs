@@ -180,24 +180,33 @@ pub struct TurnBody {
     pub skill: Option<String>,
     #[serde(default)]
     pub share: f64,
-    /// …or a model switched on or off for turns.
+    /// …or a model, with how often to use it ("less", "normal", "more",
+    /// "lots")…
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub usage: Option<String>,
+    /// …or, from before 0.62, switched on (use more) or off (normal).
     #[serde(default)]
     pub on: bool,
 }
 
-/// Give other models a turn.
+/// How often a model is used, and extra turns for a kind of work.
 pub async fn turn(State(shared): State<Arc<Shared>>, Json(b): Json<TurnBody>) -> ApiResult {
     let store = shared.store()?;
     let l = match (b.skill, b.model) {
         (Some(s), _) => lineup::set_turn(&store, &s, b.share).map_err(bad)?,
-        (None, Some(m)) => lineup::set_takes_turns(&store, &m, b.on).map_err(bad)?,
+        (None, Some(m)) => match b.usage.as_deref() {
+            Some(u) => {
+                let u = lineup::Usage::parse(u)
+                    .ok_or_else(|| bad(anyhow::anyhow!("use one of less, normal, more or lots")))?;
+                lineup::set_usage(&store, &m, u).map_err(bad)?
+            }
+            None => lineup::set_takes_turns(&store, &m, b.on).map_err(bad)?,
+        },
         (None, None) => return Err(bad(anyhow::anyhow!("give a kind of work or a model"))),
     };
-    Ok(Json(
-        json!({"turns": l.turns, "turn_models": l.turn_models}),
-    ))
+    Ok(Json(json!({"turns": l.turns, "usage": l.usage})))
 }
 
 #[derive(Deserialize)]
