@@ -14,11 +14,13 @@ use tokio::sync::oneshot;
 
 use crate::{AvailableUpdate, Missed, RunningTask, Shared, UpdateCheck};
 
+mod ai_watch;
 mod housekeeping;
 mod placing;
 mod room;
 mod updates;
 mod watch;
+pub(crate) use ai_watch::*;
 pub(crate) use housekeeping::*;
 use placing::*;
 pub(crate) use room::*;

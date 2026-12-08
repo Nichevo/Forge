@@ -8,6 +8,7 @@
 //! queue, `docker inspect` and the Windows event log. Nothing is sent
 //! anywhere.
 
+pub mod probe;
 pub mod sources;
 pub mod tracker;
 

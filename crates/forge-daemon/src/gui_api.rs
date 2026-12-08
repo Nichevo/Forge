@@ -20,12 +20,14 @@ use crate::api::{require_local, ApiError, ApiResult};
 use crate::Shared;
 
 mod activity;
+mod ai_use;
 mod inbox;
 mod memory;
 mod resources;
 mod rules;
 mod upkeep;
 pub use activity::*;
+pub use ai_use::*;
 pub use inbox::*;
 pub use memory::*;
 pub use resources::*;
