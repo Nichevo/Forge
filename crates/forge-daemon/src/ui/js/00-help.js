@@ -199,7 +199,8 @@ const HELP = {
     "The thin coloured lanes under the GPU charts show which app was using a model then: Forge, Open WebUI, InvokeAI, a script, or GPU work no app owned up to. A red line is a problem, such as a driver reset; point at the chart to read it.",
   ],
   "Using the GPU right now": [
-    "Who has work on the GPU this moment: Forge's tasks, other apps using Ollama, InvokeAI's queue, and models that only sit loaded (they hold VRAM but do no work). Other apps are found by who is connected to Ollama and which model it was last asked for.",
+    "Who has work on the GPU this moment: Forge's tasks, other apps using Ollama and InvokeAI's queue. Other apps are found by who is connected to Ollama and which model it was last asked for; an app that stays connected without asking for anything for a minute shows as idle.",
+    "Models that only sit loaded hold VRAM but do no work. Ollama lets each one go when its keep-alive runs out (5 minutes after the last ask unless the app asked for longer); Free memory lets it go now. Programs other than Ollama that hold VRAM are listed too, where Windows names them.",
   ],
   "How searching works": [
     "Docs are found two ways: by the words in your search, and by meaning (a small embedding model reads each section once, in the background, when the PC is free). The two lists are merged, then a chat model reads the best few and drops ones that don't answer the question.",

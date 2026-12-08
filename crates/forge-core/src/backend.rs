@@ -630,7 +630,40 @@ impl Backend {
         }
     }
 
+    /// Unload one model from memory now, to free the GPU.
+    pub async fn unload(&self, model: &str) -> Result<()> {
+        match &self.client {
+            Client::Ollama(c) => c.unload(model).await,
+            _ => bail!(
+                "Forge can only unload models from Ollama; '{}' manages its own memory",
+                self.config.name
+            ),
+        }
+    }
+
+    /// Unload the models Forge itself used on this backend, to free the
+    /// GPU for something else. Models Forge never asked, and the ones in
+    /// `keep` (another app is using them now), stay loaded: the model
+    /// you have open in Open WebUI is yours, not Forge's to unload.
+    /// Returns the models unloaded.
+    pub async fn unload_own(&self, keep: &[String]) -> Result<Vec<String>> {
+        let Client::Ollama(c) = &self.client else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for m in c.running_models().await? {
+            if keep.contains(&m.name) || !forge_used(&self.config.url, &m.name) {
+                continue;
+            }
+            c.unload(&m.name).await?;
+            out.push(m.name);
+        }
+        Ok(out)
+    }
+
     /// Unload every model this backend has in memory, to free the GPU.
+    /// Only for when you ask for it (`forge image` from the command line);
+    /// Forge's own stepping aside uses [`Backend::unload_own`].
     pub async fn unload_all(&self) -> Result<usize> {
         match &self.client {
             Client::Ollama(c) => {
@@ -647,6 +680,7 @@ impl Backend {
     /// Turn texts into vectors with an embedding model, one per text.
     pub async fn embed(&self, model: &str, input: &[String]) -> Result<Vec<Vec<f32>>> {
         let _busy = self.config.is_local().then(OwnWork::start);
+        self.note_own_model(model);
         let out = match &self.client {
             Client::Ollama(c) => c.embed(model, input).await?,
             Client::OpenAi(c) => c.embed(model, input).await?,
@@ -705,6 +739,7 @@ impl Backend {
         on_token: impl FnMut(&str),
     ) -> Result<ChatResult> {
         let _busy = self.config.is_local().then(OwnWork::start);
+        self.note_own_model(model);
         match &self.client {
             Client::Ollama(c) => c.chat(model, messages, tools, options, on_token).await,
             Client::OpenAi(c) => c.chat(model, messages, tools, options, on_token).await,
@@ -712,6 +747,42 @@ impl Backend {
             Client::Human => bail!("'{}' is a person, not a model", self.config.name),
         }
     }
+}
+
+impl Backend {
+    /// Remember that Forge asked this model on a local Ollama, so stepping
+    /// aside may unload it later.
+    fn note_own_model(&self, model: &str) {
+        if self.config.is_local() && self.config.kind == BackendKind::Ollama {
+            own_models()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert((url_key(&self.config.url), model.to_string()));
+        }
+    }
+}
+
+/// Models Forge itself has asked since it started, by model server.
+fn own_models() -> &'static std::sync::Mutex<std::collections::HashSet<(String, String)>> {
+    static OWN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<(String, String)>>> =
+        std::sync::OnceLock::new();
+    OWN.get_or_init(Default::default)
+}
+
+fn url_key(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+/// Has Forge asked `model` on the model server at `url` since it started?
+/// Ollama names a model with `:latest` where Forge may have left it off.
+pub fn forge_used(url: &str, model: &str) -> bool {
+    let key = url_key(url);
+    let bare = model.strip_suffix(":latest").unwrap_or(model);
+    own_models()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|(u, m)| *u == key && m.strip_suffix(":latest").unwrap_or(m) == bare)
 }
 
 /// Forge's own model calls on this PC's model servers: tasks, and the
@@ -777,6 +848,22 @@ url = "https://api.example.com/v1"
 api_key_env = "EXAMPLE_API_KEY"
 cloud = true
 "#;
+
+    #[test]
+    fn only_models_forge_asked_count_as_its_own() {
+        let cfg = ForgeConfig::parse(SAMPLE).unwrap();
+        let b = Backend::connect(cfg.pick(Some("main-pc")).unwrap()).unwrap();
+        b.note_own_model("qwen3.8:27b");
+        assert!(forge_used("http://127.0.0.1:11434/", "qwen3.8:27b"));
+        assert!(!forge_used("http://127.0.0.1:11434", "gemma3:27b"));
+        assert!(!forge_used("http://192.168.1.50:11434", "qwen3.8:27b"));
+        b.note_own_model("phi4");
+        assert!(forge_used("http://127.0.0.1:11434", "phi4:latest"));
+        // A model on another PC is not this PC's to free.
+        let office = Backend::connect(cfg.pick(Some("office-pc")).unwrap()).unwrap();
+        office.note_own_model("llama3");
+        assert!(!forge_used("http://192.168.1.50:11434", "llama3"));
+    }
 
     #[test]
     fn own_model_work_counts_while_out_and_just_after() {

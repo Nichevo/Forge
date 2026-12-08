@@ -342,20 +342,63 @@ function backgroundCard(list) {
     h("p", { class: "muted small", style: "margin-bottom:0" }, "A task starts these with run_command in the background and keeps working; the output goes back to the task when it ends. Stop ends the command and the programs it started. Commands also stop when their task's run ends, and after an hour."));
 }
 
-// Using the GPU right now: Forge's tasks, other apps, models only loaded.
+// When Ollama lets an idle model go, in words. Ollama keeps a model loaded
+// for a while after its last ask (5 minutes unless the app asked for more),
+// and a keep-alive of "forever" shows as a date centuries ahead.
+function freesIn(expiresAt, nowMs) {
+  if (!expiresAt) return "Loaded, idle";
+  const s = (new Date(expiresAt).getTime() - (nowMs === undefined ? Date.now() : nowMs)) / 1000;
+  if (Number.isNaN(s)) return "Loaded, idle";
+  if (s > 86400) return "Loaded, idle — stays until freed";
+  if (s < 60) return "Loaded, idle — frees in under a minute";
+  if (s < 3600) return "Loaded, idle — frees in " + Math.round(s / 60) + " min";
+  return "Loaded, idle — frees in " + Math.floor(s / 3600) + " h " + Math.round((s % 3600) / 60) + " min";
+}
+
+// Using the GPU right now: who is at work, apps connected but idle, models
+// that only sit loaded (with a button to let them go), and VRAM other
+// programs hold.
 function gpuNowCard(list) {
   if (!list || !list.length) return null;
+  const working = list.filter((g) => g.state === "working" || !g.state);
+  const who = (g) => g.name
+    ? h("span", { class: "who" }, g.color ? h("i", { style: "background:" + g.color }) : "", g.name)
+    : h("span", { class: "muted" }, g.state === "unnamed" ? "Other programs" : "Nobody");
+  const state = (g) => {
+    if (g.state === "idle") return h("span", { class: "muted" }, "Connected, idle" + (g.last_work ? " — last work " + ago(g.last_work) : ""));
+    if (g.state === "loaded") return h("span", { class: "muted" }, freesIn(g.expires_at));
+    if (g.state === "program") return h("span", { class: "muted" }, "Holds VRAM");
+    if (g.state === "unnamed") return h("span", { class: "muted" }, "Hold VRAM; Windows doesn't say which");
+    return g.since ? "Working, since " + ago(g.since) : "Working";
+  };
+  const model = (g) => {
+    if (g.state === "program" || g.state === "unnamed") return h("span", { class: "muted" }, "not an Ollama model");
+    if (!g.model) return h("span", { class: "muted" }, g.state === "idle" ? "none loaded" : "not known");
+    return [g.model, g.where ? h("span", { class: "muted small" }, " " + g.where) : ""];
+  };
+  const free = (g) => g.state === "loaded" && g.can_free
+    ? h("button", { class: "small", title: "Unload " + g.model + " from Ollama now. The next app that asks for it loads it again.", onclick: async (ev) => {
+      ev.stopPropagation();
+      ev.target.disabled = true;
+      try {
+        await api("POST", "/api/resources/free-model", { backend: g.where, model: g.model });
+        toast("Unloaded " + g.model + ".");
+        render();
+      } catch (e) { ev.target.disabled = false; handleError(e); }
+    } }, "Free memory")
+    : "";
   return h("div", { class: "card", style: "margin-top:12px" },
     h("h3", { style: "margin-top:0" }, "Using the GPU right now"),
+    working.length ? "" : h("p", { class: "muted small" }, "Nothing is at work on the GPU this moment. What is below only holds memory."),
     h("div", { class: "table-wrap" }, h("table", {},
-      h("tr", {}, h("th", {}, "Who"), h("th", {}, "Model"), h("th", {}, "Since"), h("th", { class: "num" }, "VRAM")),
+      h("tr", {}, h("th", {}, "Who"), h("th", {}, "Model"), h("th", {}, "State"), h("th", { class: "num" }, "VRAM"), h("th", {}, "")),
       list.map((g) => h("tr", g.task_id ? { class: "clickable", onclick: () => (location.hash = "#/tasks/" + g.task_id) } : {},
-        h("td", {}, g.name ? h("span", { class: "who" }, h("i", { style: "background:" + g.color }), g.name) : h("span", { class: "muted" }, "Nobody"),
-          g.detail ? h("span", { class: "muted small" }, " " + g.detail) : ""),
-        h("td", {}, g.model || h("span", { class: "muted" }, "not known"), g.where ? h("span", { class: "muted small" }, " " + g.where) : ""),
-        h("td", {}, g.since ? ago(g.since) : "–"),
-        h("td", { class: "num" }, g.vram_mb != null ? mb(g.vram_mb) : "–"))))),
-    h("p", { class: "muted small", style: "margin-bottom:0" }, "Every app's use is on the ", h("a", { href: "#/ai-use" }, "AI use"), " tab. A model that is only loaded holds VRAM but does no work."));
+        h("td", {}, who(g), g.detail ? h("span", { class: "muted small" }, " " + g.detail) : ""),
+        h("td", {}, model(g)),
+        h("td", {}, state(g)),
+        h("td", { class: "num" }, g.vram_mb != null ? mb(g.vram_mb) : "–"),
+        h("td", {}, free(g)))))),
+    h("p", { class: "muted small", style: "margin-bottom:0" }, "Every app's use is on the ", h("a", { href: "#/ai-use" }, "AI use"), " tab. An app counts as working while it asks a model for something; one that only stays connected is idle. A loaded model holds VRAM but does no work, and Ollama lets it go by itself when its time runs out."));
 }
 
 async function system() {

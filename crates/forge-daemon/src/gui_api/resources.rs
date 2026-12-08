@@ -92,6 +92,7 @@ pub async fn resources(
                     "model": m.name,
                     "vram_mb": m.size_vram / 1_048_576,
                     "ram_mb": m.size.saturating_sub(m.size_vram) / 1_048_576,
+                    "expires_at": m.expires_at,
                 }));
             }
         }
@@ -130,30 +131,7 @@ pub async fn resources(
             }
         }
     }
-    // Using the GPU right now: Forge's tasks, other apps, and models that
-    // only sit loaded.
-    let mut gpu_now: Vec<Value> = Vec::new();
-    for r in &running {
-        gpu_now.push(json!({"app": "forge", "name": "Forge", "color": forge_core::ai_use::app_color("forge", "Forge"),
-            "detail": format!("task #{} {}", r["task_id"], r["title"].as_str().unwrap_or("")), "model": r["model"], "where": r["backend"],
-            "since": r["started_at"], "vram_mb": r["vram_mb"], "task_id": r["task_id"]}));
-    }
-    for r in shared.ai_now.locked().runs.iter() {
-        let n = forge_core::ai_use::app_name(&r.app, &names);
-        gpu_now.push(json!({"app": r.app, "name": n, "color": forge_core::ai_use::app_color(&r.app, &n), "detail": r.what,
-            "model": r.model, "where": r.source, "since": r.started_at,
-            "vram_mb": loaded.iter().find(|m| m["model"] == r.model.as_str()).map(|m| m["vram_mb"].clone())}));
-    }
-    for m in &loaded {
-        let name = m["model"].as_str().unwrap_or("");
-        if !gpu_now.iter().any(|g| {
-            g["model"]
-                .as_str()
-                .is_some_and(|x| x.split(", ").any(|y| y == name))
-        }) {
-            gpu_now.push(json!({"app": "", "name": "", "detail": "idle, still loaded", "model": name, "where": m["backend"], "vram_mb": m["vram_mb"]}));
-        }
-    }
+    let gpu_now = gpu_now(&shared, &running, &loaded, now.as_ref(), &names);
     Ok(Json(json!({
         "now": now,
         "minutes": minutes,
@@ -167,6 +145,157 @@ pub async fn resources(
         "waiting": waiting,
         "limits": shared.env.config.limits,
     })))
+}
+
+/// An app is idle once it has done no work for this long, though it may
+/// still be connected to Ollama.
+const IDLE_SECS: i64 = 60;
+
+/// Using the GPU right now: Forge's tasks, other apps at work or connected
+/// but idle, models that only sit loaded (and when Ollama lets them go),
+/// and VRAM held by other programs.
+fn gpu_now(
+    shared: &Shared,
+    running: &[Value],
+    loaded: &[Value],
+    now: Option<&forge_core::resources::Reading>,
+    names: &std::collections::BTreeMap<String, String>,
+) -> Vec<Value> {
+    let at = chrono::Utc::now();
+    let mut out: Vec<Value> = Vec::new();
+    for r in running {
+        out.push(json!({"app": "forge", "name": "Forge", "color": forge_core::ai_use::app_color("forge", "Forge"),
+            "detail": format!("task #{} {}", r["task_id"], r["title"].as_str().unwrap_or("")), "model": r["model"], "where": r["backend"],
+            "since": r["started_at"], "vram_mb": r["vram_mb"], "task_id": r["task_id"], "state": "working"}));
+    }
+    for r in shared.ai_now.locked().runs.iter() {
+        let n = forge_core::ai_use::app_name(&r.app, names);
+        // Ollama runs end a minute after the app's last work; until then
+        // the app is connected but idle. InvokeAI's queue items are at work
+        // while they run.
+        let idle = r.source == "Ollama" && (at - r.ended_at).num_seconds() > IDLE_SECS;
+        let model_vram = |m: &str| {
+            loaded
+                .iter()
+                .find(|l| l["model"] == m)
+                .map(|l| l["vram_mb"].clone())
+        };
+        out.push(json!({"app": r.app, "name": n, "color": forge_core::ai_use::app_color(&r.app, &n), "detail": r.what,
+            "model": r.model, "where": r.source, "since": r.started_at,
+            "state": if idle { "idle" } else { "working" },
+            "last_work": idle.then_some(r.ended_at),
+            "vram_mb": r.model.split(", ").find_map(model_vram)}));
+    }
+    // The models someone is at work on right now.
+    let busy: Vec<String> = out
+        .iter()
+        .filter(|g| g["state"] == "working")
+        .filter_map(|g| g["model"].as_str())
+        .flat_map(|x| x.split(", ").map(String::from))
+        .collect();
+    for m in loaded {
+        let name = m["model"].as_str().unwrap_or("");
+        if busy.iter().any(|b| b == name) {
+            continue;
+        }
+        // A running Forge task would only load it again.
+        let can_free = !running.iter().any(|r| r["model"] == name);
+        let uses = |g: &Value| {
+            g["model"]
+                .as_str()
+                .is_some_and(|x| x.split(", ").any(|y| y == name))
+        };
+        // The idle app that last used it shows it on its own row.
+        if let Some(g) = out.iter_mut().find(|g| g["state"] == "idle" && uses(g)) {
+            g["state"] = json!("loaded");
+            g["model"] = json!(name);
+            g["where"] = m["backend"].clone();
+            g["vram_mb"] = m["vram_mb"].clone();
+            g["expires_at"] = m["expires_at"].clone();
+            g["can_free"] = json!(can_free);
+            continue;
+        }
+        out.push(json!({"app": "", "name": "", "detail": "", "model": name, "where": m["backend"], "vram_mb": m["vram_mb"],
+            "state": "loaded", "expires_at": m["expires_at"], "can_free": can_free}));
+    }
+    // VRAM held by other programs, where Windows names them, and what is
+    // left over that nobody can be named for.
+    if let Some(r) = now {
+        let gpu = r.gpus.iter().max_by_key(|g| g.vram_total_mb);
+        let mut named: u64 = 0;
+        for a in r
+            .others
+            .top
+            .iter()
+            .filter(|a| a.vram_mb.unwrap_or(0) >= 500)
+        {
+            let v = a.vram_mb.unwrap_or(0);
+            named += v;
+            out.push(
+                json!({"app": "", "name": a.name, "detail": "", "model": "", "where": "",
+                "vram_mb": v, "state": "program"}),
+            );
+        }
+        if let Some(g) = gpu {
+            let models: u64 = loaded.iter().filter_map(|m| m["vram_mb"].as_u64()).sum();
+            let rest = g.vram_used_mb.saturating_sub(models + named);
+            if rest >= 2048 {
+                out.push(
+                    json!({"app": "", "name": "", "detail": "", "model": "", "where": "",
+                    "vram_mb": rest, "state": "unnamed"}),
+                );
+            }
+        }
+    }
+    out
+}
+
+#[derive(Deserialize)]
+pub struct FreeModel {
+    backend: String,
+    model: String,
+}
+
+/// Unload a model that only sits loaded, to give its VRAM back now rather
+/// than when Ollama's keep-alive runs out.
+pub async fn free_model(State(shared): State<Arc<Shared>>, Json(b): Json<FreeModel>) -> ApiResult {
+    let in_use = shared.running.locked().values().any(|(t, _)| {
+        let t = t.snapshot();
+        t.model == b.model && t.backend == b.backend
+    });
+    if in_use {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!(
+                "A running Forge task uses {}; stop the task first, or wait for it to finish.",
+                b.model
+            ),
+        ));
+    }
+    let Some(cfg) = shared
+        .env
+        .config
+        .backends
+        .iter()
+        .find(|x| x.name == b.backend && x.is_local())
+    else {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            format!(
+                "There is no model server called '{}' on this PC.",
+                b.backend
+            ),
+        ));
+    };
+    let backend = forge_core::backend::Backend::connect(cfg)
+        .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    backend.unload(&b.model).await.map_err(|e| {
+        ApiError(
+            StatusCode::BAD_GATEWAY,
+            format!("Could not unload {}: {e:#}. Is Ollama running?", b.model),
+        )
+    })?;
+    Ok(Json(json!({"freed": b.model})))
 }
 
 #[derive(Deserialize)]

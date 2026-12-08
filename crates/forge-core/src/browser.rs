@@ -70,6 +70,11 @@ fn base_args(profile_dir: &Path) -> Vec<String> {
     ]
 }
 
+/// How long one headless browser run may take. A page renders in a few
+/// seconds; the bound is for a browser that hangs, and has room for a busy
+/// PC (or a CI runner running hundreds of tests at once).
+const BROWSER_RUN: Duration = Duration::from_secs(90);
+
 async fn run(browser: &Path, args: Vec<String>, timeout: Duration) -> Result<Vec<u8>> {
     let mut cmd = tokio::process::Command::new(browser);
     cmd.no_window().args(args).kill_on_drop(true);
@@ -106,7 +111,7 @@ pub async fn render_html(browser: &Path, profile_dir: &Path, url: &str) -> Resul
     args.push("--virtual-time-budget=5000".into());
     args.push("--dump-dom".into());
     args.push(url.into());
-    let out = run(browser, args, Duration::from_secs(45)).await?;
+    let out = run(browser, args, BROWSER_RUN).await?;
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
@@ -128,7 +133,7 @@ pub async fn screenshot(
     args.push(format!("--window-size={width},{height}"));
     args.push(format!("--screenshot={}", out_file.display()));
     args.push(url.into());
-    run(browser, args, Duration::from_secs(45)).await?;
+    run(browser, args, BROWSER_RUN).await?;
     if !out_file.exists() {
         bail!("the browser did not write a screenshot");
     }
