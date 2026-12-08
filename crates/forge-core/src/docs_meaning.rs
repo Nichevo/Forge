@@ -342,6 +342,39 @@ fn nearest(lib: &Library, slug: &str, query_vec: &[f32], limit: usize) -> Result
     Ok(scored)
 }
 
+/// References best first, and the sections read in full by reference.
+type Closest = (Vec<String>, Vec<(String, Hit)>);
+
+/// The sections of `packs` closest in meaning to `qv`, best first, as
+/// references, with the ones not in `known` read in full.
+fn closest_sections(
+    lib: &Library,
+    packs: &[String],
+    qv: &[f32],
+    known: &std::collections::HashSet<String>,
+) -> Result<Closest> {
+    let mut near: Vec<(String, i64, f32)> = Vec::new();
+    for slug in packs {
+        for (id, sim) in nearest(lib, slug, qv, CANDIDATES)? {
+            near.push((slug.clone(), id, sim));
+        }
+    }
+    near.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+    near.truncate(CANDIDATES);
+    let mut list = Vec::new();
+    let mut found = Vec::new();
+    for (slug, id, _) in near {
+        let key = format!("{slug}#{id}");
+        if !known.contains(&key) {
+            if let Some(h) = lib.read_section(&key, 0)?.into_iter().next() {
+                found.push((key.clone(), h));
+            }
+        }
+        list.push(key);
+    }
+    Ok((list, found))
+}
+
 /// Merge ranked lists: each item scores 1/(60 + its place) in each list.
 pub fn fuse(lists: &[Vec<String>]) -> Vec<String> {
     let mut score: HashMap<&str, f64> = HashMap::new();
@@ -406,25 +439,16 @@ pub async fn search(
             .ok()
             .and_then(|mut v| v.pop())
         {
+            // Reading every stored vector of a big pack takes a while:
+            // off the async threads, like the word search.
             let qv = normalise(qv);
-            let mut near: Vec<(String, i64, f32)> = Vec::new();
-            for slug in &with_vectors {
-                for (id, sim) in nearest(lib, slug, &qv, CANDIDATES)? {
-                    near.push((slug.clone(), id, sim));
-                }
-            }
-            near.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
-            near.truncate(CANDIDATES);
-            let mut list = Vec::new();
-            for (slug, id, _) in near {
-                let key = format!("{slug}#{id}");
-                if !by_key.contains_key(&key) {
-                    if let Some(h) = lib.read_section(&key, 0)?.into_iter().next() {
-                        by_key.insert(key.clone(), h);
-                    }
-                }
-                list.push(key);
-            }
+            let (l, packs) = (lib.clone(), with_vectors.clone());
+            let known: std::collections::HashSet<String> = by_key.keys().cloned().collect();
+            let (list, found) =
+                tokio::task::spawn_blocking(move || closest_sections(&l, &packs, &qv, &known))
+                    .await
+                    .map_err(|e| anyhow!("search stopped: {e}"))??;
+            by_key.extend(found);
             how.by_meaning = with_vectors;
             lists.push(list);
         }
