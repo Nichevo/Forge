@@ -4,7 +4,7 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
-## 0.59.2
+## 0.59.3
 
 - **Running out of turns no longer means nothing to show.** Five turns before a run's limit (40), the model is told how many are left and to start writing up. At the limit it gets one last turn without tools to write its answer from what it found, and that answer is kept on the run, marked as not finished. Before, a model that kept looking things up stopped with nothing.
 - **A research pair keeps going when a turn runs out.** A draft or review cut short still counts: the next turn works from what it wrote. A turn that wrote nothing at all gets one more try, told to keep it short (no more than six searches or page reads, then write); only then do the rounds stop.
