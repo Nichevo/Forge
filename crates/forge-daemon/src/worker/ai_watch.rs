@@ -133,7 +133,7 @@ fn keep_event(shared: &Shared, mut e: AiEvent) {
             shared.problem(p);
         }
         Ok(_) => {}
-        Err(err) => eprintln!("could not keep an AI problem: {err:#}"),
+        Err(err) => forge_core::log_err!("could not keep an AI problem: {err:#}"),
     }
 }
 
@@ -154,33 +154,6 @@ struct Watch {
 
 impl Watch {
     async fn look_ollama(&mut self, shared: &Arc<Shared>) {
-        // Who is connected to Ollama, and which models it has loaded.
-        let callers = match self.conns.callers(self.port).await {
-            Ok(c) => {
-                if self.tickn % 30 == 1 {
-                    set_source(
-                        shared,
-                        "connections",
-                        cfg!(windows),
-                        if cfg!(windows) {
-                            format!(
-                                "Who is connected to Ollama's port {}, by program",
-                                self.port
-                            )
-                        } else {
-                            "Only on Windows".into()
-                        },
-                    );
-                }
-                c
-            }
-            Err(e) => {
-                if self.tickn % 30 == 1 {
-                    set_source(shared, "connections", false, format!("{e:#}"));
-                }
-                Vec::new()
-            }
-        };
         let docker_key = probe::docker_caller(&self.last_containers);
         let mut models = Vec::new();
         let mut ollama_ok = false;
@@ -223,6 +196,45 @@ impl Watch {
         let gpu = reading
             .as_ref()
             .and_then(|r| r.gpus.iter().max_by_key(|g| g.vram_total_mb).cloned());
+        // Who is connected to Ollama. Reading it starts netstat, so it is
+        // done only when it can tell something: a model other than
+        // Forge's is loaded, or the GPU is busy without Forge (an app can
+        // only be at work then), and every 30 s to keep the list of apps
+        // seen up to date. Otherwise a connected app is only waiting.
+        let worth_looking = models.iter().any(|(m, _)| !forge_models.contains(m))
+            || (forge_models.is_empty()
+                && gpu.as_ref().and_then(|g| g.util_percent).unwrap_or(0) >= 10)
+            || self.tickn % 15 == 1;
+        let callers = if !worth_looking {
+            Vec::new()
+        } else {
+            match self.conns.callers(self.port).await {
+                Ok(c) => {
+                    if self.tickn % 30 == 1 {
+                        set_source(
+                            shared,
+                            "connections",
+                            cfg!(windows),
+                            if cfg!(windows) {
+                                format!(
+                                    "Who is connected to Ollama's port {}, by program",
+                                    self.port
+                                )
+                            } else {
+                                "Only on Windows".into()
+                            },
+                        );
+                    }
+                    c
+                }
+                Err(e) => {
+                    if self.tickn % 30 == 1 {
+                        set_source(shared, "connections", false, format!("{e:#}"));
+                    }
+                    Vec::new()
+                }
+            }
+        };
         let gpu_hint = reading.as_ref().and_then(|r| {
             r.others
                 .top
@@ -262,15 +274,20 @@ impl Watch {
             gpu_hint,
         };
         let ended = self.tracker.tick(&tick);
-        if let Ok(store) = shared.store() {
-            for r in &ended {
-                if let Err(e) = store.add_ai_run(r) {
-                    eprintln!("could not keep an AI run: {e:#}");
+        // Once a minute is enough to say an app was seen.
+        let seen: Vec<&(String, u16, String)> = keyed
+            .iter()
+            .filter(|(k, _, _)| self.seen_callers.insert(format!("{k}@{}", self.tickn / 30)))
+            .collect();
+        // The database is opened only when there is something to keep.
+        if !ended.is_empty() || !seen.is_empty() {
+            if let Ok(store) = shared.store() {
+                for r in &ended {
+                    if let Err(e) = store.add_ai_run(r) {
+                        forge_core::log_err!("could not keep an AI run: {e:#}");
+                    }
                 }
-            }
-            for (k, _, hint) in &keyed {
-                // Once a minute is enough to say an app was seen.
-                if self.seen_callers.insert(format!("{k}@{}", self.tickn / 30)) {
+                for (k, _, hint) in seen {
                     let _ = store.see_caller(k, hint, tick.at);
                 }
             }
@@ -598,6 +615,13 @@ pub(crate) async fn watch_ai_use(shared: Arc<Shared>) {
     loop {
         tokio::time::sleep(Duration::from_secs(2)).await;
         w.tickn += 1;
+        // Runs and problems past 90 days go once a day too, as Forge can
+        // run for weeks without a restart.
+        if w.tickn.is_multiple_of(43_200) {
+            if let Ok(s) = shared.store() {
+                let _ = s.prune_ai();
+            }
+        }
         if Arc::strong_count(&shared) == 1 {
             return;
         }

@@ -367,6 +367,7 @@ function tryForge(examples) {
         h("button", { class: "primary", style: "margin-top:8px", onclick: act(async () => {
           const r = await api("POST", "/api/try/" + ex.key, {});
           tryOpen = null;
+          triesCache.at = 0;
           location.hash = "#/tasks/" + r.task.id;
         }, "Started") }, "Run this")));
   };

@@ -163,6 +163,34 @@ fn logfmt<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
+/// What went wrong in a stretch of Ollama's `server.log`. Lines its
+/// model runner prints (a CUDA error, say) carry no time of their own, so
+/// they take the time of the last line before them that has one: from
+/// this stretch, or `last` from the stretch before. Without that, the same
+/// old line would look new each time Forge starts and reads the log again.
+/// Returns the findings and the last time seen.
+pub fn ollama_log_findings(
+    text: &str,
+    mut last: Option<DateTime<Utc>>,
+) -> (Vec<LogFinding>, Option<DateTime<Utc>>) {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if let Some(t) = logfmt(line, "time")
+            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| t.with_timezone(&Utc))
+        {
+            last = Some(t);
+        }
+        if let Some(mut f) = parse_ollama_log_line(line) {
+            if f.at.is_none() {
+                f.at = last;
+            }
+            out.push(f);
+        }
+    }
+    (out, last)
+}
+
 /// What a line of Ollama's `server.log` says went wrong, if anything.
 pub fn parse_ollama_log_line(line: &str) -> Option<LogFinding> {
     let l = line.to_ascii_lowercase();
@@ -597,8 +625,23 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn runner_lines_take_the_time_of_the_line_before() {
+        let text = "time=2026-12-08T09:00:00.000Z level=INFO msg=\"loading model\"\n\
+                    CUDA error: out of memory\n\
+                    cudaMalloc failed: out of memory\n";
+        let (found, last) = ollama_log_findings(text, None);
+        assert_eq!(found.len(), 2);
+        let at: DateTime<Utc> = "2026-12-08T09:00:00Z".parse().unwrap();
+        assert!(found.iter().all(|f| f.at == Some(at)));
+        assert_eq!(last, Some(at));
+        // The next stretch carries on from the last time seen.
+        let (found, _) = ollama_log_findings("CUDA error: out of memory\n", last);
+        assert_eq!(found[0].at, Some(at));
+    }
+
+    #[test]
     fn netstat_finds_both_sides() {
-        let t = "Active Connections\n\n  Proto  Local Address          Foreign Address        State           PID\n  TCP    127.0.0.1:50123        127.0.0.1:11434        ESTABLISHED     4242\n  TCP    127.0.0.1:11434        127.0.0.1:50123        ESTABLISHED     900\n  TCP    0.0.0.0:11434          0.0.0.0:0              LISTENING       900\n  TCP    192.168.1.5:11434      192.168.1.9:61000      ESTABLISHED     900\n  TCP    [::1]:50200            [::1]:11434            TIME_WAIT       0\n";
+        let t = "Active Connections\n\n  Proto  Local Address          Foreign Address        State           PID\n  TCP    127.0.0.1:50123        127.0.0.1:11434        ESTABLISHED     4242\n  TCP    127.0.0.1:11434        127.0.0.1:50123        ESTABLISHED     900\n  TCP    0.0.0.0:11434          0.0.0.0:0              LISTENING       900\n  TCP    192.168.1.5:11434      192.168.1.9:61000      ESTABLISHED     900\n  TCP    [::1]:50200            [::1]:11434            TIME_WAIT       0\n  UDP    0.0.0.0:11434          *:*                                    900\n";
         let c = parse_netstat(t, 11434);
         assert_eq!(c.len(), 3);
         assert_eq!(

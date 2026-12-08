@@ -278,7 +278,7 @@ pub(crate) async fn watch(shared: Arc<Shared>) {
             return;
         }
         if let Err(e) = watch_once(&shared).await {
-            eprintln!("noticed: {e:#}");
+            forge_core::log_err!("noticed: {e:#}");
         }
     }
 }

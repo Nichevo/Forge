@@ -118,6 +118,12 @@ async fn endpoint_timings() {
         "/api/minds",
         "/api/pair",
         "/api/try",
+        "/api/home",
+        "/api/ai-use",
+        "/api/ai-use?range=30d",
+        "/api/pairs/agreement",
+        "/api/bench",
+        "/api/scout",
     ];
     for p in paths {
         let _ = c.get(p).await;

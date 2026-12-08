@@ -366,6 +366,16 @@ async function homeUpcoming() {
   return upcomingCache.data;
 }
 
+// The Try Forge asks, read at most once a minute like the boxes above.
+const triesCache = { at: 0, data: null };
+async function homeTries() {
+  if (!triesCache.data || Date.now() - triesCache.at > 60000) {
+    try { triesCache.data = await api("GET", "/api/try"); } catch (e) { if (e instanceof NeedToken) throw e; }
+    triesCache.at = Date.now();
+  }
+  return triesCache.data;
+}
+
 async function home() {
   const s = status;
   const tp = s.task_projects || {};
@@ -471,8 +481,7 @@ async function home() {
         h("button", { class: "small", onclick: () => saveHomeLayout({ ...layout, hidden: [...layout.hidden, k] }) }, "Hide")),
       body);
   };
-  let tries = null;
-  if (!currentProject) { try { tries = await api("GET", "/api/try"); } catch (e) { if (e instanceof NeedToken) throw e; } }
+  const tries = currentProject ? null : await homeTries();
   return h("div", { class: "home" },
     h("div", { class: "row spread home-top" },
       here ? projectHeader(here, projects.currency) : h("h1", { style: "margin:0" }, "Home"),

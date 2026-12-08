@@ -708,7 +708,7 @@ pub async fn serve(paths: Paths) -> Result<()> {
     // Windows restarting or shutting down is expected: noted in the log
     // only. A warning is kept when the service ended some other way.
     if unclean && restarted {
-        eprintln!("Windows restarted or shut down while Forge was running; tasks that were running start again");
+        forge_core::log_err!("Windows restarted or shut down while Forge was running; tasks that were running start again");
     } else if unclean {
         shared.problem(forge_core::problems::NewProblem::new(
             forge_core::problems::Level::Warning,
@@ -717,13 +717,13 @@ pub async fn serve(paths: Paths) -> Result<()> {
         ));
     }
 
-    println!(
+    forge_core::log_out!(
         "Forge {} is running on http://{addr}",
         forge_core::update::CURRENT_VERSION
     );
-    println!("  config: {}", shared.paths.config.display());
-    println!("  data:   {}", shared.paths.data_dir.display());
-    println!("Press Ctrl+C to stop.");
+    forge_core::log_out!("  config: {}", shared.paths.config.display());
+    forge_core::log_out!("  data:   {}", shared.paths.data_dir.display());
+    forge_core::log_out!("Press Ctrl+C to stop.");
 
     let workers = spawn_workers(shared.clone());
     let app = api::router(shared.clone());
@@ -754,7 +754,7 @@ pub async fn serve(paths: Paths) -> Result<()> {
             stop_asked.notified().await;
             tokio::time::sleep(SHUTDOWN_GRACE).await;
         } => {
-            eprintln!("Some requests were still open after {SHUTDOWN_GRACE:?}; stopping anyway.");
+            forge_core::log_err!("Some requests were still open after {SHUTDOWN_GRACE:?}; stopping anyway.");
         }
     }
     for w in workers {
@@ -765,7 +765,7 @@ pub async fn serve(paths: Paths) -> Result<()> {
         worker::stop_task(&shared, id, "Forge was stopped")?;
     }
     forge_core::problems::mark_stopped(&shared.paths.data_dir);
-    println!("Forge stopped.");
+    forge_core::log_out!("Forge stopped.");
     Ok(())
 }
 

@@ -101,7 +101,7 @@ pub(super) async fn tidy_containers(shared: &Shared) -> Result<()> {
         .collect();
     drop(store);
     for done in forge_core::sandbox::tidy(&cfg, &shared.paths.data_dir, &running, &live).await? {
-        println!("containers: {done}");
+        forge_core::log_out!("containers: {done}");
     }
     Ok(())
 }
@@ -193,7 +193,7 @@ pub(crate) async fn tidy_worktrees(shared: &Arc<Shared>) -> Result<usize> {
     for path in old {
         match forge_core::workspace::remove_worktree(&path).await {
             Ok(()) => removed += 1,
-            Err(e) => eprintln!("could not remove {}: {e:#}", path.display()),
+            Err(e) => forge_core::log_err!("could not remove {}: {e:#}", path.display()),
         }
     }
     Ok(removed)

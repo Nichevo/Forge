@@ -94,13 +94,32 @@ pub(crate) async fn embed_in_background(shared: &Arc<Shared>) {
         return;
     }
     if let Some(m) = meaning(shared).await {
-        // Not while Forge steps aside for something important, or is held.
-        let pause = || shared.stepping_aside.locked().is_some() || *shared.on_hold.locked();
+        // Not while Forge steps aside for something important, or is held,
+        // and not while a task runs with the GPU nearly full: loading the
+        // embedding model then could push the task's model out of VRAM,
+        // and reloading that costs far more than the vectors save.
+        let pause = || {
+            shared.stepping_aside.locked().is_some()
+                || *shared.on_hold.locked()
+                || (!shared.running.locked().is_empty() && gpu_nearly_full(shared))
+        };
         if let Err(e) = forge_core::docs_meaning::embed_all(&library(shared), &m, &pause).await {
             shared.error("making vectors for the docs library", &e);
         }
     }
     RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Less than this much VRAM free counts as nearly full, for the vectors.
+const EMBED_NEEDS_MB: u64 = 3_000;
+
+/// Whether the biggest GPU has too little VRAM free to load an embedding
+/// model beside what is loaded; unknown counts as full.
+fn gpu_nearly_full(shared: &Shared) -> bool {
+    shared
+        .reading()
+        .and_then(|r| r.gpus.iter().max_by_key(|g| g.vram_total_mb).cloned())
+        .is_none_or(|g| g.vram_total_mb.saturating_sub(g.vram_used_mb) < EMBED_NEEDS_MB)
 }
 
 /// Every pack, what it is used for, and the ready-made list.

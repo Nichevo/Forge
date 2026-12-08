@@ -20,7 +20,7 @@ pub(crate) async fn watch_stepping_aside(shared: Arc<Shared>) {
         };
         if !told {
             told = true;
-            eprintln!("stepping aside: {why}");
+            forge_core::log_err!("stepping aside: {why}");
         }
         let all_paused = shared
             .running
@@ -41,13 +41,15 @@ pub(crate) async fn watch_stepping_aside(shared: Arc<Shared>) {
             {
                 if let Ok(backend) = Backend::connect(b) {
                     match backend.unload_own(&keep).await {
-                        Ok(gone) if !gone.is_empty() => eprintln!(
+                        Ok(gone) if !gone.is_empty() => forge_core::log_err!(
                             "unloaded Forge's {} from {} to step aside",
                             gone.join(", "),
                             b.name
                         ),
                         Ok(_) => {}
-                        Err(e) => eprintln!("could not unload models from {}: {e:#}", b.name),
+                        Err(e) => {
+                            forge_core::log_err!("could not unload models from {}: {e:#}", b.name)
+                        }
                     }
                 }
             }
@@ -189,7 +191,7 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                         .store()
                         .and_then(|s| forge_core::aside::keep(&s, span))
                     {
-                        eprintln!("could not keep the step-aside time: {e:#}");
+                        forge_core::log_err!("could not keep the step-aside time: {e:#}");
                     }
                 }
                 minute.push(r.clone());
@@ -197,7 +199,7 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                     let tasks = shared.running.locked().len();
                     if let Some(m) = forge_core::usage::summarise(&minute, tasks) {
                         if let Err(e) = shared.store().and_then(|s| s.add_usage_minute(&m)) {
-                            eprintln!("could not keep a minute of use: {e:#}");
+                            forge_core::log_err!("could not keep a minute of use: {e:#}");
                         }
                     }
                     minute.clear();

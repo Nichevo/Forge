@@ -44,7 +44,16 @@ pub struct Important {
     pub schedules: Vec<String>,
     #[serde(default)]
     pub projects: Vec<String>,
+    /// When each schedule or project (`schedule:NAME`, `project:NAME`) was
+    /// made important: only its results from then on stay in To read.
+    #[serde(default)]
+    pub since: std::collections::BTreeMap<String, chrono::DateTime<chrono::Utc>>,
 }
+
+/// How long a result that is important because of its schedule or project
+/// stays in To read unread. A result you starred yourself stays until you
+/// read it.
+pub(super) const IMPORTANT_DAYS: i64 = 30;
 
 impl Important {
     pub fn read(store: &forge_core::Store) -> anyhow::Result<Self> {
@@ -68,6 +77,23 @@ impl Important {
         schedule.is_some_and(|s| self.schedules.iter().any(|x| x == s))
             || self.projects.contains(&t.project)
     }
+    /// Whether an unread result stays in To read past the usual few
+    /// days: one you starred, or one from an important schedule or project
+    /// that finished after it was made important, within 30 days. Making
+    /// a project important doesn't bring back every old result in it.
+    pub fn keeps(&self, t: &forge_core::store::Task, now: chrono::DateTime<chrono::Utc>) -> bool {
+        if self.on.contains(&t.id) {
+            return true;
+        }
+        if self.off.contains(&t.id) || t.updated_at < now - chrono::Duration::days(IMPORTANT_DAYS) {
+            return false;
+        }
+        let from = |key: String| self.since.get(&key).is_some_and(|at| t.updated_at >= *at);
+        let schedule = t.batch.as_deref().and_then(|b| b.strip_prefix("schedule:"));
+        schedule
+            .is_some_and(|s| self.schedules.iter().any(|x| x == s) && from(format!("schedule:{s}")))
+            || (self.projects.contains(&t.project) && from(format!("project:{}", t.project)))
+    }
     /// Star a task or take its star away.
     pub fn set(&mut self, id: i64, on: bool) {
         self.on.retain(|x| *x != id);
@@ -78,11 +104,24 @@ impl Important {
             list.drain(..list.len() - IMPORTANT_KEPT);
         }
     }
-    /// Make a schedule's or a project's results important, or not.
-    pub fn set_name(list: &mut Vec<String>, name: &str, on: bool) {
+    /// Make a schedule's (`kind` "schedule") or a project's ("project")
+    /// results important from now on, or not.
+    pub fn set_name(&mut self, kind: &str, name: &str, on: bool) {
+        let list = if kind == "schedule" {
+            &mut self.schedules
+        } else {
+            &mut self.projects
+        };
+        let was = list.iter().any(|x| x == name);
         list.retain(|x| x != name);
+        let key = format!("{kind}:{name}");
         if on {
             list.push(name.to_string());
+            if !was || !self.since.contains_key(&key) {
+                self.since.insert(key, chrono::Utc::now());
+            }
+        } else {
+            self.since.remove(&key);
         }
     }
 }
@@ -112,7 +151,8 @@ pub fn to_read(
     use forge_core::store::TaskStatus;
     let marks = read_marks(store)?;
     let important = Important::read(store)?;
-    let since = chrono::Utc::now() - chrono::Duration::days(TO_READ_DAYS);
+    let now = chrono::Utc::now();
+    let since = now - chrono::Duration::days(TO_READ_DAYS);
     let unread: Vec<(&forge_core::store::Task, bool)> = tasks
         .iter()
         .filter(|t| {
@@ -123,8 +163,8 @@ pub fn to_read(
                 && t.epic_id.is_none()
                 && !matches!(marks.get(&t.id), Some(read) if *read >= t.updated_at)
         })
+        .filter(|t| t.updated_at > since || important.keeps(t, now))
         .map(|t| (t, important.is(t)))
-        .filter(|(t, star)| *star || t.updated_at > since)
         .collect();
     let (mut stars, mut rest): (Vec<_>, Vec<_>) = unread.into_iter().partition(|(_, s)| *s);
     stars.sort_by_key(|(t, _)| std::cmp::Reverse(t.updated_at));
@@ -189,10 +229,10 @@ pub async fn save_important(
     let store = shared.store()?;
     let mut imp = Important::read(&store)?;
     if let Some(s) = &b.schedule {
-        Important::set_name(&mut imp.schedules, s, b.on);
+        imp.set_name("schedule", s, b.on);
     }
     if let Some(p) = &b.project {
-        Important::set_name(&mut imp.projects, p, b.on);
+        imp.set_name("project", p, b.on);
     }
     imp.save(&store)?;
     Ok(Json(
@@ -292,9 +332,13 @@ pub fn mark_unread(shared: &Shared, ids: &[i64]) -> anyhow::Result<()> {
 pub fn mark_read(shared: &Shared, ids: &[i64]) -> anyhow::Result<()> {
     let store = shared.store()?;
     let now = chrono::Utc::now();
-    let keep_after = now - chrono::Duration::days(TO_READ_DAYS + 1);
+    // Marks are kept as long as a result can still show unread: a few
+    // days, 30 for important ones, and always for ones you starred (or a
+    // starred result read a week ago would come back).
+    let keep_after = now - chrono::Duration::days(IMPORTANT_DAYS + 1);
+    let starred = Important::read(&store)?.on;
     let mut marks = read_marks(&store)?;
-    marks.retain(|_, at| *at > keep_after);
+    marks.retain(|id, at| *at > keep_after || starred.contains(id));
     for id in ids {
         marks.insert(*id, now);
     }
@@ -304,4 +348,43 @@ pub fn mark_read(shared: &Shared, ids: &[i64]) -> anyhow::Result<()> {
         .collect();
     store.set_setting(INBOX_READ, &Value::Object(map))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_important_project_keeps_only_results_from_then_on() {
+        let store = forge_core::Store::open_in_memory().unwrap();
+        let t = store
+            .add_task(&forge_core::store::NewTask {
+                project: "news".into(),
+                title: "Morning news".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let now = chrono::Utc::now();
+        let mut imp = Important::default();
+        imp.set_name("project", "news", true);
+        let mut before = t.clone();
+        before.updated_at = now - chrono::Duration::days(5);
+        assert!(imp.is(&before), "starred by its project");
+        assert!(
+            !imp.keeps(&before, now),
+            "an old result doesn't come back when its project is made important"
+        );
+        let mut after = t.clone();
+        after.updated_at = now + chrono::Duration::seconds(1);
+        assert!(imp.keeps(&after, now));
+        let mut stale = after.clone();
+        stale.updated_at = now - chrono::Duration::days(IMPORTANT_DAYS + 1);
+        imp.since
+            .insert("project:news".into(), now - chrono::Duration::days(60));
+        assert!(!imp.keeps(&stale, now), "past 30 days it goes");
+        imp.set(t.id, true);
+        assert!(imp.keeps(&stale, now), "a star of your own stays");
+        imp.set_name("project", "news", false);
+        assert!(!imp.since.contains_key("project:news"));
+    }
 }

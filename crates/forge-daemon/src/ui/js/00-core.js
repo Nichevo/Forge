@@ -344,7 +344,7 @@ document.addEventListener("click", (e) => {
 async function trySettings() {
   const r = await api("GET", "/api/try");
   const on = h("input", { type: "checkbox", checked: r.enabled ? "checked" : null });
-  on.onchange = act(() => api("POST", "/api/try/enabled", { on: on.checked }), on.checked ? "Test asks are back on Home" : "Test asks hidden from Home");
+  on.onchange = act(() => { triesCache.at = 0; return api("POST", "/api/try/enabled", { on: on.checked }); }, on.checked ? "Test asks are back on Home" : "Test asks hidden from Home");
   return h("div", { class: "card" },
     h("label", { class: "row", style: "gap:8px;margin:0" }, on, "Show one-click test asks on Home"),
     h("div", { class: "muted small", style: "margin-top:6px" }, "Each one shows a feature (the clock, Python, questions, assumptions, approvals, reviewing a change) and says what to expect. Turn this off once you are done testing."));

@@ -611,11 +611,17 @@ impl Store {
 
     /// Runs, newest first, optionally for one task.
     pub fn list_runs(&self, task_id: Option<i64>) -> Result<Vec<Run>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, task_id, attempt, model, num_ctx, status, started_at, finished_at, output, error,
+        // Two queries rather than `?1 IS NULL OR task_id = ?1`, which
+        // SQLite can't answer from the task index: it read every run for
+        // each task asked about.
+        const COLS: &str = "SELECT id, task_id, attempt, model, num_ctx, status, started_at, finished_at, output, error,
                     prompt_tokens, completion_tokens, tokens_per_second, load_ms, total_ms, backend, outcome
-             FROM runs WHERE (?1 IS NULL OR task_id = ?1) ORDER BY id DESC",
-        )?;
+             FROM runs";
+        let mut stmt = self.conn.prepare_cached(&if task_id.is_some() {
+            format!("{COLS} WHERE task_id = ?1 ORDER BY id DESC")
+        } else {
+            format!("{COLS} WHERE ?1 IS NULL ORDER BY id DESC")
+        })?;
         let rows = stmt.query_map(params![task_id], |r| {
             let status: String = r.get(5)?;
             let started: String = r.get(6)?;

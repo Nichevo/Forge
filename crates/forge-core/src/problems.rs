@@ -145,9 +145,8 @@ pub fn record(store: &Store, secrets: &Secrets, mut p: NewProblem) -> Result<i64
 /// Record a problem, and print it to the service's log, ignoring any error
 /// doing so: logging a failure must never cause another.
 pub fn log(store: Option<&Store>, secrets: &Secrets, p: NewProblem) {
-    eprintln!(
-        "{} {} [{}] {}{}",
-        Utc::now().format("%Y-%m-%d %H:%M:%S"),
+    crate::log_err!(
+        "{} [{}] {}{}",
         p.level.as_str(),
         p.source,
         secrets.redact(&p.summary),
@@ -159,7 +158,7 @@ pub fn log(store: Option<&Store>, secrets: &Secrets, p: NewProblem) {
     );
     if let Some(store) = store {
         if let Err(e) = record(store, secrets, p) {
-            eprintln!("could not record the problem: {e:#}");
+            crate::log_err!("could not record the problem: {e:#}");
         }
     }
 }
@@ -216,7 +215,8 @@ pub fn install_panic_hook(data_dir: &Path) {
             at.format("%Y%m%d-%H%M%S%.3f"),
             std::process::id()
         );
-        let _ = std::fs::write(dir.join(name), text);
+        let _ = std::fs::write(dir.join(&name), &text);
+        crate::log_err!("Forge crashed: {message} at {location} (saved as {name})");
         previous(info);
     }));
 }

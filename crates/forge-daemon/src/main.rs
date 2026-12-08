@@ -8,7 +8,7 @@ async fn main() {
     }
     .await;
     if let Err(e) = result {
-        eprintln!("error: {e:#}");
+        forge_core::log_err!("error: {e:#}");
         std::process::exit(1);
     }
 }

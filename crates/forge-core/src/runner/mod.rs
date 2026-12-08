@@ -1652,7 +1652,9 @@ pub async fn run_task<H: RunHooks>(
                         if let Some((rule, opinion)) = &auto {
                             if let Err(e) = crate::allow::log(store, task.id, &desc, *rule, opinion)
                             {
-                                eprintln!("could not log a command that ran without asking: {e:#}");
+                                crate::log_err!(
+                                    "could not log a command that ran without asking: {e:#}"
+                                );
                             }
                         }
                         hooks.event(

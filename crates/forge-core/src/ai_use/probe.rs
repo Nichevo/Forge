@@ -75,16 +75,14 @@ impl Connections {
 
     /// Apps connected to `port` now, leaving out Forge itself. Docker's
     /// relay becomes `docker`, resolved by the caller to a container.
-    /// Only on Windows (it reads `netstat -ano`); elsewhere, none.
+    /// Only on Windows (it reads `netstat -ano`, one program start a look); elsewhere, none.
     pub async fn callers(&mut self, port: u16) -> Result<Vec<Caller>> {
         if !cfg!(windows) {
             return Ok(Vec::new());
         }
-        let text = output("netstat", &["-ano", "-p", "TCP"]).await?;
-        let mut conns = sources::parse_netstat(&text, port);
-        if let Ok(t6) = output("netstat", &["-ano", "-p", "TCPv6"]).await {
-            conns.extend(sources::parse_netstat(&t6, port));
-        }
+        // One look covers IPv4 and IPv6 (UDP lines are skipped).
+        let text = output("netstat", &["-ano"]).await?;
+        let conns = sources::parse_netstat(&text, port);
         let me = std::process::id();
         let pids: Vec<Pid> = conns
             .iter()
@@ -233,6 +231,8 @@ pub fn ollama_log_path(configured: Option<&str>) -> Option<PathBuf> {
 #[derive(Debug, Default)]
 pub struct LogTail {
     offsets: HashMap<PathBuf, u64>,
+    /// The last time a line of each log carried, for lines without one.
+    last_time: HashMap<PathBuf, chrono::DateTime<chrono::Utc>>,
 }
 
 impl LogTail {
@@ -242,6 +242,7 @@ impl LogTail {
         let mut f =
             std::fs::File::open(path).with_context(|| format!("no log at {}", path.display()))?;
         let len = f.metadata()?.len();
+        let first = !self.offsets.contains_key(path);
         let from = match self.offsets.get(path) {
             Some(&o) if o <= len => o,
             Some(_) => 0, // started afresh
@@ -258,9 +259,15 @@ impl LogTail {
             .unwrap_or(0);
         self.offsets.insert(path.to_path_buf(), from + end as u64);
         let text = String::from_utf8_lossy(&buf[..end]);
-        Ok(text
-            .lines()
-            .filter_map(sources::parse_ollama_log_line)
+        let (found, last) = sources::ollama_log_findings(&text, self.last_time.get(path).copied());
+        if let Some(t) = last {
+            self.last_time.insert(path.to_path_buf(), t);
+        }
+        // A line with no time before it at all is dropped on the first
+        // look (it is old, and would get a new time each start).
+        Ok(found
+            .into_iter()
+            .filter(|f| f.at.is_some() || !first)
             .collect())
     }
 }
