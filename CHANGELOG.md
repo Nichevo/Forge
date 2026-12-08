@@ -4,6 +4,10 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.60.3
+
+- **Pick the research pair's models.** With Research pair picked, Options on the Home ask box has **Drafter model** and **Reviewer model** (Forge picks, as before, unless you choose). On a pair task's page, the Research pair card can swap either model: before it starts, it starts with them; once going, its next turns use them, and Go more rounds carries on with the models shown.
+
 ## 0.60.2
 
 - **Using the GPU right now tells work from waiting.** An app that stays connected to Ollama without asking for anything (one that checks in every few minutes, say) no longer shows as using the GPU because something else keeps the GPU busy: a busy GPU only counts as an app's work while one of its models is loaded. An app that went quiet shows as **Connected, idle** with when it last worked, and one that never asked for a model isn't listed at all.

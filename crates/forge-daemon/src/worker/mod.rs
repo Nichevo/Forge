@@ -450,6 +450,9 @@ async fn pair_step(
             // No partner close enough: the best model reviews its own
             // draft in a fresh run, which still catches a good deal.
             let reviewer = partner.unwrap_or_else(|| best.clone());
+            // The drafter or reviewer you picked wins over Forge's.
+            let (best, reviewer, picked) = pair::starting_models(store, task.id, &best, &reviewer)?;
+            let why = if picked { "your pick".to_string() } else { why };
             pair::start(store, task, &best, &reviewer, &why)?;
             shared.wake.notify_one();
             return Ok(true);
