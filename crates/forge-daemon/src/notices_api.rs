@@ -24,6 +24,7 @@ pub(crate) fn topic_words(topic: &str) -> String {
         "approval" => "Approvals",
         "task-waiting" => "Tasks waiting for you",
         "task-done" => "Tasks done",
+        "task-important" => "Important results",
         "task-failed" => "Tasks that failed",
         "your-step" => "Steps for you",
         "epic-done" => "Epics done",

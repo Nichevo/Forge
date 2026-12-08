@@ -23,6 +23,7 @@ mod feedback_api;
 mod grading_api;
 mod gui_api;
 mod health_api;
+mod home_api;
 mod lineup_api;
 pub mod mcp;
 mod memory_api;
@@ -260,6 +261,9 @@ pub(crate) fn notice_topic(title: &str, tags: &str) -> String {
         "approval"
     } else if t.starts_with("waiting for you") {
         "task-waiting"
+    } else if t.starts_with("done: task") && t.ends_with("(important)") {
+        // Its own kind, so quieting everyday Done notices keeps these.
+        "task-important"
     } else if t.starts_with("done: task") {
         "task-done"
     } else if t.starts_with("failed: task") || t.contains("could not run") {
@@ -756,6 +760,10 @@ mod tests {
         assert_eq!(
             notice_topic("Done: task 12", "white_check_mark"),
             "task-done"
+        );
+        assert_eq!(
+            notice_topic("Done: task 12 (important)", "white_check_mark"),
+            "task-important"
         );
         assert_eq!(
             notice_topic("Epic #3: Disk check", "triangular_flag_on_post"),
