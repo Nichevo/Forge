@@ -63,6 +63,10 @@ pub struct Source {
     /// Something to be careful of, such as a clash in memory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flag: Option<String>,
+    /// A docs section's reference (`python#120`), so a citation of it
+    /// opens the passage, and the PDF at its page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cite: Option<String>,
 }
 
 impl Source {
@@ -75,6 +79,7 @@ impl Source {
             date: None,
             link: None,
             flag: None,
+            cite: None,
         }
     }
 }
@@ -123,6 +128,10 @@ pub fn gather(cfg: &BriefConfig, i: &Inputs) -> Vec<Source> {
                 let mut s = Source::new("docs", h.place());
                 s.detail = crate::tools::truncate_middle(h.text.trim(), 400);
                 s.link = Some(format!("#/library/docs/{}", h.pack));
+                s.cite = Some(h.reference());
+                if let Some(p) = h.page() {
+                    s.label = format!("{}, page {p}", s.label);
+                }
                 out.push(s);
             }
         }
@@ -299,6 +308,22 @@ pub fn used(name: &str, args: &serde_json::Value) -> Option<Source> {
     let mut src = Source::new(kind, label);
     // Only web addresses are links: anything else a model wrote stays text.
     src.link = link.filter(|l| l.starts_with("https://") || l.starts_with("http://"));
+    // A section it read opens as the passage (only a reference's shape).
+    if name == "read_doc" {
+        let r = src
+            .label
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_string();
+        if r.split_once('#').is_some_and(|(p, n)| {
+            !p.is_empty()
+                && p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+                && n.parse::<u64>().is_ok()
+        }) {
+            src.cite = Some(r);
+        }
+    }
     Some(src)
 }
 
