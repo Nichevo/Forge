@@ -232,7 +232,7 @@ pub(super) async fn tidy_memory_if_due(
         return Ok(());
     }
     // Tidying uses a model too: only while no task runs and the PC has room.
-    if !shared.running.locked().is_empty() {
+    if !shared.running.locked().is_empty() || shared.stepping_aside.locked().is_some() {
         return Ok(());
     }
     if let Some(r) = shared.reading() {

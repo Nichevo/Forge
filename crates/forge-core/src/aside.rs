@@ -66,7 +66,13 @@ pub fn kind_of(why: &str) -> (&'static str, Option<String>) {
         return ("vram", None);
     }
     if w.contains("gpu") && w.contains("busy") {
-        return ("gpu", None);
+        // "Open WebUI (gemma3:27b) is keeping the GPU 80% busy ..."
+        let program = why
+            .split(" is keeping the GPU")
+            .next()
+            .filter(|p| *p != why && !p.starts_with("something else"))
+            .map(|p| p.split(" (").next().unwrap_or(p).trim().to_string());
+        return ("gpu", program);
     }
     if let Some(name) = why.strip_suffix(" is running") {
         return ("full-screen", Some(name.trim().to_string()));
@@ -314,8 +320,12 @@ mod tests {
             ("cpu", Some("Resolve".into()))
         );
         assert_eq!(
-            kind_of("something else is keeping the GPU 90% busy ([limits] max_other_gpu_percent is 50%)").0,
-            "gpu"
+            kind_of("something else is keeping the GPU 90% busy ([limits] max_other_gpu_percent is 50%)"),
+            ("gpu", None)
+        );
+        assert_eq!(
+            kind_of("Open WebUI (gemma3:27b) is keeping the GPU 90% busy ([limits] max_other_gpu_percent is 50%)"),
+            ("gpu", Some("Open WebUI".into()))
         );
         assert_eq!(
             kind_of("this PC is running on battery; work waits for mains power").0,
@@ -393,6 +403,7 @@ mod tests {
                 fullscreen: Some("steam".into()),
                 listed: vec![],
                 on_battery: false,
+                idle_secs: None,
             },
         };
         ignore(&mut r, &["Steam".into()]);

@@ -101,6 +101,13 @@ pub(super) async fn check_room(
             .and_then(|m| m.size_bytes)
             .map(|b| b / 1_048_576);
     }
+    let aside = shared.stepping_aside.locked().clone();
+    if let Some(why) = aside {
+        return Err(frees(format!(
+            "waits for {model} on {}: Forge is stepping aside: {why}",
+            backend.name()
+        )));
+    }
     let reading = shared.reading();
     if let Some(r) = &reading {
         forge_core::resources::may_start(r, &shared.env.config.limits, total, &need)
