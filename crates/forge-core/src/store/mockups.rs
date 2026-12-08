@@ -89,10 +89,14 @@ impl Store {
 
     /// Mockups, newest first: one task's, or all of them.
     pub fn list_mockups(&self, task_id: Option<i64>) -> Result<Vec<Mockup>> {
-        let mut stmt = self.conn.prepare(
+        // Not `?1 IS NULL OR task_id = ?1`: SQLite can't use the index then.
+        let mut stmt = self.conn.prepare(if task_id.is_some() {
             "SELECT id, task_id, run_id, name, version, file, shot, status, created_at FROM mockups
-             WHERE (?1 IS NULL OR task_id = ?1) ORDER BY id DESC",
-        )?;
+             WHERE task_id = ?1 ORDER BY id DESC"
+        } else {
+            "SELECT id, task_id, run_id, name, version, file, shot, status, created_at FROM mockups
+             WHERE ?1 IS NULL ORDER BY id DESC"
+        })?;
         let rows = stmt.query_map(params![task_id], Self::mockup_from_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
