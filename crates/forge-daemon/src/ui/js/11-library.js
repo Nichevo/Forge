@@ -109,7 +109,7 @@ async function memory() {
     const showHistory = async () => {
       if (hist.childNodes.length) { hist.replaceChildren(); return; }
       const r = await api("GET", `/api/memory/${f.id}/history`);
-      hist.replaceChildren(r.versions.length
+      refill(hist, r.versions.length
         ? h("div", {}, r.versions.map((v, i) => h("div", { class: "version-row" },
           h("div", { class: "grow" },
             h("div", { class: "muted small" }, ago(v.date) + " · " + v.message),
@@ -291,7 +291,7 @@ function exportCard() {
     h("p", { class: "small muted", style: "margin-top:0" }, "One Markdown file of what Forge remembers, to paste into a Claude project or attach to a chat. Private facts are left out."),
     h("button", { onclick: quiet(async () => {
       const r = await api("GET", "/api/memory/export");
-      out.replaceChildren(
+      refill(out, 
         h("div", { class: "muted small", style: "margin:8px 0" }, r.facts + " fact" + (r.facts === 1 ? "" : "s") + (r.private_left_out ? ", " + r.private_left_out + " private left out" : "") + ". This is the whole file:"),
         h("pre", { class: "export-preview" }, r.text),
         h("div", { class: "row", style: "margin-top:8px" },

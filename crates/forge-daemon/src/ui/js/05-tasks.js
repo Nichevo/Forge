@@ -1053,13 +1053,13 @@ function assumptionsCard(t, run) {
     h("p", { class: "muted small" }, "What the model assumed. Correct any that are wrong and the task runs again with your correction."),
     list.map((a, i) => {
       const row = h("div", { class: "assumption" });
-      const show = () => row.replaceChildren(
+      const show = () => refill(row, 
         h("div", { class: "row spread" }, h("span", {}, a),
           h("button", { class: "small", onclick: () => edit() }, "Correct")));
       const edit = () => {
         const box = h("input", { "data-keep": `assume-${t.id}-${i}`, placeholder: "What is actually true" });
         const keep = h("input", { type: "checkbox", checked: "checked" });
-        row.replaceChildren(
+        refill(row, 
           h("div", { class: "muted small" }, a),
           box,
           h("div", { class: "row", style: "margin-top:6px" },

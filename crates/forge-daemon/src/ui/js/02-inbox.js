@@ -512,7 +512,7 @@ function webHint(prompt, role) {
   const el = h("div", { class: "muted small web-hint", style: "margin-top:4px" });
   const show = () => {
     const why = !role.value && !/^\s*@/.test(prompt.value) && webReason(prompt.value);
-    el.replaceChildren(why ? h("span", {}, "🌐 It may read the web, because " + why + ". Pick a role to change that.") : "");
+    refill(el, why ? h("span", {}, "🌐 It may read the web, because " + why + ". Pick a role to change that.") : "");
   };
   prompt.addEventListener("input", show);
   role.addEventListener("change", show);

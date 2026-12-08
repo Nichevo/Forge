@@ -175,7 +175,7 @@ async function homeAskCard(here) {
     star.style.display = shown === "task" || k === "schedule" ? "" : "none";
     startBtn.textContent = { quick: "Ask", task: "Start", pair: "Start the pair", epic: "Start planning", schedule: "Set it up" }[k];
     const g = guessKind(box.value);
-    why.replaceChildren(homeKind
+    refill(why, homeKind
       ? h("span", {}, "You picked this. ", h("button", { type: "button", class: "link small", onclick: () => { homeKind = ""; update(); } }, "Let Forge pick"))
       : box.value.trim() && g.why ? "Forge's guess: " + g.why + "." : "");
   }
