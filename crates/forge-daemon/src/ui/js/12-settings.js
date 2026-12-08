@@ -127,7 +127,7 @@ function drawUpdatePanel() {
     w.stage === "up_to_date" ? "Nothing to update" :
     w.stage === "done" ? "Updated" :
     "Updating Forge" + (w.to ? " to " + w.to : "");
-  panel.replaceChildren(...[
+  refill(panel, ...[
     h("h3", {}, title),
     h("div", { class: "small" }, w.message || ""),
     !ended && w.stage !== "done" && h("div", { class: "bar busy" }, h("div", {})),
@@ -586,13 +586,13 @@ async function taskToolsCard() {
           h("div", { class: "muted small mono" }, s.command)),
         h("button", { onclick: async (ev) => {
           ev.target.disabled = true;
-          out.replaceChildren(h("span", { class: "muted" }, "Starting it…"));
+          refill(out, h("span", { class: "muted" }, "Starting it…"));
           try {
             const r = await api("POST", "/api/task-tools/mcp/" + encodeURIComponent(s.name) + "/check");
-            out.replaceChildren(r.tools.length
+            refill(out, r.tools.length
               ? h("ul", {}, r.tools.map((x) => h("li", {}, h("code", {}, x.name), x.read_only ? " (read-only)" : "", x.about ? " · " + x.about.replace(/^\[[^\]]*\]\s*/, "").slice(0, 120) : "")))
               : h("span", { class: "muted" }, "It started but offers no tools."));
-          } catch (e) { out.replaceChildren(h("span", { class: "bad" }, e.message)); }
+          } catch (e) { refill(out, h("span", { class: "bad" }, e.message)); }
           ev.target.disabled = false;
         } }, "Check")),
       s.read_only.length > 0 && h("div", { class: "muted small" }, "Read-only, run without asking: " + s.read_only.join(", ")),
@@ -659,7 +659,7 @@ function promptCompare(p) {
   const a = select(opts, String(opts.length > 1 ? opts[1][0] : opts[0][0]), { "aria-label": "Compare from", style: "width:auto" });
   const b = select(opts, String(p.version), { "aria-label": "Compare to", style: "width:auto" });
   const out = h("div", {});
-  const show = () => out.replaceChildren(textDiff(textOf(Number(a.value)), textOf(Number(b.value))));
+  const show = () => refill(out, textDiff(textOf(Number(a.value)), textOf(Number(b.value))));
   a.addEventListener("change", show); b.addEventListener("change", show);
   show();
   const others = opts.filter(([v]) => Number(v) !== p.version);

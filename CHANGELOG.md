@@ -4,6 +4,10 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.59.2
+
+- **The notification history reads properly again.** The bell's Notifications panel showed "nullnull[object HTMLDivElement],…" instead of the list. Every page that redraws part of itself now goes through one helper that leaves out empty parts and lists rows as rows, so the same slip can't show up elsewhere (the schedule form's "In plain words" box could also show a stray "null").
+
 ## 0.59.1
 
 - **Research pair is one press on Home.** "Forge will" gains a **Research pair** chip beside Answer now, Do it as a task, Plan it as an epic and Repeat it. It starts the ask as a task with the drafter and reviewer going back and forth, and Agree at and Most rounds are under Options. Picking Research pair in Options lights the chip too. Forge never guesses it: you pick it.

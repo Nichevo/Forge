@@ -345,7 +345,7 @@ function lineCommentRow(row, taskId, file, where, code) {
     if (!text) return tr.remove();
     const c = { file, where, code: code.slice(0, 160), text };
     (lineComments[taskId] = lineComments[taskId] || []).push(c);
-    tr.firstChild.replaceChildren(commentNote(taskId, c));
+    refill(tr.firstChild, commentNote(taskId, c));
     drawCommentBar(taskId);
   };
   tr.firstChild.append(h("div", { class: "line-edit" }, box,
@@ -404,7 +404,7 @@ async function compareView(arg) {
     try {
       const df = await api("GET", `/api/tasks/${a}/code/compare/${b}/diff?file=${encodeURIComponent(file)}`);
       const lines = df.diff.split("\n");
-      open.replaceChildren(h("h2", {}, file, h("span", { class: "muted small" }, "  − is task " + a + ", + is task " + b)),
+      refill(open, h("h2", {}, file, h("span", { class: "muted small" }, "  − is task " + a + ", + is task " + b)),
         h("div", { class: "card ccode" }, df.diff.trim() ? inlineDiffTable(lines, {}, {}, {}, () => null, a, file) : empty("The same in both.")));
     } catch (e) { handleError(e); }
   };
@@ -437,7 +437,7 @@ async function codeLog(id) {
   const models = [...new Set(d.steps.map((r) => r.step.model).filter(Boolean))];
   const pickModel = h("select", { class: "small", onchange: () => draw() }, h("option", { value: "" }, "All models"), models.map((m) => h("option", { value: m }, m)));
   const list = h("div", {});
-  const draw = () => list.replaceChildren(...d.steps.filter((r) => !pickModel.value || r.step.model === pickModel.value).map((r) => {
+  const draw = () => refill(list, ...d.steps.filter((r) => !pickModel.value || r.step.model === pickModel.value).map((r) => {
     const s = r.step;
     return h("div", { class: "clog clickable", onclick: () => { codeState.task = null; codeState.pick = s.kind === "start" ? null : s.sha; location.hash = "#/code/" + r.view_task; } },
       h("span", { class: "mono muted" }, shortSha(s.sha)),

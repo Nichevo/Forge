@@ -167,11 +167,11 @@ function branchesCard(project) {
   const box = h("div", { class: "card" }, h("div", { class: "muted small" }, "Loading branches…"));
   const url = `/api/projects/${encodeURIComponent(project)}/branches`;
   api("GET", url).then((r) => {
-    if (!r.available) return box.replaceChildren(h("div", { class: "muted small" }, r.why));
+    if (!r.available) return refill(box, h("div", { class: "muted small" }, r.why));
     const list = r.branches;
-    if (!list.length) return box.replaceChildren(h("div", { class: "muted small" }, "No task branches. Each task in a git project works on its own forge/task-N branch, and they show here until you delete them."));
+    if (!list.length) return refill(box, h("div", { class: "muted small" }, "No task branches. Each task in a git project works on its own forge/task-N branch, and they show here until you delete them."));
     const merged = list.filter((b) => b.merged && !b.in_use);
-    box.replaceChildren(
+    refill(box, 
       h("div", { class: "row spread" },
         h("div", { class: "small" }, list.length + " task branch" + (list.length === 1 ? "" : "es") + ", " + merged.length + " already merged"),
         merged.length ? h("button", { class: "small primary", title: "Delete every merged branch whose task is finished, with its folder", onclick: act(() => api("POST", url, {}),
@@ -188,7 +188,7 @@ function branchesCard(project) {
           if (!b.merged && !confirm(`${b.name} has ${b.ahead} commit(s) that are not merged. Delete it anyway? This cannot be undone.`)) throw new Error("Kept.");
           return api("POST", url, { branches: [b.name] });
         }, (x) => x.deleted.length ? "Deleted" : "Kept: " + (x.kept[0] || {}).why) }, "Delete")))));
-  }).catch((e) => box.replaceChildren(h("div", { class: "bad small" }, e.message)));
+  }).catch((e) => refill(box, h("div", { class: "bad small" }, e.message)));
   return box;
 }
 
@@ -303,7 +303,7 @@ async function studio(id, fresh) {
     pinForm.querySelector(".pinwhere").textContent = "On " + p.target;
     draft.focus();
   });
-  const drawPins = () => main.pins.replaceChildren(...d.comments.map((c, i) =>
+  const drawPins = () => refill(main.pins, ...d.comments.map((c, i) =>
     h("span", { class: "pin" + (c.sent ? " sent" : ""), style: `left:${c.x * 100}%;top:${c.y * 100}%`, title: c.body }, String(i + 1))));
   drawPins();
   main.frame.addEventListener("load", () => main.mode(studioState.commenting));
@@ -350,7 +350,7 @@ function tryForge(examples) {
   const card = h("div", { class: "card try" });
   const draw = () => {
     const ex = examples.find((e) => e.key === tryOpen);
-    card.replaceChildren(
+    refill(card, 
       h("div", { class: "row spread" }, h("h3", {}, "Try Forge"),
         h("a", { href: "#/settings", class: "small" }, "Turn off in Settings")),
       h("div", { class: "row", style: "flex-wrap:wrap;gap:6px;margin-top:6px" },

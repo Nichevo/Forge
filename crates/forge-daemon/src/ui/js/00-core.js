@@ -21,10 +21,24 @@ function h(tag, attrs, ...children) {
     else if (k === "value") el.value = v;
     else el.setAttribute(k, v === true ? "" : v);
   }
-  for (const c of children.flat(Infinity)) {
-    if (c === null || c === undefined || c === false) continue;
-    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
-  }
+  el.append(...childList(children));
+  return el;
+}
+
+// What h() and refill() put in an element: nested lists flattened, and
+// null, undefined and false left out, so `cond && h(...)` and lists of rows
+// can be passed as they are. Anything else that isn't an element becomes text.
+function childList(children) {
+  return children.flat(Infinity)
+    .filter((c) => c !== null && c !== undefined && c !== false)
+    .map((c) => (typeof c === "object" && typeof c.nodeType === "number" ? c : String(c)));
+}
+
+// Replaces an element's contents, taking children the way h() does. The
+// DOM's own replaceChildren() turns null into "null" and a list of rows into
+// "[object HTMLDivElement],…", so use this instead.
+function refill(el, ...children) {
+  el.replaceChildren(...childList(children));
   return el;
 }
 
@@ -131,7 +145,7 @@ function showConnect(message) {
   clearInterval(refreshTimer);
   const input = h("input", { placeholder: "forge_...", autocomplete: "off" });
   const main = document.getElementById("main");
-  main.replaceChildren(
+  refill(main, 
     h("div", { class: "token-box card" },
       h("h1", {}, "Connect to Forge"),
       h("p", { class: "muted" }, message ||
@@ -227,7 +241,7 @@ function drawProjectSwitch() {
     if (["task", "epic"].includes(view.name)) location.hash = "#/";
     else render(true);
   });
-  el.replaceChildren(
+  refill(el, 
     h("label", { for: "project-select" }, "Project"),
     h("div", { class: "pswitch", style: "--pc:" + (currentProject ? projectColor(currentProject) : "#9aa1ad") }, sel));
 }
@@ -314,7 +328,7 @@ async function openBell() {
                 if (unclearNote.hidden) { unclearNote.hidden = false; unclearNote.focus(); e.currentTarget.textContent = "Send"; } else say(n, "unclear", unclearNote.value);
               } }, "Unclear"), unclearNote]));
     });
-    box.replaceChildren(
+    refill(box, 
       h("div", { class: "row spread" }, h("h2", { style: "margin:0" }, "Notifications"), h("button", { class: "small", onclick: close }, "Close")),
       h("p", { class: "muted small" }, "Everything Forge told you, newest first. Tell it which ones you didn't need or found unclear: it uses that to pop up less and word them better."),
       offer, quiet,
@@ -387,7 +401,7 @@ function drawSidebar() {
   for (const a of status.agents || []) {
     for (const g of (a.report && a.report.gpus) || []) gpus.push([a.backend, g]);
   }
-  document.getElementById("gpus").replaceChildren(
+  refill(document.getElementById("gpus"), 
     ...(gpus.length ? gpus.map(([place, g]) => {
       const pct = g.vram_total_mb ? Math.round((100 * g.vram_used_mb) / g.vram_total_mb) : 0;
       return h("div", { class: "gpu", title: g.name },
@@ -398,27 +412,27 @@ function drawSidebar() {
   );
   drawMeters();
   const v = document.getElementById("version");
-  v.replaceChildren("Forge " + status.version,
+  refill(v, "Forge " + status.version,
     status.update_available && !updateWatch ? h("div", {}, h("a", { href: "#/updates" }, "Update to " + status.update_available.version)) : "");
   const approvals = status.pending_approvals || [];
   const asking = new Set(approvals.map((a) => a.task_id));
   const waiting = approvals.length + (status.waiting || []).filter((t) => !asking.has(t.id)).length + (status.epic_reviews || []).length;
   const badge = (sel, label, n, title) => {
     const a = document.querySelector(sel);
-    if (a) a.replaceChildren(label, n ? h("span", { class: "count", title }, n) : "");
+    if (a) refill(a, label, n ? h("span", { class: "count", title }, n) : "");
   };
   badge('#nav a[data-view="home"]', "Home", waiting, "Waiting for you");
   badge('#nav a[data-view="settings"]', "Settings", status.problems_unseen || 0, "New problems: Settings › Problems");
   const working = (status.running || []).length;
   const tasksLink = document.querySelector('#nav a[data-view="tasks"]');
-  if (tasksLink) tasksLink.replaceChildren("Tasks", working ? h("span", { class: "count quiet", title: working + " running" }, working + " running") : "");
+  if (tasksLink) refill(tasksLink, "Tasks", working ? h("span", { class: "count quiet", title: working + " running" }, working + " running") : "");
   document.title = waiting ? `(${waiting}) Forge` : "Forge";
   const bell = document.getElementById("bell");
   if (bell) {
     const seen = Number(readStore("forge-bell-seen") || 0);
     const unseen = (status.notice_recent || []).filter((id) => id > seen).length;
     bell.setAttribute("aria-label", "Notifications" + (unseen ? ", " + unseen + " new" : ""));
-    bell.replaceChildren(BELL_ICON(), unseen ? h("span", { class: "count", title: "New since you last looked" }, unseen > 98 ? "99+" : String(unseen)) : "");
+    refill(bell, BELL_ICON(), unseen ? h("span", { class: "count", title: "New since you last looked" }, unseen > 98 ? "99+" : String(unseen)) : "");
   }
 }
 
@@ -475,7 +489,7 @@ function openJump() {
       .map((t) => ["#" + t.id + " " + t.title, "#/tasks/" + t.id, t.status]);
     rows = pages.concat(tasks).slice(0, 14);
     sel = Math.min(sel, Math.max(0, rows.length - 1));
-    list.replaceChildren(...(rows.length ? rows.map(([n, href, w], i) => h("button", { type: "button", class: "jump-row" + (i === sel ? " on" : ""), role: "option", "aria-selected": i === sel ? "true" : "false",
+    refill(list, ...(rows.length ? rows.map(([n, href, w], i) => h("button", { type: "button", class: "jump-row" + (i === sel ? " on" : ""), role: "option", "aria-selected": i === sel ? "true" : "false",
       onclick: () => go(href) }, h("span", {}, n), h("span", { class: "muted small" }, w)))
       : [h("div", { class: "muted small", style: "padding:10px 14px" }, "Nothing matches.")]));
   };
@@ -545,7 +559,7 @@ async function render(fresh) {
     const focused = document.activeElement && document.activeElement.dataset.keep;
     addHelp(node);
     const before = keepPlace(main);
-    main.replaceChildren(node);
+    refill(main, node);
     for (const [k, v] of keep) {
       const el = main.querySelector(`[data-keep="${k}"]`);
       if (el && el.type === "checkbox") el.checked = v;
