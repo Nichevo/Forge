@@ -186,7 +186,7 @@ pub async fn try_now(
     let sh = shared.clone();
     tokio::spawn(async move {
         if let Err(e) = try_one(&sh, t).await {
-            eprintln!("model scout: {e:#}");
+            forge_core::log_err!("model scout: {e:#}");
         }
     });
     Ok(Json(json!({"started": b.model})))

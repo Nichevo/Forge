@@ -133,7 +133,7 @@ fn keep_event(shared: &Shared, mut e: AiEvent) {
             shared.problem(p);
         }
         Ok(_) => {}
-        Err(err) => eprintln!("could not keep an AI problem: {err:#}"),
+        Err(err) => forge_core::log_err!("could not keep an AI problem: {err:#}"),
     }
 }
 
@@ -265,7 +265,7 @@ impl Watch {
         if let Ok(store) = shared.store() {
             for r in &ended {
                 if let Err(e) = store.add_ai_run(r) {
-                    eprintln!("could not keep an AI run: {e:#}");
+                    forge_core::log_err!("could not keep an AI run: {e:#}");
                 }
             }
             for (k, _, hint) in &keyed {

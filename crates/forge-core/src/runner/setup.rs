@@ -91,7 +91,7 @@ pub(super) async fn set_up_tools(
         crate::snapshot::prune(&env.data_dir, 30);
         match crate::snapshot::Snapshot::open(&env.data_dir, task.id, &w.path) {
             Ok(s) => toolbox.snapshot = Some(Arc::new(s)),
-            Err(e) => eprintln!("could not keep a snapshot for task {}: {e:#}", task.id),
+            Err(e) => crate::log_err!("could not keep a snapshot for task {}: {e:#}", task.id),
         }
     }
     // Python in a container, where the profile allows it and Docker is here.
