@@ -59,7 +59,7 @@ pub(crate) fn all_runs(shared: &Shared, since: DateTime<Utc>) -> anyhow::Result<
         .collect();
     runs.extend(store.ai_runs_since(since)?);
     runs.extend(shared.ai_now.locked().runs.iter().cloned());
-    runs.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+    runs.sort_by_key(|r| std::cmp::Reverse(r.started_at));
     Ok(runs)
 }
 
@@ -113,7 +113,7 @@ pub async fn ai_use(State(shared): State<Arc<Shared>>, Query(q): Query<AiUseRang
         .into_iter()
         .map(|(m, (secs, wh, used))| {
             let mut used: Vec<(String, i64)> = used.into_iter().collect();
-            used.sort_by(|a, b| b.1.cmp(&a.1));
+            used.sort_by_key(|u| std::cmp::Reverse(u.1));
             json!({"model": m, "seconds": secs, "wh": wh, "cost": cost(wh), "used_by": used})
         })
         .collect();

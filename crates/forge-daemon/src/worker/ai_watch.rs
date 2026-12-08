@@ -137,44 +137,36 @@ fn keep_event(shared: &Shared, mut e: AiEvent) {
     }
 }
 
-/// Look every two seconds at who is using Ollama and the GPU; every 15 s
-/// at InvokeAI; every 30 s at Docker; every minute at Ollama's log; every
-/// five minutes at the Windows event log.
-pub(crate) async fn watch_ai_use(shared: Arc<Shared>) {
-    let cfg = shared.env.config.ai_use.clone();
-    if cfg.off {
-        return;
-    }
-    let port = ollama_port(&shared);
-    let mut tracker = Tracker::new();
-    let mut conns = Connections::new();
-    let mut tail = LogTail::default();
-    let mut invoke_seen: HashSet<i64> = HashSet::new();
-    let mut invoke_running: Vec<AiRun> = Vec::new();
-    let mut last_containers: Vec<Container> = Vec::new();
-    let mut docker_wait = 0u32;
-    let mut tickn: u64 = 0;
-    let mut seen_callers: HashSet<String> = HashSet::new();
-    if let Ok(s) = shared.store() {
-        let _ = s.prune_ai();
-    }
-    loop {
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        tickn += 1;
-        if Arc::strong_count(&shared) == 1 {
-            return;
-        }
+/// What the watcher keeps between looks.
+struct Watch {
+    cfg: forge_core::ai_use::AiUseConfig,
+    port: u16,
+    tracker: Tracker,
+    conns: Connections,
+    tail: LogTail,
+    invoke_seen: HashSet<i64>,
+    invoke_running: Vec<AiRun>,
+    last_containers: Vec<Container>,
+    docker_wait: u32,
+    tickn: u64,
+    seen_callers: HashSet<String>,
+}
 
+impl Watch {
+    async fn look_ollama(&mut self, shared: &Arc<Shared>) {
         // Who is connected to Ollama, and which models it has loaded.
-        let callers = match conns.callers(port).await {
+        let callers = match self.conns.callers(self.port).await {
             Ok(c) => {
-                if tickn % 30 == 1 {
+                if self.tickn % 30 == 1 {
                     set_source(
-                        &shared,
+                        shared,
                         "connections",
                         cfg!(windows),
                         if cfg!(windows) {
-                            format!("Who is connected to Ollama's port {port}, by program")
+                            format!(
+                                "Who is connected to Ollama's port {}, by program",
+                                self.port
+                            )
                         } else {
                             "Only on Windows".into()
                         },
@@ -183,13 +175,13 @@ pub(crate) async fn watch_ai_use(shared: Arc<Shared>) {
                 c
             }
             Err(e) => {
-                if tickn % 30 == 1 {
-                    set_source(&shared, "connections", false, format!("{e:#}"));
+                if self.tickn % 30 == 1 {
+                    set_source(shared, "connections", false, format!("{e:#}"));
                 }
                 Vec::new()
             }
         };
-        let docker_key = probe::docker_caller(&last_containers);
+        let docker_key = probe::docker_caller(&self.last_containers);
         let mut models = Vec::new();
         let mut ollama_ok = false;
         for b in shared
@@ -206,9 +198,9 @@ pub(crate) async fn watch_ai_use(shared: Arc<Shared>) {
                 }
             }
         }
-        if tickn % 30 == 1 {
+        if self.tickn % 30 == 1 {
             set_source(
-                &shared,
+                shared,
                 "ollama",
                 ollama_ok,
                 if ollama_ok {
@@ -260,7 +252,7 @@ pub(crate) async fn watch_ai_use(shared: Arc<Shared>) {
             forge_models,
             // While InvokeAI works, the GPU being busy is not a mystery.
             gpu_util: gpu.as_ref().and_then(|g| g.util_percent).map(|u| {
-                if invoke_running.is_empty() {
+                if self.invoke_running.is_empty() {
                     u
                 } else {
                     u.min(39)
@@ -269,7 +261,7 @@ pub(crate) async fn watch_ai_use(shared: Arc<Shared>) {
             power_w: gpu.as_ref().and_then(|g| g.power_w),
             gpu_hint,
         };
-        let ended = tracker.tick(&tick);
+        let ended = self.tracker.tick(&tick);
         if let Ok(store) = shared.store() {
             for r in &ended {
                 if let Err(e) = store.add_ai_run(r) {
@@ -278,36 +270,38 @@ pub(crate) async fn watch_ai_use(shared: Arc<Shared>) {
             }
             for (k, _, hint) in &keyed {
                 // Once a minute is enough to say an app was seen.
-                if seen_callers.insert(format!("{k}@{}", tickn / 30)) {
+                if self.seen_callers.insert(format!("{k}@{}", self.tickn / 30)) {
                     let _ = store.see_caller(k, hint, tick.at);
                 }
             }
         }
         {
             let mut now = shared.ai_now.locked();
-            now.runs = tracker.open_runs();
-            now.runs.extend(invoke_running.iter().cloned());
+            now.runs = self.tracker.open_runs();
+            now.runs.extend(self.invoke_running.iter().cloned());
         }
-        if seen_callers.len() > 500 {
-            seen_callers.clear();
+        if self.seen_callers.len() > 500 {
+            self.seen_callers.clear();
         }
+    }
 
+    async fn look_invoke(&mut self, shared: &Arc<Shared>) {
         // InvokeAI's queue.
-        if tickn % 8 == 1 && !cfg.invokeai_url.is_empty() {
-            match probe::invoke_queue(&shared.http, &cfg.invokeai_url).await {
+        if self.tickn % 8 == 1 && !self.cfg.invokeai_url.is_empty() {
+            match probe::invoke_queue(&shared.http, &self.cfg.invokeai_url).await {
                 Ok(items) => {
                     set_source(
-                        &shared,
+                        shared,
                         "invokeai",
                         true,
-                        format!("InvokeAI's queue at {}", cfg.invokeai_url),
+                        format!("InvokeAI's queue at {}", self.cfg.invokeai_url),
                     );
-                    let first = invoke_seen.is_empty();
-                    invoke_running.clear();
+                    let first = self.invoke_seen.is_empty();
+                    self.invoke_running.clear();
                     for it in items {
                         if it.status == "in_progress" {
                             if let Some(s) = it.started_at {
-                                invoke_running.push(AiRun {
+                                self.invoke_running.push(AiRun {
                                     app: "invokeai".into(),
                                     model: it.model.clone().unwrap_or_default(),
                                     source: "InvokeAI".into(),
@@ -322,7 +316,7 @@ pub(crate) async fn watch_ai_use(shared: Arc<Shared>) {
                             continue;
                         }
                         if !matches!(it.status.as_str(), "completed" | "failed" | "canceled")
-                            || !invoke_seen.insert(it.item_id)
+                            || !self.invoke_seen.insert(it.item_id)
                         {
                             continue;
                         }
@@ -335,14 +329,16 @@ pub(crate) async fn watch_ai_use(shared: Arc<Shared>) {
                         }
                         let model = match it.model.clone() {
                             Some(m) => m,
-                            None => probe::invoke_item(&shared.http, &cfg.invokeai_url, it.item_id)
-                                .await
-                                .and_then(|x| x.model)
-                                .unwrap_or_default(),
+                            None => {
+                                probe::invoke_item(&shared.http, &self.cfg.invokeai_url, it.item_id)
+                                    .await
+                                    .and_then(|x| x.model)
+                                    .unwrap_or_default()
+                            }
                         };
                         let secs = (e - s).num_milliseconds().max(0) as f64 / 1000.0;
-                        let others = tracker.open_runs().len() + shared.running.locked().len();
-                        let energy = power_between(&shared, s, e)
+                        let others = self.tracker.open_runs().len() + shared.running.locked().len();
+                        let energy = power_between(shared, s, e)
                             .map(|w| w * secs / 3600.0 / (1 + others) as f64)
                             .unwrap_or(0.0);
                         let run = AiRun {
@@ -363,12 +359,12 @@ pub(crate) async fn watch_ai_use(shared: Arc<Shared>) {
                         };
                         if let Ok(store) = shared.store() {
                             let _ = store.add_ai_run(&run);
-                            let _ = store.see_caller("invokeai", &cfg.invokeai_url, e);
+                            let _ = store.see_caller("invokeai", &self.cfg.invokeai_url, e);
                         }
                         if let Some(err) = &it.error {
                             if err.to_ascii_lowercase().contains("out of memory") {
                                 keep_event(
-                                    &shared,
+                                    shared,
                                     AiEvent {
                                         at: e,
                                         kind: "out_of_vram".into(),
@@ -396,21 +392,23 @@ pub(crate) async fn watch_ai_use(shared: Arc<Shared>) {
                     }
                 }
                 Err(e) => {
-                    invoke_running.clear();
+                    self.invoke_running.clear();
                     set_source(
-                        &shared,
+                        shared,
                         "invokeai",
                         false,
-                        format!("Not found at {} ({})", cfg.invokeai_url, short(&e)),
+                        format!("Not found at {} ({})", self.cfg.invokeai_url, short(&e)),
                     );
                 }
             }
         }
+    }
 
+    async fn look_docker(&mut self, shared: &Arc<Shared>) {
         // Docker's containers, and the ones that stopped badly.
-        if cfg.docker && tickn % 15 == 2 {
-            if docker_wait > 0 {
-                docker_wait -= 1;
+        if self.cfg.docker && self.tickn % 15 == 2 {
+            if self.docker_wait > 0 {
+                self.docker_wait -= 1;
             } else {
                 match probe::containers().await {
                     Ok(list) => {
@@ -423,7 +421,7 @@ pub(crate) async fn watch_ai_use(shared: Arc<Shared>) {
                             })
                             .collect();
                         set_source(
-                            &shared,
+                            shared,
                             "docker",
                             true,
                             format!("{} containers, {} with AI work", list.len(), ai.len()),
@@ -446,7 +444,7 @@ pub(crate) async fn watch_ai_use(shared: Arc<Shared>) {
                                 "stopped with an error"
                             };
                             keep_event(
-                                &shared,
+                                shared,
                                 AiEvent {
                                     at,
                                     kind: if c.oom_killed {
@@ -476,28 +474,30 @@ pub(crate) async fn watch_ai_use(shared: Arc<Shared>) {
                             );
                         }
                         shared.ai_now.locked().containers = list.clone();
-                        last_containers = list;
+                        self.last_containers = list;
                     }
                     Err(e) => {
                         set_source(
-                            &shared,
+                            shared,
                             "docker",
                             false,
                             format!("Docker didn't answer ({})", short(&e)),
                         );
-                        docker_wait = 10; // look again in five minutes
+                        self.docker_wait = 10; // look again in five minutes
                     }
                 }
             }
         }
+    }
 
+    async fn look_log(&mut self, shared: &Arc<Shared>) {
         // Ollama's log.
-        if tickn % 30 == 3 {
-            match probe::ollama_log_path(cfg.ollama_log.as_deref()) {
-                Some(path) => match tail.findings(&path) {
+        if self.tickn % 30 == 3 {
+            match probe::ollama_log_path(self.cfg.ollama_log.as_deref()) {
+                Some(path) => match self.tail.findings(&path) {
                     Ok(found) => {
                         set_source(
-                            &shared,
+                            shared,
                             "ollama_log",
                             true,
                             format!("Ollama's log, {}", path.display()),
@@ -505,7 +505,7 @@ pub(crate) async fn watch_ai_use(shared: Arc<Shared>) {
                         for f in found {
                             let at = f.at.unwrap_or_else(Utc::now);
                             keep_event(
-                                &shared,
+                                shared,
                                 AiEvent {
                                     at,
                                     kind: f.kind.into(),
@@ -523,14 +523,16 @@ pub(crate) async fn watch_ai_use(shared: Arc<Shared>) {
                             );
                         }
                     }
-                    Err(e) => set_source(&shared, "ollama_log", false, short(&e)),
+                    Err(e) => set_source(shared, "ollama_log", false, short(&e)),
                 },
-                None => set_source(&shared, "ollama_log", false, "No log folder known"),
+                None => set_source(shared, "ollama_log", false, "No log folder known"),
             }
         }
+    }
 
+    async fn look_events(&mut self, shared: &Arc<Shared>) {
         // The Windows event log.
-        if cfg.event_log && tickn % 150 == 4 {
+        if self.cfg.event_log && self.tickn % 150 == 4 {
             match probe::windows_events().await {
                 Ok(list) => {
                     let mut n = 0;
@@ -541,7 +543,7 @@ pub(crate) async fn watch_ai_use(shared: Arc<Shared>) {
                         };
                         n += 1;
                         keep_event(
-                            &shared,
+                            shared,
                             AiEvent {
                                 at: e.at,
                                 kind: kind.into(),
@@ -561,11 +563,49 @@ pub(crate) async fn watch_ai_use(shared: Arc<Shared>) {
                             },
                         );
                     }
-                    set_source(&shared, "event_log", true, format!("Driver resets, hardware errors, crashes and low memory: {n} in the last 30 days"));
+                    set_source(shared, "event_log", true, format!("Driver resets, hardware errors, crashes and low memory: {n} in the last 30 days"));
                 }
-                Err(e) => set_source(&shared, "event_log", false, short(&e)),
+                Err(e) => set_source(shared, "event_log", false, short(&e)),
             }
         }
+    }
+}
+
+/// Look every two seconds at who is using Ollama and the GPU; every 15 s
+/// at InvokeAI; every 30 s at Docker; every minute at Ollama's log; every
+/// five minutes at the Windows event log.
+pub(crate) async fn watch_ai_use(shared: Arc<Shared>) {
+    let cfg = shared.env.config.ai_use.clone();
+    if cfg.off {
+        return;
+    }
+    let mut w = Watch {
+        port: ollama_port(&shared),
+        cfg,
+        tracker: Tracker::new(),
+        conns: Connections::new(),
+        tail: LogTail::default(),
+        invoke_seen: HashSet::new(),
+        invoke_running: Vec::new(),
+        last_containers: Vec::new(),
+        docker_wait: 0,
+        tickn: 0,
+        seen_callers: HashSet::new(),
+    };
+    if let Ok(s) = shared.store() {
+        let _ = s.prune_ai();
+    }
+    loop {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        w.tickn += 1;
+        if Arc::strong_count(&shared) == 1 {
+            return;
+        }
+        w.look_ollama(&shared).await;
+        w.look_invoke(&shared).await;
+        w.look_docker(&shared).await;
+        w.look_log(&shared).await;
+        w.look_events(&shared).await;
     }
 }
 
