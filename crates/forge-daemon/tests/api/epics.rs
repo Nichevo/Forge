@@ -639,7 +639,8 @@ async fn a_research_pair_drafts_reviews_revises_then_finishes() {
         .post(
             "/api/tasks",
             json!({"project": "p", "title": "Compare SQLite and DuckDB", "pair": true,
-                   "pair_threshold": 85, "pair_rounds": 3}),
+                   "pair_threshold": 85, "pair_rounds": 3,
+                   "pair_creativity": 4, "pair_toughness": 5}),
         )
         .await;
     assert_eq!(task["minds"], 3, "{task}");
@@ -654,6 +655,8 @@ async fn a_research_pair_drafts_reviews_revises_then_finishes() {
     assert_eq!(pcts, vec![70, 60, 90, 88]);
     assert_eq!(turns[1]["who"], "B");
     assert_eq!(turns[0]["used"]["max_rounds"], 3, "{t}");
+    assert_eq!(turns[0]["used"]["creativity"], 4, "{t}");
+    assert_eq!(turns[1]["used"]["toughness"], 5, "{t}");
     // How fast they agreed.
     let a = &t["pair"]["agreement"];
     assert_eq!(a["agreed"], true, "{a}");

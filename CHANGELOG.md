@@ -4,6 +4,10 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.60.1
+
+- **Set the research pair's style from Home.** With Research pair picked, Options on the ask box now has **Drafter** (Careful to Wild) and **Reviewer** (Gentle to Harsh) beside Agree at and Most rounds, for that pair only. Left as Settings, they follow Settings › Research pair as before.
+
 ## 0.60.0
 
 - **This PC › AI use: every AI model run on this PC, not only Forge's.** Forge looks every 2 seconds at which programs are connected to Ollama and which model each asked for, so Open WebUI, a script that runs every morning, or another PC calling in each get their own runs. It also reads InvokeAI's queue (each image, its model, and whether it failed), and notes GPU work no app owned up to (inside WSL or Docker, say). Each run has its time, model, GPU power and cost at your rate. Pick Today, 7 days or 30 days: share of AI time, a lane per app across the day, by app, by model, every run (Export CSV).
