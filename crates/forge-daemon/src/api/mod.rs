@@ -528,6 +528,12 @@ pub fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/docs/search", get(crate::docs_api::search))
         .route(
+            "/api/docs/search-settings",
+            post(crate::docs_api::save_search_settings),
+        )
+        .route("/api/docs/section", get(crate::docs_api::section))
+        .route("/api/docs/source", get(crate::docs_api::open_source))
+        .route(
             "/api/docs/catalog/:slug",
             post(crate::docs_api::add_catalog),
         )

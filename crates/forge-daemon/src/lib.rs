@@ -597,6 +597,7 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
     vec![
         tokio::spawn(worker::watch_stepping_aside(shared.clone())),
         tokio::spawn(worker::watch_ai_use(shared.clone())),
+        tokio::spawn(docs_api::embed_loop(shared.clone())),
         tokio::spawn(worker::run_queue(shared.clone())),
         tokio::spawn(worker::run_schedules(shared.clone())),
         tokio::spawn(grading_api::run_scoring(shared.clone())),

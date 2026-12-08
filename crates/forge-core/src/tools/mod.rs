@@ -249,6 +249,9 @@ pub struct Toolbox {
     pub snapshot: Option<Arc<crate::snapshot::Snapshot>>,
     /// Reference docs this task can search (see `docs.rs`).
     pub docs: Option<crate::docs::Attached>,
+    /// How each docs search found its passages (by meaning, re-ranked),
+    /// for the runner to log.
+    pub docs_found: Arc<std::sync::Mutex<Vec<crate::docs_meaning::HowFound>>>,
     /// Your MCP servers' tools, if this task may use them.
     pub mcp: Option<Arc<crate::mcp_client::McpSet>>,
     /// Coding agents this task may hand work to.
@@ -321,6 +324,7 @@ impl Toolbox {
             sandbox: None,
             contain_all: false,
             docs: None,
+            docs_found: Arc::default(),
             mcp: None,
             delegates: Vec::new(),
             reader: None,

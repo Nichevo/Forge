@@ -1916,6 +1916,10 @@ pub async fn run_task<H: RunHooks>(
                                 for r in &read {
                                     store.add_event(run_id, "read", r)?;
                                 }
+                                let found: Vec<_> = toolbox.docs_found.locked().drain(..).collect();
+                                for f in &found {
+                                    store.add_event(run_id, "note", &json!({"docs_search": f}))?;
+                                }
                                 let used: Vec<_> =
                                     toolbox.connection_log.locked().drain(..).collect();
                                 for (name, what, r) in used {

@@ -177,22 +177,19 @@ impl Toolbox {
             .docs
             .clone()
             .ok_or_else(|| anyhow!("no reference docs are attached to this task"))?;
-        let (name, args) = (call.name.clone(), a.clone());
-        let text = tokio::task::spawn_blocking(move || {
-            let s = |k: &str| {
-                args.get(k)
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string()
-            };
-            if name == "search_docs" {
-                let pack = s("pack");
-                d.search_text(&s("query"), Some(pack.as_str()))
-            } else {
-                d.read_text(&s("ref"))
+        let s = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        if call.name == "search_docs" {
+            let pack = s("pack");
+            let (text, how) = d
+                .search_text_ranked(&s("query"), Some(pack.as_str()))
+                .await?;
+            if !how.by_meaning.is_empty() || how.reranked {
+                self.docs_found.locked().push(how);
             }
-        })
-        .await??;
+            return Ok(local(text));
+        }
+        let reference = s("ref");
+        let text = tokio::task::spawn_blocking(move || d.read_text(&reference)).await??;
         Ok(local(text))
     }
 

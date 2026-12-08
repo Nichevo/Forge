@@ -269,6 +269,20 @@ pub(super) async fn set_up_tools(
         Ok(links) => {
             let slugs = links.for_task(task.id, &task.project, task.role.as_deref());
             toolbox.docs = crate::docs::Attached::for_task(&env.data_dir, &slugs, cloud);
+            // Search by meaning and re-rank on this PC's models, if set up.
+            if toolbox.docs.is_some() {
+                if let Ok(settings) = crate::docs_meaning::load(store) {
+                    let meaning = crate::docs_meaning::Meaning::connect(
+                        &settings,
+                        &env.config,
+                        Some(toolbox.secrets()),
+                    )
+                    .await;
+                    if let Some(d) = toolbox.docs.as_mut() {
+                        d.meaning = meaning;
+                    }
+                }
+            }
         }
         Err(e) => {
             store.add_event(run_id, "note", &json!({"docs": format!("{e:#}")}))?;

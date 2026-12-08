@@ -23,6 +23,7 @@ pub mod containercheck;
 pub mod containment;
 pub mod costs;
 pub mod docs;
+pub mod docs_meaning;
 pub mod epic_budget;
 pub mod epics;
 pub mod events;
