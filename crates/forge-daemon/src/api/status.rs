@@ -165,6 +165,15 @@ pub(super) async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "update_when_quiet": *shared.update_when_quiet.locked(),
     });
     // Moves the line-up suggests: promote a model, or move one out.
+    // The last notices' ids, so the bell can count the ones not seen.
+    out["notice_recent"] = json!(shared
+        .notices
+        .locked()
+        .iter()
+        .rev()
+        .take(99)
+        .map(|n| n.id)
+        .collect::<Vec<_>>());
     out["lineup_decide"] = json!(crate::lineup_api::to_decide(&store)?);
     // Epics near or past their budget, waiting for Raise, Pause or Carry on.
     out["budget_decide"] = json!(forge_core::epic_budget::to_decide(

@@ -669,16 +669,24 @@ async fn run_job(
                     .flatten()
                     .is_some();
             let pair = pair_summary(&store, &task);
+            // An important result always pops up and pings the phone.
+            let important = crate::gui_api::Important::read(&store)
+                .map(|i| i.is(&task))
+                .unwrap_or(false);
             shared
                 .notify_as(
-                    &format!("Done: task {}", task.id),
+                    &format!(
+                        "Done: task {}{}",
+                        task.id,
+                        if important { " (important)" } else { "" }
+                    ),
                     &format!(
                         "{title}\n{}{}",
                         pair.map(|p| p + "\n").unwrap_or_default(),
                         report.git.as_deref().unwrap_or("")
                     ),
                     "white_check_mark",
-                    Some(!background),
+                    Some(important || !background),
                 )
                 .await
         }

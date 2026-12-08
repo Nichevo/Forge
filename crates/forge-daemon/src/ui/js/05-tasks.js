@@ -1,12 +1,21 @@
 // ---------- Tasks ----------
 
 let taskFilter = "";
+let taskSearch = "";
+let taskSearchTimer = null;
+// Tasks whose title, #id, project or role has every word typed.
+function matchesSearch(t, q) {
+  const words = String(q || "").toLowerCase().replace(/#/g, " ").split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const hay = [t.id, t.title, t.project, t.role].join(" ").toLowerCase();
+  return words.every((w) => hay.includes(w));
+}
 let tasksView = (() => { try { return localStorage.getItem("forge-tasks-view") || "list"; } catch (e) { return "list"; } })();
 let tasksClosed = new Set();
 async function tasks() {
   const expanded = tasksView === "expanded";
   const q = [taskFilter && "status=" + taskFilter, currentProject && "project=" + encodeURIComponent(currentProject), expanded && "expand=true"].filter(Boolean).join("&");
-  const list = await api("GET", "/api/tasks" + (q ? "?" + q : ""));
+  const list = (await api("GET", "/api/tasks" + (q ? "?" + q : ""))).filter((t) => matchesSearch(t, taskSearch));
   list.sort((a, b) => b.id - a.id);
   const filters = [["", "All"], ["running", "Running"], ["queued", "Queued"], ["waiting", "Waiting for you"], ["done", "Done"], ["failed", "Failed"], ["handed-back", "Handed back"]];
   const setView = (v) => { tasksView = v; try { localStorage.setItem("forge-tasks-view", v); } catch (e) { /* kept for this window only */ } render(); };
@@ -17,14 +26,17 @@ async function tasks() {
         h("div", { class: "seg", role: "group", "aria-label": "View" },
           h("button", { class: expanded ? "" : "on", onclick: () => setView("list") }, "List"),
           h("button", { class: expanded ? "on" : "", title: "Each task as a conversation you can reply to", onclick: () => setView("expanded") }, "Expanded")),
-        h("button", { class: "primary", onclick: () => (location.hash = "#/") }, "New task"))),
+        h("button", { class: "primary", onclick: goNewAsk }, "New task"))),
     h("div", { class: "row spread" },
-      h("div", { class: "tabs" }, filters.map(([v, t]) =>
-        h("button", { class: taskFilter === v ? "on" : "", onclick: () => { taskFilter = v; render(); } }, t))),
+      h("div", { class: "row", style: "gap:10px;flex-wrap:wrap" },
+        h("input", { type: "search", class: "task-search", "data-keep": "task-search", value: taskSearch, placeholder: "Search titles, #ids, projects…", "aria-label": "Search tasks",
+          oninput: (e) => { taskSearch = e.target.value; clearTimeout(taskSearchTimer); taskSearchTimer = setTimeout(() => render(), 250); } }),
+        h("div", { class: "tabs" }, filters.map(([v, t]) =>
+          h("button", { class: taskFilter === v ? "on" : "", onclick: () => { taskFilter = v; render(); } }, t)))),
       expanded && list.length ? h("div", { class: "row", style: "margin-bottom:14px" },
         h("button", { class: "small", onclick: () => { tasksClosed.clear(); render(); } }, "Expand all"),
         h("button", { class: "small", onclick: () => { shown.forEach((t) => tasksClosed.add(t.id)); render(); } }, "Collapse all")) : null),
-    !list.length ? empty("No tasks here yet.")
+    !list.length ? empty(taskSearch.trim() ? "No task matches \u201c" + taskSearch.trim() + "\u201d." : "No tasks here yet.")
     : expanded ? h("div", { class: "task-list" }, shown.map(taskCard),
         list.length > shown.length && h("p", { class: "muted small" }, "Showing the newest " + shown.length + ". Switch to List to see all " + list.length + "."))
     : h("div", { class: "table-wrap" }, h("table", {},
@@ -578,26 +590,32 @@ async function task(id, fresh) {
     t.epic_id && h("a", { href: "#/epics/" + t.epic_id, class: "small" }, "Epic #" + t.epic_id),
     t.status === "done" && !t.epic_id && !t.parent_id && !(t.batch || "").startsWith("bench-") &&
       h("button", { title: "Put this ask on the bench: it runs again every night with the others, judged by the review model, so you can tell whether Forge is getting better at work like this", onclick: act(() => api("POST", `/api/tasks/${id}/bench`), "Added to the bench (Models › Bench)") }, "Add to bench"),
+    ["done", "failed"].includes(t.status) && !(status.to_read || []).some((x) => x.id === t.id) &&
+      h("button", { class: "link small", title: "Put it back in Results to read on Home, so you come back to it", onclick: act(() => markUnread(t.id), "Back in Results to read") }, "Mark unread"),
     t.backend === "you" && t.status !== "done" && h("button", { title: "Go ahead with the defaults written in this step", onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: "Go ahead with the defaults written in this step." }), "Going with the defaults") }, "Go with the defaults"),
     t.backend === "you" && t.status !== "done" && h("button", { title: "You did it yourself; what is in the reply box is kept as what you did", onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: message.value }), "Marked done") }, "Mark done"));
   return h("div", {},
     h("div", { class: "row spread" },
       h("h1", {}, "#" + t.id + " " + t.title),
-      h("span", { class: "row", style: "gap:6px" }, runsInBadge(t.sandbox, !!t.epic_id, d.containment), pill(t.status, d.closed))),
+      h("span", { class: "row", style: "gap:6px" }, !t.epic_id && !t.parent_id && starButton(t.id, d.important), runsInBadge(t.sandbox, !!t.epic_id, d.containment), pill(t.status, d.closed))),
     statusLine(t, d, running),
     h("div", { class: "muted small", style: "margin:-8px 0 14px" },
       [t.project, d.skill && d.skill !== "general" && d.skill + " work", t.role && "role " + t.role, d.docs && d.docs.packs && d.docs.packs.length && "docs: " + d.docs.packs.map((p) => p.slug).join(", "), t.model && "model " + t.model, t.backend && "on " + t.backend, t.batch && "playbook " + t.batch, "Python: " + describeSandbox(t.sandbox, !!t.epic_id)]
         .filter(Boolean).join(" · ")),
     actions,
-    whereItRuns(d.containment, "this task"),
-    // Where it works, its Python and its model, as small chips that open a
-    // list; changes apply from its next run.
-    !running && h("div", { class: "chip-row", role: "group", "aria-label": "Task settings" },
-      moveSelect(t),
-      pythonPicker(id, t.sandbox, await pythonOptions(!!t.epic_id), !!t.epic_id),
-      t.backend !== "you" && modelPicker(id, t.model, await modelOptions("Model: best for the task")),
-      t.backend !== "you" && [0, 1, 3].includes(t.minds) && !["plan", "replan", "verify"].includes(t.kind) && !(d.children || []).length && !t.parent_id && mindsPicker(t),
-      taskTotals(d.costs)),
+    // Where it runs, its project, Python and model: folded under Setup in
+    // Simple, so the answer comes first; open by itself in Deep.
+    h("details", { class: "task-setup", "data-deep-open": "" },
+      h("summary", { class: "small" }, h("b", {}, "Setup"), h("span", { class: "muted" }, " · where it runs, its project, Python and model" + (running ? "" : "; changes apply from its next run"))),
+      whereItRuns(d.containment, "this task"),
+      // Where it works, its Python and its model, as small chips that open a
+      // list; changes apply from its next run.
+      !running && h("div", { class: "chip-row", role: "group", "aria-label": "Task settings" },
+        moveSelect(t),
+        pythonPicker(id, t.sandbox, await pythonOptions(!!t.epic_id), !!t.epic_id),
+        t.backend !== "you" && modelPicker(id, t.model, await modelOptions("Model: best for the task")),
+        t.backend !== "you" && [0, 1, 3].includes(t.minds) && !["plan", "replan", "verify"].includes(t.kind) && !(d.children || []).length && !t.parent_id && mindsPicker(t))),
+    !running && taskTotals(d.costs) ? h("div", { class: "chip-row" }, taskTotals(d.costs)) : "",
     isLive(id) && status.running.find((r) => String(r.task_id) === String(id)).paused && h("div", { class: "banner aside", style: "margin-top:14px" },
       "Paused: Forge is stepping aside because " + status.running.find((r) => String(r.task_id) === String(id)).paused + "."),
     // A question is answered in the conversation below.

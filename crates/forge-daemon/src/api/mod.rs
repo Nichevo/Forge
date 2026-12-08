@@ -83,6 +83,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/branch", post(task_actions::branch_task))
         .route("/api/quick", post(crate::quick_api::ask))
         .route(
+            "/api/home",
+            get(crate::home_api::get).post(crate::home_api::save),
+        )
+        .route(
             "/api/voice",
             get(crate::voice_api::ready)
                 .post(crate::voice_api::transcribe)
@@ -219,6 +223,11 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/activity", get(gui_api::activity))
         .route("/api/activity/year", get(gui_api::year))
         .route("/api/inbox/read", post(gui_api::inbox_read))
+        .route("/api/tasks/:id/important", post(gui_api::task_important))
+        .route(
+            "/api/important",
+            get(gui_api::important_settings).post(gui_api::save_important),
+        )
         .route("/api/changelog", get(gui_api::changelog))
         .route("/api/sessions", get(gui_api::sessions))
         .route(

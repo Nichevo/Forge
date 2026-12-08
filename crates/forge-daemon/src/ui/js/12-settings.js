@@ -470,7 +470,7 @@ async function settings() {
   if (!tailscaleInfo) tailscaleInfo = await api("GET", "/api/devices/address").catch(() => ({ installed: false }));
   const ts = tailscaleInfo;
   const address = h("input", { placeholder: "https://your-pc.your-tailnet.ts.net", "data-keep": "dev-address", value: ts.address || "" });
-  return h("div", {},
+  return settingsSections(h("div", {},
     h("h1", {}, "Settings"),
     h("h2", {}, "How much detail"),
     detailSettings(),
@@ -536,7 +536,40 @@ async function settings() {
     h("h2", {}, "This window"),
     h("div", { class: "card row spread" },
       h("span", { class: "muted" }, "Signed in with a device token."),
-      h("button", { onclick: () => { writeStore(TOKEN_KEY, ""); token = ""; showConnect("Signed out."); } }, "Sign out")));
+      h("button", { onclick: () => { writeStore(TOKEN_KEY, ""); token = ""; showConnect("Signed out."); } }, "Sign out"))));
+}
+
+// Settings in sections, with a list of them down the side and a filter
+// box: typing hides every section without those words.
+let settingsFilter = "";
+function settingsSections(page) {
+  const kids = [...page.children];
+  const title = kids.shift();
+  const sections = [];
+  for (const el of kids) {
+    if (el.tagName === "H2" || !sections.length) sections.push(h("section", { class: "set-sec", id: "set-" + sections.length }));
+    sections[sections.length - 1].append(el);
+  }
+  const names = sections.map((sec) => { const h2 = sec.querySelector("h2"); return h2 ? h2.firstChild.textContent.trim() : ""; });
+  const links = sections.map((sec, i) => h("a", { href: "#/settings", onclick: (e) => { e.preventDefault(); sec.scrollIntoView({ behavior: "smooth", block: "start" }); } }, names[i]));
+  const none = h("div", { class: "muted small", hidden: true }, "No setting has those words.");
+  const filter = h("input", { type: "search", "data-keep": "settings-filter", placeholder: "Filter settings…", "aria-label": "Filter settings", value: settingsFilter });
+  const apply = () => {
+    settingsFilter = filter.value;
+    const q = filter.value.trim().toLowerCase();
+    let any = false;
+    sections.forEach((sec, i) => {
+      const hit = !q || sec.textContent.toLowerCase().includes(q) || [...sec.querySelectorAll("input, textarea")].some((x) => (x.value || x.placeholder || "").toLowerCase().includes(q));
+      sec.hidden = !hit; links[i].hidden = !hit; any = any || hit;
+    });
+    none.hidden = any;
+  };
+  filter.addEventListener("input", apply);
+  apply();
+  return h("div", {}, title,
+    h("div", { class: "set-layout" },
+      h("nav", { class: "set-index", "aria-label": "Settings sections" }, filter, links, none),
+      h("div", { class: "set-body" }, sections)));
 }
 
 // MCP servers, coding agents and the second opinion, as forge.toml sets them.

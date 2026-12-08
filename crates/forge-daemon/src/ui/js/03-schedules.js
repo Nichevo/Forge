@@ -54,6 +54,9 @@ function schedActions(sc) {
     h("summary", { class: "button small", "aria-label": "More actions" }, "···"),
     h("div", { class: "menu" },
       h("a", { href: "#/schedules/" + encodeURIComponent(sc.name) }, "History and details"),
+      (importantCache.data && importantCache.data.schedules.includes(sc.name))
+        ? h("button", { title: "Its results go back to the normal To read", onclick: setImportantName("schedule", sc.name, false) }, "★ Results are important: undo")
+        : h("button", { title: "Each result stays at the top of To read until you read it, and your phone gets a ping", onclick: setImportantName("schedule", sc.name, true) }, "☆ Make its results important"),
       sc.enabled && h("button", { onclick: act(() => api("POST", schedPath(sc.name, "/enabled"), { on: false }), "Paused") }, "Pause until I resume"),
       sc.enabled && h("button", { onclick: act(() => api("POST", schedPath(sc.name, "/enabled"), { on: false, until: "tomorrow at " + new Date().toTimeString().slice(0, 5) }), (r) => "Paused until " + r.until) }, "Pause for a day"),
       sc.enabled && h("div", { class: "row" }, until, h("button", { class: "small", onclick: act(() => api("POST", schedPath(sc.name, "/enabled"), { on: false, until: until.value }), (r) => "Paused until " + r.until) }, "Pause until")),
@@ -162,7 +165,7 @@ function dayTimeline(day, up) {
       const t = Math.max(from, new Date(w.at).getTime());
       const g = svgEl("g", { class: "d-item go", tabindex: "0", role: "link" }, svgEl("title", {}, w.label + " · open it in the Inbox"),
         svgEl("circle", { cx: x(t), cy: youY, r: 8, class: "d-you" }), svgEl("circle", { cx: x(t), cy: youY, r: 3, class: "d-you-dot" }));
-      const go = () => { inboxSel = w.key; location.hash = "#/"; };
+      const go = () => { inboxSel = w.key; location.hash = "#/inbox"; };
       g.addEventListener("click", go); g.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
       kids.push(g);
     }
@@ -343,6 +346,7 @@ function ideasToTry(r) {
 
 async function schedules(arg) {
   if (arg) return scheduleDetail(arg);
+  await importantNames();
   const view = readStore("forge-sched-view") === "week" ? "week" : "day";
   const [all, up, day, ideas] = await Promise.all([api("GET", "/api/schedules"), api("GET", "/api/schedules/upcoming?days=" + (view === "week" ? 7 : 1)),
     view === "day" ? api("GET", "/api/schedules/day") : null, currentProject ? null : api("GET", "/api/schedules/starters").catch(() => null)]);

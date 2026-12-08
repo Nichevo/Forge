@@ -405,5 +405,5 @@ document.addEventListener("keydown", (e) => {
   if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
   if (!token || view.name === "capture") return;
   e.preventDefault();
-  location.hash = "#/capture";
+  goNewAsk();
 });

@@ -1372,12 +1372,146 @@ async fn finished_tasks_wait_in_the_inbox_until_read() {
     let (_, s) = c.get("/api/status").await;
     assert!(!in_inbox(&s), "read results leave the inbox");
 
+    // Mark unread puts it back, and reading it again takes it away.
+    let (code, r) = c
+        .post("/api/inbox/read", json!({"ids": [t.id], "unread": true}))
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let (_, s) = c.get("/api/status").await;
+    assert!(in_inbox(&s), "marked unread, it is back to read");
+    c.post("/api/inbox/read", json!({"ids": [t.id]})).await;
+    let (_, s) = c.get("/api/status").await;
+    assert!(!in_inbox(&s), "read again");
+
     // Run again and finished again: it is back.
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     store.set_task_status(t.id, TaskStatus::Running).unwrap();
     store.set_task_status(t.id, TaskStatus::Done).unwrap();
     let (_, s) = c.get("/api/status").await;
     assert!(in_inbox(&s), "a result that finishes again shows again");
+}
+
+#[tokio::test]
+async fn home_keeps_usual_asks_and_offers_ones_typed_twice() {
+    use forge_core::store::NewTask;
+    let paths = temp_paths("home");
+    let (base, shared) = start(paths.clone()).await;
+    let c = local_client(base, &paths).await;
+    let store = shared.store().unwrap();
+    for spec in [
+        "Check disk space",
+        "check  disk space?",
+        "Tidy Downloads",
+        "Write a haiku",
+    ] {
+        store
+            .add_task(&NewTask {
+                project: "inbox".into(),
+                title: spec.into(),
+                spec: spec.into(),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    let (code, h) = c.get("/api/home").await;
+    assert_eq!(code, 200, "{h}");
+    assert_eq!(h["usuals"], json!([]));
+    let again = h["repeated"].as_array().unwrap();
+    assert_eq!(again.len(), 1, "only the ask typed twice: {h}");
+    assert_eq!(again[0]["times"], 2);
+    assert_eq!(again[0]["text"], "check  disk space?", "as last written");
+
+    // Saved usuals drop blanks and repeats, and are no longer offered.
+    let (code, r) = c
+        .post(
+            "/api/home",
+            json!({"usuals": ["Check disk space", "  ", "check disk space", "Morning news"]}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["usuals"], json!(["Check disk space", "Morning news"]));
+    let (_, h) = c.get("/api/home").await;
+    assert_eq!(h["usuals"], json!(["Check disk space", "Morning news"]));
+    assert_eq!(h["repeated"], json!([]));
+}
+
+#[tokio::test]
+async fn important_results_come_first_and_stay_past_the_limit() {
+    use forge_core::store::{NewTask, TaskStatus};
+    let paths = temp_paths("important");
+    let (base, shared) = start(paths.clone()).await;
+    let c = local_client(base, &paths).await;
+    let store = shared.store().unwrap();
+    let mut ids = Vec::new();
+    for i in 0..17 {
+        let t = store
+            .add_task(&NewTask {
+                project: "inbox".into(),
+                title: format!("Result {i}"),
+                batch: (i == 1).then(|| "schedule:news".to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        store.set_task_status(t.id, TaskStatus::Done).unwrap();
+        ids.push(t.id);
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let read = |s: &Value| -> Vec<i64> {
+        s["to_read"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_i64().unwrap())
+            .collect()
+    };
+    let (_, s) = c.get("/api/status").await;
+    assert_eq!(read(&s).len(), 15, "15 at most");
+    assert!(!read(&s).contains(&ids[0]), "the oldest dropped out");
+
+    // Starred, the oldest comes back, first, past the limit of 15.
+    let (code, r) = c
+        .post(
+            &format!("/api/tasks/{}/important", ids[0]),
+            json!({"on": true}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let (_, s) = c.get("/api/status").await;
+    assert_eq!(read(&s)[0], ids[0]);
+    assert_eq!(read(&s).len(), 16);
+    assert_eq!(s["to_read"][0]["important"], true);
+    let (_, t) = c.get(&format!("/api/tasks/{}", ids[0])).await;
+    assert_eq!(t["important"], true);
+
+    // Where each came from, for the filter; a schedule's results made important.
+    let row = |s: &Value, id: i64| {
+        s["to_read"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .cloned()
+    };
+    assert_eq!(row(&s, ids[16]).unwrap()["source"], "mine");
+    let (code, r) = c
+        .post("/api/important", json!({"schedule": "news", "on": true}))
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let (_, s) = c.get("/api/status").await;
+    let news = row(&s, ids[1]).expect("the schedule's old result is back");
+    assert_eq!(news["source"], "schedule");
+    assert_eq!(news["important"], true);
+
+    // Read, it leaves; a star taken away wins over its schedule.
+    c.post("/api/inbox/read", json!({"ids": [ids[0]]})).await;
+    c.post(
+        &format!("/api/tasks/{}/important", ids[1]),
+        json!({"on": false}),
+    )
+    .await;
+    let (_, s) = c.get("/api/status").await;
+    assert!(!read(&s).contains(&ids[0]));
+    assert!(!read(&s).contains(&ids[1]));
 }
 
 #[tokio::test]
