@@ -351,6 +351,7 @@ mod tests {
             output: String::new(),
             minutes: 4.0,
             used: None,
+            error: None,
         }
     }
 

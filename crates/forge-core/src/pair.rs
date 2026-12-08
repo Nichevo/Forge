@@ -284,6 +284,18 @@ pub struct Turn {
     pub minutes: f64,
     /// The settings it went by, when kept (turns from 0.57 on).
     pub used: Option<Used>,
+    /// Why it did not finish, when it did not.
+    pub error: Option<String>,
+}
+
+impl Turn {
+    /// Did it leave any words (a whole answer, or one written up when it
+    /// ran out of turns)?
+    pub fn has_text(&self) -> bool {
+        !crate::variety::strip_thinking(&self.output)
+            .trim()
+            .is_empty()
+    }
 }
 
 fn title(who: Who, round: u32, title: &str) -> String {
@@ -380,6 +392,11 @@ pub fn turns(store: &Store, parent: &Task) -> Result<Vec<Turn>> {
             .filter_map(|r| r.finished_at.map(|f| (f - r.started_at).num_seconds()))
             .sum::<i64>() as f64
             / 60.0;
+        let error = runs
+            .iter()
+            .max_by_key(|r| r.id)
+            .and_then(|r| r.error.clone())
+            .filter(|_| c.status != TaskStatus::Done);
         out.push(Turn {
             who,
             round,
@@ -390,6 +407,7 @@ pub fn turns(store: &Store, parent: &Task) -> Result<Vec<Turn>> {
             output,
             minutes,
             used: used_of(store, c.id)?,
+            error,
         });
     }
     out.sort_by_key(|t| t.task_id);
@@ -427,15 +445,26 @@ pub fn decide_from(turns: &[Turn], s: &Settings, from: usize) -> Next {
     if !ended(last.status) {
         return Next::Wait;
     }
-    if last.status != TaskStatus::Done {
+    // A turn that did not finish: what it wrote up, if anything, still
+    // counts; with nothing at all it gets one more try, then the rounds
+    // stop.
+    if last.status != TaskStatus::Done && !last.has_text() {
+        let tries = turns
+            .iter()
+            .filter(|t| t.who == last.who && t.round == last.round)
+            .count();
+        if tries < 2 && last.status == TaskStatus::Failed {
+            return Next::Turn(last.who, last.round);
+        }
         let what = if last.who == Who::A {
             "draft"
         } else {
             "review"
         };
         return Next::Finish(format!(
-            "the {what} in round {} did not finish, so the answer is written from what there is",
-            last.round
+            "the {what} in round {} did not finish{}, so the answer is written from what there is",
+            last.round,
+            if tries >= 2 { " in two tries" } else { "" }
         ));
     }
     let since = turns.get(from.min(turns.len())..).unwrap_or_default();
@@ -518,11 +547,50 @@ reason.";
 
 /// Added to the finishing run's instructions.
 pub const FINISH: &str = "A research pair worked on this task: a drafter and a reviewer went back \
-and forth, and their turns are below as \"What the earlier steps handed back\" (the latest are last). \
-Write the final answer from the latest draft, taking in the review points that hold up. Make it \
-tidy and complete, with its sources linked. If the task needs files changed, make the changes now. \
-Then end with a short \"What changed through review\" list: the main things the review changed, and \
-any point the two still disagree on.";
+and forth, and everything they wrote is below as \"What the earlier steps handed back\" (the latest \
+are last). It is all here: there are no notes or drafts in files, so do not look for them. Write the \
+final answer from the latest draft, taking in the review points that hold up. Make it tidy and \
+complete, with its sources linked. If a draft was cut short, fill its gaps briefly and say what is \
+still unchecked. If the pair left no draft at all, answer the task yourself: research it briefly and \
+write the answer. If the task needs files changed, make the changes now. Then end with a short \
+\"What changed through review\" list: the main things the review changed, and any point the two \
+still disagree on (skip it when there was no review).";
+
+/// What the finishing run is handed: each turn that left words, by name
+/// and model, marking any cut short; or, with none, a plain note that
+/// there is no draft so the run does not go looking for one.
+pub fn finish_material(store: &Store, task: &Task) -> Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    for t in turns(store, task)? {
+        if !t.has_text() {
+            continue;
+        }
+        let model = t.model.as_deref().unwrap_or("?");
+        let role = if t.who == Who::A {
+            "drafter"
+        } else {
+            "reviewer"
+        };
+        let cut = if t.status == TaskStatus::Done {
+            ""
+        } else {
+            ", cut short: it ran out of turns and wrote up what it had"
+        };
+        out.push((
+            format!("{} ({role}, {model}{cut})", label(t.who, t.round)),
+            crate::tools::truncate_middle(crate::variety::strip_thinking(&t.output).trim(), 12_000),
+        ));
+    }
+    if out.is_empty() {
+        out.push((
+            "No draft".into(),
+            "Every turn of the pair stopped before writing anything, so there is no draft or review. \
+             Answer the task yourself."
+                .into(),
+        ));
+    }
+    Ok(out)
+}
 
 /// The ask of one turn.
 fn turn_spec(
@@ -537,9 +605,18 @@ fn turn_spec(
     let review = format!("{REVIEW}{}", toughness_words(toughness));
     let task = format!("The task:\n{}\n{}", parent.title.trim(), parent.spec.trim());
     let cut = |s: &str| crate::tools::truncate_middle(s.trim(), 12_000);
-    let last_draft = turns.iter().rev().find(|t| t.who == Who::A);
-    let last_review = turns.iter().rev().find(|t| t.who == Who::B);
-    match (who, round) {
+    let last_draft = turns.iter().rev().find(|t| t.who == Who::A && t.has_text());
+    let last_review = turns.iter().rev().find(|t| t.who == Who::B && t.has_text());
+    // A try of this same turn that ended with nothing: keep this one short.
+    let again = if turns
+        .iter()
+        .any(|t| t.who == who && t.round == round && !t.has_text())
+    {
+        RETRY
+    } else {
+        ""
+    };
+    let ask = match (who, round) {
         (Who::A, 1) => format!("{task}\n\n{draft}"),
         (Who::B, _) => format!(
             "{task}\n\n{review}\n\n--- The drafter's latest draft (round {round}) ---\n{}",
@@ -551,8 +628,14 @@ fn turn_spec(
             round - 1,
             last_review.map_or(String::new(), |t| cut(&t.output))
         ),
-    }
+    };
+    format!("{ask}{again}")
 }
+
+/// Added to a turn whose last try ran out of turns with nothing written.
+const RETRY: &str = "\n\nThe last try at this turn used up all its model turns looking things up and \
+wrote nothing. This time keep it short: no more than six searches or page reads, then write. A shorter \
+answer that is written beats a thorough one that is not; say what you could not check.";
 
 /// Add the next turn as a child step; the task waits for it.
 pub fn add_turn(store: &Store, parent: &Task, pair: &Pair, who: Who, round: u32) -> Result<Task> {
@@ -693,6 +776,7 @@ mod tests {
             output: String::new(),
             minutes: 5.0,
             used: None,
+            error: None,
         }
     }
     use TaskStatus::Done;
@@ -754,8 +838,19 @@ mod tests {
             turn(Who::B, 3, 70, Done),
         ];
         assert!(matches!(decide(&t, &s), Next::Finish(w) if w.contains("without")));
-        let t = vec![turn(Who::A, 1, 0, TaskStatus::Failed)];
-        assert!(matches!(decide(&t, &s), Next::Finish(w) if w.contains("did not finish")));
+        // A turn that failed with nothing written gets one more try, then
+        // the rounds stop.
+        let mut t = vec![turn(Who::A, 1, 0, TaskStatus::Failed)];
+        assert_eq!(decide(&t, &s), Next::Turn(Who::A, 1));
+        t.push(turn(Who::A, 1, 0, TaskStatus::Failed));
+        assert!(
+            matches!(decide(&t, &s), Next::Finish(w) if w.contains("did not finish in two tries"))
+        );
+        // A turn that ran out of turns but wrote up what it had goes on
+        // to review.
+        let mut cut = turn(Who::A, 1, 40, TaskStatus::Failed);
+        cut.output = "A partial draft.\nComplete: 40%".into();
+        assert_eq!(decide(&[cut], &s), Next::Turn(Who::B, 1));
         let s = Settings {
             max_minutes: 9,
             ..Default::default()
@@ -890,6 +985,60 @@ mod tests {
         assert_eq!(label(Who::A, 1), "Draft");
         assert_eq!(label(Who::A, 3), "Revision 2");
         assert_eq!(label(Who::B, 2), "Review 2");
+    }
+
+    #[test]
+    fn the_finish_is_handed_every_turn_or_told_there_is_no_draft() {
+        let store = Store::open_in_memory().unwrap();
+        let t = store
+            .add_task(&NewTask {
+                project: "p".into(),
+                title: "Is X a good investment?".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store.set_task_minds(t.id, ON).unwrap();
+        let t = store.get_task(t.id).unwrap().unwrap();
+        let a1 = start(&store, &t, "big:40b", "other:31b", "why").unwrap();
+        let fail = |id: i64, output: &str| {
+            let run = store.start_run(id, "local", "big:40b", None).unwrap();
+            store
+                .finish_run(
+                    run,
+                    crate::store::RunStatus::Failed,
+                    output,
+                    Some("stopped after 40 model turns"),
+                    None,
+                )
+                .unwrap();
+            store.set_task_status(id, TaskStatus::Failed).unwrap();
+        };
+        fail(a1.id, "");
+        // Nothing written: the finish is told so, not left to search.
+        let m = crate::roles::earlier_results(&store, &t).unwrap();
+        assert_eq!(m.len(), 1);
+        assert!(m[0].1.contains("Answer the task yourself"), "{m:?}");
+        assert!(FINISH.contains("do not look for them"));
+        // The second try is told to keep it short.
+        let ts = turns(&store, &t).unwrap();
+        assert_eq!(ts[0].error.as_deref(), Some("stopped after 40 model turns"));
+        assert_eq!(decide(&ts, &load(&store).unwrap()), Next::Turn(Who::A, 1));
+        let pair = pair_of(&store, t.id).unwrap().unwrap();
+        let again = add_turn(&store, &t, &pair, Who::A, 1).unwrap();
+        assert!(again.spec.contains("keep it short"), "{}", again.spec);
+        fail(again.id, "X looks fair value.\nComplete: 45%");
+        let m = crate::roles::earlier_results(&store, &t).unwrap();
+        assert_eq!(m.len(), 1);
+        assert!(
+            m[0].0.starts_with("Draft (drafter, big:40b, cut short"),
+            "{m:?}"
+        );
+        assert!(m[0].1.contains("fair value"));
+        // The reviewer gets the cut-short draft.
+        let ts = turns(&store, &t).unwrap();
+        assert_eq!(decide(&ts, &load(&store).unwrap()), Next::Turn(Who::B, 1));
+        let b1 = add_turn(&store, &t, &pair, Who::B, 1).unwrap();
+        assert!(b1.spec.contains("fair value"));
     }
 
     #[test]

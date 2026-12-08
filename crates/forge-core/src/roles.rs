@@ -419,6 +419,10 @@ pub fn start_playbook(
 /// Results of earlier steps in the same batch, and of the child steps this
 /// step was split into, for the step's prompt.
 pub fn earlier_results(store: &Store, task: &Task) -> Result<Vec<(String, String)>> {
+    // A research pair's finish gets the pair's turns by name, all of them.
+    if crate::pair::is_on(task) && crate::pair::pair_of(store, task.id)?.is_some() {
+        return crate::pair::finish_material(store, task);
+    }
     let mut out = Vec::new();
     if let Some(batch) = task.batch.as_deref() {
         for t in store.tasks_in_batch(batch)? {

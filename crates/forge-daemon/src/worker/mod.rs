@@ -469,7 +469,14 @@ async fn pair_step(
                 task.id,
                 "forge",
                 "message",
-                &format!("Research pair: the rounds stopped because {why}. Writing the final answer now."),
+                &format!(
+                    "Research pair: the rounds stopped because {why}. Writing the final answer now.{}",
+                    if why.contains("did not finish") {
+                        " If it falls short, Go more rounds on the Research pair card above tries the rounds again."
+                    } else {
+                        ""
+                    }
+                ),
             )?;
             p.finished = Some(why);
             pair::set_pair(store, task.id, &p)?;
