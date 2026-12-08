@@ -230,12 +230,7 @@ impl Toolbox {
             "update_checklist" => Plan::Act(Vec::new()),
             // Only this task's own background commands, started with its
             // permission already.
-            "check_command" | "stop_command" => {
-                a.get("id")
-                    .and_then(Value::as_u64)
-                    .ok_or_else(|| anyhow!("{} needs the command's number as 'id'", call.name))?;
-                Plan::Act(Vec::new())
-            }
+            "check_command" | "stop_command" => background_plan(call)?,
             "request_tool" if self.can_request_tool => {
                 s("name")?;
                 Plan::Act(Vec::new())
@@ -323,4 +318,14 @@ impl Toolbox {
             other => bail!("there is no tool named '{other}'"),
         })
     }
+}
+
+/// check_command and stop_command only touch this task's own background
+/// commands, so they need nothing but the command's number.
+fn background_plan(call: &ToolCall) -> Result<Plan> {
+    call.arguments
+        .get("id")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| anyhow!("{} needs the command's number as 'id'", call.name))?;
+    Ok(Plan::Act(Vec::new()))
 }

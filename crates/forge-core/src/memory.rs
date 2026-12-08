@@ -1795,7 +1795,9 @@ mod tests {
     fn project_facts_stay_with_their_project() {
         let m = mem("projects");
         let secrets = Secrets::fixed(&[]);
-        let everywhere = m.add(&fact("Costs show in NZD everywhere"), &secrets).unwrap();
+        let everywhere = m
+            .add(&fact("Costs show in NZD everywhere"), &secrets)
+            .unwrap();
         let shop = m
             .add(
                 &NewFact {

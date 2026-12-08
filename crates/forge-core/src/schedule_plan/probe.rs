@@ -67,7 +67,7 @@ impl Probe {
         let what = match self.kind {
             ProbeKind::Url => format!("the page {}", self.target.trim()),
             ProbeKind::Command => format!("the output of `{}`", self.target.trim()),
-            ProbeKind::File => format!("{}", self.target.trim()),
+            ProbeKind::File => self.target.trim().to_string(),
         };
         if self.pattern.trim().is_empty() {
             what

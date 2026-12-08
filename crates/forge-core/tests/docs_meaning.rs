@@ -258,7 +258,7 @@ async fn a_pdf_section_knows_its_page() {
     let built = lib.build(&p.slug, &reqwest::Client::new()).await.unwrap();
     assert_eq!(built.documents, 2, "{built:?}");
     let hits = lib
-        .search(&[p.slug.clone()], "rinse the filter mesh", 3)
+        .search(std::slice::from_ref(&p.slug), "rinse the filter mesh", 3)
         .unwrap();
     assert_eq!(hits[0].page(), Some(2), "{hits:?}");
     assert!(

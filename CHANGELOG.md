@@ -4,6 +4,14 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.61.0
+
+- **Commands that run in the background.** A task can start a build, a test run or a server with `run_command` and `background: true`, keep working, then look in with `check_command` or end it with `stop_command`. When a command ends, its output goes back to the task at its next step, so the model never sits waiting. Up to 4 per task; each stops after an hour, and all of a task's commands stop when its run ends. **This PC › Live use › Running commands** lists them with a **Stop** button. Stopping, or any time-out, now ends the whole tree of programs a command started, not just cmd.exe.
+- **Schedules look first and only wake a model when something changed.** A timetable or watch schedule can have a **Look first** check: a web page, a command you type, or a file, optionally narrowed to the lines that match a word. Forge checks it (with no model), and when nothing changed since last time it notes "No change, so no model run" and waits for the next time. When it did change, the task is told what changed. Each schedule shows when it last looked and how many runs it skipped.
+- **Docs search by meaning, then re-ranked.** Besides matching words, the Docs library now finds sections by meaning using a small local embedding model, filled in the background when the PC is free (it waits while Forge steps aside). The two lists are merged and a chat model reads the best few and drops the ones that don't answer the question. Library › Docs › **How searching works** picks the models or turns it off, and shows which packs are ready. PDFs are now indexed page by page.
+- **Citations go to the exact passage.** Answers that used the docs library mark claims with [1], [2] and so on. Click a number, or a source chip under the answer, to read that section, with **Open** to show the file itself (a PDF opens at its page).
+- **Memory facts for one project.** A fact can be kept to one project: the model can choose "this project" when it remembers something, and the Memory page has a picker on each fact. Other projects' tasks don't see it. A project's settings can also say its tasks get only its own facts, not the ones for every task.
+
 ## 0.60.1
 
 - **Set the research pair's style from Home.** With Research pair picked, Options on the ask box now has **Drafter** (Careful to Wild) and **Reviewer** (Gentle to Harsh) beside Agree at and Most rounds, for that pair only. Left as Settings, they follow Settings › Research pair as before.
