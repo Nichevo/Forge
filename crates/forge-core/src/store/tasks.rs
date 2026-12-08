@@ -568,6 +568,25 @@ impl Store {
         Ok(())
     }
 
+    /// Forget PC readings taken before `before`, a few thousand rows at a
+    /// time so other work isn't held up. How many were removed.
+    pub fn prune_samples(&self, before: DateTime<Utc>) -> Result<usize> {
+        let at = before.to_rfc3339();
+        let mut gone = 0;
+        loop {
+            // Readings are added in time order, so the oldest come first by id.
+            let n = self.conn.execute(
+                "DELETE FROM resource_samples WHERE id IN (
+                     SELECT id FROM resource_samples WHERE taken_at < ?1 ORDER BY id LIMIT 5000)",
+                params![at],
+            )?;
+            gone += n;
+            if n < 5000 {
+                return Ok(gone);
+            }
+        }
+    }
+
     pub fn resource_summary(&self, run_id: i64) -> Result<ResourceSummary> {
         Ok(self.conn.query_row(
             "SELECT COUNT(*), MAX(vram_used_mb), MAX(gpu_util), COALESCE(MAX(ram_used_mb), 0), MAX(gpu_temp_c)

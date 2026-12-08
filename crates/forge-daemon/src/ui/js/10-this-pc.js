@@ -499,6 +499,7 @@ async function system() {
        ["Most a task may download", lim.max_web_mb_per_task + " MB"],
        ["Schedules fire at most every", lim.min_schedule_minutes + " minutes"],
        ["Service log started afresh at", lim.max_log_mb + " MB"],
+       ["PC readings during runs kept for", lim.keep_samples_days ? lim.keep_samples_days + " days" : "good"],
        ["Finished task worktrees removed after", lim.keep_worktrees_days ? lim.keep_worktrees_days + " days" : "never"],
        ["Cloud spend each month at most", "$" + spend.summary.monthly_cap_usd.toFixed(2)],
        ["Cloud spend per task at most", "$" + spend.summary.task_cap_usd.toFixed(2)],

@@ -4,6 +4,10 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.61.2
+
+- **PC readings are kept for 180 days.** The power, VRAM and heat readings taken during runs (about 30 MB a week) were never cleared. Once a day, readings older than 180 days are now removed; each run keeps its average power, so costs don't change. Set `keep_samples_days` under `[limits]` in forge.toml (0 keeps them for good); This PC › Limits shows it.
+
 ## 0.61.1
 
 - **Times in the service log.** Every line of `forged.log` now starts with the date and time on this PC, with its offset from UTC (`2026-12-08 22:07:31 +13:00 ...`), so a problem in the log can be matched to what you were doing. A crash also leaves a line there naming its crash file.

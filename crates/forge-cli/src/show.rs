@@ -199,6 +199,7 @@ max_task_minutes = 60       # stop a task that works longer (waiting for you doe
 max_web_mb_per_task = 200   # most a task may download
 min_schedule_minutes = 5    # schedules never fire more often
 max_log_mb = 10             # start the service log afresh past this size
+keep_samples_days = 180     # PC readings taken during runs are kept this long (0: for good)
 keep_worktrees_days = 7     # remove finished tasks' worktree folders after this (branches stay)
 step_aside = true           # pause for full-screen games and apps, and for busy programs
 # step_aside_for = ["Resolve.exe"]  # pause while these run and you are at the PC or they keep it busy
