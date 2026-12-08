@@ -4,6 +4,13 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.60.0
+
+- **This PC › AI use: every AI model run on this PC, not only Forge's.** Forge looks every 2 seconds at which programs are connected to Ollama and which model each asked for, so Open WebUI, a script that runs every morning, or another PC calling in each get their own runs. It also reads InvokeAI's queue (each image, its model, and whether it failed), and notes GPU work no app owned up to (inside WSL or Docker, say). Each run has its time, model, GPU power and cost at your rate. Pick Today, 7 days or 30 days: share of AI time, a lane per app across the day, by app, by model, every run (Export CSV).
+- **Problems with model runs.** Driver resets (TDRs, nvlddmkm), GPU and hardware errors, out of VRAM or memory, model crashes from Ollama's log, AI app crashes, containers killed or stopped, sudden restarts and blue screens, from the Windows event log (the last 30 days), Ollama's log, InvokeAI and Docker. Each says what was running then, how full the VRAM was, the GPU's heat and power, and **What to try**. When a kind happens twice or more, **What they had in common** names the app, model, full VRAM or high power they shared. New ones also go to the Problems page.
+- **Found on this PC.** Apps seen using a model, their models and usual time ("on 5 days, mostly around 7 am"), containers that use the GPU or Ollama, and programs holding VRAM. Name one ("Newsletter" for python main.py) and it shows by that name everywhere. **Where Forge looks** says which sources were found; `[ai_use]` in forge.toml sets InvokeAI's address (port 9090 by default), Ollama's log, the event log and Docker, or `off = true`.
+- **Live use: pick 10, 20 or 30 minutes, 1 hour or 2 hours** for the recent charts (Forge now keeps two hours of 2-second readings; longer spans show the highest reading in each step). The charts gain GPU power, coloured lanes for the apps using models, and a red line at each problem. **Using the GPU right now** lists Forge's tasks, other apps and models that only sit loaded, and an **AI use today** tile adds up every app.
+
 ## 0.59.3
 
 - **Running out of turns no longer means nothing to show.** Five turns before a run's limit (40), the model is told how many are left and to start writing up. At the limit it gets one last turn without tools to write its answer from what it found, and that answer is kept on the run, marked as not finished. Before, a model that kept looking things up stopped with nothing.

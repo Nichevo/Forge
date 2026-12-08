@@ -212,7 +212,10 @@ pub struct Shared {
     pub(crate) update_when_quiet: Mutex<Option<DateTime<Utc>>>,
     /// Container profiles whose image is being built.
     pub(crate) building: Mutex<std::collections::HashSet<String>>,
-    /// The latest readings of this PC, newest last (10 minutes' worth).
+    /// Runs going on now that Forge didn't start, Docker's containers, and
+    /// how each place the AI use watcher looks is doing.
+    pub(crate) ai_now: Mutex<worker::AiNow>,
+    /// The latest readings of this PC, newest last (two hours' worth).
     pub(crate) readings: Mutex<std::collections::VecDeque<forge_core::resources::Reading>>,
     /// Why each queued task has not started yet.
     pub(crate) waiting_reasons: Mutex<HashMap<i64, String>>,
@@ -341,8 +344,8 @@ fn notice_link(title: &str) -> String {
     "#/".into()
 }
 
-/// Readings kept for the window's charts: one every 2 seconds for 10 minutes.
-pub(crate) const READINGS_KEPT: usize = 300;
+/// Readings kept for the window's charts: one every 2 seconds for two hours.
+pub(crate) const READINGS_KEPT: usize = 3600;
 
 /// A newer version of Forge that has been published.
 #[derive(Debug, Clone, Serialize)]
@@ -386,6 +389,7 @@ impl Shared {
             update_checked: Mutex::new(None),
             update_when_quiet: Mutex::new(None),
             readings: Mutex::new(std::collections::VecDeque::new()),
+            ai_now: Mutex::new(Default::default()),
             building: Mutex::new(std::collections::HashSet::new()),
             waiting_reasons: Mutex::new(HashMap::new()),
             last_start: Mutex::new(HashMap::new()),
@@ -404,6 +408,22 @@ impl Shared {
     /// The latest reading of this PC, if the sampler has taken one.
     pub(crate) fn reading(&self) -> Option<forge_core::resources::Reading> {
         self.readings.locked().back().cloned()
+    }
+
+    /// Set the runs other apps have going now, as the AI use watcher does:
+    /// for tests and the screenshot demo.
+    pub fn set_ai_runs_now(&self, runs: Vec<forge_core::ai_use::AiRun>) {
+        self.ai_now.locked().runs = runs;
+    }
+
+    /// Add a reading of this PC, as the sampler does: for tests and the
+    /// screenshot demo.
+    pub fn add_reading(&self, r: forge_core::resources::Reading) {
+        let mut list = self.readings.locked();
+        list.push_back(r);
+        while list.len() > READINGS_KEPT {
+            list.pop_front();
+        }
     }
 
     /// Write a problem to the service's log and the failure log.
@@ -576,6 +596,7 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
     worker::start_sampler(shared.clone());
     vec![
         tokio::spawn(worker::watch_stepping_aside(shared.clone())),
+        tokio::spawn(worker::watch_ai_use(shared.clone())),
         tokio::spawn(worker::run_queue(shared.clone())),
         tokio::spawn(worker::run_schedules(shared.clone())),
         tokio::spawn(grading_api::run_scoring(shared.clone())),

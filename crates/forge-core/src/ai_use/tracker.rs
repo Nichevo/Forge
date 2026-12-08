@@ -1,0 +1,346 @@
+//! Turns what Forge sees every few seconds (who is connected to Ollama,
+//! which models it has loaded and when each was last asked, how busy the
+//! GPU is) into runs: one app using one model for a stretch of time.
+//!
+//! Ollama sets a model's `expires_at` afresh each time it is asked, so a
+//! model whose `expires_at` moved while an app was connected is the model
+//! that app used. GPU work no app owns up to (inside WSL, say) becomes a
+//! "GPU busy, not known" run.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::{DateTime, Duration, Utc};
+
+use super::AiRun;
+
+/// The pseudo-app for GPU work nobody owns up to.
+pub const UNKNOWN_GPU: &str = "gpu";
+
+/// A run ends this long after its app was last seen at work.
+const QUIET_SECS: i64 = 60;
+/// Unknown GPU work shorter than this is left out: a game's loading screen,
+/// a video, a browser tab.
+const UNKNOWN_MIN_SECS: i64 = 60;
+/// GPU busy above this with no app at work counts as unknown AI work.
+const UNKNOWN_BUSY: u32 = 40;
+
+/// One look at the PC.
+#[derive(Debug, Clone, Default)]
+pub struct Tick {
+    pub at: DateTime<Utc>,
+    /// Apps connected to Ollama now (app key, client port). Forge's own
+    /// connections are left out by the caller.
+    pub conns: Vec<(String, u16)>,
+    /// Models Ollama has loaded: name and `expires_at`.
+    pub models: Vec<(String, Option<String>)>,
+    /// Models Forge's running tasks use now.
+    pub forge_models: Vec<String>,
+    pub gpu_util: Option<u32>,
+    pub power_w: Option<f64>,
+    /// The program holding the most VRAM that isn't Forge or Ollama, as a
+    /// hint for unknown GPU work.
+    pub gpu_hint: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct Open {
+    run: AiRun,
+    last_active: DateTime<Utc>,
+    ports: BTreeSet<u16>,
+}
+
+#[derive(Debug, Default)]
+pub struct Tracker {
+    open: BTreeMap<String, Open>,
+    expires: BTreeMap<String, Option<String>>,
+    last_at: Option<DateTime<Utc>>,
+}
+
+impl Tracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Take one look; returns the runs that ended.
+    pub fn tick(&mut self, t: &Tick) -> Vec<AiRun> {
+        let dt = self
+            .last_at
+            .map(|l| (t.at - l).num_milliseconds().clamp(0, 30_000) as f64 / 1000.0)
+            .unwrap_or(0.0);
+        self.last_at = Some(t.at);
+
+        // Models asked since the last look (new, or expires_at moved).
+        let asked: Vec<String> = t
+            .models
+            .iter()
+            .filter(|(name, exp)| self.expires.get(name).is_none_or(|old| old != exp))
+            .map(|(n, _)| n.clone())
+            .collect();
+        let first_look = self.expires.is_empty() && dt == 0.0;
+        self.expires = t.models.iter().cloned().collect();
+        let not_forge: Vec<&String> = asked
+            .iter()
+            .filter(|m| !t.forge_models.contains(m))
+            .collect();
+        let loaded_not_forge: Vec<&String> = t
+            .models
+            .iter()
+            .map(|(n, _)| n)
+            .filter(|m| !t.forge_models.contains(m))
+            .collect();
+
+        let mut apps: BTreeMap<&str, BTreeSet<u16>> = BTreeMap::new();
+        for (app, port) in &t.conns {
+            apps.entry(app.as_str()).or_default().insert(*port);
+        }
+        let busy = t.gpu_util.unwrap_or(0);
+        let mut active: Vec<String> = apps.keys().map(|a| a.to_string()).collect();
+        if active.is_empty()
+            && t.forge_models.is_empty()
+            && busy >= UNKNOWN_BUSY
+            && not_forge.is_empty()
+        {
+            active.push(UNKNOWN_GPU.into());
+        }
+
+        // Power is shared by everyone at work, Forge included.
+        let sharers = active.len() + usize::from(!t.forge_models.is_empty());
+        let wh_each = match (t.power_w, sharers) {
+            (Some(w), n) if n > 0 && busy > 5 => w * dt / 3600.0 / n as f64,
+            _ => 0.0,
+        };
+
+        for app in &active {
+            let model = if app == UNKNOWN_GPU {
+                None
+            } else if not_forge.len() == 1 || (!first_look && !not_forge.is_empty()) {
+                Some(not_forge[0].clone())
+            } else if loaded_not_forge.len() == 1 {
+                Some(loaded_not_forge[0].clone())
+            } else {
+                None
+            };
+            let o = self.open.entry(app.clone()).or_insert_with(|| Open {
+                run: AiRun {
+                    app: app.clone(),
+                    model: String::new(),
+                    source: if app == UNKNOWN_GPU {
+                        "GPU".into()
+                    } else {
+                        "Ollama".into()
+                    },
+                    started_at: t.at,
+                    ended_at: t.at,
+                    outcome: "running".into(),
+                    what: if app == UNKNOWN_GPU {
+                        t.gpu_hint
+                            .as_ref()
+                            .map(|h| format!("GPU busy; {h} held the most VRAM"))
+                            .unwrap_or_else(|| "GPU busy, no app owned up to it".into())
+                    } else {
+                        String::new()
+                    },
+                    ..AiRun::default()
+                },
+                last_active: t.at,
+                ports: BTreeSet::new(),
+            });
+            // A connection that sits idle (kept open for reuse) is not work:
+            // only count it when a model was asked or the GPU is busy.
+            let working = app == UNKNOWN_GPU || !not_forge.is_empty() || busy > 10;
+            if working {
+                o.last_active = t.at;
+                o.run.ended_at = t.at;
+                o.run.energy_wh += wh_each;
+            }
+            if let Some(p) = apps.get(app.as_str()) {
+                o.ports.extend(p);
+            }
+            o.run.requests = o.ports.len() as i64;
+            if let Some(m) = model {
+                if o.run.model.is_empty()
+                    || (!not_forge.is_empty() && !o.run.model.split(", ").any(|x| x == m))
+                {
+                    o.run.model = if o.run.model.is_empty() {
+                        m
+                    } else {
+                        format!("{}, {m}", o.run.model)
+                    };
+                }
+            }
+        }
+
+        let quiet = Duration::seconds(QUIET_SECS);
+        let ended: Vec<String> = self
+            .open
+            .iter()
+            .filter(|(k, o)| {
+                !active.contains(k) && t.at - o.last_active > quiet
+                    || (k.as_str() == UNKNOWN_GPU && !active.contains(k))
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut out = Vec::new();
+        for k in ended {
+            if let Some(mut o) = self.open.remove(&k) {
+                if k == UNKNOWN_GPU
+                    && (o.run.ended_at - o.run.started_at).num_seconds() < UNKNOWN_MIN_SECS
+                {
+                    continue;
+                }
+                // Connections that never did any work are not a run.
+                if k != UNKNOWN_GPU && o.run.ended_at == o.run.started_at && o.run.model.is_empty()
+                {
+                    continue;
+                }
+                o.run.outcome = "done".into();
+                out.push(o.run);
+            }
+        }
+        out
+    }
+
+    /// Runs going on now.
+    pub fn open_runs(&self) -> Vec<AiRun> {
+        self.open
+            .values()
+            .filter(|o| {
+                o.run.app != UNKNOWN_GPU || (o.run.ended_at - o.run.started_at).num_seconds() >= 10
+            })
+            .map(|o| o.run.clone())
+            .collect()
+    }
+
+    /// End every run, for shutting down.
+    pub fn close_all(&mut self) -> Vec<AiRun> {
+        std::mem::take(&mut self.open)
+            .into_values()
+            .filter(|o| o.run.ended_at > o.run.started_at)
+            .map(|mut o| {
+                o.run.outcome = "done".into();
+                o.run
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(s: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(1_765_000_000 + s, 0).unwrap()
+    }
+
+    fn tick(
+        s: i64,
+        conns: &[(&str, u16)],
+        models: &[(&str, &str)],
+        forge: &[&str],
+        util: u32,
+    ) -> Tick {
+        Tick {
+            at: at(s),
+            conns: conns.iter().map(|(a, p)| (a.to_string(), *p)).collect(),
+            models: models
+                .iter()
+                .map(|(m, e)| (m.to_string(), Some(e.to_string())))
+                .collect(),
+            forge_models: forge.iter().map(|s| s.to_string()).collect(),
+            gpu_util: Some(util),
+            power_w: Some(400.0),
+            gpu_hint: Some("vmmem".into()),
+        }
+    }
+
+    #[test]
+    fn an_app_using_ollama_becomes_a_run_with_its_model() {
+        let mut t = Tracker::new();
+        let models = [("gemma3:27b", "e1"), ("qwen3.8:27b", "f1")];
+        assert!(t
+            .tick(&tick(0, &[], &models, &["qwen3.8:27b"], 0))
+            .is_empty());
+        // Open WebUI asks gemma: its expires_at moves.
+        t.tick(&tick(
+            2,
+            &[("docker:open-webui", 5001)],
+            &[("gemma3:27b", "e2"), ("qwen3.8:27b", "f1")],
+            &["qwen3.8:27b"],
+            90,
+        ));
+        t.tick(&tick(
+            4,
+            &[("docker:open-webui", 5002)],
+            &[("gemma3:27b", "e3"), ("qwen3.8:27b", "f2")],
+            &["qwen3.8:27b"],
+            90,
+        ));
+        let now = t.open_runs();
+        assert_eq!(now.len(), 1);
+        assert_eq!(now[0].model, "gemma3:27b");
+        assert_eq!(now[0].requests, 2);
+        // Half the power each, Forge being at work too: 400 W × 2 s / 2.
+        assert!(
+            (now[0].energy_wh - 2.0 * 400.0 * 2.0 / 3600.0 / 2.0).abs() < 1e-9,
+            "{}",
+            now[0].energy_wh
+        );
+        // Quiet for a minute and more: the run ends.
+        assert!(t
+            .tick(&tick(30, &[], &[("gemma3:27b", "e3")], &[], 0))
+            .is_empty());
+        let ended = t.tick(&tick(70, &[], &[("gemma3:27b", "e3")], &[], 0));
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].app, "docker:open-webui");
+        assert_eq!(ended[0].started_at, at(2));
+        assert_eq!(ended[0].ended_at, at(4));
+        assert_eq!(ended[0].outcome, "done");
+    }
+
+    #[test]
+    fn an_idle_connection_is_not_a_run() {
+        let mut t = Tracker::new();
+        t.tick(&tick(
+            0,
+            &[],
+            &[("gemma3:27b", "e1"), ("phi4", "p1")],
+            &[],
+            0,
+        ));
+        for s in 1..5 {
+            t.tick(&tick(
+                s * 2,
+                &[("proc:newsletter.exe", 6000)],
+                &[("gemma3:27b", "e1"), ("phi4", "p1")],
+                &[],
+                0,
+            ));
+        }
+        assert!(t.tick(&tick(100, &[], &[], &[], 0)).is_empty());
+    }
+
+    #[test]
+    fn unknown_gpu_work_needs_a_minute() {
+        let mut t = Tracker::new();
+        for s in 0..20 {
+            t.tick(&tick(s * 2, &[], &[], &[], 95));
+        }
+        assert!(
+            t.tick(&tick(42, &[], &[], &[], 0)).is_empty(),
+            "40 s is too short"
+        );
+        for s in 0..40 {
+            t.tick(&tick(100 + s * 2, &[], &[], &[], 95));
+        }
+        let ended = t.tick(&tick(200, &[], &[], &[], 0));
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].app, UNKNOWN_GPU);
+        assert!(ended[0].what.contains("vmmem"));
+        // Forge at work is not unknown.
+        let mut t = Tracker::new();
+        for s in 0..60 {
+            t.tick(&tick(s * 2, &[], &[], &["qwen3.8:27b"], 95));
+        }
+        assert!(t.tick(&tick(200, &[], &[], &[], 0)).is_empty());
+    }
+}

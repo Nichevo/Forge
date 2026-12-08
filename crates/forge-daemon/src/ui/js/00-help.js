@@ -194,9 +194,38 @@ const HELP = {
   "Over time": [
     "CPU, RAM, VRAM and network use for the range you pick, one point per minute, so you can see when Forge was busy and whether it stayed within its limits. A gap means Forge was off."
   ],
-  "Last ten minutes": [
-    "Live readings of CPU, RAM, VRAM, network and free disk, refreshed every few seconds, with what each running task holds."
+  "Recent use": [
+    "Live readings every 2 seconds. Pick 10, 20 or 30 minutes, 1 hour or 2 hours; over 10 minutes each point is the highest reading in its step, so short peaks still show. Longer spans are under **Over time**.",
+    "The thin coloured lanes under the GPU charts show which app was using a model then: Forge, Open WebUI, InvokeAI, a script, or GPU work no app owned up to. A red line is a problem, such as a driver reset; point at the chart to read it.",
   ],
+  "Using the GPU right now": [
+    "Who has work on the GPU this moment: Forge's tasks, other apps using Ollama, InvokeAI's queue, and models that only sit loaded (they hold VRAM but do no work). Other apps are found by who is connected to Ollama and which model it was last asked for.",
+  ],
+  // This PC › AI use
+  "Share of AI time": [
+    "How the time the GPU spent on AI work splits between apps. Time two apps overlapped counts for each.",
+  ],
+  "When": [
+    "One lane per app, across the range. Red marks are problems. Point at a stretch for the app, the model and the time.",
+  ],
+  "By app": [
+    "Each app's AI time, runs, GPU power and cost. **Power** is the GPU's draw over each run, split when apps ran at the same time; the rest of the PC draws power too, so it's a floor. Cost uses your rate per kWh from Settings › Costs.",
+    "A **run** is one app using a model until it goes quiet for a minute. For apps that use Ollama, **requests** counts the connections Forge saw.",
+  ],
+  "By model": ["Each model's time, power and cost, and which apps used it."],
+  "Problems with model runs": [
+    "Problems Forge found around model runs: **driver resets** (Windows restarting the NVIDIA driver after the GPU stopped answering, a TDR), **GPU driver** and **hardware errors**, running **out of VRAM** or memory, **model crashes** in Ollama's log, **app crashes**, **containers** that stop or are killed, sudden **PC restarts** and **blue screens**.",
+    "Each card says what was running at the time, how full the VRAM was, how hot and how hard the GPU was working, and **What to try**. Forge reads the last 30 days of the Windows event log, so older trouble shows too.",
+  ],
+  "What they had in common": [
+    "When a kind of problem happened twice or more, Forge looks for what those times share: the same app or model at work, the VRAM nearly full, or the GPU near its highest power. Something they share is a good first thing to change.",
+  ],
+  "Every run": ["Every run in the range, newest first. Forge's own runs open their task. **Export CSV** saves them for a spreadsheet."],
+  "Found on this PC": [
+    "Apps Forge has seen use a model, with the models they used and when they usually run (a daily job shows as \"mostly around 7 am\"). Give one your own name and it shows by that name everywhere.",
+    "Forge finds them by looking every 2 seconds at which programs are connected to Ollama. A program inside Docker shows as its container. A call that starts and ends between two looks can be missed.",
+  ],
+  "Containers with AI work": ["Docker containers that use the GPU or call Ollama, or that Forge knows as AI apps (Open WebUI, InvokeAI, ComfyUI…)."],
   // This PC › Containers
   "Containers running now": [
     "Each container Forge runs, what it is for, and its **Check**: proof that it is as locked down as Forge meant.",

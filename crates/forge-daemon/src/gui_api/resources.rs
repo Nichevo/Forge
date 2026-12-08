@@ -2,28 +2,74 @@
 
 use super::*;
 
+#[derive(Deserialize)]
+pub struct RecentRange {
+    /// How many minutes of readings: 10 to 120.
+    #[serde(default = "ten")]
+    minutes: i64,
+}
+
+fn ten() -> i64 {
+    10
+}
+
+/// Most points sent for the recent charts; longer spans are thinned by
+/// taking the highest reading in each step, so peaks still show.
+const RECENT_POINTS: usize = 300;
+
 /// What Forge is using of this PC, live: the latest reading, the last ten
-/// minutes, each running task's share, why queued tasks wait, and the
-/// limits.
-pub async fn resources(State(shared): State<Arc<Shared>>) -> ApiResult {
-    let history: Vec<Value> = shared
+/// minutes (or up to two hours), each running task's share, who is using
+/// the GPU, why queued tasks wait, and the limits.
+pub async fn resources(
+    State(shared): State<Arc<Shared>>,
+    Query(q): Query<RecentRange>,
+) -> ApiResult {
+    let minutes = q.minutes.clamp(5, 120);
+    let from = chrono::Utc::now() - chrono::Duration::minutes(minutes);
+    let recent: Vec<forge_core::resources::Reading> = shared
         .readings
         .locked()
         .iter()
-        .map(|r| {
-            let gpu = r.gpus.iter().max_by_key(|g| g.vram_total_mb);
+        .filter(|r| r.at >= from)
+        .cloned()
+        .collect();
+    let step = recent.len().div_ceil(RECENT_POINTS).max(1);
+    let top = |v: Vec<Option<f64>>| v.into_iter().flatten().reduce(f64::max);
+    let history: Vec<Value> = recent
+        .chunks(step)
+        .map(|c| {
+            let gpu = |r: &forge_core::resources::Reading| r.gpus.iter().max_by_key(|g| g.vram_total_mb).cloned();
+            let last = &c[c.len() - 1];
             json!({
-                "at": r.at,
-                "cpu": r.cpu_percent,
-                "ram_used_mb": r.ram_used_mb,
-                "vram_used_mb": gpu.map(|g| g.vram_used_mb),
-                "gpu_util": gpu.and_then(|g| g.util_percent),
-                "net_down_kbps": r.net_down_kbps,
-                "net_up_kbps": r.net_up_kbps,
-                "forge_ram_mb": r.forge.ram_mb,
-                "model_ram_mb": r.model_server.ram_mb,
+                "at": last.at,
+                "cpu": top(c.iter().map(|r| Some(r.cpu_percent as f64)).collect()),
+                "ram_used_mb": top(c.iter().map(|r| Some(r.ram_used_mb as f64)).collect()),
+                "vram_used_mb": top(c.iter().map(|r| gpu(r).map(|g| g.vram_used_mb as f64)).collect()),
+                "gpu_util": top(c.iter().map(|r| gpu(r).and_then(|g| g.util_percent).map(f64::from)).collect()),
+                "power_w": top(c.iter().map(|r| gpu(r).and_then(|g| g.power_w)).collect()),
+                "net_down_kbps": top(c.iter().map(|r| Some(r.net_down_kbps)).collect()),
+                "net_up_kbps": top(c.iter().map(|r| Some(r.net_up_kbps)).collect()),
+                "forge_ram_mb": top(c.iter().map(|r| Some(r.forge.ram_mb as f64)).collect()),
+                "model_ram_mb": top(c.iter().map(|r| Some(r.model_server.ram_mb as f64)).collect()),
             })
         })
+        .collect();
+    // Who used models in that time, and the problems, for the charts.
+    let store = shared.store()?;
+    let names = store.caller_names()?;
+    let who: Vec<Value> = super::all_runs(&shared, from)?
+        .into_iter()
+        .filter(|r| r.ended_at >= from)
+        .map(|r| {
+            let n = forge_core::ai_use::app_name(&r.app, &names);
+            json!({"app": r.app, "name": n, "color": forge_core::ai_use::app_color(&r.app, &n), "model": r.model,
+                   "start": r.started_at, "end": r.ended_at, "running": r.outcome == "running"})
+        })
+        .collect();
+    let marks: Vec<Value> = store
+        .ai_events_since(from)?
+        .into_iter()
+        .map(|e| json!({"at": e.at, "kind": e.kind, "words": forge_core::ai_use::kind_words(&e.kind), "summary": e.summary}))
         .collect();
     let now = shared.reading();
 
@@ -84,9 +130,38 @@ pub async fn resources(State(shared): State<Arc<Shared>>) -> ApiResult {
             }
         }
     }
+    // Using the GPU right now: Forge's tasks, other apps, and models that
+    // only sit loaded.
+    let mut gpu_now: Vec<Value> = Vec::new();
+    for r in &running {
+        gpu_now.push(json!({"app": "forge", "name": "Forge", "color": forge_core::ai_use::app_color("forge", "Forge"),
+            "detail": format!("task #{} {}", r["task_id"], r["title"].as_str().unwrap_or("")), "model": r["model"], "where": r["backend"],
+            "since": r["started_at"], "vram_mb": r["vram_mb"], "task_id": r["task_id"]}));
+    }
+    for r in shared.ai_now.locked().runs.iter() {
+        let n = forge_core::ai_use::app_name(&r.app, &names);
+        gpu_now.push(json!({"app": r.app, "name": n, "color": forge_core::ai_use::app_color(&r.app, &n), "detail": r.what,
+            "model": r.model, "where": r.source, "since": r.started_at,
+            "vram_mb": loaded.iter().find(|m| m["model"] == r.model.as_str()).map(|m| m["vram_mb"].clone())}));
+    }
+    for m in &loaded {
+        let name = m["model"].as_str().unwrap_or("");
+        if !gpu_now.iter().any(|g| {
+            g["model"]
+                .as_str()
+                .is_some_and(|x| x.split(", ").any(|y| y == name))
+        }) {
+            gpu_now.push(json!({"app": "", "name": "", "detail": "idle, still loaded", "model": name, "where": m["backend"], "vram_mb": m["vram_mb"]}));
+        }
+    }
     Ok(Json(json!({
         "now": now,
+        "minutes": minutes,
+        "since": from,
         "history": history,
+        "who": who,
+        "marks": marks,
+        "gpu_now": gpu_now,
         "running": running,
         "loaded_models": loaded,
         "waiting": waiting,
