@@ -15,8 +15,14 @@
 //!
 //! A model you have not moved is In use, unless the avoid list or a scout
 //! trial says otherwise. Forge only *suggests* moves (promote and move-out
-//! cards); every move is yours. "Give other models a turn" sends a share
-//! of low-risk work of one kind to the models you switched on for it.
+//! cards); every move is yours.
+//!
+//! How often a model In use is picked is yours too: **Use less**, **Normal**,
+//! **Use more** or **Use a lot**. A model set to use more gets a share of
+//! your everyday (low-risk) tasks that it is reasonably good at, even when
+//! another model ranks first; one set to use less is passed over for the
+//! next best about half the time. "More turns" on a kind of work adds to
+//! the share that goes to the models set to use more.
 //!
 //! Kept as settings, so it needs no database change.
 
@@ -32,6 +38,53 @@ use crate::store::{ModelRecord, Score, Store, Task};
 const KEY: &str = "model_lineup";
 /// Most share of one kind of work that goes to other models.
 pub const MAX_TURN_SHARE: f64 = 0.5;
+/// A model only takes a turn at work it is reasonably good at: its
+/// estimate is at least this share of the first pick's.
+const TURN_MIN_VALUE: f64 = 0.6;
+/// How often a model set to use less is passed over for the next best.
+const LESS_SKIP: f64 = 0.5;
+
+/// How often you want a model used.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Usage {
+    /// Passed over for the next best about half the time.
+    Less,
+    #[default]
+    Normal,
+    /// About 1 in 7 of the everyday tasks it is good at.
+    More,
+    /// About 1 in 3 of the everyday tasks it is good at.
+    Lots,
+}
+
+impl Usage {
+    /// Its share of everyday tasks it is good at, before "More turns".
+    pub fn share(self) -> f64 {
+        match self {
+            Usage::More => 0.15,
+            Usage::Lots => 0.3,
+            Usage::Less | Usage::Normal => 0.0,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Usage::Less => "use less",
+            Usage::Normal => "normal",
+            Usage::More => "use more",
+            Usage::Lots => "use a lot",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Usage> {
+        Some(match s {
+            "less" => Usage::Less,
+            "normal" => Usage::Normal,
+            "more" => Usage::More,
+            "lots" => Usage::Lots,
+            _ => return None,
+        })
+    }
+}
 /// A model not picked this long gets a move-out card.
 pub const UNUSED_DAYS: i64 = 30;
 /// "Not now" on a card hides it this long.
@@ -84,19 +137,32 @@ pub struct Placed {
 pub struct Lineup {
     /// Models you moved.
     pub placed: BTreeMap<String, Placed>,
-    /// Share of each kind of work given to other models (0 to 0.5).
+    /// Extra share of each kind of work given to the models set to use
+    /// more (0 to 0.5).
     pub turns: BTreeMap<String, f64>,
-    /// Models switched on to take turns.
+    /// Before 0.62: models ticked "Give it a turn". Read once as Use more.
     pub turn_models: BTreeSet<String>,
+    /// How often you want each model used; Normal is not kept.
+    pub usage: BTreeMap<String, Usage>,
     /// Cards you said "not now" to, until when.
     pub snoozed: BTreeMap<String, DateTime<Utc>>,
 }
 
 pub fn load(store: &Store) -> Result<Lineup> {
-    Ok(store
+    let mut l: Lineup = store
         .get_setting(KEY)?
         .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default())
+        .unwrap_or_default();
+    // A ticked "Give it a turn" box is now Use more.
+    for m in std::mem::take(&mut l.turn_models) {
+        l.usage.entry(m).or_insert(Usage::More);
+    }
+    Ok(l)
+}
+
+/// How often `model` is to be used.
+pub fn usage(l: &Lineup, model: &str) -> Usage {
+    l.usage.get(model).copied().unwrap_or_default()
 }
 
 pub fn save(store: &Store, l: &Lineup) -> Result<()> {
@@ -114,7 +180,9 @@ pub struct Standing {
     pub note: String,
     /// You moved it (rather than the default).
     pub by_you: bool,
+    /// Set to use more or a lot.
     pub takes_turns: bool,
+    pub usage: Usage,
 }
 
 /// Models the scout is trying now, or has tried and is waiting for your
@@ -139,7 +207,8 @@ pub fn standing(l: &Lineup, model: &str, avoided: &[Avoided], trial: &[String]) 
         why: "Installed; Forge may pick it when it is the best fit.".into(),
         note: String::new(),
         by_you: false,
-        takes_turns: l.turn_models.contains(model),
+        takes_turns: usage(l, model).share() > 0.0,
+        usage: usage(l, model),
     };
     if let Some(p) = l.placed.get(model) {
         s.group = p.group;
@@ -305,7 +374,7 @@ pub fn unpromote(store: &Store, model: &str, skill: &str) -> Result<Lineup> {
 /// and turns.
 pub fn forget(store: &Store, model: &str) -> Result<()> {
     let mut l = load(store)?;
-    let had = l.placed.remove(model).is_some() | l.turn_models.remove(model);
+    let had = l.placed.remove(model).is_some() | l.usage.remove(model).is_some();
     if had {
         save(store, &l)?;
     }
@@ -336,16 +405,26 @@ pub fn set_turn(store: &Store, skill: &str, share: f64) -> Result<Lineup> {
     Ok(l)
 }
 
-/// Switch a model's turns on or off.
-pub fn set_takes_turns(store: &Store, model: &str, on: bool) -> Result<Lineup> {
+/// Set how often a model is used.
+pub fn set_usage(store: &Store, model: &str, u: Usage) -> Result<Lineup> {
+    let model = model.trim();
+    if model.is_empty() {
+        bail!("say which model");
+    }
     let mut l = load(store)?;
-    if on {
-        l.turn_models.insert(model.to_string());
+    if u == Usage::Normal {
+        l.usage.remove(model);
     } else {
-        l.turn_models.remove(model);
+        l.usage.insert(model.to_string(), u);
     }
     save(store, &l)?;
     Ok(l)
+}
+
+/// Switch a model's turns on (Use more) or off (Normal). Kept for the
+/// old "Give it a turn" call.
+pub fn set_takes_turns(store: &Store, model: &str, on: bool) -> Result<Lineup> {
+    set_usage(store, model, if on { Usage::More } else { Usage::Normal })
 }
 
 /// Whether a task is low-risk enough to give another model a turn: your
@@ -359,41 +438,74 @@ pub fn may_take_turn(task: &Task) -> bool {
 }
 
 /// The model that gets a turn, if this one goes to another model: among
-/// the usable ones switched on for turns, the one with the fewest runs of
-/// this kind. `roll` is a number in [0, 1).
+/// the usable ones set to use more that are reasonably good at this work
+/// (`usable` is best first, with each one's estimate), each gets its own
+/// share, plus "More turns" for this kind of work split between them in
+/// the same proportion. All together never more than half. `roll` is a
+/// number in [0, 1).
 pub fn turn_for(
     l: &Lineup,
     skill: &str,
-    usable: &[(String, i64)],
+    usable: &[(String, f64)],
     best: &str,
     roll: f64,
 ) -> Option<String> {
-    let share = l.turns.get(skill).copied().unwrap_or(0.0);
-    if roll >= share {
+    let top = usable
+        .iter()
+        .find(|(m, _)| m == best)
+        .or(usable.first())
+        .map_or(0.0, |(_, v)| *v);
+    let takers: Vec<(&String, f64)> = usable
+        .iter()
+        .filter(|(m, v)| m != best && *v >= top * TURN_MIN_VALUE)
+        .map(|(m, _)| (m, usage(l, m).share()))
+        .filter(|(_, w)| *w > 0.0)
+        .collect();
+    let weight: f64 = takers.iter().map(|(_, w)| w).sum();
+    if weight <= 0.0 {
         return None;
     }
-    usable
-        .iter()
-        .filter(|(m, _)| m != best && l.turn_models.contains(m))
-        .min_by_key(|(_, runs)| *runs)
-        .map(|(m, _)| m.clone())
+    let total = turn_share(l, skill, weight);
+    if roll >= total {
+        return None;
+    }
+    // Walk the shares to find whose slice the roll fell in.
+    let mut at = roll / total * weight;
+    for (m, w) in &takers {
+        if at < *w {
+            return Some((*m).clone());
+        }
+        at -= w;
+    }
+    takers.last().map(|(m, _)| (*m).clone())
+}
+
+/// The share of this kind of work that goes to models set to use more,
+/// whose own shares add up to `weight`.
+pub fn turn_share(l: &Lineup, skill: &str, weight: f64) -> f64 {
+    if weight <= 0.0 {
+        return 0.0;
+    }
+    (weight + l.turns.get(skill).copied().unwrap_or(0.0)).min(MAX_TURN_SHARE)
 }
 
 /// Apply the line-up to the router's choice: a model promoted for this kind
-/// of work is picked when it is usable, and a share of low-risk work goes
-/// to the models switched on for turns. A run that is already trying a
+/// of work is picked when it is usable, a share of low-risk work goes to
+/// the models set to use more, and a model set to use less is passed over
+/// about half the time (any task but a bench one). A run that is already trying a
 /// model to learn (on the bench) is left alone.
 pub fn steer(l: &Lineup, c: &mut crate::router::Choice, task: Option<&Task>, roll: f64) {
     if c.trying || c.skill.is_empty() {
         return;
     }
-    let usable: Vec<(String, i64)> = c
+    let usable: Vec<(String, f64)> = c
         .ranking
         .iter()
         .filter(|x| x.excluded.is_none())
-        .map(|x| (x.model.clone(), x.runs))
+        .map(|x| (x.model.clone(), x.value))
         .collect();
-    if let Some(p) = promoted(l, &c.skill) {
+    let promo = promoted(l, &c.skill);
+    if let Some(p) = promo.clone() {
         if p == c.model {
             c.why = format!("promoted for {} in the line-up; {}", c.skill, c.why);
         } else if usable.iter().any(|(m, _)| *m == p) {
@@ -406,16 +518,52 @@ pub fn steer(l: &Lineup, c: &mut crate::router::Choice, task: Option<&Task>, rol
     }
     if task.is_some_and(may_take_turn) {
         if let Some(t) = turn_for(l, &c.skill, &usable, &c.model, roll) {
-            let share = l.turns.get(&c.skill).copied().unwrap_or(0.0);
             c.why = format!(
-                "giving {t} a turn at {} ({:.0}% of this work goes to models you switched on; {} would have been picked)",
+                "giving {t} a turn at {} (you set it to {}; {} would have been picked)",
                 c.skill,
-                share * 100.0,
+                usage(l, &t).label(),
                 c.model
             );
             c.model = t;
             c.trying = true;
+            return;
         }
+    }
+    // Use less: passed over for the next best about half the time, unless
+    // you promoted it for this work. The bench is left alone.
+    let Some(task) = task else { return };
+    if crate::bench::is_bench(task)
+        || usage(l, &c.model) != Usage::Less
+        || promo.as_deref() == Some(c.model.as_str())
+    {
+        return;
+    }
+    let taken = turn_share(
+        l,
+        &c.skill,
+        usable
+            .iter()
+            .filter(|(m, _)| *m != c.model)
+            .map(|(m, _)| usage(l, m).share())
+            .sum(),
+    );
+    let roll = if may_take_turn(task) && taken < 1.0 {
+        (roll - taken).max(0.0) / (1.0 - taken)
+    } else {
+        roll
+    };
+    if roll >= LESS_SKIP {
+        return;
+    }
+    if let Some((next, _)) = usable
+        .iter()
+        .find(|(m, _)| *m != c.model && usage(l, m) != Usage::Less)
+    {
+        c.why = format!(
+            "you set {} to use less, so {next} takes this one ({})",
+            c.model, c.why
+        );
+        c.model = next.clone();
     }
 }
 
@@ -663,7 +811,7 @@ mod tests {
         set_takes_turns(&store, "b", true).unwrap();
         forget(&store, "b").unwrap();
         let l = load(&store).unwrap();
-        assert!(!l.placed.contains_key("b") && !l.turn_models.contains("b"));
+        assert!(!l.placed.contains_key("b") && !l.usage.contains_key("b"));
     }
 
     #[test]
@@ -684,24 +832,91 @@ mod tests {
     }
 
     #[test]
-    fn other_models_get_a_turn_only_when_switched_on() {
+    fn models_set_to_use_more_get_a_turn() {
         let store = Store::open_in_memory().unwrap();
         set_turn(&store, "coding", 0.9).unwrap();
         let l = load(&store).unwrap();
         assert_eq!(l.turns["coding"], MAX_TURN_SHARE);
-        let usable = vec![("best".to_string(), 50), ("b".into(), 9), ("c".into(), 2)];
-        // Nobody switched on: no turn.
+        let usable = vec![
+            ("best".to_string(), 0.8),
+            ("b".into(), 0.7),
+            ("c".into(), 0.6),
+            ("weak".into(), 0.2),
+        ];
+        // Nobody set to use more: no turn.
         assert_eq!(turn_for(&l, "coding", &usable, "best", 0.1), None);
-        set_takes_turns(&store, "b", true).unwrap();
-        set_takes_turns(&store, "c", true).unwrap();
+        set_usage(&store, "b", Usage::More).unwrap();
+        set_usage(&store, "c", Usage::Lots).unwrap();
+        set_usage(&store, "weak", Usage::Lots).unwrap();
         let l = load(&store).unwrap();
-        // The one with the fewest runs gets it, within the share.
+        // Half the work goes to b and c, a third of it to b; never to a
+        // model much weaker at it.
         assert_eq!(
             turn_for(&l, "coding", &usable, "best", 0.1).as_deref(),
+            Some("b")
+        );
+        assert_eq!(
+            turn_for(&l, "coding", &usable, "best", 0.3).as_deref(),
             Some("c")
         );
         assert_eq!(turn_for(&l, "coding", &usable, "best", 0.6), None);
-        assert_eq!(turn_for(&l, "writing", &usable, "best", 0.1), None);
+        // Without More turns for writing, their own shares: 0.15 + 0.3.
+        assert_eq!(
+            turn_for(&l, "writing", &usable, "best", 0.4).as_deref(),
+            Some("c")
+        );
+        assert_eq!(turn_for(&l, "writing", &usable, "best", 0.46), None);
+        // Normal again: off.
+        set_usage(&store, "b", Usage::Normal).unwrap();
+        set_usage(&store, "c", Usage::Normal).unwrap();
+        assert_eq!(
+            turn_for(&load(&store).unwrap(), "coding", &usable, "best", 0.0),
+            None
+        );
+    }
+
+    #[test]
+    fn an_old_ticked_box_reads_as_use_more() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .set_setting(
+                KEY,
+                &serde_json::json!({"turn_models": ["b"], "turns": {"coding": 0.2}}),
+            )
+            .unwrap();
+        let l = load(&store).unwrap();
+        assert_eq!(usage(&l, "b"), Usage::More);
+        assert!(l.turn_models.is_empty());
+        assert!(standing(&l, "b", &[], &[]).takes_turns);
+    }
+
+    #[test]
+    fn a_model_set_to_use_less_is_passed_over_half_the_time() {
+        let store = Store::open_in_memory().unwrap();
+        let task = store
+            .add_task(&crate::store::NewTask {
+                project: "p".into(),
+                title: "Fix the bug".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        set_usage(&store, "best", Usage::Less).unwrap();
+        let l = load(&store).unwrap();
+        let mut c = choice("best");
+        steer(&l, &mut c, Some(&task), 0.2);
+        assert_eq!(c.model, "promo");
+        assert!(c.why.contains("use less"), "{}", c.why);
+        let mut c = choice("best");
+        steer(&l, &mut c, Some(&task), 0.7);
+        assert_eq!(c.model, "best");
+        // Not on the Models page's table, nor when you promoted it.
+        let mut c = choice("best");
+        steer(&l, &mut c, None, 0.2);
+        assert_eq!(c.model, "best");
+        place(&store, "best", Group::InUse, vec!["coding".into()], "").unwrap();
+        let mut c = choice("best");
+        steer(&load(&store).unwrap(), &mut c, Some(&task), 0.2);
+        assert_eq!(c.model, "best");
     }
 
     fn choice(model: &str) -> crate::router::Choice {
@@ -747,7 +962,7 @@ mod tests {
         assert!(c.why.contains("promoted for coding"), "{}", c.why);
 
         set_turn(&store, "coding", 0.3).unwrap();
-        set_takes_turns(&store, "fresh", true).unwrap();
+        set_usage(&store, "fresh", Usage::More).unwrap();
         let l = load(&store).unwrap();
         let mut c = choice("best");
         steer(&l, &mut c, Some(&task), 0.1);

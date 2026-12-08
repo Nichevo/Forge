@@ -46,12 +46,14 @@ const HELP = {
     "What Forge knows about this model in plain words, filled in from its details, its scores, its bench rounds and your votes; open **Based on** to see the evidence. Write your own lines and they replace Forge's. **As a specialist** says what it does for other models when it is in Specialists: browser, vision or general.",
   ],
   "Installed models": [
-    "Every model on each PC: its size, whether it fits that GPU's memory (\"uses RAM too\" means part runs from slower system RAM), how many runs it has done and what it is best at.",
-    "**Try** runs a few sample tasks on it; **Remove** deletes it from the PC.",
+    "Every model on each PC. **Size** is the download; **Fits the GPU?** says whether it fits that GPU's memory (\"uses RAM too\" means part runs from slower system RAM) and how much it needs with the context Forge gives it. **Runs** is how many runs it has finished here and when it last ran. **Best at** lists the kinds of work where it is Forge's first pick. **Speed** is how fast it writes on this PC (a token is about ¾ of a word).",
+    "**How often to use it** is how you push a model up or down. **Normal**: Forge picks it when it has the best results for the work. **Use more**: it also gets about 1 in 7 of your everyday tasks that it is reasonably good at, even when another model ranks first. **Use a lot**: about 1 in 3. **Use less**: when Forge would pick it, the next best model takes the task about half the time.",
+    "Use more and Use a lot only take everyday tasks you start yourself: epic steps, split parts, bench tasks and builder work always get the best pick. A model is never given work it is much weaker at than the first pick (under 60% of its estimate). Several models set to use more share at most half of a kind of work. To have one model always picked first for a kind of work, **Promote** it in the Line-up instead; to stop Forge using it, move it to Reserve.",
+    "**Try** runs a few of your past tasks on it now; **Remove** deletes it from the PC.",
   ],
   "Best model for each kind of work": [
     "When a task names no model, Forge picks the one with the best results for that kind of work (coding, writing, research…) that fits the PC. Runners-up are listed below each, and are tried now and then on the bench so Forge keeps learning.",
-    "**Others' turn** sends a share of the low-risk work of that kind (up to half) to the models you ticked **Give it a turn** under Installed models, so Forge learns how they do on your real work. Epic steps, sub-steps, bench tasks and builder work always get the best pick.",
+    "**Extra for Use more** gives the models you set to **Use more** or **Use a lot** under Installed models a bigger share of this kind of work, on top of their own (never more than half in all). With no model set to use more, it does nothing. Epic steps, sub-steps, bench tasks and builder work always get the best pick.",
   ],
   "How each model has done": [
     "Every finished run counted by model and kind of work. A run counts as good when it finished, passed its check and its review; your 👍 and 👎 count too. **Score** is the share of good runs.",
