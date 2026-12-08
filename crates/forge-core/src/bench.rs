@@ -241,6 +241,45 @@ impl Round {
     pub fn done(&self) -> bool {
         self.finished_at.is_some()
     }
+    /// Whether each judged task passed in most of its runs, by task key.
+    pub fn task_passes(&self) -> BTreeMap<String, bool> {
+        self.by_key()
+            .into_iter()
+            .filter(|(_, (_, j))| *j > 0)
+            .map(|(k, (p, j))| (k.to_string(), p * 2 > j))
+            .collect()
+    }
+    /// A plain round on one model: not a tuning trial, finished and judged.
+    pub fn counts_for_model(&self) -> bool {
+        self.model.is_some() && self.tuning.is_none() && self.done() && self.judged() > 0
+    }
+    /// A round of your usual line-up (the router chose), finished and judged.
+    pub fn is_usual(&self) -> bool {
+        self.model.is_none() && self.tuning.is_none() && self.done() && self.judged() > 0
+    }
+}
+
+/// Whether the bench runs by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Runs by itself: the nightly round, model trials, tuning trials,
+    /// second rounds for close calls and check-ups of promoted models.
+    On,
+    /// Only rounds and trials you start with a button.
+    Manual,
+    /// Never runs.
+    Off,
+}
+
+impl Mode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::On => "On",
+            Mode::Manual => "Only when I press Run",
+            Mode::Off => "Off",
+        }
+    }
 }
 
 /// Bench settings.
@@ -259,6 +298,10 @@ pub struct Settings {
     pub nightly_repeats: u32,
     /// Locked: its tasks can't change, so rounds stay comparable.
     pub locked: bool,
+    /// On, only when you press Run, or off. Older settings have none: they
+    /// follow `nightly`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
 }
 
 impl Default for Settings {
@@ -269,6 +312,7 @@ impl Default for Settings {
             repeats: 3,
             nightly_repeats: 1,
             locked: true,
+            mode: None,
         }
     }
 }
@@ -315,6 +359,25 @@ impl Settings {
     /// You said to skip tonight's bench.
     pub fn skipping(&self) -> bool {
         self.skip_until.is_some_and(|t| t > Utc::now())
+    }
+    /// On, only when you press Run, or off.
+    pub fn mode(&self) -> Mode {
+        self.mode
+            .unwrap_or(if self.nightly { Mode::On } else { Mode::Manual })
+    }
+    /// Set the switch; `nightly` follows it for older readers.
+    pub fn set_mode(&mut self, m: Mode) {
+        self.mode = Some(m);
+        self.nightly = m == Mode::On;
+    }
+    /// Whether anything may start a round by itself tonight: the switch is
+    /// On and you didn't skip tonight.
+    pub fn runs_by_itself(&self) -> bool {
+        self.mode() == Mode::On && !self.skipping()
+    }
+    /// Whether rounds you start with a button may run.
+    pub fn may_run(&self) -> bool {
+        self.mode() != Mode::Off
     }
 }
 
@@ -610,6 +673,9 @@ pub fn start_round_with(
     backend: Option<&str>,
     tuning: Option<crate::tuning::Tuning>,
 ) -> Result<Round> {
+    if !settings(store)?.may_run() {
+        bail!("the bench is switched off: set it to On or Only when I press Run in Models › Bench first");
+    }
     if let Some(r) = rounds(store)?.into_iter().find(|r| !r.done()) {
         bail!(
             "a bench round is still running ({}); wait for it to finish",
@@ -987,7 +1053,7 @@ pub fn settle(store: &Store) -> Result<Vec<Round>> {
 /// Is a nightly round due? Once a day, not while one is running.
 pub fn nightly_due(store: &Store) -> Result<bool> {
     let s = settings(store)?;
-    if !s.nightly || s.skipping() {
+    if !s.runs_by_itself() {
         return Ok(false);
     }
     let all = rounds(store)?;
@@ -1447,6 +1513,27 @@ mod tests {
             panic!()
         };
         assert!(text_problems(js, must, must_not).is_empty());
+    }
+
+    #[test]
+    fn one_switch_says_whether_the_bench_runs() {
+        let store = Store::open_in_memory().unwrap();
+        // Older settings with the nightly round off read as "only when I press Run".
+        store
+            .set_setting(SETTINGS_KEY, &serde_json::json!({"nightly": false}))
+            .unwrap();
+        let mut s = settings(&store).unwrap();
+        assert_eq!(s.mode(), Mode::Manual);
+        assert!(!s.runs_by_itself() && s.may_run());
+        assert!(!nightly_due(&store).unwrap());
+        s.set_mode(Mode::On);
+        assert!(s.nightly && s.runs_by_itself());
+        s.set_mode(Mode::Off);
+        save_settings(&store, &s).unwrap();
+        let dir = std::env::temp_dir().join(format!("forge-bench-off-{}", std::process::id()));
+        let e = start_round(&store, &dir, "manual", None, None).unwrap_err();
+        assert!(e.to_string().contains("switched off"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
