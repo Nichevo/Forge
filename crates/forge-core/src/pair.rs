@@ -454,9 +454,8 @@ fn broken_why(t: &Turn, prev_draft: Option<usize>) -> Option<String> {
     match t.who {
         Who::A => {
             let prev = prev_draft.filter(|n| *n >= WHOLE_DRAFT)?;
-            (t.round > 1 && t.has_text() && draft_body(&t.output) * 5 < prev * 2).then(|| {
-                "it sent only a list of changes, not the whole revised draft".to_string()
-            })
+            (t.round > 1 && t.has_text() && draft_body(&t.output) * 5 < prev * 2)
+                .then(|| "it sent only a list of changes, not the whole revised draft".to_string())
         }
         Who::B => {
             if !t.has_text() {
@@ -487,9 +486,8 @@ fn broken_why(t: &Turn, prev_draft: Option<usize>) -> Option<String> {
 /// replaced.
 fn mark(turns: &mut [Turn]) {
     let mut prev_draft = None;
-    for i in 0..turns.len() {
-        let why = broken_why(&turns[i], prev_draft);
-        let t = &mut turns[i];
+    for t in turns.iter_mut() {
+        let why = broken_why(t, prev_draft);
         if t.who == Who::A && t.has_text() && why.is_none() {
             prev_draft = Some(draft_body(&t.output));
         }
@@ -512,6 +510,41 @@ pub fn counted(turns: &[Turn]) -> impl Iterator<Item = &Turn> {
 /// many tries it took.
 pub fn reviews(turns: &[Turn]) -> usize {
     counted(turns).filter(|t| t.who == Who::B).count()
+}
+
+/// Each review's (drafter %, reviewer %) at that review: the drafter's
+/// from the draft it reviewed.
+pub fn scores(turns: &[Turn]) -> Vec<(u32, u32)> {
+    let mut a = None;
+    let mut out = Vec::new();
+    for t in counted(turns) {
+        match t.who {
+            Who::A => a = t.percent.or(a),
+            Who::B => {
+                if let (Some(ap), Some(bp)) = (a, t.percent) {
+                    out.push((ap, bp));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Are the two drifting apart: the gap between them wider at the last
+/// review than at the one before, by at least 5 points, and at least 15
+/// points wide? Gives the gaps so far.
+pub fn drifting(turns: &[Turn]) -> Option<Vec<u32>> {
+    let gaps: Vec<u32> = scores(turns).iter().map(|(a, b)| a.abs_diff(*b)).collect();
+    let n = gaps.len();
+    (n >= 2 && gaps[n - 1] >= 15 && (gaps[n - 1] >= gaps[n - 2] + 5 || gaps[n - 1] > gaps[0] + 10))
+        .then_some(gaps)
+}
+
+fn gap_words(gaps: &[u32]) -> String {
+    gaps.iter()
+        .map(|g| g.to_string())
+        .collect::<Vec<_>>()
+        .join(" → ")
 }
 
 /// What comes next.
@@ -606,9 +639,16 @@ pub fn decide_from(turns: &[Turn], s: &Settings, from: usize) -> Next {
                     s.threshold
                 ));
             }
+            // When they stop apart and the gap has been growing, say so.
+            let apart = drifting(turns).map_or(String::new(), |g| {
+                format!(
+                    "; they drifted apart (gap {} points), so the final answer lists what they still disagree on",
+                    gap_words(&g)
+                )
+            });
             if all_reviews as u32 >= s.max_rounds {
                 return Next::Finish(format!(
-                    "it reached the cap of {} reviews (reviewer {bp}%, drafter {ap}%)",
+                    "it reached the cap of {} reviews (reviewer {bp}%, drafter {ap}%){apart}",
                     s.max_rounds
                 ));
             }
@@ -620,7 +660,7 @@ pub fn decide_from(turns: &[Turn], s: &Settings, from: usize) -> Next {
             let n = ps.len();
             if n >= 3 && ps[n - 1].max(ps[n - 2]) <= ps[n - 3] {
                 return Next::Finish(format!(
-                    "two rounds went by without the reviewer's % rising ({}% → {}% → {}%)",
+                    "two rounds went by without the reviewer's % rising ({}% → {}% → {}%){apart}",
                     ps[n - 3],
                     ps[n - 2],
                     ps[n - 1]
@@ -753,7 +793,10 @@ fn turn_spec(
         .iter()
         .filter(|t| t.who == who && t.round == round)
         .collect();
-    let again = if tries.iter().any(|t| !t.has_text() && t.status != TaskStatus::Done) {
+    let again = if tries
+        .iter()
+        .any(|t| !t.has_text() && t.status != TaskStatus::Done)
+    {
         RETRY
     } else if tries.iter().any(|t| t.broken.is_some()) {
         if who == Who::A {
@@ -764,15 +807,49 @@ fn turn_spec(
     } else {
         ""
     };
+    // Drifting apart: tell both plainly, with the numbers.
+    let apart = drifting(turns).map(|g| {
+        let (ap, bp) = scores(turns).last().copied().unwrap_or_default();
+        (gap_words(&g), ap, bp)
+    });
+    let stalemate = match (&apart, who) {
+        (Some((g, ap, bp)), Who::A) => format!(
+            "\n\nYou two are drifting apart: you rate the draft {ap}% and the reviewer {bp}% (gap {g} points \
+             over the reviews). Marking a point \"fixed\" has not satisfied the reviewer. For each point it \
+             raises again, either change the draft properly (show the evidence or source in the draft itself) \
+             or answer \"disagree\" with your reason; do not call it fixed again. Rate the draft as a strict \
+             reviewer would."
+        ),
+        (Some((g, ap, bp)), Who::B) => format!(
+            "\n\nYou two are drifting apart: the drafter rates it {ap}% and you {bp}% (gap {g} points). Be \
+             specific so the gap can close: for each of your earlier points, say whether it is now dealt with \
+             (drop it if so) or what exactly is still wrong, and name the few changes that would get the draft \
+             to the bar. Do not raise new minor points now."
+        ),
+        _ => String::new(),
+    };
+    // The reviewer's own last review, so it checks its points off rather
+    // than starting afresh.
+    let own_last = (who == Who::B && round > 1)
+        .then(|| last_review.filter(|t| t.round < round))
+        .flatten()
+        .map_or(String::new(), |t| {
+            format!(
+                "\n\n--- Your last review (round {}): first say for each point whether the draft now deals \
+                 with it ---\n{}",
+                t.round,
+                cut(&t.output)
+            )
+        });
     let ask = match (who, round) {
         (Who::A, 1) => format!("{task}\n\n{draft}"),
         (Who::B, _) => format!(
-            "{task}\n\n{review}\n\n--- The drafter's latest draft (round {}) ---\n{}",
+            "{task}\n\n{review}{stalemate}\n\n--- The drafter's latest draft (round {}) ---\n{}{own_last}",
             whole.map_or(round, |t| t.round),
             draft_text("The drafter's latest notes")
         ),
         (Who::A, _) => format!(
-            "{task}\n\n{revise}\n\n--- Your latest draft ---\n{}\n\n--- The reviewer's points (round {}) ---\n{}",
+            "{task}\n\n{revise}{stalemate}\n\n--- Your latest draft ---\n{}\n\n--- The reviewer's points (round {}) ---\n{}",
             draft_text("Your last notes"),
             round - 1,
             last_review.map_or(String::new(), |t| cut(&t.output))
@@ -1207,6 +1284,60 @@ mod tests {
         assert!(matches!(decide(&t, &s), Next::Finish(w) if w.contains("cap of 2 reviews")));
     }
 
+    #[test]
+    fn drifting_apart_is_named_and_both_are_told() {
+        let s = Settings::default();
+        // As seen: drafter 80, 85, 82; reviewer 60, 40, 40.
+        let t = vec![
+            turn(Who::A, 1, 80, Done),
+            turn(Who::B, 1, 60, Done),
+            turn(Who::A, 2, 85, Done),
+            turn(Who::B, 2, 40, Done),
+        ];
+        assert_eq!(drifting(&t), Some(vec![20, 45]));
+        assert_eq!(decide(&t, &s), Next::Turn(Who::A, 3));
+        let parent = Task {
+            title: "Q".into(),
+            ..turn_task()
+        };
+        let a3 = turn_spec(&parent, Who::A, 3, &t, (3, 3));
+        assert!(a3.contains("drifting apart") && a3.contains("gap 20 → 45"));
+        let mut t = t;
+        t[3].output = "1. Polls are unsourced.\nComplete: 40%".into();
+        t.push(turn(Who::A, 3, 82, Done));
+        let b3 = turn_spec(&parent, Who::B, 3, &t, (3, 3));
+        assert!(b3.contains("Do not raise new minor points"));
+        assert!(b3.contains("Your last review (round 2)") && b3.contains("Polls are unsourced"));
+        t.push(turn(Who::B, 3, 40, Done));
+        let Next::Finish(why) = decide(&t, &s) else {
+            panic!()
+        };
+        assert!(
+            why.contains("drifted apart (gap 20 → 45 → 42 points)"),
+            "{why}"
+        );
+        // Coming together is not drifting.
+        let t = vec![
+            turn(Who::A, 1, 80, Done),
+            turn(Who::B, 1, 50, Done),
+            turn(Who::A, 2, 85, Done),
+            turn(Who::B, 2, 70, Done),
+        ];
+        assert_eq!(drifting(&t), None);
+        assert!(!turn_spec(&parent, Who::A, 3, &t, (3, 3)).contains("drifting"));
+    }
+
+    fn turn_task() -> Task {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .add_task(&NewTask {
+                project: "p".into(),
+                title: "Q".into(),
+                ..Default::default()
+            })
+            .unwrap()
+    }
+
     fn answer(store: &Store, task: &Task, text: &str) {
         let run = store.start_run(task.id, "local", "m", None).unwrap();
         store
@@ -1235,7 +1366,11 @@ mod tests {
         answer(&store, &a1, &draft);
         let p = pair_of(&store, t.id).unwrap().unwrap();
         let b1 = add_turn(&store, &t, &p, Who::B, 1).unwrap();
-        answer(&store, &b1, "1. Add the 2026 results.\n2. Cite Ipsos.\nComplete: 55% gaps");
+        answer(
+            &store,
+            &b1,
+            "1. Add the 2026 results.\n2. Cite Ipsos.\nComplete: 55% gaps",
+        );
         let a2 = add_turn(&store, &t, &p, Who::A, 2).unwrap();
         assert!(a2.spec.contains("the reviewer sees only what you write"));
         let changes = "1. fixed: removed the 13.3% gap\n2. fixed: streamlined Ipsos polling\n\
@@ -1266,7 +1401,11 @@ mod tests {
             "1. **Critical Failure: The draft is missing.** Only a log of changes.\nComplete: 0% - no draft",
         );
         let ts = turns(&store, &t).unwrap();
-        assert!(ts[4].broken.as_deref().unwrap().contains("not given a draft"));
+        assert!(ts[4]
+            .broken
+            .as_deref()
+            .unwrap()
+            .contains("not given a draft"));
         assert_eq!(reviews(&ts), 2);
         assert_eq!(decide(&ts, &load(&store).unwrap()), Next::Turn(Who::B, 2));
         let b2b = add_turn(&store, &t, &p, Who::B, 2).unwrap();

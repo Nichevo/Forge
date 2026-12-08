@@ -478,6 +478,11 @@ async fn pair_step(
                     "Research pair: the rounds stopped because {why}. Writing the final answer now.{}",
                     if why.contains("did not finish") {
                         " If it falls short, Go more rounds on the Research pair card above tries the rounds again."
+                    } else if why.contains("drifted apart") {
+                        " They did not agree: the answer ends with what they still disagree on. To try again, \
+                         Go more rounds on the Research pair card above, or pick a different drafter or reviewer there first."
+                    } else if !why.starts_with("both rate") {
+                        " They did not agree: Go more rounds on the Research pair card above carries on from here."
                     } else {
                         ""
                     }
