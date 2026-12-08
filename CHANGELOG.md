@@ -4,6 +4,18 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.61.1
+
+- **Times in the service log.** Every line of `forged.log` now starts with the date and time on this PC, with its offset from UTC (`2026-12-08 22:07:31 +13:00 ...`), so a problem in the log can be matched to what you were doing. A crash also leaves a line there naming its crash file.
+- **The Bench page opens at once.** Looking up one task's runs read every run Forge ever kept; the Bench page did that for each recent task while it looked for ones worth adding, which took seconds on a busy PC. It now reads only that task's runs, which also speeds up every other page that shows a task's runs.
+- **AI use looks with less work.** Finding who is connected to Ollama ran `netstat` twice every 2 seconds. It now runs it once, and only when a model other than Forge's is loaded or the GPU is busy without Forge (otherwise every 30 s). Its runs and problems past 90 days are cleared daily, not only at start-up.
+- **Old Ollama crashes no longer come back as new.** Lines in Ollama's log without a time of their own (a CUDA out-of-memory line from the model runner, say) were given the time Forge read them, so every restart listed the same old crash again and sent it to Problems. They now take the time of the log line before them.
+- **Stopping a command ends what it started, on Windows too.** A command that ran out of time, or a background command you stopped, had its `cmd.exe` ended before Forge asked Windows to end its whole tree, so a server or build it started kept running. The tree is now ended first.
+- **A schedule's check that keeps failing stops waking the model.** When Forge's own check (a page, a command or a file) fails, the model runs once to say what's wrong; while it keeps failing it no longer runs on every look. The schedule shows the error, and the model runs again as soon as the check works and sees a change.
+- **Docs vectors wait while a task needs the GPU.** Filling in the docs library's search by meaning now waits while a task runs and the GPU has less than 3 GB free, so the embedding model never pushes the task's model out of VRAM. Searching by meaning reads stored vectors off the service's main threads.
+- **Important results behave.** A starred result you had read came back as unread after four days; read marks are now kept as long as a result can show. Making a schedule or project important no longer brings back every old unread result in it: its results from then on are kept, for up to 30 days.
+- Home asks for the Try Forge examples once a minute instead of every two seconds.
+
 ## 0.61.0
 
 - **Commands that run in the background.** A task can start a build, a test run or a server with `run_command` and `background: true`, keep working, then look in with `check_command` or end it with `stop_command`. When a command ends, its output goes back to the task at its next step, so the model never sits waiting. Up to 4 per task; each stops after an hour, and all of a task's commands stop when its run ends. **This PC › Live use › Running commands** lists them with a **Stop** button. Stopping, or any time-out, now ends the whole tree of programs a command started, not just cmd.exe.
