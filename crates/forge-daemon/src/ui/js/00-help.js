@@ -239,6 +239,14 @@ const HELP = {
     "Apps Forge has seen use a model, with the models they used and when they usually run (a daily job shows as \"mostly around 7 am\"). Give one your own name and it shows by that name everywhere.",
     "Forge finds them by looking every 2 seconds at which programs are connected to Ollama. A program inside Docker shows as its container. A call that starts and ends between two looks can be missed.",
   ],
+  "Apps' own AI logs": [
+    "Some apps write a line to a log of their own for every model call: when it ran, the model, how long it took, whether it worked, and often the job, tokens and GPU watts. Forge reads those logs, so the app's work shows call by call with its speed (**tok/s**) and the reasons calls failed, instead of Forge's guess from who is connected to Ollama.",
+    "**Add an app's AI log** takes a name and the folder of its `.jsonl` files (variables such as `%LOCALAPPDATA%` are filled in). The folder can come later: Forge keeps looking. Logs can also go in forge.toml as `[[ai_use.app_logs]]` with `name`, `folder` and `step_aside`.",
+    "**Step aside while it works:** while the log shows a call in the last two minutes, Forge pauses its tasks and frees the VRAM its models hold, even when Forge itself is busy on the GPU (when a busy GPU alone can't say who is at work). Calls to cloud models don't count.",
+    "When the app's calls line up with a program Forge saw connected to Ollama, Forge treats them as the same app: that program takes the app's name, and its runs show once, from the log. A call that ran out of memory also goes under Problems.",
+  ],
+  "By job": ["The app's calls by the kind of job it named in its log, with the total and the average time each took."],
+  "Why calls failed": ["The app's failed calls by the error it logged, with the model and when it last happened. Errors that say the GPU ran out of memory also show under Problems with model runs."],
   "Containers with AI work": ["Docker containers that use the GPU or call Ollama, or that Forge knows as AI apps (Open WebUI, InvokeAI, ComfyUI…)."],
   // This PC › Containers
   "Containers running now": [

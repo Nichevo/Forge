@@ -186,6 +186,27 @@ fn gpu_now(
             "last_work": idle.then_some(r.ended_at),
             "vram_mb": r.model.split(", ").find_map(model_vram)}));
     }
+    // Apps whose own AI log shows them at work, unless Forge already
+    // shows the program behind it.
+    {
+        let now = shared.ai_now.locked();
+        for (r, _) in &now.log_busy {
+            let shown = out.iter_mut().find(|g| {
+                g["app"]
+                    .as_str()
+                    .is_some_and(|a| now.log_links.get(a) == Some(&r.app))
+            });
+            if let Some(g) = shown {
+                g["state"] = json!("working");
+                g["detail"] = json!(r.what);
+                continue;
+            }
+            let n = forge_core::ai_use::app_name(&r.app, names);
+            out.push(json!({"app": r.app, "name": n, "color": forge_core::ai_use::app_color(&r.app, &n), "detail": r.what,
+                "model": r.model, "where": r.source, "since": r.started_at, "state": "working",
+                "vram_mb": r.model.split(", ").find_map(|m| loaded.iter().find(|l| l["model"] == m).map(|l| l["vram_mb"].clone()))}));
+        }
+    }
     // The models someone is at work on right now.
     let busy: Vec<String> = out
         .iter()

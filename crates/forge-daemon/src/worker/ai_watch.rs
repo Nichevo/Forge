@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use chrono::{DateTime, Duration as Span, Utc};
+use forge_core::ai_use::applog::{self, AppLogConfig, LogReader};
 use forge_core::ai_use::probe::{self, Connections, LogTail, Source};
 use forge_core::ai_use::sources::Container;
 use forge_core::ai_use::tracker::{Tick, Tracker};
@@ -22,6 +23,48 @@ pub(crate) struct AiNow {
     pub containers: Vec<Container>,
     /// Each place Forge looks, and how the last look went.
     pub sources: BTreeMap<String, Source>,
+    /// Apps whose own AI activity log shows a call in the last two
+    /// minutes: their latest call (from the start of this stretch of
+    /// work), and whether Forge steps aside for them.
+    pub log_busy: Vec<(AiRun, bool)>,
+    /// Programs seen connected to Ollama that are an app with its own
+    /// log: program key to the log's app key.
+    pub log_links: BTreeMap<String, String>,
+    /// An app log was added or removed in the window: read the list again.
+    pub reload_logs: bool,
+}
+
+/// The store setting with the app logs added in the window.
+pub(crate) const APP_LOGS_KEY: &str = "ai_use_app_logs";
+/// The store setting with which program each app log lines up with.
+const LOG_LINKS_KEY: &str = "ai_use_log_links";
+/// A log with a call this recent means the app is at work.
+pub(crate) const LOG_BUSY_SECS: i64 = 120;
+
+/// Every app log: from forge.toml, then the ones added in the window
+/// (true).
+pub(crate) fn app_logs(shared: &Shared) -> Vec<(AppLogConfig, bool)> {
+    let mut out: Vec<(AppLogConfig, bool)> = shared
+        .env
+        .config
+        .ai_use
+        .app_logs
+        .iter()
+        .filter(|l| !l.name.trim().is_empty() && !l.folder.trim().is_empty())
+        .map(|l| (l.clone(), false))
+        .collect();
+    let added: Vec<AppLogConfig> = shared
+        .store()
+        .ok()
+        .and_then(|s| s.get_setting(APP_LOGS_KEY).ok().flatten())
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    for l in added {
+        if !out.iter().any(|(o, _)| o.key() == l.key()) {
+            out.push((l, true));
+        }
+    }
+    out
 }
 
 fn set_source(shared: &Shared, name: &str, ok: bool, note: impl Into<String>) {
@@ -150,6 +193,12 @@ struct Watch {
     docker_wait: u32,
     tickn: u64,
     seen_callers: HashSet<String>,
+    logs: Vec<(AppLogConfig, bool)>,
+    readers: BTreeMap<String, LogReader>,
+    /// Each log's latest call, and when its stretch of work began.
+    last_call: BTreeMap<String, (AiRun, DateTime<Utc>)>,
+    /// Calls by each log that lined up with each program.
+    link_counts: BTreeMap<String, BTreeMap<String, usize>>,
 }
 
 impl Watch {
@@ -283,6 +332,9 @@ impl Watch {
         if !ended.is_empty() || !seen.is_empty() {
             if let Ok(store) = shared.store() {
                 for r in &ended {
+                    if self.log_has(&store, r) {
+                        continue;
+                    }
                     if let Err(e) = store.add_ai_run(r) {
                         forge_core::log_err!("could not keep an AI run: {e:#}");
                     }
@@ -596,19 +648,8 @@ pub(crate) async fn watch_ai_use(shared: Arc<Shared>) {
     if cfg.off {
         return;
     }
-    let mut w = Watch {
-        port: ollama_port(&shared),
-        cfg,
-        tracker: Tracker::new(),
-        conns: Connections::new(),
-        tail: LogTail::default(),
-        invoke_seen: HashSet::new(),
-        invoke_running: Vec::new(),
-        last_containers: Vec::new(),
-        docker_wait: 0,
-        tickn: 0,
-        seen_callers: HashSet::new(),
-    };
+    let mut w = Watch::new(&shared, cfg);
+    w.load_links(&shared);
     if let Ok(s) = shared.store() {
         let _ = s.prune_ai();
     }
@@ -630,7 +671,283 @@ pub(crate) async fn watch_ai_use(shared: Arc<Shared>) {
         w.look_docker(&shared).await;
         w.look_log(&shared).await;
         w.look_events(&shared).await;
+        w.look_app_logs(&shared);
     }
+}
+
+/// Read every app log once, as the watcher does every 10 s: for tests.
+pub fn read_app_logs_once(shared: &Arc<Shared>) {
+    let mut w = Watch::new(shared, shared.env.config.ai_use.clone());
+    w.load_links(shared);
+    w.tickn = 5;
+    w.look_app_logs(shared);
+}
+
+/// Which program each log lines up with: the one that covered the most
+/// of its calls, once it has covered three.
+fn links_from(counts: &BTreeMap<String, BTreeMap<String, usize>>) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for (log, by) in counts {
+        if let Some((caller, n)) = by.iter().max_by_key(|(_, n)| **n) {
+            if *n >= 3 {
+                out.insert(caller.clone(), log.clone());
+            }
+        }
+    }
+    out
+}
+
+impl Watch {
+    fn new(shared: &Shared, cfg: forge_core::ai_use::AiUseConfig) -> Self {
+        Watch {
+            port: ollama_port(shared),
+            cfg,
+            tracker: Tracker::new(),
+            conns: Connections::new(),
+            tail: LogTail::default(),
+            invoke_seen: HashSet::new(),
+            invoke_running: Vec::new(),
+            last_containers: Vec::new(),
+            docker_wait: 0,
+            tickn: 0,
+            seen_callers: HashSet::new(),
+            logs: Vec::new(),
+            readers: BTreeMap::new(),
+            last_call: BTreeMap::new(),
+            link_counts: BTreeMap::new(),
+        }
+    }
+
+    fn load_links(&mut self, shared: &Shared) {
+        if let Some(v) = shared
+            .store()
+            .ok()
+            .and_then(|s| s.get_setting(LOG_LINKS_KEY).ok().flatten())
+        {
+            self.link_counts = serde_json::from_value(v).unwrap_or_default();
+            shared.ai_now.locked().log_links = links_from(&self.link_counts);
+        }
+    }
+
+    /// A run by a program that is an app with its own log, which the log
+    /// already has: the same work twice.
+    fn log_has(&self, store: &forge_core::store::Store, r: &AiRun) -> bool {
+        let Some(log) = shared_link(&self.link_counts, &r.app) else {
+            return false;
+        };
+        let calls: Vec<AiRun> = store
+            .ai_runs_since(r.started_at - Span::minutes(1))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| c.app == log && c.started_at <= r.ended_at + Span::seconds(5))
+            .collect();
+        applog::covered_by(r, &calls)
+    }
+
+    /// Every 10 s: read what apps added to their own AI activity logs.
+    fn look_app_logs(&mut self, shared: &Arc<Shared>) {
+        if !self.tickn.is_multiple_of(5) {
+            return;
+        }
+        let reload = std::mem::take(&mut shared.ai_now.locked().reload_logs);
+        if reload || self.tickn.is_multiple_of(30) || self.tickn == 5 {
+            self.logs = app_logs(shared);
+            let keys: HashSet<String> = self.logs.iter().map(|(l, _)| l.key()).collect();
+            self.readers.retain(|k, _| keys.contains(k));
+            self.last_call.retain(|k, _| keys.contains(k));
+            shared.ai_now.locked().sources.retain(|k, _| {
+                !k.starts_with("applog:") || keys.contains(&format!("log:{}", &k[7..]))
+            });
+        }
+        let now = Utc::now();
+        let mut busy = Vec::new();
+        for (cfg, _) in self.logs.clone() {
+            let key = cfg.key();
+            let src = format!("applog:{}", cfg.name.trim());
+            let path = applog::expand(&cfg.folder);
+            if !path.exists() {
+                set_source(
+                    shared,
+                    &src,
+                    false,
+                    format!(
+                        "{} isn't there yet. If the app makes it at its first AI call, this is fine.",
+                        path.display()
+                    ),
+                );
+                continue;
+            }
+            let read = self
+                .readers
+                .entry(key.clone())
+                .or_default()
+                .read_new(&path, forge_core::store::AI_KEEP_DAYS);
+            match read {
+                Ok(out) => {
+                    let mut runs: Vec<AiRun> = out.calls.iter().map(|c| c.to_run(&key)).collect();
+                    runs.sort_by_key(|r| r.ended_at);
+                    for r in runs.iter_mut() {
+                        if r.detail["energy_known"] != true && r.detail["provider"] != "anthropic" {
+                            if let Some(w) = power_between(shared, r.started_at, r.ended_at) {
+                                r.energy_wh = w * r.seconds() as f64 / 3600.0;
+                            }
+                        }
+                    }
+                    for r in &runs {
+                        let streak = match self.last_call.get(&key) {
+                            Some((last, from))
+                                if r.started_at - last.ended_at < Span::seconds(LOG_BUSY_SECS) =>
+                            {
+                                *from
+                            }
+                            _ => r.started_at,
+                        };
+                        if self
+                            .last_call
+                            .get(&key)
+                            .is_none_or(|(l, _)| l.ended_at <= r.ended_at)
+                        {
+                            self.last_call.insert(key.clone(), (r.clone(), streak));
+                        }
+                    }
+                    if !runs.is_empty() {
+                        self.keep_log_runs(shared, &cfg, &runs);
+                    }
+                    let last = self
+                        .last_call
+                        .get(&key)
+                        .map(|(r, _)| {
+                            let tz = forge_core::everyday::local_zone(
+                                shared.env.config.timezone.as_deref(),
+                            );
+                            format!(
+                                ", last call {}",
+                                r.ended_at.with_timezone(&tz).format("%-d %b %H:%M")
+                            )
+                        })
+                        .unwrap_or_default();
+                    set_source(
+                        shared,
+                        &src,
+                        true,
+                        format!(
+                            "{}: {} log {}{last}{}",
+                            path.display(),
+                            out.files,
+                            if out.files == 1 { "file" } else { "files" },
+                            if out.skipped > 0 {
+                                format!(", {} lines Forge couldn't read", out.skipped)
+                            } else {
+                                String::new()
+                            }
+                        ),
+                    );
+                }
+                Err(e) => set_source(
+                    shared,
+                    &src,
+                    false,
+                    format!("{}: {}", path.display(), short(&e)),
+                ),
+            }
+            if let Some((last, from)) = self.last_call.get(&key) {
+                let cloud = last.detail["provider"] == "anthropic";
+                if !cloud && now - last.ended_at < Span::seconds(LOG_BUSY_SECS) {
+                    let mut r = last.clone();
+                    r.started_at = *from;
+                    r.outcome = "running".into();
+                    busy.push((r, cfg.step_aside));
+                }
+            }
+        }
+        shared.ai_now.locked().log_busy = busy;
+    }
+
+    /// Keep a log's new calls, note failures for lack of memory as
+    /// problems, and drop the runs Forge guessed from Ollama connections
+    /// that were these same calls.
+    fn keep_log_runs(&mut self, shared: &Arc<Shared>, cfg: &AppLogConfig, runs: &[AiRun]) {
+        let Ok(store) = shared.store() else { return };
+        let mut new: Vec<AiRun> = Vec::new();
+        for r in runs {
+            match store.add_ai_run(r) {
+                Ok(true) => new.push(r.clone()),
+                Ok(false) => {}
+                Err(e) => {
+                    forge_core::log_err!("could not keep a call from {}'s log: {e:#}", cfg.name)
+                }
+            }
+        }
+        if new.is_empty() {
+            return;
+        }
+        let _ = store.see_caller(&cfg.key(), &cfg.folder, new[new.len() - 1].ended_at);
+        for r in new.iter().filter(|r| r.outcome == "failed") {
+            let err = r.detail["error"].as_str().unwrap_or("");
+            if !applog::is_out_of_memory(err) {
+                continue;
+            }
+            keep_event(
+                shared,
+                AiEvent {
+                    at: r.ended_at,
+                    kind: "out_of_vram".into(),
+                    source: format!("{}'s AI activity log", cfg.name),
+                    summary: format!("{} ran out of memory with {}.", cfg.name, r.model),
+                    detail: err.to_string(),
+                    context: json!({}),
+                    ext_key: r.ext_key.clone().unwrap_or_default(),
+                    ..Default::default()
+                },
+            );
+        }
+        // Which program these calls were, by the runs Forge saw at the
+        // same time with the same model.
+        let since = new
+            .iter()
+            .map(|r| r.started_at)
+            .min()
+            .unwrap_or_else(Utc::now)
+            - Span::minutes(2);
+        let others: Vec<AiRun> = store
+            .ai_runs_since(since)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|o| !o.app.starts_with("log:"))
+            .collect();
+        let key = cfg.key();
+        let counts = applog::overlapping_callers(&new, &others);
+        if !counts.is_empty() {
+            let mine = self.link_counts.entry(key.clone()).or_default();
+            for (k, n) in counts {
+                *mine.entry(k).or_default() += n;
+            }
+            let _ = store.set_setting(LOG_LINKS_KEY, &json!(self.link_counts));
+            let links = links_from(&self.link_counts);
+            // A program you haven't named takes the app's name.
+            let names = store.caller_names().unwrap_or_default();
+            for (caller, log) in &links {
+                if log == &key && !names.contains_key(caller) {
+                    let _ = store.name_caller(caller, cfg.name.trim());
+                }
+            }
+            shared.ai_now.locked().log_links = links;
+        }
+        let drop: Vec<i64> = others
+            .iter()
+            .filter(|o| shared_link(&self.link_counts, &o.app).as_deref() == Some(key.as_str()))
+            .filter(|o| applog::covered_by(o, &new))
+            .map(|o| o.id)
+            .collect();
+        if !drop.is_empty() {
+            let _ = store.drop_ai_runs(&drop);
+        }
+    }
+}
+
+/// The log a program lines up with, if any.
+fn shared_link(counts: &BTreeMap<String, BTreeMap<String, usize>>, app: &str) -> Option<String> {
+    links_from(counts).get(app).cloned()
 }
 
 fn short(e: &anyhow::Error) -> String {

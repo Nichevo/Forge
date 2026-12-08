@@ -4,6 +4,13 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.64.0
+
+- **Apps that log their own AI calls show call by call.** An app that writes one JSON line for each model call it makes (when it finished, the model, seconds, whether it worked; the job, tokens and GPU watts if it has them) in `.jsonl` files can now be added under **This PC › AI use › Apps' own AI logs**: give it a name and the folder (`%LOCALAPPDATA%` and other variables are filled in), or put it in forge.toml as `[[ai_use.app_logs]]` with `name`, `folder` and `step_aside`. Forge reads new lines every 10 seconds, and the first time takes the last 90 days. Each app gets a card with its calls, model time, GPU power and cost, **By job**, **By model** with its speed in tokens a second, **Why calls failed** and what took the most model time. Its calls are runs like any other app's, in the lanes, the by app and by model tables, Every run and the CSV.
+- **The same app is counted once.** When the log's calls line up with a program Forge saw connected to Ollama (same model, same time, three times or more), Forge knows they are one app: that program takes the app's name and its guessed runs give way to the log's exact calls.
+- **Forge steps aside while such an app works.** While its log shows a call in the last two minutes, Forge pauses its tasks and frees the VRAM its models hold, even when Forge itself is busy on the GPU, where a busy GPU alone couldn't tell who was at work. The step-aside reason names the app and its model. Untick **Step aside while it works** (or `step_aside = false`) to leave it out; calls to cloud models never count. Live use's **Using the GPU right now** shows the app at work, and a model it uses stays loaded when Forge unloads its own.
+- A call that failed because the GPU ran out of memory goes under **Problems with model runs** (and the Problems page), with what was running at the time.
+
 ## 0.63.0
 
 - **Research pairs settle sub-questions first.** When an answer hinges on something the two must agree on before it can be judged (asked for the best country, *how do we judge "best"?*), the drafter or reviewer can raise it with a "Sub-question:" line and a "Why first:" line. The two settle it in a short side debate (at most 2 reviews by default, same Agree at), and the main debate goes on with their agreed answer; the final answer says how it was settled. It does not count toward Most rounds.

@@ -106,6 +106,7 @@ async function aiUsePage() {
           h("tr", {}, h("th", {}, "Model"), h("th", {}, "Used by"), h("th", { class: "num" }, "Time"), h("th", { class: "num" }, "Power"), h("th", { class: "num" }, "Cost")),
           d.models.slice(0, 15).map((m) => h("tr", {}, h("td", {}, m.model), h("td", { class: "small" }, m.used_by.map(([n, s]) => n + (m.used_by.length > 1 ? " " + hm(s) : "")).join(", ")),
             h("td", { class: "num" }, hm(m.seconds)), h("td", { class: "num" }, kwh(m.wh)), h("td", { class: "num" }, aiMoney(m.cost)))))))),
+    aiLogsSection(d),
     h("h2", {}, "Problems with model runs"),
     h("p", { class: "muted small" }, "Driver resets, running out of VRAM or memory, model and app crashes, and containers that stop, from the Windows event log, Ollama's log, InvokeAI and Docker, with what was running at the time. New ones also go to the ", h("a", { href: "#/problems" }, "Problems"), " page."),
     d.patterns.length ? h("div", { class: "card ai-patterns" }, h("h3", { style: "margin-top:0" }, "What they had in common"), h("ul", {}, d.patterns.map((p) => h("li", {}, p)))) : "",
@@ -137,12 +138,83 @@ async function aiUsePage() {
     d.vram_programs.length ? h("p", { class: "small" }, h("b", {}, "Holding VRAM now: "), d.vram_programs.map((p) => p.name + " " + mb(p.vram_mb)).join(" · ")) : "",
     h("details", { class: "health-more", style: "margin-top:16px" },
       h("summary", {}, h("b", {}, "Where Forge looks"), " · " + d.sources.filter((s) => s.ok).length + " of " + d.sources.length + " found"),
-      h("p", { class: "muted small" }, "Forge only reads these, and nothing leaves this PC. Change them under [ai_use] in forge.toml: invokeai_url, ollama_log, event_log, docker, or off = true to stop looking at other apps."),
+      h("p", { class: "muted small" }, "Forge only reads these, and nothing leaves this PC. Change them under [ai_use] in forge.toml: invokeai_url, ollama_log, event_log, docker, app_logs, or off = true to stop looking at other apps."),
       h("div", { class: "table-wrap" }, h("table", { class: "small" },
-        d.sources.map((s) => h("tr", {}, h("td", {}, h("span", { class: "dot " + (s.ok ? "ok" : "off") }), AI_SOURCE_WORDS[s.name] || s.name), h("td", {}, s.note)))))));
+        d.sources.map((s) => h("tr", {}, h("td", {}, h("span", { class: "dot " + (s.ok ? "ok" : "off") }), AI_SOURCE_WORDS[s.name] || (s.name.startsWith("applog:") ? s.name.slice(7) + "'s AI log" : s.name)), h("td", {}, s.note)))))));
 }
 
 const AI_SOURCE_WORDS = {
   forge: "Forge's own runs", ollama: "Ollama", connections: "Apps connected to Ollama", ollama_log: "Ollama's log",
   invokeai: "InvokeAI", docker: "Docker", event_log: "Windows event log", off: "Turned off",
 };
+
+// Seconds as "4.2 s", "3 min" or "1 h 20 min".
+function aiSecs(s) {
+  return s < 60 ? (Math.round(s * 10) / 10) + " s" : hm(Math.round(s));
+}
+
+// The table of one log's groups: kind of job, model, failure or source.
+function aiLogTable(first, rows, extra) {
+  return h("div", { class: "table-wrap" }, h("table", { class: "small" },
+    h("tr", {}, h("th", {}, first), h("th", { class: "num" }, "Calls"), h("th", { class: "num" }, "Time"), h("th", { class: "num" }, "Each"), extra ? h("th", { class: "num" }, extra[0]) : ""),
+    rows.map((g) => h("tr", {},
+      h("td", {}, g.name, g.model && first === "Error" ? h("div", { class: "muted" }, g.model) : "", g.failed && first !== "Error" ? h("span", { class: "bad-text" }, " " + g.failed + " failed") : ""),
+      h("td", { class: "num" }, String(g.calls)), h("td", { class: "num" }, aiSecs(g.seconds)),
+      h("td", { class: "num" }, aiSecs(g.seconds / Math.max(1, g.calls))),
+      extra ? h("td", { class: "num" }, extra[1](g)) : ""))));
+}
+
+// One app's own AI activity log: what its calls add up to.
+function aiLogCard(l, rangeWords) {
+  const s = l.summary;
+  const state = l.ok == null ? h("span", { class: "pill paused" }, "not read yet")
+    : l.ok ? h("span", { class: "pill " + (l.busy ? "running" : "done") }, l.busy ? "at work now" : "reading")
+      : h("span", { class: "pill waiting" }, "not found");
+  const remove = l.from_window ? h("button", { class: "small", onclick: act(async () => {
+    await api("POST", "/api/ai-use/logs/remove", { name: l.name });
+    return "Stopped reading " + l.name + "'s log";
+  }) }, "Stop reading") : "";
+  const facts = [
+    s.calls + (s.calls === 1 ? " call" : " calls") + " " + rangeWords,
+    s.calls && aiSecs(s.seconds) + " of model time",
+    s.items > s.calls && s.items + " items",
+    s.wh > 0 && kwh(s.wh) + " GPU, " + aiMoney(l.cost),
+    s.failed && s.failed + " failed",
+  ].filter(Boolean);
+  return h("div", { class: "card", style: "margin-top:12px" },
+    h("div", { class: "row spread" },
+      h("div", { class: "row" }, h("span", { class: "who" }, h("i", { style: "background:" + l.color }), h("b", {}, l.name)), state,
+        l.step_aside ? h("span", { class: "muted small" }, "Forge steps aside while it works") : h("span", { class: "muted small" }, "Forge doesn't step aside for it")),
+      remove),
+    h("div", { class: "muted small mono", style: "overflow-wrap:anywhere" }, l.note || l.path),
+    l.linked.length ? h("div", { class: "muted small" }, "The same app as " + l.linked.join(", ") + " connected to Ollama: those runs show here once, from the log.") : "",
+    h("p", {}, facts.join(" · ")),
+    s.calls ? h("div", { class: "grid ai-two" },
+      h("div", {}, h("h3", { style: "margin-top:0" }, "By job"), aiLogTable("Job", s.by_kind)),
+      h("div", {}, h("h3", { style: "margin-top:0" }, "By model"), aiLogTable("Model", s.by_model, ["Speed", (g) => g.tokens_per_s ? Math.round(g.tokens_per_s) + " tok/s" : "–"]))) : "",
+    s.failures.length ? h("div", {}, h("h3", {}, "Why calls failed"), aiLogTable("Error", s.failures.slice(0, 10), ["Last", (g) => ago(g.last)])) : "",
+    s.sources.length ? h("details", {}, h("summary", { class: "small" }, "What took the most model time"), aiLogTable("Source", s.sources)) : "");
+}
+
+// Apps' own AI activity logs, and the form to add one.
+function aiLogsSection(d) {
+  const rangeWords = { today: "today", "7d": "in the last 7 days", "30d": "in the last 30 days" }[aiRange];
+  const name = h("input", { "data-keep": "ai-log-name", placeholder: "App name" });
+  const folder = h("input", { "data-keep": "ai-log-folder", placeholder: "Folder of its .jsonl files, e.g. %LOCALAPPDATA%\\App\\logs", style: "flex:1;min-width:280px" });
+  const aside = h("input", { type: "checkbox", checked: true });
+  const add = h("details", { class: "health-more", open: !d.app_logs.length },
+    h("summary", {}, h("b", {}, "Add an app's AI log")),
+    h("p", { class: "muted small" }, "For an app that writes one JSON line for every model call it makes (when it finished, model, seconds, whether it worked; job, tokens and GPU watts if it has them), in .jsonl files in a folder. Forge reads new lines every 10 seconds; %LOCALAPPDATA% and other variables are filled in."),
+    h("div", { class: "row" }, name, folder),
+    h("label", { class: "row small" }, aside, "Step aside while it works (pause Forge's tasks and free the VRAM it holds)"),
+    h("button", { class: "small primary", onclick: act(async () => {
+      const r = await api("POST", "/api/ai-use/logs", { name: name.value, folder: folder.value, step_aside: aside.checked });
+      name.value = ""; folder.value = "";
+      return r.note;
+    }) }, "Read this log"));
+  return h("div", {},
+    h("h2", {}, "Apps' own AI logs"),
+    h("p", { class: "muted small" }, "Apps that keep a log of their own model calls show exactly what they did: each job, model, time, speed and error. Forge watching Ollama can only guess."),
+    d.app_logs.map((l) => aiLogCard(l, rangeWords)),
+    add);
+}

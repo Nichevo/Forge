@@ -16,8 +16,8 @@ impl Store {
     /// (an InvokeAI queue item, say) is kept once. True when it was new.
     pub fn add_ai_run(&self, r: &AiRun) -> Result<bool> {
         let n = self.conn.execute(
-            "INSERT OR IGNORE INTO ai_runs (app, model, source, started_at, ended_at, requests, what, energy_wh, outcome, ext_key)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT OR IGNORE INTO ai_runs (app, model, source, started_at, ended_at, requests, what, energy_wh, outcome, ext_key, detail)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 r.app,
                 r.model,
@@ -28,7 +28,12 @@ impl Store {
                 r.what,
                 r.energy_wh,
                 r.outcome,
-                r.ext_key
+                r.ext_key,
+                if r.detail.is_null() {
+                    String::new()
+                } else {
+                    r.detail.to_string()
+                }
             ],
         )?;
         Ok(n > 0)
@@ -37,7 +42,7 @@ impl Store {
     /// Runs other apps made that started at or after `since`.
     pub fn ai_runs_since(&self, since: DateTime<Utc>) -> Result<Vec<AiRun>> {
         let mut st = self.conn.prepare(
-            "SELECT id, app, model, source, started_at, ended_at, requests, what, energy_wh, outcome, ext_key
+            "SELECT id, app, model, source, started_at, ended_at, requests, what, energy_wh, outcome, ext_key, detail
              FROM ai_runs WHERE ended_at >= ?1 ORDER BY started_at",
         )?;
         let rows = st.query_map(params![since.to_rfc3339()], |r| {
@@ -54,6 +59,7 @@ impl Store {
                 outcome: r.get(9)?,
                 ext_key: r.get(10)?,
                 task_id: None,
+                detail: serde_json::from_str(&r.get::<_, String>(11)?).unwrap_or_default(),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -105,6 +111,7 @@ impl Store {
                 outcome: outcome.into(),
                 ext_key: None,
                 task_id: Some(r.get(1)?),
+                detail: serde_json::Value::Null,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -193,6 +200,18 @@ impl Store {
             .into_iter()
             .filter_map(|c| c.name.map(|n| (c.key, n)))
             .collect())
+    }
+
+    /// Forget runs by id (the same work an app's own log already
+    /// records); how many went.
+    pub fn drop_ai_runs(&self, ids: &[i64]) -> Result<usize> {
+        let mut n = 0;
+        for id in ids {
+            n += self
+                .conn
+                .execute("DELETE FROM ai_runs WHERE id = ?1", params![id])?;
+        }
+        Ok(n)
     }
 
     /// Forget runs and problems older than [`AI_KEEP_DAYS`].

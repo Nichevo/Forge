@@ -8,6 +8,7 @@
 //! queue, `docker inspect` and the Windows event log. Nothing is sent
 //! anywhere.
 
+pub mod applog;
 pub mod probe;
 pub mod sources;
 pub mod tracker;
@@ -36,6 +37,9 @@ pub struct AiUseConfig {
     pub event_log: bool,
     /// Look at Docker's containers.
     pub docker: bool,
+    /// Apps that keep their own AI activity log (`[[ai_use.app_logs]]`).
+    /// More can be added in the window.
+    pub app_logs: Vec<applog::AppLogConfig>,
 }
 
 impl Default for AiUseConfig {
@@ -46,6 +50,7 @@ impl Default for AiUseConfig {
             ollama_log: None,
             event_log: true,
             docker: true,
+            app_logs: Vec::new(),
         }
     }
 }
@@ -71,6 +76,10 @@ pub struct AiRun {
     #[serde(skip)]
     pub ext_key: Option<String>,
     pub task_id: Option<i64>,
+    /// More about a call from an app's own log: kind of job, tokens,
+    /// error, source (see `applog`).
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub detail: Value,
 }
 
 impl AiRun {
@@ -199,7 +208,9 @@ pub fn app_name(key: &str, names: &BTreeMap<String, String>) -> String {
         tracker::UNKNOWN_GPU => "GPU busy, not known".into(),
         "ollama" => "Ollama, other app".into(),
         _ => {
-            if let Some(p) = key.strip_prefix("proc:") {
+            if let Some(l) = key.strip_prefix("log:") {
+                l.to_string()
+            } else if let Some(p) = key.strip_prefix("proc:") {
                 p.to_string()
             } else if let Some(c) = key.strip_prefix("docker:") {
                 format!("{c} (Docker)")

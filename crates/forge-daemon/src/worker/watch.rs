@@ -65,6 +65,15 @@ fn models_others_use(shared: &Shared) -> Vec<String> {
         .runs
         .iter()
         .filter(|r| r.source == "Ollama")
+        .chain(
+            shared
+                .ai_now
+                .locked()
+                .log_busy
+                .iter()
+                .map(|(r, _)| r)
+                .filter(|r| r.source == "Ollama"),
+        )
         .flat_map(|r| r.model.split(", ").map(str::to_string).collect::<Vec<_>>())
         .filter(|m| !m.is_empty())
         .collect()
@@ -91,6 +100,15 @@ fn name_gpu_users(shared: &Shared, a: &forge_core::resources::AsideWhy) -> Strin
         .filter(|r| r.app != forge_core::ai_use::tracker::UNKNOWN_GPU && r.ended_at >= recent)
         .cloned()
         .collect();
+    let mut runs = runs;
+    runs.extend(
+        shared
+            .ai_now
+            .locked()
+            .log_busy
+            .iter()
+            .map(|(r, _)| r.clone()),
+    );
     if runs.is_empty() {
         return a.why.clone();
     }
@@ -116,6 +134,26 @@ fn name_gpu_users(shared: &Shared, a: &forge_core::resources::AsideWhy) -> Strin
         .unwrap_or(&a.why)
         .to_string();
     format!("{}{rest}", who.join(" and "))
+}
+
+/// An app whose own AI activity log shows it at work, when you let Forge
+/// step aside for it: a firm reason, even while Forge itself is using the
+/// GPU (when a busy GPU can't tell who is at work).
+fn log_aside(shared: &Shared) -> Option<forge_core::resources::AsideWhy> {
+    let now = Utc::now();
+    let busy = shared.ai_now.locked().log_busy.clone();
+    let (r, _) = busy.iter().find(|(r, step)| {
+        *step && (now - r.ended_at).num_seconds() < crate::worker::LOG_BUSY_SECS
+    })?;
+    let name = forge_core::ai_use::app_name(&r.app, &Default::default());
+    Some(forge_core::resources::AsideWhy {
+        why: format!(
+            "{name} is at work with {} (seen in its AI activity log)",
+            r.model
+        ),
+        firm: true,
+        gpu_busy: false,
+    })
 }
 
 /// Take a reading of this PC every two seconds, for the limits and the
@@ -148,7 +186,11 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                     .values()
                     .any(|(t, _)| t.paused.is_none())
                     || forge_core::backend::own_model_work(Duration::from_secs(6));
-                let why = r.step_aside_why(limits, generating);
+                let why = match (r.step_aside_why(limits, generating), log_aside(&shared)) {
+                    (Some(a), _) if a.firm => Some(a),
+                    (_, Some(l)) if limits.step_aside => Some(l),
+                    (w, _) => w,
+                };
                 let named = why.as_ref().map(|a| name_gpu_users(&shared, a));
                 {
                     let mut now = shared.stepping_aside.locked();
