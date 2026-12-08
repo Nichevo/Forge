@@ -1570,3 +1570,56 @@ async fn after_forge_stops_midway_changes_are_not_redone_blindly() {
         "only list_dir ran"
     );
 }
+
+#[tokio::test]
+async fn out_of_turns_it_is_warned_then_writes_up_what_it_has() {
+    let mut script: Vec<(&'static str, String)> = (0..12)
+        .map(|i| {
+            (
+                "application/x-ndjson",
+                tool_chunk("list_dir", serde_json::json!({ "path": format!("d{i}") })),
+            )
+        })
+        .collect();
+    script.push((
+        "application/x-ndjson",
+        final_chunk("FPH: partial answer.\nComplete: 40%"),
+    ));
+    let (url, seen) = scripted_server(script).await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("out-of-turns");
+    let mut store = Store::open_in_memory().unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: "Look around".into(),
+            profile: Some("read-only".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut opts = RunOptions::new("m");
+    opts.max_steps = 12;
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &opts,
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.status, RunStatus::Failed, "{report:?}");
+    let run = &store.list_runs(Some(task.id)).unwrap()[0];
+    assert_eq!(run.output, "FPH: partial answer.\nComplete: 40%");
+    assert!(run.error.as_deref().unwrap().contains("kept as its answer"));
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 13);
+    // Told five turns before the last, once.
+    assert!(seen[7].contains("5 model turns left of 12"), "{}", seen[7]);
+    assert!(!seen[6].contains("model turns left"));
+    // The last ask has no tools.
+    assert!(seen[12].contains("used all your model turns"));
+    assert!(!seen[12].contains("\"tools\""));
+}

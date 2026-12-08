@@ -40,6 +40,7 @@ pub use calls::*;
 mod finish;
 mod repeats;
 mod textcalls;
+mod wrapup;
 pub use finish::*;
 mod window;
 pub use window::*;
@@ -274,6 +275,9 @@ enum LoopEnd {
     /// The model said the task is a project: make it an epic.
     MakeEpic(String, String),
     Failed(String),
+    /// Out of model turns: why, and what it wrote up with its tools taken
+    /// away.
+    OutOfTurns(String, String),
 }
 
 /// Run a task once. See the module docs for what happens.
@@ -879,10 +883,31 @@ pub async fn run_task<H: RunHooks>(
             std::mem::take(&mut pending)
         } else {
             if steps >= opts.max_steps {
-                break LoopEnd::Failed(format!(
-                    "stopped after {} model turns without finishing",
-                    opts.max_steps
-                ));
+                // One last turn without tools to write up what it has,
+                // rather than end with nothing to show.
+                if let Some((ask, reply)) =
+                    wrapup::write_up(backend, &opts.model, &messages, &chat_opts).await
+                {
+                    stats.add(&reply.stats);
+                    got_stats = true;
+                    store.add_event(run_id, "message", &serde_json::to_value(&ask)?)?;
+                    let msg = ChatMessage::assistant(reply.content.clone(), Vec::new());
+                    store.add_event(run_id, "message", &serde_json::to_value(&msg)?)?;
+                    store.add_event(run_id, "note", &json!({"out_of_turns": "wrote up"}))?;
+                    break LoopEnd::OutOfTurns(
+                        wrapup::stopped(opts.max_steps, true),
+                        visible(&reply.content).trim().to_string(),
+                    );
+                }
+                break LoopEnd::Failed(wrapup::stopped(opts.max_steps, false));
+            }
+            // A few turns before the last: say so, and to write up.
+            if wrapup::should_warn(steps, opts.max_steps) {
+                let m = ChatMessage::user(wrapup::warning(opts.max_steps - steps, opts.max_steps));
+                store.add_event(run_id, "message", &serde_json::to_value(&m)?)?;
+                store.add_event(run_id, "nudge", &json!({"why": "turns nearly used"}))?;
+                hooks.event("nudge", &json!({"why": "turns nearly used"}));
+                messages.push(m);
             }
             // Step aside while something important uses the PC.
             if let Some(flag) = &opts.step_aside {
@@ -2010,6 +2035,12 @@ pub async fn run_task<H: RunHooks>(
         LoopEnd::Failed(e) => (
             RunStatus::Failed,
             String::new(),
+            Some(e.clone()),
+            Outcome::Failed(e),
+        ),
+        LoopEnd::OutOfTurns(e, partial) => (
+            RunStatus::Failed,
+            partial,
             Some(e.clone()),
             Outcome::Failed(e),
         ),
