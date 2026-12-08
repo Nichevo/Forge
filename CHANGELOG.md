@@ -11,6 +11,13 @@ file, so every pull request adds its lines under the version it will ship in.
 - **Forge steps aside while such an app works.** While its log shows a call in the last two minutes, Forge pauses its tasks and frees the VRAM its models hold, even when Forge itself is busy on the GPU, where a busy GPU alone couldn't tell who was at work. The step-aside reason names the app and its model. Untick **Step aside while it works** (or `step_aside = false`) to leave it out; calls to cloud models never count. Live use's **Using the GPU right now** shows the app at work, and a model it uses stays loaded when Forge unloads its own.
 - A call that failed because the GPU ran out of memory goes under **Problems with model runs** (and the Problems page), with what was running at the time.
 
+## 0.63.0
+
+- **Research pairs settle sub-questions first.** When an answer hinges on something the two must agree on before it can be judged (asked for the best country, *how do we judge "best"?*), the drafter or reviewer can raise it with a "Sub-question:" line and a "Why first:" line. The two settle it in a short side debate (at most 2 reviews by default, same Agree at), and the main debate goes on with their agreed answer; the final answer says how it was settled. It does not count toward Most rounds.
+- **Clear rules for what counts.** The models are told: how to measure or rank, what a key term means, or the scope. Forge turns down one raised after round 2, a third one, one with no reason, a fact to look up ("how many…"), the main question reworded, or a repeat, and the debate shows the reason.
+- **A tick box for it.** Settings › Research pair has **Sub-questions settled first** (on by default, with the side debate's most reviews), each pair's page has **Sub-questions first**, and the ask box offers it under Research pair.
+- **Seen in the debate and on the chart.** Each side debate is folded inside **See the debate** where it happened, and shows as an **S1** marker on the agreement chart and in its table.
+
 ## 0.62.1
 
 - **A research pair turn that comes to nothing is tried again.** A revision that sent only its list of changes ("all five points addressed") left the reviewer nothing to review, so it scored 0% and the round counted toward the cap. Forge now spots a revision much shorter than the last whole draft once its answers to the points are taken out, and a review that says there is no draft, comes back empty or gives no "Complete: NN%" line. Each is asked once more, told why, and the failed try does not count as a round. The debate marks such a turn "Not counted as a round".

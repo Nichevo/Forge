@@ -193,12 +193,24 @@ fn pair_turns(
     use forge_core::pair;
     let mut out = Vec::new();
     // Which turns came to nothing and were tried again, and why.
-    let marks: std::collections::HashMap<i64, (bool, Option<String>)> = pair::turns(store, task)?
+    let subs = forge_core::pair_sub::subs_of(store, task.id)?;
+    let mut all = pair::turns(store, task)?;
+    for x in subs.iter().filter(|x| x.n > 0) {
+        all.extend(forge_core::pair_sub::sub_turns(store, task, x.n)?);
+    }
+    let marks: std::collections::HashMap<i64, (bool, Option<String>)> = all
         .into_iter()
         .map(|t| (t.task_id, (t.redone, t.broken)))
         .collect();
+    // When each turn ended, to place a turned-down sub-question after the
+    // turn that raised it.
+    let mut ended_at = std::collections::HashMap::new();
     for c in store.children_of(task.id)? {
-        let Some((who, round)) = pair::turn_of(&c) else {
+        let (who, round, sub) = if let Some((w, r)) = pair::turn_of(&c) {
+            (w, r, None)
+        } else if let Some((n, w, r)) = forge_core::pair_sub::sub_of(&c) {
+            (w, r, subs.iter().find(|x| x.n == n))
+        } else {
             continue;
         };
         let role = if who == pair::Who::A {
@@ -227,6 +239,10 @@ fn pair_turns(
             "model": c.model,
         });
         let mut base = base;
+        if let Some(x) = sub {
+            base["label"] = json!(forge_core::pair_sub::label(x.n, who, round));
+            base["sub"] = json!(x);
+        }
         if let Some((redone, broken)) = marks.get(&c.id) {
             base["redone"] = json!(redone);
             base["broken"] = json!(broken);
@@ -269,6 +285,7 @@ fn pair_turns(
                 out.push((r.started_at, v));
             }
             Some(at) => {
+                ended_at.insert(c.id, at);
                 let text = forge_core::variety::strip_thinking(&r.output);
                 if text.trim().is_empty() {
                     v["body"] = json!(r.error.as_deref().unwrap_or("").trim());
@@ -279,6 +296,16 @@ fn pair_turns(
                 }
                 out.push((at, v));
             }
+        }
+    }
+    // Sub-questions Forge turned down: a line after the turn that raised
+    // each, with the reason.
+    for x in subs.iter().filter(|x| x.skipped.is_some()) {
+        if let Some(at) = ended_at.get(&x.raised_turn) {
+            out.push((
+                *at + chrono::Duration::milliseconds(1),
+                json!({"who": "pair", "kind": "sub-skipped", "sub": x, "task_id": x.raised_turn}),
+            ));
         }
     }
     Ok(out)
@@ -363,6 +390,12 @@ fn pair_now(store: &Store, task: &Task) -> anyhow::Result<Value> {
         return Ok(Value::Null);
     }
     let turns = pair::turns(store, task)?;
+    if let Some((label, t)) = forge_core::pair_sub::current(store, task)? {
+        return Ok(json!({
+            "turn": label, "status": t.status, "model": t.model,
+            "reviews": pair::reviews(&turns), "percent": t.percent,
+        }));
+    }
     let Some(last) = turns.last() else {
         return Ok(Value::Null);
     };
@@ -421,6 +454,9 @@ pub(super) struct AddTask {
     pair_drafter: Option<String>,
     #[serde(default)]
     pair_reviewer: Option<String>,
+    /// May this pair split off sub-questions; unset: as Settings.
+    #[serde(default)]
+    pair_subquestions: Option<bool>,
     /// Its result is important: kept at the top of To read until read,
     /// and it pings your phone when it finishes.
     #[serde(default)]
@@ -543,6 +579,7 @@ pub(super) async fn add_task(
             toughness: b.pair_toughness,
             threshold: b.pair_threshold,
             max_rounds: b.pair_rounds,
+            subquestions: b.pair_subquestions,
         };
         if b.pair_drafter.is_some() || b.pair_reviewer.is_some() {
             forge_core::pair::set_picks(
@@ -870,6 +907,11 @@ pub(super) fn pair_of(store: &forge_core::store::Store, task: &Task) -> anyhow::
         "agreement": agreement,
         "most_rounds": pair::MOST_ROUNDS,
         "turns": turns,
+        // Sub-questions split off and settled first (or turned down), with
+        // their side debates' % turn by turn.
+        "subs": sub_debates(store, task)?,
+        "split_by_round": forge_core::pair_sub::SPLIT_BY_ROUND,
+        "most_subs": forge_core::pair_sub::MOST_SUBS,
         // This task's own creativity and toughness (null: as Settings),
         // and the ones its next turns use.
         "style": pair::style_of(store, task.id)?,
@@ -880,6 +922,30 @@ pub(super) fn pair_of(store: &forge_core::store::Store, task: &Task) -> anyhow::
         "creativity_words": pair::CREATIVITY,
         "toughness_words": pair::TOUGHNESS,
     }))
+}
+
+/// A research pair's sub-questions, each with its side debate's turns.
+fn sub_debates(store: &forge_core::store::Store, task: &Task) -> anyhow::Result<Value> {
+    let mut out = Vec::new();
+    for x in forge_core::pair_sub::subs_of(store, task.id)? {
+        let turns: Vec<Value> = if x.n > 0 {
+            forge_core::pair_sub::sub_turns(store, task, x.n)?
+                .into_iter()
+                .filter(|t| !t.redone)
+                .map(|t| {
+                    json!({"who": t.who, "round": t.round, "task_id": t.task_id,
+                    "status": t.status, "percent": t.percent, "model": t.model,
+                    "minutes": (t.minutes * 10.0).round() / 10.0})
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut v = json!(x);
+        v["turns"] = json!(turns);
+        out.push(v);
+    }
+    Ok(json!(out))
 }
 
 /// A research pair's own creativity and toughness, for its next turns.

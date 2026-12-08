@@ -1973,6 +1973,111 @@ async fn demo_pairs_for_screenshots() {
     tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
 }
 
+/// A research pair that settled a sub-question first, for screenshots:
+/// `FORGE_DEMO_SECS=600 cargo test --test window demo_pair_sub -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore]
+async fn demo_pair_sub_question_for_screenshots() {
+    use forge_core::pair::{self, Who};
+    use forge_core::pair_sub;
+    use forge_core::store::{NewTask, RunStatus, TaskStatus};
+    let paths = temp_paths("demo-pair-sub");
+    let (base, shared) = start(paths.clone()).await;
+    let store = shared.store().unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "inbox".into(),
+            title: "Which is the best country to live in?".into(),
+            kind: Some("research".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    store.set_task_minds(task.id, pair::ON).unwrap();
+    let task = store.get_task(task.id).unwrap().unwrap();
+    let s = pair::effective(&store, task.id).unwrap();
+    pair::start(
+        &store,
+        &task,
+        "qwen3:32b",
+        "gemma3:27b",
+        "far apart on the variety map",
+    )
+    .unwrap();
+    let p = pair::pair_of(&store, task.id).unwrap().unwrap();
+    let texts = [
+        "## Draft\n\nNorway, Switzerland and New Zealand lead most rankings...\n\nSub-question: How should we judge which country is the best to live in?\nWhy first: the ranking flips depending on how much cost of living weighs against safety and income.\nComplete: 55% - criteria unsettled",
+        "## Proposed criteria\n\n1. Safety (20%)\n2. Health care (20%)\n3. Income after cost of living (25%)\n4. Freedom and rights (15%)\n5. Environment (10%)\n6. Ease of moving there (10%)\n\nComplete: 80% - weights are a judgement call",
+        "1. Weights look fair, but income after cost of living should use purchasing power.\n2. Ease of moving depends on who asks; keep it out of the score and mention it.\nComplete: 72% - close",
+        "1. fixed: purchasing power used.\n2. fixed: ease of moving left out of the score.\n\n## Criteria\n\nSafety 20%, health 20%, income at purchasing power 30%, freedom 15%, environment 15%.\nComplete: 90%",
+        "1. Settled. Looks sound.\nComplete: 88% - ready",
+        "1. Score the draft on the agreed criteria: it still ranks by reputation.\n2. Check the purchasing-power figures.\nComplete: 62%",
+        "1. fixed: scored on the agreed criteria.\n2. fixed: figures from the World Bank.\n\n## Draft\n\n1. Norway 2. Switzerland 3. Denmark ...\nComplete: 84%",
+        "1. Add sources for the safety scores.\nComplete: 80%",
+        "1. fixed: sources added.\n\n## Draft\n\n1. Norway 2. Switzerland 3. Denmark ...\nComplete: 90%",
+        "1. Good.\nComplete: 88%",
+    ];
+    let mut i = 0;
+    loop {
+        let main = pair::turns(&store, &task).unwrap();
+        let next = pair::decide(&main, &s);
+        match pair_sub::step(&store, &task, &p, &s, &main, &next).unwrap() {
+            pair_sub::Step::Carry => match next {
+                pair::Next::Turn(who, round) => {
+                    pair::add_turn(&store, &task, &p, who, round).unwrap();
+                }
+                pair::Next::Finish(_) => break,
+                pair::Next::Wait => {}
+            },
+            pair_sub::Step::Wait | pair_sub::Step::Added => {}
+        }
+        let Some(open) = store
+            .children_of(task.id)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.status != TaskStatus::Done)
+        else {
+            continue;
+        };
+        let reviews = pair::turn_of(&open)
+            .map(|t| t.0 == Who::B)
+            .or_else(|| pair_sub::sub_of(&open).map(|t| t.1 == Who::B))
+            .unwrap_or(false);
+        let model = if reviews { "gemma3:27b" } else { "qwen3:32b" };
+        let run = store.start_run(open.id, "local", model, None).unwrap();
+        store
+            .finish_run(
+                run,
+                RunStatus::Succeeded,
+                texts[i.min(texts.len() - 1)],
+                None,
+                None,
+            )
+            .unwrap();
+        store.set_task_status(open.id, TaskStatus::Done).unwrap();
+        i += 1;
+        if i > 20 {
+            break;
+        }
+    }
+    let mut p = pair::pair_of(&store, task.id).unwrap().unwrap();
+    p.finished = Some("both rate it complete enough".into());
+    pair::set_pair(&store, task.id, &p).unwrap();
+    let run = store
+        .start_run(task.id, "local", "qwen3:32b", None)
+        .unwrap();
+    store
+        .finish_run(run, RunStatus::Succeeded, "## The best country to live in\n\nJudged on safety, health, income at purchasing power, freedom and environment (settled first by both), Norway comes out ahead...\n\n### What changed through review\n- Criteria agreed first", None, None)
+        .unwrap();
+    store.set_task_status(task.id, TaskStatus::Done).unwrap();
+    let token = read_local_token(&paths.data_dir).unwrap();
+    println!("DEMO {base}/#token={token} pair {}", task.id);
+    let secs: u64 = std::env::var("FORGE_DEMO_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
+    tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+}
+
 /// Other apps' AI use, for screenshots: Open WebUI and InvokeAI today, a
 /// newsletter script every morning, GPU work nobody owned up to, and the
 /// problems that came with them.

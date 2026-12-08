@@ -279,6 +279,13 @@ const HELP = {
     "Unlike **Two minds**, where two models answer separately and are merged once, the pair actually talks back and forth. It takes longer, so it suits questions where being right matters more than speed.",
     "On a pair's page you can set **Agree at** (the % both must reach) and **Most rounds** (the most reviews) for that task alone, and the ask box offers both when you pick Research pair. Once it has finished, **Go more rounds** carries it on with those settings and writes the final answer again: raise Agree at first for a stricter bar.",
   ],
+  "Sub-questions settled first": [
+    "Some questions hinge on something the drafter and reviewer must agree on before the answer can be judged. Asked for the best country to live in, they first need to agree **how to judge \"best\"**: which things count and how much each weighs. Without that, they can argue for rounds about the answer when they really disagree about the yardstick.",
+    "**What counts as a sub-question:** how to measure, rank or judge something; what a key term means here; or the scope (which years, places or cases count). Either model may raise one, with a **Why first** line saying how the main answer depends on it.",
+    "**What Forge turns down:** one raised after round 2 (criteria come early; later doubts stay in the main debate), a third one (two per pair at most), one with no reason, a fact to look up (\"how many…\", \"when did…\"), the main question reworded, or one already settled. A turned-down one shows in the debate with the reason.",
+    "**How it is settled:** the drafter proposes an answer, the reviewer checks it, and they go back and forth for at most the reviews you set here (2 by default), with the same Agree at. The main debate then goes on with their answer; if they did not fully agree it is used as provisional. It shows folded in the debate and as an **S1** marker on the agreement chart, and does not count toward Most rounds.",
+    "**The tick box** here sets it for new pairs. Each pair's page has its own **Sub-questions first** tick box, and the ask box offers it under Research pair.",
+  ],
   "How fast they agreed": [
     "Each turn, the drafter and the reviewer say how complete the answer is, as a %. The blue line is the drafter, the orange line the reviewer, and the green dashes are **Agree at**. Click a dot to read that turn in the debate.",
     "**Turns to agree** counts every draft, revision and review until both were at or over Agree at. **Apart after the first review** is how far their first two %s were from each other: a big gap means the reviewer saw a lot the drafter missed. **How fast the gap closed** is the average drop in that gap per round.",
