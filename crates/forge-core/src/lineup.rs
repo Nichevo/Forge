@@ -117,12 +117,15 @@ pub struct Standing {
     pub takes_turns: bool,
 }
 
-/// Models the scout is trying now.
+/// Models the scout is trying now, or has tried and is waiting for your
+/// Keep or Remove on: until you answer, only the bench uses them.
 pub fn on_trial(store: &Store) -> Result<Vec<String>> {
     Ok(crate::scout::load(store)?
         .trials
         .into_iter()
-        .filter(|t| matches!(t.state.as_str(), "waiting" | "downloading" | "on the bench"))
+        .filter(|t| {
+            matches!(t.state.as_str(), "waiting" | "downloading" | "on the bench") || t.undecided()
+        })
         .map(|t| t.model)
         .collect())
 }
@@ -157,7 +160,7 @@ pub fn standing(l: &Lineup, model: &str, avoided: &[Avoided], trial: &[String]) 
     }
     if trial.iter().any(|t| t == model) {
         s.group = Group::OnTrial;
-        s.why = "The model scout is trying it on the bench.".into();
+        s.why = "The model scout is trying it, or waits for your Keep or Remove: until then only the bench uses it.".into();
     } else if let Some(a) = avoided
         .iter()
         .find(|a| crate::reputation::names(&a.model, model))
@@ -232,6 +235,13 @@ pub fn place(
         }
     }
     let mut l = load(store)?;
+    // One model is picked first for each kind of work: promoting this one
+    // takes those kinds from any other.
+    if group == Group::InUse {
+        for (_, p) in l.placed.iter_mut().filter(|(m, _)| *m != model) {
+            p.promoted_for.retain(|s| !promoted_for.contains(s));
+        }
+    }
     l.placed.insert(
         model.to_string(),
         Placed {
@@ -249,6 +259,57 @@ pub fn place(
     l.snoozed.retain(|k, _| !k.ends_with(&format!(":{model}")));
     save(store, &l)?;
     Ok(l)
+}
+
+/// The models a promotion of `model` for `skills` would replace, with the
+/// kind of work each loses.
+pub fn replaces(l: &Lineup, model: &str, skills: &[String]) -> Vec<(String, String)> {
+    l.placed
+        .iter()
+        .filter(|(m, p)| *m != model && p.group == Group::InUse)
+        .flat_map(|(m, p)| {
+            p.promoted_for
+                .iter()
+                .filter(|s| skills.contains(s))
+                .map(move |s| (s.clone(), m.clone()))
+        })
+        .collect()
+}
+
+/// Which model is promoted for each kind of work, and since when.
+pub fn promotions(l: &Lineup) -> BTreeMap<String, (String, DateTime<Utc>)> {
+    let mut out = BTreeMap::new();
+    for s in crate::reputation::SKILLS {
+        if let Some(m) = promoted(l, s) {
+            let at = l.placed.get(&m).map_or_else(Utc::now, |p| p.at);
+            out.insert(s.to_string(), (m, at));
+        }
+    }
+    out
+}
+
+/// Take back a model's promotion for one kind of work (all, when `skill`
+/// is empty). It stays In use.
+pub fn unpromote(store: &Store, model: &str, skill: &str) -> Result<Lineup> {
+    let mut l = load(store)?;
+    if let Some(p) = l.placed.get_mut(model) {
+        p.promoted_for.retain(|s| !skill.is_empty() && s != skill);
+        p.at = Utc::now();
+    }
+    l.snoozed.retain(|k, _| !k.ends_with(&format!(":{model}")));
+    save(store, &l)?;
+    Ok(l)
+}
+
+/// A model removed from the PC leaves the line-up: its group, promotions
+/// and turns.
+pub fn forget(store: &Store, model: &str) -> Result<()> {
+    let mut l = load(store)?;
+    let had = l.placed.remove(model).is_some() | l.turn_models.remove(model);
+    if had {
+        save(store, &l)?;
+    }
+    Ok(())
 }
 
 /// Back to where Forge would put it on its own.
@@ -372,30 +433,12 @@ pub struct Card {
     pub suggest: String,
 }
 
-/// A bench round's share of tasks passed.
-fn rate(r: &crate::bench::Round) -> Option<f64> {
-    (r.done() && r.judged() > 0).then(|| r.passed() as f64 / r.judged() as f64)
-}
-
-/// The kind of work a model does best by its scorecards, if any.
-fn best_skill(scores: &[Score], model: &str) -> Option<String> {
-    scores
-        .iter()
-        .filter(|s| s.model == model && s.runs >= crate::router::MIN_RUNS)
-        .max_by(|a, b| {
-            a.estimate(0.5)
-                .partial_cmp(&b.estimate(0.5))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .map(|s| crate::reputation::skill_of_key(&s.key).to_string())
-}
-
 /// Cards for moves worth making:
-/// - promote: a model whose last two bench rounds on its own both beat
-///   the latest round of your usual line-up;
-/// - move out: a promoted model whose two latest rounds fell behind, a
-///   model In use that has not been picked for 30 days although it has been
-///   on the PC that long, or one with a near twin that does better.
+/// - promote: the bench says Yes for a model (see verdict.rs), unless the
+///   scout's own Keep or Remove card already asks about it;
+/// - move out: a promoted model the bench now says Undo? for, a model In
+///   use that has not been picked for 30 days although it has been on the
+///   PC that long, or one with a near twin that does better.
 pub fn cards(store: &Store, installed: &[ModelRecord]) -> Result<Vec<Card>> {
     let l = load(store)?;
     let now = Utc::now();
@@ -404,8 +447,10 @@ pub fn cards(store: &Store, installed: &[ModelRecord]) -> Result<Vec<Card>> {
     let avoided =
         crate::reputation::avoided(&crate::reputation::load_avoid(store)?, installed, &scores);
     let trial = on_trial(store)?;
-    let rounds = crate::bench::rounds(store)?;
-    let usual: Option<f64> = rounds.iter().filter(|r| r.model.is_none()).find_map(rate);
+    let verdicts: HashMap<String, crate::verdict::Verdict> = crate::verdict::all(store, installed)?
+        .into_iter()
+        .map(|v| (v.model.clone(), v))
+        .collect();
     let last_runs = store.last_run_by_model()?;
     let names: Vec<String> = installed.iter().map(|m| m.name.clone()).collect();
     let mut out = Vec::new();
@@ -414,52 +459,42 @@ pub fn cards(store: &Store, installed: &[ModelRecord]) -> Result<Vec<Card>> {
             continue;
         }
         let st = standing(&l, &m.name, &avoided, &trial);
-        let own: Vec<f64> = rounds
-            .iter()
-            .filter(|r| r.model.as_deref() == Some(&m.name) && r.tuning.is_none())
-            .filter_map(rate)
-            .take(2)
-            .collect();
         let promote_key = format!("promote:{}", m.name);
         let out_key = format!("out:{}", m.name);
-        if let Some(u) = usual {
-            let beat = own.len() == 2 && own.iter().all(|r| *r > u);
-            let behind = own.len() == 2 && own.iter().all(|r| *r < u);
-            if beat
-                && st.promoted_for.is_empty()
+        if let Some(v) = verdicts.get(&m.name) {
+            use crate::verdict::Answer;
+            let skill = v.skill.clone().unwrap_or_else(|| "general".into());
+            if v.answer == Answer::Yes
+                && !v.trial_undecided
+                && !st.promoted_for.contains(&skill)
                 && st.group != Group::Retired
                 && !snoozed(&promote_key)
             {
-                let skill = best_skill(&scores, &m.name).unwrap_or_else(|| "general".into());
                 out.push(Card {
                     key: promote_key,
                     model: m.name.clone(),
                     kind: "promote".into(),
-                    title: format!("Promote {}?", m.name),
-                    why: format!(
-                        "On its own it passed {:.0}% and {:.0}% of the bench in its last two rounds, against {:.0}% for your usual line-up.",
-                        own[0] * 100.0,
-                        own[1] * 100.0,
-                        u * 100.0
+                    title: format!(
+                        "Bench says Yes: {} for {}",
+                        m.name,
+                        crate::reputation::skill_label(&skill)
                     ),
+                    why: match &v.replaces {
+                        Some(r) => format!("{} Promoting it replaces {r} for that work.", v.why),
+                        None => v.why.clone(),
+                    },
                     suggest: skill,
                 });
                 continue;
             }
-            if behind && !st.promoted_for.is_empty() && !snoozed(&out_key) {
+            if v.answer == Answer::Undo && !snoozed(&out_key) {
                 out.push(Card {
                     key: out_key,
                     model: m.name.clone(),
                     kind: "move-out".into(),
-                    title: format!("Move {} to Reserve?", m.name),
-                    why: format!(
-                        "It is promoted for {}, but its last two bench rounds ({:.0}% and {:.0}%) fell behind your usual line-up ({:.0}%).",
-                        st.promoted_for.join(", "),
-                        own[0] * 100.0,
-                        own[1] * 100.0,
-                        u * 100.0
-                    ),
-                    suggest: "reserve".into(),
+                    title: format!("Undo the promotion of {}?", m.name),
+                    why: v.why.clone(),
+                    suggest: "unpromote".into(),
                 });
                 continue;
             }
@@ -589,6 +624,63 @@ mod tests {
         unplace(&store, "tiny:1b").unwrap();
         let l = load(&store).unwrap();
         assert_eq!(standing(&l, "tiny:1b", &avoid, &[]).group, Group::Reserve);
+    }
+
+    #[test]
+    fn one_model_is_promoted_for_each_kind_of_work() {
+        let store = Store::open_in_memory().unwrap();
+        place(
+            &store,
+            "a",
+            Group::InUse,
+            vec!["coding".into(), "writing".into()],
+            "",
+        )
+        .unwrap();
+        let l = load(&store).unwrap();
+        assert_eq!(
+            replaces(&l, "b", &["coding".into()]),
+            vec![("coding".to_string(), "a".to_string())]
+        );
+        place(&store, "b", Group::InUse, vec!["coding".into()], "").unwrap();
+        let l = load(&store).unwrap();
+        assert_eq!(promoted(&l, "coding").as_deref(), Some("b"));
+        assert_eq!(promoted(&l, "writing").as_deref(), Some("a"));
+        assert_eq!(l.placed["a"].promoted_for, vec!["writing".to_string()]);
+        let p = promotions(&l);
+        assert_eq!(p.len(), 2);
+
+        // Undo one kind, then all; the model stays in use.
+        unpromote(&store, "a", "writing").unwrap();
+        let l = load(&store).unwrap();
+        assert_eq!(promoted(&l, "writing"), None);
+        assert_eq!(l.placed["a"].group, Group::InUse);
+        unpromote(&store, "b", "").unwrap();
+        assert!(promotions(&load(&store).unwrap()).is_empty());
+
+        // A removed model leaves the line-up.
+        place(&store, "b", Group::InUse, vec!["coding".into()], "").unwrap();
+        set_takes_turns(&store, "b", true).unwrap();
+        forget(&store, "b").unwrap();
+        let l = load(&store).unwrap();
+        assert!(!l.placed.contains_key("b") && !l.turn_models.contains("b"));
+    }
+
+    #[test]
+    fn a_tried_model_waiting_for_you_stays_on_trial() {
+        let store = Store::open_in_memory().unwrap();
+        let mut s = crate::scout::load(&store).unwrap();
+        let mut t = crate::scout::Trial::new("new:9b", None, "fills a gap");
+        t.state = "tried".into();
+        s.trials.push(t);
+        crate::scout::save(&store, &s).unwrap();
+        let trial = on_trial(&store).unwrap();
+        assert_eq!(trial, vec!["new:9b".to_string()]);
+        let l = load(&store).unwrap();
+        assert_eq!(standing(&l, "new:9b", &[], &trial).group, Group::OnTrial);
+        assert!(never(&l, &[], &trial).iter().any(|a| a.model == "new:9b"));
+        crate::scout::decide(&store, "new:9b", true).unwrap();
+        assert!(on_trial(&store).unwrap().is_empty());
     }
 
     #[test]

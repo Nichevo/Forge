@@ -28,10 +28,11 @@ pub async fn page(State(shared): State<Arc<Shared>>) -> ApiResult {
         .iter()
         .map(|t| scout::verdict(t, s.to_beat))
         .collect();
+    let answers = bench_answers(&shared.store()?)?;
     let advice: Vec<Option<String>> = s
         .trials
         .iter()
-        .map(|t| t.undecided().then(|| scout::advice(t, s.to_beat).1))
+        .map(|t| t.undecided().then(|| advice_for(t, s.to_beat, &answers).1))
         .collect();
     let next = s
         .last_look
@@ -107,7 +108,10 @@ pub(crate) fn waiting_for(shared: &Shared) -> anyhow::Result<String> {
         h => format!("{} PM", h - 12),
     };
     let mut why = Vec::new();
-    if forge_core::bench::settings(&shared.store()?)?.skipping() {
+    let bench = forge_core::bench::settings(&shared.store()?)?;
+    if bench.mode() != forge_core::bench::Mode::On {
+        why.push("the bench to be switched On (it is set to run only when you press Run, or off); Try now still works".to_string());
+    } else if bench.skipping() {
         why.push("tomorrow night, since you skipped tonight".to_string());
     }
     if !models.in_trial_hours(chrono::Local::now().hour()) {
@@ -274,6 +278,10 @@ pub async fn decide(
         }
         store.forget_model(be.name(), &b.model)?;
         store.forget_variety_model(&b.model)?;
+        if !store.list_models(None)?.iter().any(|m| m.name == b.model) {
+            forge_core::lineup::forget(&store, &b.model)?;
+            crate::lineup_api::forget_cards();
+        }
     }
     Ok(Json(json!({"trial": t})))
 }
@@ -454,7 +462,8 @@ async fn tick(shared: &Arc<Shared>) -> anyhow::Result<()> {
         .in_trial_hours(chrono::Local::now().hour());
     let away = forge_core::resources::idle_seconds().is_none_or(|s| s >= IDLE_FOR);
     let bench_running = forge_core::bench::rounds(&store)?.iter().any(|r| !r.done());
-    let skipped = forge_core::bench::settings(&store)?.skipping();
+    // Skip tonight, or a bench that isn't On: no trial by itself.
+    let skipped = !forge_core::bench::settings(&store)?.runs_by_itself();
     if !night || !away || busy(shared) || bench_running || skipped {
         return Ok(());
     }
@@ -616,17 +625,59 @@ async fn remind_undecided(shared: &Arc<Shared>, s: &scout::State) -> anyhow::Res
     Ok(())
 }
 
+fn bench_answers(
+    store: &forge_core::store::Store,
+) -> anyhow::Result<Vec<forge_core::verdict::Verdict>> {
+    forge_core::verdict::all(store, &crate::lineup_api::installed(store)?)
+}
+
+/// Forge's suggestion for a tried model: the bench's answer when it has
+/// one (the same Yes / No / Not sure as Models › Bench), else the scout's.
+fn advice_for(
+    t: &Trial,
+    to_beat: Option<(usize, usize)>,
+    verdicts: &[forge_core::verdict::Verdict],
+) -> (bool, String) {
+    use forge_core::verdict::Answer;
+    let Some(v) = verdicts.iter().find(|v| v.model == t.model) else {
+        return scout::advice(t, to_beat);
+    };
+    let more = if v.another_round {
+        " Forge runs a second round by itself while the bench is On, then answers Yes or No."
+    } else {
+        ""
+    };
+    match v.answer {
+        Answer::Yes => (
+            true,
+            format!(
+                "Yes, promote it for {}. {}",
+                forge_core::reputation::skill_label(v.skill.as_deref().unwrap_or("general")),
+                v.why
+            ),
+        ),
+        Answer::No => (false, format!("No, remove it. {}", v.why)),
+        _ => (false, format!("Not sure yet. {}{more}", v.why)),
+    }
+}
+
 /// Tried models waiting for your Keep or Remove, with Forge's advice: for
 /// the Inbox.
 pub(crate) fn to_decide(store: &forge_core::store::Store) -> anyhow::Result<serde_json::Value> {
     let s = scout::load(store)?;
+    if !s.trials.iter().any(Trial::undecided) {
+        return Ok(json!([]));
+    }
+    let verdicts = bench_answers(store)?;
     Ok(json!(s
         .trials
         .iter()
         .filter(|t| t.undecided())
         .map(|t| {
-            let (keep, advice) = scout::advice(t, s.to_beat);
+            let (keep, advice) = advice_for(t, s.to_beat, &verdicts);
+            let v = verdicts.iter().find(|v| v.model == t.model);
             json!({
+                "verdict": v,
                 "model": t.model, "gb": t.gb, "why": t.why, "state": t.state,
                 "tried_at": t.tried_at, "by_you": t.by_you,
                 "result": scout::verdict(t, s.to_beat),
