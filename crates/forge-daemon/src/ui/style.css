@@ -859,6 +859,18 @@ select.bd-move { font-size: 12px; padding: 3px 6px; }
 .bench-bars { display: flex; align-items: flex-end; gap: 3px; height: 64px; border-bottom: 1px solid var(--line, #8884); }
 .bench-bars span { flex: 1; max-width: 18px; background: var(--accent); border-radius: 2px 2px 0 0; opacity: .8; }
 .bench-bars span:last-child { opacity: 1; }
+/* The bench's one switch and the line saying what runs next. */
+.switch3 { display: inline-flex; border: 1px solid var(--line, #8884); border-radius: 8px; overflow: hidden; }
+.switch3 button { border: 0; border-radius: 0; background: var(--panel); color: var(--text); padding: 6px 12px; margin: 0; }
+.switch3 button + button { border-left: 1px solid var(--line, #8884); }
+.switch3 button.sel { background: var(--accent); color: #fff; font-weight: 600; }
+.bench-next { margin: 8px 0 10px; padding: 8px 12px; border-radius: 8px; font-size: 13px; background: var(--panel-2); }
+.bench-next.on { background: #2f8a4c18; }
+.bench-next.manual { background: #b7791f18; }
+.pill.answer { font-weight: 700; text-transform: uppercase; letter-spacing: .03em; }
+.promo-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+.promo { border: 1px solid var(--line, #8884); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 4px; }
+.promo.on { border-color: var(--accent); }
 tr.clickable { cursor: pointer; }
 @media (max-width: 640px) { .bench-top { grid-template-columns: 1fr; } }
 

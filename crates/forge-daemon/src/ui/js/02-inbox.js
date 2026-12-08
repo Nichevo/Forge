@@ -262,9 +262,9 @@ async function home() {
         title: "#" + t.id + " " + t.title, sub: t.proposal ? "Wants to split into steps" : t.waiting ? t.waiting.why.replace(/^It asked you: /, "") : "Waiting for you", at: t.updated_at, project: t.project, t })),
       ...(s.epic_reviews || []).filter((e) => inProject(e.project)).map((e) => ({ key: "e:" + e.id, tag: ["Plan", "q"], title: "Epic #" + e.id + " " + e.goal,
         sub: planWaitWords(e), project: e.project, epicReview: e })),
-      ...(currentProject ? [] : s.scout_decide || []).map((m) => ({ key: "m:" + m.model, tag: ["Keep?", "q"], title: m.model,
+      ...(currentProject ? [] : s.scout_decide || []).map((m) => ({ key: "m:" + m.model, tag: [m.verdict && m.verdict.answer === "yes" ? "Promote?" : "Keep?", "q"], title: m.model,
         sub: "Tested: " + m.advice, at: m.tried_at, scoutModel: m })),
-      ...(currentProject ? [] : s.lineup_decide || []).map((c) => ({ key: "l:" + c.key, tag: [c.kind === "promote" ? "Promote?" : "Move out?", "q"], title: c.model,
+      ...(currentProject ? [] : s.lineup_decide || []).map((c) => ({ key: "l:" + c.key, tag: [c.kind === "promote" ? "Promote?" : c.suggest === "unpromote" ? "Undo?" : "Move out?", "q"], title: c.model,
         sub: c.why, lineupCard: c })),
       ...(currentProject ? [] : s.budget_decide || []).map((d) => ({ key: "b:" + d.epic, tag: ["Budget", "risky"], title: "Epic #" + d.epic + " " + d.goal,
         sub: d.paused ? "Paused: its " + d.standing.by + " budget is used up" : Math.round(d.standing.share * 100) + "% of its " + d.standing.by + " budget used", budget: d })),
@@ -322,7 +322,10 @@ async function home() {
 function backgroundLine(b) {
   if (!b) return null;
   const r = b.round;
-  const what = r ? (r.label === "scout" ? "Trying " + (r.model || "a new model") + " on the bench" : "Bench round" + (r.model ? " on " + r.model : "")) + ": " + r.done + " of " + r.total + " done."
+  const what = r ? (r.label === "scout" ? "Trying " + (r.model || "a new model") + " on the bench"
+    : r.label === "check-up" ? "Bench check-up of " + r.model + ", promoted"
+    : r.label === "second-look" ? "Second bench round of " + r.model + ", to settle a close call"
+    : "Bench round" + (r.model ? " on " + r.model : "")) + ": " + r.done + " of " + r.total + " done."
     : b.downloading ? "Downloading " + b.downloading.model + " for its trial" + (b.downloading.progress != null ? " (" + b.downloading.progress + "%)" : "") + "."
     : b.trials_waiting && b.trials_waiting.length ? "Waiting to try " + b.trials_waiting.join(" and ") + ". " + (b.waiting_for || "")
     : b.skip_until ? "Bench and model trials skipped tonight."
@@ -334,8 +337,8 @@ function backgroundLine(b) {
       r && h("button", { class: "small", title: "Stop this round now; what has finished is kept", onclick: act(() => api("POST", "/api/bench/stop", { batch: r.batch }), "Bench round stopped") }, "Stop"),
       b.skip_until ? h("button", { class: "small", onclick: act(() => api("POST", "/api/bench/skip", { on: false }), "Tonight's bench is back on") }, "Don't skip")
         : h("button", { class: "small", title: "No bench round or model trial for the next 20 hours", onclick: act(() => api("POST", "/api/bench/skip", { on: true }), "Skipping tonight's bench") }, "Skip tonight"),
-      b.nightly && h("button", { class: "small", title: "No bench round each night; model trials still run, and you can run the bench yourself in Models › Bench",
-        onclick: act(() => api("POST", "/api/bench", { nightly: false }), "Nightly bench off. Turn it back on in Models › Bench") }, "Nightly off"),
+      b.mode === "on" && h("button", { class: "small", title: "Nothing runs the bench by itself any more (no nightly round, trials or check-ups); you can still run it yourself in Models › Bench",
+        onclick: act(() => api("POST", "/api/bench", { mode: "manual" }), "The bench now runs only when you press Run. Switch it back On in Models › Bench") }, "Only when I press Run"),
       h("a", { href: "#/models" }, "Bench")));
 }
 
@@ -731,14 +734,17 @@ function scoutDecideCard(m) {
   }, done);
   const reserveBtn = h("button", { title: "Keep it on the PC, but Forge doesn't use it" }, "Reserve");
   reserveBtn.onclick = keepAs("reserve", {}, m.model + " kept in reserve");
-  const skill = select(Object.entries(SKILL_TEXT), "general", { "aria-label": "Kind of work", style: "width:auto" });
-  const promoteBtn = h("button", { title: "Keep it and have Forge pick it first for this kind of work" }, "Promote for");
+  const yes = m.verdict && m.verdict.answer === "yes";
+  const skill = select(Object.entries(SKILL_TEXT), yes && m.verdict.skill || "general", { "aria-label": "Kind of work", style: "width:auto" });
+  const promoteBtn = h("button", { class: yes ? "primary" : "", title: "Keep it and have Forge pick it first for this kind of work" }, "Promote for");
+  if (yes) keepBtn.classList.remove("primary");
   promoteBtn.onclick = (ev) => keepAs("in_use", { promoted_for: [skill.value] }, m.model + " promoted for " + (SKILL_TEXT[skill.value] || skill.value))(ev);
   return h("div", { class: "card" },
     h("div", { class: "row spread" }, h("h3", {}, m.model), m.gb ? h("span", { class: "muted small" }, m.gb + " GB on the disk") : ""),
     h("p", { class: "small muted" }, m.by_you ? "You asked Forge to try this model." : "The model scout picked it: " + m.why + "."),
     h("p", {}, h("b", {}, "Result: "), m.result),
-    h("p", {}, h("b", {}, "Forge suggests: "), m.advice),
+    h("p", {}, m.verdict && answerPill(m.verdict.answer), " ", h("b", {}, "Forge suggests: "), m.advice),
+    yes && m.verdict.replaces && h("p", { class: "small warn-text" }, "Promoting it for " + skillText(m.verdict.skill) + " replaces " + m.verdict.replaces + "."),
     h("p", { class: "muted small" }, "Keep leaves it in your model list for tasks to use. Promote also has Forge pick it first for one kind of work. Reserve keeps it on the PC but unused. Remove deletes it from the PC. Nothing happens until you choose."),
     h("div", { class: "row", style: "flex-wrap:wrap" }, keepBtn, h("span", { class: "row", style: "gap:4px" }, skill, promoteBtn), reserveBtn, removeBtn, h("a", { href: "#/models", class: "button" }, "See the bench")));
 }
