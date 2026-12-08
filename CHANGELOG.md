@@ -11,6 +11,19 @@ file, so every pull request adds its lines under the version it will ship in.
 - **Close calls settle themselves.** While the bench is On, a model with one close round gets a second round by itself after the nightly round, and then a Yes or No.
 - **Promotions handled properly.** One model is promoted for each kind of work: promoting another replaces it, and the bench and the Inbox say which first (before, the newest silently won). Models gains **Picked first for each kind of work**, with each promoted model's last bench answer and **Undo**. Each promoted model gets a weekly check-up round while the bench is On; behind twice, it shows **Undo?** and an Inbox card asks whether to undo it. Promoting a scout model also keeps it, so you are no longer asked Keep or Remove afterwards. A tried model waiting for your Keep or Remove stays On trial instead of quietly being used for real work. A model removed from the PC loses its promotion. The line-up's promotions can be undone one kind of work at a time.
 
+## 0.58.0
+
+- **Home, a simple first page.** The ask box is always at the top, even when something needs you (it used to hide behind "+ New" in the Inbox). The full Inbox, with its reading pane and keys, is the tab beside it.
+- **One box, and Forge guesses the kind.** Type what you want and Forge says whether it will answer now, do it as a task, plan it as an epic or repeat it, and why. One press changes it. Quick answers carry on in the same box.
+- **Your usual.** Save asks you run often and put one in the box with a press. Asks you typed more than once lately are offered with a +.
+- **Boxes for the day.** Needs you (allow, refuse or answer the first two right there), Working now, Results to read, Coming up, Forge noticed, This PC and Projects. **Edit Home** moves or hides them.
+- **+ New on every page.** It, N and Tasks › New task all bring you to the ask box with the cursor in it.
+- **One status line** in place of stacked banners: green when all is well, amber when Forge holds back, red for problems. Open it for the detail and the New tasks switch.
+- **Answers first.** A task's page in Simple folds where it runs, its project, Python and model under **Setup**; Deep opens it.
+- **Settings has a list of its sections** down the side and a filter box. **Tasks has a search box.** The bell shows how many notifications you haven't seen.
+- **★ Important results don't get lost.** To read has chips for All, ★ Important, Mine, Schedules and Forge's own (remembered). Star a result and it stays at the top until you read it, however old and however many (others show for three days, 15 at most), and your phone gets a ping when it finishes. Star an ask before it runs (☆ Important by Start), or make a schedule's results important (its ··· menu) or a project's (Project settings). Important results are their own kind in notification settings.
+- **Mark unread** on a finished task puts it back in Results to read. Project cards say "1 run", and the built-in inbox project no longer shows as one.
+
 ## 0.57.0
 
 - **How fast the pair agreed.** A research pair's page shows, under its meters, how many turns it took for both to reach the bar, how far apart they were after the first review, how fast that gap closed each round, and the model time used, with a chart of the drafter's and the reviewer's % turn by turn against the bar. Click a dot to read that turn in the debate; the folded **See the debate** row gets a small line of the reviewer's % too.

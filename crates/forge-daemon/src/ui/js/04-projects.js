@@ -19,24 +19,9 @@ function sparkline(days) {
   const max = Math.max(...days), W = 120, H = 22, bw = W / days.length;
   const total = days.reduce((a, b) => a + b, 0);
   return h("div", { class: "row small muted", style: "gap:6px" },
-    svgEl("svg", { class: "spark", viewBox: "0 0 " + W + " " + H, width: W, height: H, role: "img", "aria-label": total + " runs in the last 30 days" },
+    svgEl("svg", { class: "spark", viewBox: "0 0 " + W + " " + H, width: W, height: H, role: "img", "aria-label": total + (total === 1 ? " run" : " runs") + " in the last 30 days" },
       days.map((n, i) => n > 0 && svgEl("rect", { x: (i * bw + 0.5).toFixed(1), width: Math.max(bw - 1, 1).toFixed(1), y: (H - Math.max(2, H * n / max)).toFixed(1), height: Math.max(2, H * n / max).toFixed(1) }))),
-    total + " runs in 30 days");
-}
-
-function projectCards(data) {
-  const list = data.projects.filter((p) => p.tasks || p.name !== "inbox" || p.queued);
-  if (!list.length) return "";
-  return h("div", {},
-    h("div", { class: "row spread" }, h("h2", {}, "Projects"), h("a", { href: "#/projects/new", class: "small" }, "New project")),
-    h("div", { class: "pcards" }, list.map((p) => h("button", { class: "pcard", style: "--pc:" + p.color, onclick: () => { setProject(p.name); render(true); } },
-      h("div", { class: "row spread" }, h("strong", {}, p.name),
-        p.waiting ? h("span", { class: "pill attention" }, p.waiting + " need" + (p.waiting === 1 ? "s" : "") + " you") : h("span", { class: "muted small" }, p.priority === "normal" ? "" : p.priority + " priority")),
-      h("div", { class: "muted small mono" }, p.name === "inbox" && !p.root ? "Quick asks from Home" : p.root || "No folder"),
-      h("div", { class: "small" }, p.running + " running · " + p.queued + " queued" + (p.epics ? " · " + p.epics + " epic" + (p.epics === 1 ? "" : "s") : "")),
-      h("div", { class: "muted small" }, p.next_schedule ? "Next: " + p.next_schedule.title + ", " + p.next_schedule.local : p.schedules ? "Schedules paused" : "No schedules"),
-      h("div", { class: "muted small" }, monthCost(p.cost_month, data.currency) + (p.last_active ? " · active " + ago(p.last_active) : "")),
-      sparkline(p.runs_30d)))));
+    total + (total === 1 ? " run" : " runs") + " in 30 days");
 }
 
 function projectExtras(p) {
@@ -71,6 +56,10 @@ async function projectSettings(name) {
         field("Colour", color),
         h("div", { class: "grow" }, field("Priority", prio))),
       h("h3", {}, "Defaults for new tasks"),
+      !isNew && h("label", { class: "row small", style: "gap:6px;margin:0 0 8px" },
+        h("input", { type: "checkbox", style: "width:auto", checked: (await importantNames()).projects.includes(p.name) || null,
+          onchange: (e) => setImportantName("project", p.name, e.target.checked)() }),
+        "Results are important by default: they stay at the top of To read until read, and ping your phone"),
       h("div", { class: "row", style: "gap:12px;flex-wrap:wrap" },
         h("div", { class: "grow" }, field("Role", role)),
         h("div", { class: "grow" }, field("Where it runs", backend)),

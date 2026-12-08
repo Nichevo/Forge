@@ -256,6 +256,33 @@ const HELP = {
     "Each page has a **Simple / Deep** switch at the top right. Simple shows what you need to decide or know. Deep adds the working underneath: tool calls, run details, raw numbers and evidence.",
     "Each page remembers its own switch. This sets what pages start as, in this window (the app and each browser keep their own).",
   ],
+  // Home
+  "Needs you": [
+    "Questions, approvals and choices waiting for you, newest first. The first two have their buttons right here: **Allow** or **Refuse** an action, or answer a question. Press any other line to open it in the Inbox.",
+  ],
+  "Working now": [
+    "What is running on each PC now, with the step it is on and its model, then the next few queued tasks and what each waits for. **Board** shows the same by place, and lets you move waiting work to another PC.",
+  ],
+  "Results to read": [
+    "Work that finished since you last looked. Press one to open it; it leaves this list once opened, or when you press **File away**. **Mark unread** on a task's page puts it back.",
+    "The chips show **All**, **★ Important**, **Mine** (what you asked for), **Schedules** or **Forge's own** (bench rounds, model trials and look-back replays). Forge remembers the one you picked.",
+    "**★ Important** results come first and stay until you read them, however old and however many (others show for three days, 15 at most), and your phone gets a ping when one finishes. Star a result with ☆, star an ask before it runs with **☆ Important** by the Start button, or make all of a schedule's results important (its ··· menu) or a project's (Project settings).",
+  ],
+  "Coming up": [
+    "Schedules and tasks set to start later, over the next two days, at your PC's time. A run in your quiet hours waits until they end. The bench or a model trial running at night shows here too, with **Skip tonight**.",
+  ],
+  "Forge noticed": [
+    "Problems Forge found that it could fix for you, such as a nearly full drive or a failing schedule. Open **All** for the full list with **Do it** and **Not now**.",
+  ],
+  "This PC": [
+    "How much of the PC's GPU memory, CPU and RAM is in use now, whether your other PCs are reachable, and the last bench round. **Live use** has the graphs.",
+  ],
+  "Projects": [
+    "Your projects with what needs you, what is working and runs over the last 30 days. Press one to see Home for that project alone: its own ask box, saved commands and work.",
+  ],
+  "Quick answers": [
+    "Questions answered straight away by a model with no tools: it can't read files, run anything or look at the web. Ask a follow-up in the box above while **Answer now** is picked. **Make it a task** carries the chat over when work is needed.",
+  ],
 };
 
 // Paragraphs with **bold** and `code` parts.

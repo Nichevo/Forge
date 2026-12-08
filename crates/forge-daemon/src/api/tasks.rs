@@ -400,6 +400,10 @@ pub(super) struct AddTask {
     pair_threshold: Option<u32>,
     #[serde(default)]
     pair_rounds: Option<u32>,
+    /// Its result is important: kept at the top of To read until read,
+    /// and it pings your phone when it finishes.
+    #[serde(default)]
+    important: bool,
 }
 
 pub(super) fn yes() -> bool {
@@ -527,6 +531,11 @@ pub(super) async fn add_task(
     } else if b.minds && forge_core::minds::allowed(&task) {
         store.set_task_minds(task.id, 1)?;
         task.minds = 1;
+    }
+    if b.important {
+        let mut imp = crate::gui_api::Important::read(&store)?;
+        imp.set(task.id, true);
+        imp.save(&store)?;
     }
     if !b.docs.is_empty() {
         let mut links = forge_core::docs::Links::load(&store)?;
@@ -695,6 +704,8 @@ pub(super) async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i
             None => None,
         },
         "may_split": forge_core::steps::may_split(&store, &task),
+        // Starred: kept at the top of To read, and it pings your phone.
+        "important": crate::gui_api::Important::read(&store)?.is(&task),
         // Two minds: the two answers this task merges.
         "minds": minds_of(&store, &task)?,
         // Research pair: its rounds.
