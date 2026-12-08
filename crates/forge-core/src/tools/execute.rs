@@ -316,7 +316,7 @@ impl Toolbox {
             .ok_or_else(|| anyhow!("image generation is not set up"))?;
         if comfy.cfg.free_gpu && comfy.cfg.is_local() {
             for b in &self.free_before_image {
-                let _ = b.unload_all().await;
+                let _ = b.unload_own(&[]).await;
             }
         }
         let req = crate::images::ImageRequest {

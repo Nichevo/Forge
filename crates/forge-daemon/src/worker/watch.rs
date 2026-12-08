@@ -29,6 +29,9 @@ pub(crate) async fn watch_stepping_aside(shared: Arc<Shared>) {
             .all(|(t, _)| t.paused.is_some());
         if !unloaded && all_paused && shared.env.config.limits.unload_when_stepping_aside {
             unloaded = true;
+            // Only Forge's own models: one another app is using (the model
+            // you have open in Open WebUI, say) stays loaded for it.
+            let keep = models_others_use(&shared);
             for b in shared
                 .env
                 .config
@@ -37,10 +40,12 @@ pub(crate) async fn watch_stepping_aside(shared: Arc<Shared>) {
                 .filter(|b| b.is_local() && b.kind == BackendKind::Ollama)
             {
                 if let Ok(backend) = Backend::connect(b) {
-                    match backend.unload_all().await {
-                        Ok(n) if n > 0 => {
-                            eprintln!("unloaded {n} model(s) from {} to step aside", b.name)
-                        }
+                    match backend.unload_own(&keep).await {
+                        Ok(gone) if !gone.is_empty() => eprintln!(
+                            "unloaded Forge's {} from {} to step aside",
+                            gone.join(", "),
+                            b.name
+                        ),
                         Ok(_) => {}
                         Err(e) => eprintln!("could not unload models from {}: {e:#}", b.name),
                     }
@@ -48,6 +53,67 @@ pub(crate) async fn watch_stepping_aside(shared: Arc<Shared>) {
             }
         }
     }
+}
+
+/// Models other apps on this PC have used through Ollama lately.
+fn models_others_use(shared: &Shared) -> Vec<String> {
+    shared
+        .ai_now
+        .locked()
+        .runs
+        .iter()
+        .filter(|r| r.source == "Ollama")
+        .flat_map(|r| r.model.split(", ").map(str::to_string).collect::<Vec<_>>())
+        .filter(|m| !m.is_empty())
+        .collect()
+}
+
+/// Readings in a row (two seconds apart) a busy CPU or GPU must keep up
+/// before Forge steps aside for it: a moment's spike (a page loading, a
+/// model warming up, a quick question in another app) is not a reason.
+const BUSY_HITS: u32 = 10;
+
+/// When the GPU is busy with another app's model work that Forge can name
+/// (Open WebUI through Ollama, InvokeAI), say so instead of "something
+/// else".
+fn name_gpu_users(shared: &Shared, a: &forge_core::resources::AsideWhy) -> String {
+    if !a.gpu_busy || !a.why.starts_with("something else") {
+        return a.why.clone();
+    }
+    let recent = Utc::now() - chrono::Duration::seconds(15);
+    let runs: Vec<forge_core::ai_use::AiRun> = shared
+        .ai_now
+        .locked()
+        .runs
+        .iter()
+        .filter(|r| r.app != forge_core::ai_use::tracker::UNKNOWN_GPU && r.ended_at >= recent)
+        .cloned()
+        .collect();
+    if runs.is_empty() {
+        return a.why.clone();
+    }
+    let names = shared
+        .store()
+        .and_then(|s| s.caller_names())
+        .unwrap_or_default();
+    let mut who: Vec<String> = Vec::new();
+    for r in &runs {
+        let n = forge_core::ai_use::app_name(&r.app, &names);
+        let n = if r.model.is_empty() {
+            n
+        } else {
+            format!("{n} ({})", r.model)
+        };
+        if !who.contains(&n) {
+            who.push(n);
+        }
+    }
+    let rest = a
+        .why
+        .strip_prefix("something else")
+        .unwrap_or(&a.why)
+        .to_string();
+    format!("{}{rest}", who.join(" and "))
 }
 
 /// Take a reading of this PC every two seconds, for the limits and the
@@ -80,15 +146,17 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                     .values()
                     .any(|(t, _)| t.paused.is_none())
                     || forge_core::backend::own_model_work(Duration::from_secs(6));
-                let why = r.step_aside(limits, generating);
+                let why = r.step_aside_why(limits, generating);
+                let named = why.as_ref().map(|a| name_gpu_users(&shared, a));
                 {
                     let mut now = shared.stepping_aside.locked();
                     match why {
-                        Some(why) => {
+                        Some(a) => {
                             clear = 0;
                             hits += 1;
-                            if hits >= 2 || now.is_some() {
-                                *now = Some(why);
+                            let need = if a.firm { 2 } else { BUSY_HITS };
+                            if hits >= need || now.is_some() {
+                                *now = named;
                             }
                         }
                         None => {

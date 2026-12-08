@@ -2279,3 +2279,88 @@ async fn ai_use_shows_every_app_and_names_them() {
         .iter()
         .any(|g| g["name"] == "Open WebUI"));
 }
+
+/// A fake Ollama with one model loaded and idle, that records unloads.
+async fn fake_ollama_with_a_loaded_model(unloaded: Arc<std::sync::Mutex<Vec<Value>>>) -> String {
+    use axum::routing::{get, post};
+    let expires = (chrono::Utc::now() + chrono::Duration::minutes(4)).to_rfc3339();
+    let router = axum::Router::new()
+        .route(
+            "/api/ps",
+            get(move || {
+                let expires = expires.clone();
+                async move {
+                    axum::Json(
+                        json!({"models": [{"name": "gemma3:27b", "size": 20_000_000_000u64,
+                        "size_vram": 20_000_000_000u64, "expires_at": expires}]}),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/api/generate",
+            post(move |axum::Json(b): axum::Json<Value>| {
+                let unloaded = unloaded.clone();
+                async move {
+                    unloaded.lock().unwrap().push(b);
+                    axum::Json(json!({"done": true}))
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn an_idle_loaded_model_says_when_it_frees_and_can_be_freed_now() {
+    let unloaded = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let ollama = fake_ollama_with_a_loaded_model(unloaded.clone()).await;
+    let paths = temp_paths("free-model");
+    let (base, _shared) = start_with(
+        paths.clone(),
+        &format!("[[backends]]\nname = \"local\"\nkind = \"ollama\"\nurl = \"{ollama}\"\n"),
+    )
+    .await;
+    let c = local_client(base, &paths).await;
+    let (code, r) = c.get("/api/resources").await;
+    assert_eq!(code, 200);
+    let row = r["gpu_now"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["model"] == "gemma3:27b")
+        .cloned()
+        .unwrap_or_else(|| panic!("{}", r["gpu_now"]));
+    // Nobody is at work on it: it only sits loaded, and can be let go.
+    assert_eq!(row["state"], "loaded", "{row}");
+    assert_eq!(row["can_free"], true, "{row}");
+    assert!(row["expires_at"].is_string(), "{row}");
+    assert!(row["vram_mb"].as_u64().unwrap() > 18_000, "{row}");
+
+    let (code, r) = c
+        .post(
+            "/api/resources/free-model",
+            json!({"backend": "local", "model": "gemma3:27b"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let sent = unloaded.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["model"], "gemma3:27b");
+    assert_eq!(sent[0]["keep_alive"], 0);
+
+    // A model server that isn't there says so.
+    let (code, r) = c
+        .post(
+            "/api/resources/free-model",
+            json!({"backend": "nowhere", "model": "gemma3:27b"}),
+        )
+        .await;
+    assert_eq!(code, 404, "{r}");
+    assert!(
+        r["error"].as_str().unwrap_or("").contains("nowhere") || r.to_string().contains("nowhere"),
+        "{r}"
+    );
+}

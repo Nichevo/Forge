@@ -145,9 +145,14 @@ impl Tracker {
                 last_active: t.at,
                 ports: BTreeSet::new(),
             });
-            // A connection that sits idle (kept open for reuse) is not work:
-            // only count it when a model was asked or the GPU is busy.
-            let working = app == UNKNOWN_GPU || !not_forge.is_empty() || busy > 10;
+            // A connection that sits idle (kept open for reuse, or an app
+            // that only checks in now and then) is not work: only count it
+            // when a model was asked, or the GPU is busy while a model of
+            // someone other than Forge is loaded. With no such model loaded,
+            // a busy GPU is some other program's doing.
+            let working = app == UNKNOWN_GPU
+                || !not_forge.is_empty()
+                || (busy > 10 && !loaded_not_forge.is_empty());
             if working {
                 o.last_active = t.at;
                 o.run.ended_at = t.at;
@@ -157,7 +162,7 @@ impl Tracker {
                 o.ports.extend(p);
             }
             o.run.requests = o.ports.len() as i64;
-            if let Some(m) = model {
+            if let Some(m) = model.filter(|_| working) {
                 if o.run.model.is_empty()
                     || (!not_forge.is_empty() && !o.run.model.split(", ").any(|x| x == m))
                 {
@@ -200,12 +205,19 @@ impl Tracker {
         out
     }
 
-    /// Runs going on now.
+    /// Runs going on now. An app that is connected but has done no work
+    /// yet is left out, as it would be once it ends. A run's `ended_at` is
+    /// the last time its app was seen at work, so one that is older than a
+    /// few seconds means the app is connected but idle.
     pub fn open_runs(&self) -> Vec<AiRun> {
         self.open
             .values()
             .filter(|o| {
-                o.run.app != UNKNOWN_GPU || (o.run.ended_at - o.run.started_at).num_seconds() >= 10
+                if o.run.app == UNKNOWN_GPU {
+                    (o.run.ended_at - o.run.started_at).num_seconds() >= 10
+                } else {
+                    o.run.ended_at > o.run.started_at || !o.run.model.is_empty()
+                }
             })
             .map(|o| o.run.clone())
             .collect()
@@ -317,6 +329,46 @@ mod tests {
             ));
         }
         assert!(t.tick(&tick(100, &[], &[], &[], 0)).is_empty());
+    }
+
+    #[test]
+    fn a_busy_gpu_with_no_model_loaded_is_not_the_apps_work() {
+        let mut t = Tracker::new();
+        t.tick(&tick(0, &[], &[], &[], 0));
+        // An app that checks in every few minutes stays connected while
+        // something else keeps the GPU busy; Ollama has nothing loaded.
+        for s in 1..60 {
+            t.tick(&tick(s * 2, &[("proc:newsletter.exe", 6000)], &[], &[], 30));
+        }
+        assert!(t.open_runs().is_empty(), "{:?}", t.open_runs());
+        assert!(t.tick(&tick(300, &[], &[], &[], 0)).is_empty());
+    }
+
+    #[test]
+    fn a_run_that_goes_quiet_keeps_its_last_work_time() {
+        let mut t = Tracker::new();
+        t.tick(&tick(0, &[], &[("gemma3:27b", "e1")], &[], 0));
+        t.tick(&tick(
+            2,
+            &[("proc:app.exe", 6000)],
+            &[("gemma3:27b", "e2")],
+            &[],
+            80,
+        ));
+        // Still connected, nothing asked, GPU quiet.
+        for s in 2..40 {
+            t.tick(&tick(
+                s * 2,
+                &[("proc:app.exe", 6000)],
+                &[("gemma3:27b", "e2")],
+                &[],
+                0,
+            ));
+        }
+        let now = t.open_runs();
+        assert_eq!(now.len(), 1);
+        assert_eq!(now[0].model, "gemma3:27b");
+        assert_eq!(now[0].ended_at, at(2));
     }
 
     #[test]

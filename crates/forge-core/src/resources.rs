@@ -158,6 +158,21 @@ pub struct Others {
     /// A laptop running on its battery.
     #[serde(default)]
     pub on_battery: bool,
+    /// Seconds since the keyboard or mouse was last used, where known.
+    #[serde(default)]
+    pub idle_secs: Option<u64>,
+}
+
+/// Why Forge should step aside, and how sure that is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AsideWhy {
+    pub why: String,
+    /// A game, a presentation, a program on your list, the battery: step
+    /// aside at once. Otherwise (a busy CPU or GPU) only once it has kept
+    /// up for a while, so a moment's spike doesn't stop Forge.
+    pub firm: bool,
+    /// The GPU is busy with something that isn't Forge.
+    pub gpu_busy: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -178,51 +193,98 @@ impl Reading {
     /// if it should. `forge_on_gpu`: a Forge task is generating, so a busy
     /// GPU is Forge's own doing.
     pub fn step_aside(&self, limits: &LimitsConfig, forge_on_gpu: bool) -> Option<String> {
+        self.step_aside_why(limits, forge_on_gpu).map(|a| a.why)
+    }
+
+    /// Like [`Reading::step_aside`], with how sure it is. Forge respects a
+    /// program that is actually using the PC, not one that is only open:
+    /// a full-screen app or a program on your list counts while you are at
+    /// the PC or while the PC is busy with it; left open while you are away
+    /// and the GPU and CPU are quiet, it isn't using anything Forge needs.
+    /// VRAM another program holds counts only while the GPU is busy with
+    /// something else or nearly full; idle VRAM is left to the fit check.
+    pub fn step_aside_why(&self, limits: &LimitsConfig, forge_on_gpu: bool) -> Option<AsideWhy> {
         if !limits.step_aside {
             return None;
         }
         let o = &self.others;
+        let firm = |why: String| {
+            Some(AsideWhy {
+                why,
+                firm: true,
+                gpu_busy: false,
+            })
+        };
+        let busy_util = (!forge_on_gpu)
+            .then(|| {
+                self.gpus
+                    .iter()
+                    .filter_map(|g| g.util_percent)
+                    .find(|u| *u > limits.max_other_gpu_percent)
+            })
+            .flatten();
+        let cpu_busy = o.cpu_percent > limits.max_other_cpu_percent;
+        let here = o
+            .idle_secs
+            .is_none_or(|s| s < limits.away_minutes.max(1) * 60);
+        let in_use = here || busy_util.is_some() || cpu_busy;
         if let Some(what) = &o.fullscreen {
-            return Some(format!("{what} is running"));
+            if what == "a presentation" || in_use {
+                return firm(format!("{what} is running"));
+            }
         }
         if o.on_battery && limits.step_aside_on_battery {
-            return Some("this PC is running on battery; work waits for mains power".into());
+            return firm("this PC is running on battery; work waits for mains power".into());
         }
         if let Some(name) = o.listed.first() {
-            return Some(format!(
-                "{name} is running, and it is on your step-aside list"
-            ));
+            if in_use {
+                return firm(format!(
+                    "{name} is running, and it is on your step-aside list"
+                ));
+            }
         }
-        if o.cpu_percent > limits.max_other_cpu_percent {
+        if cpu_busy {
             let top = o
                 .top
                 .first()
                 .map(|a| format!(", mostly {}", a.name))
                 .unwrap_or_default();
-            return Some(format!(
-                "other programs are using {:.0}% of the CPU{top} ([limits] max_other_cpu_percent is {:.0}%)",
-                o.cpu_percent, limits.max_other_cpu_percent
-            ));
+            return Some(AsideWhy {
+                why: format!(
+                    "other programs are using {:.0}% of the CPU{top} ([limits] max_other_cpu_percent is {:.0}%)",
+                    o.cpu_percent, limits.max_other_cpu_percent
+                ),
+                firm: false,
+                gpu_busy: false,
+            });
         }
-        if let Some(v) = o.vram_mb.filter(|v| *v > limits.max_other_vram_mb) {
-            return Some(format!(
-                "other programs hold {} of VRAM ([limits] max_other_vram_mb is {})",
-                fmt_mb(v),
-                fmt_mb(limits.max_other_vram_mb)
-            ));
+        let nearly_full = self.gpus.iter().any(|g| {
+            g.vram_total_mb > 0
+                && g.vram_total_mb.saturating_sub(g.vram_used_mb) < limits.vram_reserve_mb
+        });
+        if let Some(v) = o
+            .vram_mb
+            .filter(|v| *v > limits.max_other_vram_mb && (busy_util.is_some() || nearly_full))
+        {
+            return Some(AsideWhy {
+                why: format!(
+                    "other programs hold {} of VRAM and are using the GPU ([limits] max_other_vram_mb is {})",
+                    fmt_mb(v),
+                    fmt_mb(limits.max_other_vram_mb)
+                ),
+                firm: false,
+                gpu_busy: busy_util.is_some(),
+            });
         }
-        if !forge_on_gpu {
-            if let Some(u) = self
-                .gpus
-                .iter()
-                .filter_map(|g| g.util_percent)
-                .find(|u| *u > limits.max_other_gpu_percent)
-            {
-                return Some(format!(
+        if let Some(u) = busy_util {
+            return Some(AsideWhy {
+                why: format!(
                     "something else is keeping the GPU {u}% busy ([limits] max_other_gpu_percent is {}%)",
                     limits.max_other_gpu_percent
-                ));
-            }
+                ),
+                firm: false,
+                gpu_busy: true,
+            });
         }
         None
     }
@@ -370,6 +432,7 @@ impl Sampler {
         others.top = top;
         others.fullscreen = fullscreen();
         others.on_battery = on_battery();
+        others.idle_secs = idle_seconds();
         Reading {
             at: now,
             cpu_percent: system.cpu_percent,
@@ -619,8 +682,13 @@ pub fn may_start(
     running_total: usize,
     need: &Need,
 ) -> Result<(), String> {
-    if let Some(why) = r.step_aside(limits, running_total > 0) {
-        return Err(format!("Forge is stepping aside: {why}"));
+    // Only the firm reasons from one reading: a busy CPU or GPU must keep
+    // up for a while first, which the service tracks across readings.
+    if let Some(a) = r
+        .step_aside_why(limits, running_total > 0)
+        .filter(|a| a.firm)
+    {
+        return Err(format!("Forge is stepping aside: {}", a.why));
     }
     if running_total >= limits.max_running.max(1) {
         return Err(format!(
@@ -865,8 +933,12 @@ mod tests {
         let why = r.step_aside(&l, false).unwrap();
         assert!(why.contains("mostly HandBrake.exe"), "{why}");
 
+        // VRAM held by another program counts while the GPU is busy with
+        // it, or nearly full; held idle, the fit check deals with it.
         let mut r = reading();
         r.others.vram_mb = Some(8_000);
+        assert_eq!(r.step_aside(&l, false), None);
+        r.gpus[0].vram_used_mb = 31_500;
         assert!(r.step_aside(&l, false).unwrap().contains("VRAM"));
 
         // A busy GPU counts only when Forge is not the one using it.
@@ -874,6 +946,50 @@ mod tests {
         r.gpus[0].util_percent = Some(95);
         assert!(r.step_aside(&l, false).unwrap().contains("GPU"));
         assert_eq!(r.step_aside(&l, true), None);
+    }
+
+    #[test]
+    fn a_program_left_open_while_you_are_away_is_not_in_use() {
+        let l = LimitsConfig::default();
+        let away = Some(l.away_minutes * 60 + 1);
+        // Full screen, you away, the GPU and CPU quiet: not in use.
+        let mut r = reading();
+        r.others.fullscreen = Some("a full-screen app".into());
+        r.others.idle_secs = away;
+        assert_eq!(r.step_aside(&l, false), None);
+        // You came back: Forge steps aside at once.
+        r.others.idle_secs = Some(5);
+        let a = r.step_aside_why(&l, false).unwrap();
+        assert!(a.firm && a.why.contains("full-screen"), "{a:?}");
+        // Still away, but the game keeps the GPU busy: it is in use.
+        r.others.idle_secs = away;
+        r.gpus[0].util_percent = Some(90);
+        assert!(r.step_aside_why(&l, false).unwrap().firm);
+        // A presentation counts even with nobody at the keyboard.
+        let mut r = reading();
+        r.others.fullscreen = Some("a presentation".into());
+        r.others.idle_secs = away;
+        assert!(r.step_aside(&l, false).is_some());
+        // The same for a program on your list.
+        let mut r = reading();
+        r.others.listed = vec!["Resolve.exe".into()];
+        r.others.idle_secs = away;
+        assert_eq!(r.step_aside(&l, false), None);
+        r.others.cpu_percent = 80.0;
+        assert!(r.step_aside(&l, false).unwrap().contains("Resolve"));
+    }
+
+    #[test]
+    fn busy_reasons_are_not_firm() {
+        let l = LimitsConfig::default();
+        let mut r = reading();
+        r.gpus[0].util_percent = Some(95);
+        let a = r.step_aside_why(&l, false).unwrap();
+        assert!(!a.firm && a.gpu_busy, "{a:?}");
+        let mut r = reading();
+        r.others.cpu_percent = 75.0;
+        let a = r.step_aside_why(&l, false).unwrap();
+        assert!(!a.firm && !a.gpu_busy, "{a:?}");
     }
 
     #[test]
