@@ -4,13 +4,18 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
-## 0.61.3
+## 0.62.1
 
 - **A research pair turn that comes to nothing is tried again.** A revision that sent only its list of changes ("all five points addressed") left the reviewer nothing to review, so it scored 0% and the round counted toward the cap. Forge now spots a revision much shorter than the last whole draft once its answers to the points are taken out, and a review that says there is no draft, comes back empty or gives no "Complete: NN%" line. Each is asked once more, told why, and the failed try does not count as a round. The debate marks such a turn "Not counted as a round".
 - **The reviewer always gets the whole draft.** Reviews and revisions are handed the latest whole draft; if a revision still sends only its changes, they come after that draft, marked as changes to it. The drafter's ask now says the reviewer sees only what it writes in that turn.
 - **A research pair turn never stops to ask you.** A revision once asked "save it to a file, or is this message enough?" and sat waiting. A pair's turns are no longer offered `ask_human`, `ask_for_space`, splitting or follow-up tasks, and are told their reply goes to the other model; one that asks anyway is told to go with its own recommended answer and write the whole reply. A turn already waiting on such a question can be moved on with **Use the recommended answer**.
 - **Pairs that drift apart are steered, and say so.** When the drafter's and reviewer's % move apart (say 20, then 45 points), the drafter is told to change the draft or disagree rather than mark the same point fixed again, and the reviewer to check off its earlier points and name what would reach the bar. Every review after the first now sees its own last review. A pair that stops apart says it drifted apart, with the gaps, and its note offers Go more rounds or another drafter or reviewer.
 - **Home's research pair options name the defaults.** "Agree at: as Settings" and the like now say what Settings has, such as "Agree at 85% (default)", "At most 4 rounds (default)", "Drafter: Balanced (default)", and the model pickers say how Forge picks ("the best for the task", "a different one").
+
+## 0.62.0
+
+- **Push a model up or down.** Each model under Models › Installed models now has **How often to use it**: **Use less**, **Normal**, **Use more** or **Use a lot**. Use more gives it about 1 in 7 of your everyday tasks that it is reasonably good at, even when another model ranks first; Use a lot about 1 in 3; Use less hands about half of its picks to the next best model. This replaces the **Give it a turn** box, which did nothing unless you had also set a share per kind of work; ticked boxes become Use more. The per-kind share is now **Extra for Use more**, on top. Epic steps, split parts, bench and builder tasks still always get the best pick.
+- **Installed models' columns say what they are.** Each number now carries its unit ("4 runs, last 6 d ago", "64.3 tokens/s"), the GPU column is **Fits the GPU?**, an empty Best at reads "not first pick yet", and the ⓘ explains every column.
 
 ## 0.61.2
 
