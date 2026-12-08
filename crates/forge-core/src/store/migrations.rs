@@ -588,9 +588,46 @@ UPDATE runs SET avg_power_w = (
 );
 "#;
 
+/// Schema 31 (0.60.0): every AI model run on this PC, by any app, the
+/// problems that come with them, and the apps Forge has seen.
+pub(super) const MIGRATION_31: &str = r#"
+CREATE TABLE ai_runs (
+    id          INTEGER PRIMARY KEY,
+    app         TEXT NOT NULL,
+    model       TEXT NOT NULL DEFAULT '',
+    source      TEXT NOT NULL DEFAULT '',
+    started_at  TEXT NOT NULL,
+    ended_at    TEXT NOT NULL,
+    requests    INTEGER NOT NULL DEFAULT 0,
+    what        TEXT NOT NULL DEFAULT '',
+    energy_wh   REAL NOT NULL DEFAULT 0,
+    outcome     TEXT NOT NULL DEFAULT 'done',
+    ext_key     TEXT UNIQUE
+);
+CREATE INDEX idx_ai_runs_started ON ai_runs(started_at);
+CREATE TABLE ai_events (
+    id       INTEGER PRIMARY KEY,
+    at       TEXT NOT NULL,
+    kind     TEXT NOT NULL,
+    source   TEXT NOT NULL,
+    summary  TEXT NOT NULL,
+    detail   TEXT NOT NULL DEFAULT '',
+    context  TEXT NOT NULL DEFAULT '{}',
+    ext_key  TEXT NOT NULL UNIQUE
+);
+CREATE INDEX idx_ai_events_at ON ai_events(at);
+CREATE TABLE ai_callers (
+    key         TEXT PRIMARY KEY,
+    name        TEXT,
+    first_seen  TEXT NOT NULL,
+    last_seen   TEXT NOT NULL,
+    hint        TEXT NOT NULL DEFAULT ''
+);
+"#;
+
 /// Every migration in order; the schema version is how many have run.
 /// Add a new one at the end.
-pub(super) const MIGRATIONS: [&str; 30] = [
+pub(super) const MIGRATIONS: [&str; 31] = [
     MIGRATION_1,
     MIGRATION_2,
     MIGRATION_3,
@@ -621,4 +658,5 @@ pub(super) const MIGRATIONS: [&str; 30] = [
     MIGRATION_28,
     MIGRATION_29,
     MIGRATION_30,
+    MIGRATION_31,
 ];

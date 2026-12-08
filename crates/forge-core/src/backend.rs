@@ -221,6 +221,9 @@ pub struct ForgeConfig {
     pub report: crate::report::ReportConfig,
     #[serde(default)]
     pub costs: crate::costs::CostsConfig,
+    /// Every AI model run on this PC, not only Forge's (see `ai_use`).
+    #[serde(default)]
+    pub ai_use: crate::ai_use::AiUseConfig,
     #[serde(default)]
     pub sandbox: crate::sandbox::SandboxConfig,
     #[serde(default)]
