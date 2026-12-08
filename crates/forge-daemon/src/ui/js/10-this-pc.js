@@ -22,7 +22,7 @@ async function problems() {
       // No clipboard here: show the text to copy by hand.
       const box = h("textarea", { class: "prompt", readonly: "readonly" });
       box.value = d.text;
-      document.getElementById("diag").replaceChildren(h("div", { class: "card" },
+      refill(document.getElementById("diag"), h("div", { class: "card" },
         h("p", { class: "muted small" }, "Select all of this and copy it."), box));
       box.select();
       return null;
@@ -124,7 +124,7 @@ function drawMeters() {
   const meter = (name, value, pct) => h("div", { class: "gpu" },
     h("div", { class: "label" }, h("span", {}, name), h("span", {}, value)),
     pct === null ? "" : h("div", { class: "bar" }, h("div", { style: "width:" + Math.min(100, Math.max(0, pct)) + "%" })));
-  el.replaceChildren(
+  refill(el, 
     meter("CPU", Math.round(r.cpu_percent) + "%", r.cpu_percent),
     meter("RAM", gb(r.ram_used_mb) + "/" + gb(r.ram_total_mb) + " GB", r.ram_total_mb ? (100 * r.ram_used_mb) / r.ram_total_mb : 0),
     meter("Network", "↓" + rate(r.net_down_kbps) + " ↑" + rate(r.net_up_kbps), null));

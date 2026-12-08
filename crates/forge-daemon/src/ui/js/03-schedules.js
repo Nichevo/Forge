@@ -171,7 +171,7 @@ function dayTimeline(day, up) {
     }
     if (yours.length) kids.push(svgEl("text", { x: x(now) + 8, y: youY + 4, class: "d-label strong" }, yours.length + " waiting on you"));
     kids.push(svgEl("line", { x1: x(now), x2: x(now), y1: T - 8, y2: H, class: "d-now" }), svgEl("text", { x: x(now) + 4, y: T - 12, class: "d-now-t" }, "now"));
-    box.replaceChildren(svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}` }, kids));
+    refill(box, svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}` }, kids));
   };
   if (dayObserver) dayObserver.disconnect();
   dayObserver = new ResizeObserver(() => draw());
@@ -276,10 +276,10 @@ function newScheduleForm(inline) {
     timer = setTimeout(async () => {
       try {
         const p = await api("POST", "/api/schedules/preview", body());
-        preview.replaceChildren(h("div", { class: "tiny muted" }, "IN PLAIN WORDS"), h("div", {}, p.summary), p.next_local ? h("div", { class: "small muted" }, "First run " + p.next_local + ".") : null);
+        refill(preview, h("div", { class: "tiny muted" }, "IN PLAIN WORDS"), h("div", {}, p.summary), p.next_local ? h("div", { class: "small muted" }, "First run " + p.next_local + ".") : null);
         preview.classList.remove("error");
       } catch (e) {
-        preview.replaceChildren(e.message);
+        refill(preview, e.message);
         preview.classList.add("error");
       }
     }, 300);
@@ -453,14 +453,14 @@ function eventsCard() {
             return out;
           }, "Trigger saved") }, "Save")));
     }
-    box.replaceChildren(h("div", {},
+    refill(box, h("div", {},
       h("div", { class: "row spread", style: "align-items:flex-start;gap:12px" },
         h("p", { class: "small muted", style: "margin:0;flex:1" }, "Tasks that start when something happens: a script or service calls Forge's web address, an email is forwarded to it, or a GitHub issue gets a label (checked every five minutes). The event's text goes into the task as outside text, so the task asks you before anything that reaches outside."),
         !f && h("button", { class: "small", onclick: () => { eventForm = { kind: "webhook", per_hour: 6, enabled: true }; render(); } }, "New trigger")),
       form,
       list.length ? list.map(row) : !f && h("div", { class: "muted small", style: "margin-top:6px" }, "No triggers yet."),
       list.some((t) => t.kind !== "github_label") && h("p", { class: "muted small" }, "The address works from this PC. To reach it from outside, share Forge through Tailscale (Settings › Devices); keep the key secret, as anyone with it can start the task.")));
-  }).catch((e) => box.replaceChildren(h("div", { class: "muted small" }, "Couldn't load triggers: " + e.message)));
+  }).catch((e) => refill(box, h("div", { class: "muted small" }, "Couldn't load triggers: " + e.message)));
   return box;
 }
 

@@ -717,7 +717,7 @@ function epicReads(id, reads, skipped) {
 // were handed back are marked red.
 function epicGraphCard(id) {
   const box = h("div", { class: "card graph-card" }, h("div", { class: "muted small" }, "Drawing the branches…"));
-  api("GET", "/api/epics/" + id + "/graph").then((g) => box.replaceChildren(epicGraph(g))).catch((e) => box.replaceChildren(h("div", { class: "bad small" }, e.message)));
+  api("GET", "/api/epics/" + id + "/graph").then((g) => refill(box, epicGraph(g))).catch((e) => refill(box, h("div", { class: "bad small" }, e.message)));
   return box;
 }
 

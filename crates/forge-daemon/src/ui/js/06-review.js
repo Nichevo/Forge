@@ -145,7 +145,7 @@ function drawCommentBar(taskId) {
   const bar = document.getElementById("comment-bar-" + taskId);
   if (!bar) return;
   const list = lineComments[taskId] || [];
-  bar.replaceChildren(...(list.length ? [h("div", { class: "banner row spread" },
+  refill(bar, ...(list.length ? [h("div", { class: "banner row spread" },
     h("span", {}, list.length + " comment" + (list.length === 1 ? "" : "s") + " on the changes, not sent yet."),
     h("button", { class: "primary small", onclick: act(async () => {
       const body = "Comments on your changes; fix each one:\n" +
@@ -159,7 +159,7 @@ function drawCommentBar(taskId) {
 function changesSection(t) {
   const box = h("div", {}, h("h2", {}, "Changes"), h("div", { class: "muted small" }, "Loading the changes…"));
   api("GET", `/api/tasks/${t.id}/changes`).then((r) => {
-    box.replaceChildren(h("h2", {}, "Changes"));
+    refill(box, h("h2", {}, "Changes"));
     if (!r.available) {
       box.append(h("div", { class: "card muted small" }, r.why, r.folder ? " Folder: " + r.folder : ""));
       return;
@@ -214,7 +214,7 @@ function changesSection(t) {
         return d;
       }))));
     drawCommentBar(t.id);
-  }).catch((e) => box.replaceChildren(h("h2", {}, "Changes"), h("div", { class: "card bad small" }, e.message)));
+  }).catch((e) => refill(box, h("h2", {}, "Changes"), h("div", { class: "card bad small" }, e.message)));
   return box;
 }
 

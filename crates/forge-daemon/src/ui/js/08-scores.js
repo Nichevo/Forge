@@ -99,14 +99,14 @@ async function scoreSection(t, runs) {
     const b = select([["", "Default backend"], ...r.backends.map((x) => [x.name, x.name + (x.cloud ? " (cloud)" : "")])], "", { "aria-label": "Backend", style: "width:auto" });
     const listId = "score-models-" + t.id;
     const m = h("input", { list: listId, placeholder: "review model, e.g. claude-sonnet-5-5", "aria-label": "Review model", style: "width:260px" });
-    picker.replaceChildren(h("div", { class: "row", style: "margin-top:8px" }, b, m,
+    refill(picker, h("div", { class: "row", style: "margin-top:8px" }, b, m,
       h("datalist", { id: listId }, [...new Set([...r.models.map((x) => x.name), ...r.backends.map((x) => x.default_model).filter(Boolean)])].map((n) => h("option", { value: n }))),
       h("button", { class: "small primary", onclick: (ev) => { if (!m.value.trim()) { toast("Write the review model's name first.", true); return; } scoreNow({ backend: b.value || null, model: m.value.trim() })(ev); } }, "Score")));
   };
   const openYours = () => {
     const n = h("input", { type: "number", min: "0", max: "10", step: "0.5", "aria-label": "Your score out of 10", style: "width:80px", value: g && g.score !== null ? String(g.score) : "" });
     const why = h("input", { placeholder: "why (optional)", "aria-label": "Why", style: "min-width:220px" });
-    yours.replaceChildren(h("div", { class: "row", style: "margin-top:8px" }, h("span", { class: "small" }, "Your score"), n, h("span", { class: "small muted" }, "/ 10"), h("div", { class: "grow" }, why),
+    refill(yours, h("div", { class: "row", style: "margin-top:8px" }, h("span", { class: "small" }, "Your score"), n, h("span", { class: "small muted" }, "/ 10"), h("div", { class: "grow" }, why),
       h("button", { class: "small primary", onclick: act(() => {
         const v = Number(n.value);
         if (n.value === "" || !(v >= 0 && v <= 10)) throw new Error("A score is from 0 to 10.");
@@ -174,7 +174,7 @@ async function gradingSettings() {
   const [all, allL] = box("Every finished task", s.everything, "With a cloud review model this adds a little to every task's cost");
   let crit = s.criteria.map((c) => ({ ...c }));
   const critBox = h("div", {});
-  const drawCrit = () => critBox.replaceChildren(
+  const drawCrit = () => refill(critBox, 
     ...crit.map((c, i) => h("div", { class: "row crit-row" },
       h("input", { value: c.name, "aria-label": "Point", style: "width:180px", oninput: (e) => { c.name = e.target.value; } }),
       h("div", { class: "grow" }, h("input", { value: c.about, "aria-label": "What it means", placeholder: "What it means, for the review model", oninput: (e) => { c.about = e.target.value; } })),
@@ -364,14 +364,14 @@ const FIT_TIP = {
 function installedSection() {
   const box = h("div", {}, h("h2", {}, "Installed models"), h("div", { class: "muted small" }, "Asking each PC what it has…"));
   Promise.all([api("GET", "/api/models/installed"), api("GET", "/api/lineup").catch(() => null)]).then(([r, lu]) => {
-    box.replaceChildren(h("h2", {}, "Installed models"),
+    refill(box, h("h2", {}, "Installed models"),
       h("p", { class: "muted small" }, "What each PC has, whether it fits that PC's GPU, and how it has done. ",
         r.settings.trials ? `New models are tried on a few of your past tasks between ${r.settings.trial_hours.replace("-", ":00 and ")}:00, when the PC is free. ` : "Overnight trials are off. ",
         "Nothing is removed unless you press Remove."),
       ...r.backends.map((b) => backendModels(b, r.pulls.filter((p) => p.backend === b.backend), lu)),
       bestFor(r, lu), avoidCard(r));
     if (r.pulls.some((p) => !p.done)) setTimeout(() => { if (view.name === "models") render(); }, 2000);
-  }).catch((e) => { if (e instanceof NeedToken) throw e; box.replaceChildren(h("h2", {}, "Installed models"), h("div", { class: "card bad small" }, e.message)); });
+  }).catch((e) => { if (e instanceof NeedToken) throw e; refill(box, h("h2", {}, "Installed models"), h("div", { class: "card bad small" }, e.message)); });
   return box;
 }
 

@@ -218,10 +218,10 @@ async function costSettings() {
 async function loadWalkthrough(r, into) {
   try {
     const w = await api("GET", `/api/runs/${r.id}/walkthrough`);
-    into.replaceChildren(markdown(w.markdown, r.id));
+    refill(into, markdown(w.markdown, r.id));
   } catch (e) {
     if (e instanceof NeedToken) return handleError(e);
-    into.replaceChildren(r.output ? h("pre", {}, r.output) : h("div", { class: "muted" }, r.error || e.message));
+    refill(into, r.output ? h("pre", {}, r.output) : h("div", { class: "muted" }, r.error || e.message));
   }
 }
 
@@ -362,7 +362,7 @@ function loadMaths() {
 function drawMaths(el, tex, display) {
   try {
     window.katex.render(tex, el, { displayMode: display, throwOnError: false, trust: false, maxExpand: 200 });
-  } catch (e) { el.replaceChildren(h("code", {}, tex)); }
+  } catch (e) { refill(el, h("code", {}, tex)); }
 }
 function maths(tex, display) {
   const el = h(display ? "div" : "span", { class: "maths" + (display ? " block" : ""), title: tex });
@@ -417,8 +417,8 @@ function diagram(text) {
   const box = h("div", { class: "diagram" }, h("div", { class: "muted small" }, "Drawing the diagram…"));
   const source = h("details", { class: "diagram-source" }, h("summary", { class: "small muted" }, "Diagram source"), h("pre", {}, text));
   drawDiagram(text, !!dark, (r) => {
-    if (r.svg) box.replaceChildren(h("img", { alt: "Diagram", src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(r.svg) }));
-    else { box.replaceChildren(h("div", { class: "muted small" }, "This diagram could not be drawn (" + r.error + "). Its source is below.")); source.open = true; }
+    if (r.svg) refill(box, h("img", { alt: "Diagram", src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(r.svg) }));
+    else { refill(box, h("div", { class: "muted small" }, "This diagram could not be drawn (" + r.error + "). Its source is below.")); source.open = true; }
   });
   return h("div", {}, box, source);
 }
