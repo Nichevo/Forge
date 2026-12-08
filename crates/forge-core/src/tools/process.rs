@@ -461,7 +461,12 @@ pub(super) async fn run_process_in(
     env: &[(String, String)],
     timeout: Duration,
 ) -> Result<String> {
-    cmd.current_dir(workspace).kill_on_drop(true);
+    // Not `kill_on_drop`: on a time-out or a stop, `TreeKill` ends the
+    // command with everything it started. Ending `cmd.exe` first, as
+    // `kill_on_drop` would the moment this future is dropped, leaves
+    // `taskkill /T` nothing to walk the tree from, so the programs it
+    // started kept running.
+    cmd.current_dir(workspace);
     // Below-normal priority and no window, so your PC stays responsive.
     #[cfg(windows)]
     {
