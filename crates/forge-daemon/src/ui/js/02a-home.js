@@ -80,18 +80,20 @@ async function taskOptions(here, prompt) {
   // (a drafter and a reviewer going back and forth).
   const minds = select([["", "One model"], ["minds", "Two minds"], ["pair", "Research pair"]], "", { "data-keep": "new-minds", "aria-label": "How many models",
     title: "Two minds: two models answer separately, then a merge keeps the best of both. Research pair: one model drafts, another reviews with a % complete, and they go back and forth until both rate it complete enough. Both take longer." });
-  const pairAt = select([["", "Agree at: as Settings"], ...PAIR_AGREE_AT.map((p) => [String(p), "Agree at " + p + "%"])], "", { "data-keep": "new-pair-at", style: "width:auto", "aria-label": "Agree at",
-    title: "The % complete both the drafter and the reviewer must give before the final answer is written. Higher: more rounds and a stricter bar." });
-  const pairRounds = select([["", "Most rounds: as Settings"], ...[1, 2, 3, 4, 5, 6, 8, 10].map((r) => [String(r), "At most " + r + (r === 1 ? " round" : " rounds")])], "", { "data-keep": "new-pair-rounds", style: "width:auto", "aria-label": "Most rounds",
+  // The empty choice follows Settings › Research pair: name what that is.
+  const pd = (await api("GET", "/api/pair").catch(() => null) || {}).settings || { threshold: 85, max_rounds: 4, creativity: 3, toughness: 3 };
+  const pairAt = select([["", "Agree at " + pd.threshold + "% (default)"], ...PAIR_AGREE_AT.map((p) => [String(p), "Agree at " + p + "%"])], "", { "data-keep": "new-pair-at", style: "width:auto", "aria-label": "Agree at",
+    title: "The % complete both the drafter and the reviewer must give before the final answer is written. Higher: more rounds and a stricter bar. The default is set in Settings › Research pair." });
+  const pairRounds = select([["", "At most " + pd.max_rounds + (pd.max_rounds === 1 ? " round" : " rounds") + " (default)"], ...[1, 2, 3, 4, 5, 6, 8, 10].map((r) => [String(r), "At most " + r + (r === 1 ? " round" : " rounds")])], "", { "data-keep": "new-pair-rounds", style: "width:auto", "aria-label": "Most rounds",
     title: "The most reviews before Forge writes the final answer from what there is." });
   // How bold the drafter is and how tough the reviewer is, for this pair only.
-  const pairCreative = select([["", "Drafter: as Settings"], ...PAIR_CREATIVITY.map((w, i) => [String(i + 1), "Drafter: " + w])], "", { "data-keep": "new-pair-creativity", style: "width:auto", "aria-label": "Drafter", title: PAIR_STYLE_HELP.creativity });
-  const pairTough = select([["", "Reviewer: as Settings"], ...PAIR_TOUGHNESS.map((w, i) => [String(i + 1), "Reviewer: " + w])], "", { "data-keep": "new-pair-toughness", style: "width:auto", "aria-label": "Reviewer", title: PAIR_STYLE_HELP.toughness });
+  const pairCreative = select([["", "Drafter: " + (PAIR_CREATIVITY[pd.creativity - 1] || "Balanced") + " (default)"], ...PAIR_CREATIVITY.map((w, i) => [String(i + 1), "Drafter: " + w])], "", { "data-keep": "new-pair-creativity", style: "width:auto", "aria-label": "Drafter", title: PAIR_STYLE_HELP.creativity });
+  const pairTough = select([["", "Reviewer: " + (PAIR_TOUGHNESS[pd.toughness - 1] || "Expert") + " (default)"], ...PAIR_TOUGHNESS.map((w, i) => [String(i + 1), "Reviewer: " + w])], "", { "data-keep": "new-pair-toughness", style: "width:auto", "aria-label": "Reviewer", title: PAIR_STYLE_HELP.toughness });
   // Which models draft and review; Forge picks two that differ unless you choose.
   const names = (await modelOptions()).slice(1);
-  const pairDrafter = select([["", "Drafter model: Forge picks"], ...names.map(([v, n]) => [v, "Drafter model: " + n])], "", { "data-keep": "new-pair-drafter", style: "width:auto", "aria-label": "Drafter model",
+  const pairDrafter = select([["", "Drafter model: Forge picks the best for the task"], ...names.map(([v, n]) => [v, "Drafter model: " + n])], "", { "data-keep": "new-pair-drafter", style: "width:auto", "aria-label": "Drafter model",
     title: "The model that researches and writes each draft. Forge picks: the best model for this kind of work." });
-  const pairReviewer = select([["", "Reviewer model: Forge picks"], ...names.map(([v, n]) => [v, "Reviewer model: " + n])], "", { "data-keep": "new-pair-reviewer", style: "width:auto", "aria-label": "Reviewer model",
+  const pairReviewer = select([["", "Reviewer model: Forge picks a different one"], ...names.map(([v, n]) => [v, "Reviewer model: " + n])], "", { "data-keep": "new-pair-reviewer", style: "width:auto", "aria-label": "Reviewer model",
     title: "The model that reviews each draft and gives it a % complete. Forge picks: a capable model that differs from the drafter, so it catches more." });
   const pairSubs = select([["", "Sub-questions: as Settings"], ["1", "Sub-questions: allowed"], ["0", "Sub-questions: not allowed"]], "", { "data-keep": "new-pair-subs", style: "width:auto", "aria-label": "Sub-questions", title: PAIR_SUB_HELP });
   const pairBox = h("div", { class: "row", style: "gap:8px;flex-wrap:wrap" }, pairAt, pairRounds, pairCreative, pairTough, pairDrafter, pairReviewer, pairSubs);
