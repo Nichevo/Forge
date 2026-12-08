@@ -24,10 +24,12 @@ use serde_json::Value;
 
 mod drills;
 mod from_args;
+mod probe;
 mod runs;
 mod state;
 pub use drills::*;
 pub use from_args::*;
+pub use probe::*;
 pub use runs::*;
 pub use state::*;
 
@@ -153,6 +155,10 @@ pub struct Plan {
     pub made_by_task: Option<i64>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub made_by_model: String,
+    /// Forge's own check before each timetable run or watch check: the
+    /// model runs only when what it sees changed (see `probe.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe: Option<Probe>,
 }
 
 /// Failed runs in a row before a schedule pauses itself.
@@ -602,6 +608,18 @@ pub fn upcoming(
 /// knows where it is in the loop, what happened last time, and how to say
 /// how it went. None for a plain timetable or one-off run.
 pub fn brief(name: &str, plan: &Plan, state: &State, run_no: u32) -> Option<String> {
+    let base = brief_inner(name, plan, state, run_no);
+    let change = state.probe_change.trim();
+    if change.is_empty() || !needs_probe(plan, state) {
+        return base;
+    }
+    Some(match base {
+        Some(b) => format!("{b}\n\n{change}"),
+        None => change.to_string(),
+    })
+}
+
+fn brief_inner(name: &str, plan: &Plan, state: &State, run_no: u32) -> Option<String> {
     let last = if state.last_note.trim().is_empty() {
         String::new()
     } else {

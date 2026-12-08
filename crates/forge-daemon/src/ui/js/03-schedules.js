@@ -73,6 +73,7 @@ function schedRow(sc) {
         h("span", { class: "pill sched-" + sc.status.key }, sc.status.label)),
       h("div", { class: "small" }, h("strong", {}, sc.kind_label), " · ", sc.summary),
       h("div", { class: "small muted" }, sc.now_line),
+      sc.probe_line && h("div", { class: "tiny muted" }, "👁 " + sc.probe_line),
       sc.quiet_note && h("div", { class: "small warn-text" }, sc.quiet_note)),
     h("div", { class: "sched-next" },
       h("div", { class: "muted tiny" }, "NEXT"),
@@ -243,6 +244,33 @@ function weekView(up) {
       h("strong", {}, a.at_local + " is busy: "), "“" + a.title + "” and “" + b.title + "” start within a few minutes of each other. Forge runs them one after the other.")));
 }
 
+// Forge's own check before each run: a web page, a command's output or a
+// file, so the model only runs when it changed. Only for timetables and
+// watches; only you set one, never a model.
+function probeFields(existing, onInput) {
+  const ex = existing || {};
+  const kind = h("select", { "data-keep": "sched-probe-kind", "aria-label": "What Forge looks at" },
+    [["url", "A web page"], ["command", "A command's output"], ["file", "A file or folder"]].map(([v, t]) => h("option", { value: v, selected: v === (ex.kind || "url") || null }, t)));
+  const target = h("input", { "data-keep": "sched-probe-target", value: ex.target || "", placeholder: "https://github.com/ollama/ollama/releases", style: "width:24em" });
+  const pattern = h("input", { "data-keep": "sched-probe-pattern", value: ex.pattern || "", placeholder: "optional, e.g. v\\d+\\.\\d+\\.\\d+", style: "width:14em" });
+  const hint = h("span", { class: "tiny muted" });
+  const say = () => {
+    target.placeholder = { url: "https://github.com/ollama/ollama/releases", command: "git ls-remote --tags origin", file: "D:\\Reports\\latest.csv" }[kind.value];
+    hint.textContent = { url: "Forge reads the page's text itself (no model).", command: "Runs in the project's folder on this PC, for a minute at most.", file: "A file's contents, or a folder's names, sizes and times." }[kind.value];
+  };
+  say();
+  for (const el of [kind, target, pattern]) el.addEventListener("input", () => { say(); if (onInput) onInput(); });
+  kind.addEventListener("change", () => { say(); if (onInput) onInput(); });
+  const box = h("details", { class: "small probe-box", open: ex.target ? true : null },
+    h("summary", {}, "Look first, run the model only on a change"),
+    h("p", { class: "tiny muted" }, "Before each run Forge looks at this itself. When it looks the same as last time, the run is skipped and no model starts; when it changed, the run starts and is told what changed. Leave it empty to run the model every time."),
+    h("div", { class: "sched-fields" },
+      h("label", { class: "sched-field" }, h("span", {}, "Look at"), kind, hint),
+      h("label", { class: "sched-field" }, h("span", {}, "Where"), target),
+      h("label", { class: "sched-field" }, h("span", {}, "Only the parts matching"), pattern, h("span", { class: "tiny muted" }, "a pattern (regular expression), so a changed advert or clock on the page doesn't count"))));
+  return { box, value: () => (target.value.trim() ? { kind: kind.value, target: target.value.trim(), pattern: pattern.value.trim() } : null) };
+}
+
 function newScheduleForm(inline) {
   const ask = h("textarea", { "data-keep": "sched-ask", placeholder: "What should Forge do? e.g. Fix the failing tests on the ui branch" });
   const f = (key, ph, w) => h("input", { "data-keep": "sched-" + key, placeholder: ph, style: w ? "width:" + w : null });
@@ -257,6 +285,7 @@ function newScheduleForm(inline) {
   const maxHours = f("hours", "24", "5em");
   const noGain = f("nogain", "2", "5em");
   const preview = h("div", { class: "sched-preview" }, "Fill in what and when to see it in plain words.");
+  const probe = ["timetable", "watch"].includes(schedKind) ? probeFields(null) : null;
   const body = () => {
     const b = { kind: schedKind, ask: ask.value, when: when.value, project: currentProject || "inbox", stop: {} };
     if (doneWhen.value) b.done_when = doneWhen.value;
@@ -268,6 +297,7 @@ function newScheduleForm(inline) {
     if (ends.value && ends.value.trim() !== "never") b.stop.ends = ends.value;
     if (/^\d+$/.test(maxHours.value.trim())) b.stop.max_hours = Number(maxHours.value);
     if (/^\d+$/.test(noGain.value.trim())) b.stop.no_gain = Number(noGain.value);
+    if (probe && probe.value()) b.probe = probe.value();
     return b;
   };
   let timer = null;
@@ -303,6 +333,7 @@ function newScheduleForm(inline) {
         onclick: () => { schedKind = k.kind; render(); } },
         h("span", { class: "kind-glyph", "aria-hidden": "true" }, k.glyph), h("strong", {}, k.name), h("span", { class: "small muted" }, k.say), h("span", { class: "tiny muted" }, k.eg)))),
     h("div", { class: "sched-fields" }, fields),
+    probe && probe.box,
     schedKind !== "once" && h("details", { class: "small" }, h("summary", {}, "More limits"),
       h("div", { class: "sched-fields" }, ["timetable", "watch"].includes(schedKind) && lab("Run at most", maxRuns, "times"), schedKind !== "watch" && lab("End on", ends))),
     h("div", { class: "row spread", style: "margin-top:10px;align-items:flex-end" }, preview,
@@ -480,6 +511,7 @@ async function scheduleDetail(name) {
   const scored = sc.runs.filter((r) => r.score != null).reverse();
   const askEl = h("textarea", { "data-keep": "sched-edit-ask" }, sc.template.spec);
   const whenEl = h("input", { "data-keep": "sched-edit-when", value: sc.cron || "", placeholder: sc.kind === "timetable" || sc.kind === "watch" ? "every weekday at 7am" : "tonight at 23:30" });
+  const probeEdit = ["timetable", "watch"].includes(sc.kind) ? probeFields(p.probe) : null;
   return h("div", {},
     h("a", { class: "small", href: "#/schedules" }, "← Schedules"),
     h("div", { class: "row spread" },
@@ -487,6 +519,7 @@ async function scheduleDetail(name) {
         h("div", { class: "muted small" }, sc.kind_label + " · project " + sc.template.project + (p.made_by_task ? " · suggested by task #" + p.made_by_task + (p.made_by_model ? " (" + p.made_by_model + ")" : "") : ""))),
       schedActions(sc)),
     h("div", { class: "card" }, h("div", {}, sc.summary), h("div", { class: "small muted", style: "margin-top:4px" }, sc.now_line), sc.quiet_note && h("div", { class: "small warn-text" }, sc.quiet_note),
+      sc.probe_line && h("div", { class: "small", style: "margin-top:4px" }, "👁 " + sc.probe_line),
       p.why ? h("div", { class: "small", style: "margin-top:4px" }, "Why: " + p.why) : null),
     h("div", { class: "grid tiles", style: "margin-top:12px" },
       h("div", { class: "card tile" }, h("h3", { style: "margin-top:0" }, "Stop rules"), meters),
@@ -512,7 +545,8 @@ async function scheduleDetail(name) {
       h("div", { class: "card form" },
         field("What it asks", askEl),
         field(sc.kind === "timetable" || sc.kind === "watch" ? "When (plain words or a cron time)" : "Start", whenEl),
-        h("button", { class: "primary", onclick: act(() => api("POST", schedPath(name, "/edit"), Object.assign({}, p, { ask: askEl.value, when: whenEl.value, stop: { max_runs: p.max_runs, max_hours: p.max_hours, no_gain: p.no_gain, fail_streak: p.fail_streak, ends: p.ends ? new Date(p.ends).toISOString().slice(0, 10) : undefined } })), "Saved") }, "Save"))),
+        probeEdit && probeEdit.box,
+        h("button", { class: "primary", onclick: act(() => api("POST", schedPath(name, "/edit"), Object.assign({}, p, { probe: probeEdit ? probeEdit.value() : null, ask: askEl.value, when: whenEl.value, stop: { max_runs: p.max_runs, max_hours: p.max_hours, no_gain: p.no_gain, fail_streak: p.fail_streak, ends: p.ends ? new Date(p.ends).toISOString().slice(0, 10) : undefined } })), "Saved") }, "Save"))),
     h("details", {}, h("summary", {}, "Raw settings (for coders)"),
       h("pre", { class: "brief" }, JSON.stringify({ name: sc.name, cron: sc.cron, plan: p, state: st }, null, 2))));
 }

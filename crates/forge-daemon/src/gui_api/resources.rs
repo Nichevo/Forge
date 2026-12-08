@@ -267,7 +267,9 @@ pub async fn background_commands(State(shared): State<Arc<Shared>>) -> ApiResult
 /// Stop a background command and the programs it started.
 pub async fn stop_background_command(Path(id): Path<u64>) -> ApiResult {
     if !forge_core::background::stop(id, "you stopped it") {
-        return Err(anyhow::anyhow!("Command #{id} is not running any more; refresh the list").into());
+        return Err(
+            anyhow::anyhow!("Command #{id} is not running any more; refresh the list").into(),
+        );
     }
     Ok(Json(json!({"ok": true})))
 }

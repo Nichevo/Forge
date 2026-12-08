@@ -119,6 +119,34 @@ fn schedule_json(
     v["status"] = json!({"key": key, "label": label});
     v["now_line"] = json!(now_line);
     v["quiet_note"] = json!(quiet_note);
+    v["probe_line"] = json!(s.plan.probe.as_ref().map(|p| {
+        let mut line = format!("Forge checks {} first", p.words());
+        if s.state.probe_checks > 0 {
+            line.push_str(&format!(
+                ": {} {}, {} model {} saved",
+                s.state.probe_checks,
+                if s.state.probe_checks == 1 {
+                    "look"
+                } else {
+                    "looks"
+                },
+                s.state.probe_skipped,
+                if s.state.probe_skipped == 1 {
+                    "run"
+                } else {
+                    "runs"
+                }
+            ));
+            if let Some(t) = s.state.probe_changed_at {
+                line.push_str(&format!(", last change {}", local(t)));
+            }
+        }
+        line.push('.');
+        if !s.state.probe_error.is_empty() {
+            line.push_str(&format!(" The last look failed: {}", s.state.probe_error));
+        }
+        line
+    }));
     v["next"] = json!(next);
     v["next_local"] = json!(next.map(local));
     v["recent"] = json!(runs
@@ -204,7 +232,8 @@ pub async fn add(
     if ask.is_empty() {
         return Err(anyhow::anyhow!("say what Forge should do each time").into());
     }
-    let (plan, cron) = schedule_plan::plan_from_args(&b, chrono::Utc::now())?;
+    let (mut plan, cron) = schedule_plan::plan_from_args(&b, chrono::Utc::now())?;
+    plan.probe = schedule_plan::probe_from_args(&b)?;
     let name = if text("name").is_empty() {
         schedule::name_for(&ask)
     } else {
@@ -271,6 +300,21 @@ pub async fn edit(
     }
     plan.made_by_task = s.plan.made_by_task;
     plan.made_by_model = s.plan.made_by_model.clone();
+    // Forge's own check: as the form says, or kept when it says nothing.
+    plan.probe = if b.get("probe").is_some() {
+        schedule_plan::probe_from_args(&b)?
+    } else {
+        s.plan.probe.clone()
+    };
+    if plan.probe != s.plan.probe {
+        // A new check starts from a fresh first look.
+        let mut st = s.state.clone();
+        st.probe_hash.clear();
+        st.probe_value.clear();
+        st.probe_change.clear();
+        st.probe_error.clear();
+        store.set_schedule_state(s.id, &st)?;
+    }
     store.set_schedule_plan(s.id, &plan)?;
     let ask = b
         .get("ask")
@@ -561,6 +605,8 @@ pub async fn run_now(
     let now = chrono::Utc::now();
     // Judge a run that just ended first, so the new one hears about it.
     let _ = schedule_plan::settle(&store, &mut s, now)?;
+    // Run now skips Forge's own check, so no old change is passed on.
+    s.state.probe_change.clear();
     let fired_before = s.last_fired_at;
     schedule_plan::run_now(&s.plan, &mut s.state, now);
     if !s.enabled {

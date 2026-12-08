@@ -220,7 +220,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/bump", post(crate::projects_api::bump))
         .route("/api/resources", get(gui_api::resources))
         .route("/api/resources/history", get(gui_api::resources_history))
-        .route("/api/commands/background", get(gui_api::background_commands))
+        .route(
+            "/api/commands/background",
+            get(gui_api::background_commands),
+        )
         .route(
             "/api/commands/background/:id/stop",
             post(gui_api::stop_background_command),

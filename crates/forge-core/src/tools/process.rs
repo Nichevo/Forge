@@ -289,7 +289,10 @@ impl Toolbox {
             .ok_or_else(|| anyhow!("this task has no background command #{id}"))?;
         if crate::background::stop(id, "the model stopped it") {
             crate::background::mark_told(id);
-            Ok(format!("Stopped background command #{id} (`{}`).", job.command))
+            Ok(format!(
+                "Stopped background command #{id} (`{}`).",
+                job.command
+            ))
         } else {
             crate::background::mark_told(id);
             Ok(format!("Command #{id} had already ended. {}", job.report()))
@@ -508,4 +511,28 @@ pub(super) async fn run_process_in(
     tree.disarm();
     // A command may print the key it was given; it never reaches the model.
     Ok(secrets.redact(&format_process_output(&out)))
+}
+
+/// Run the command of a schedule's own check (one you typed on the
+/// Schedules page) in `dir`, the way task commands run on this PC: low
+/// priority, no window, no Forge secrets, a minute at most.
+pub async fn run_probe_command(dir: &Path, command: &str, secrets: &Secrets) -> Result<String> {
+    use crate::quiet::NoWindow;
+    let cmd = if cfg!(windows) {
+        let mut c = tokio::process::Command::new("cmd");
+        c.no_window().arg("/C").arg(command);
+        c
+    } else {
+        let mut c = tokio::process::Command::new("sh");
+        c.no_window().arg("-c").arg(command);
+        c
+    };
+    run_process_in(
+        dir,
+        secrets,
+        cmd,
+        &[],
+        Duration::from_secs(crate::schedule_plan::PROBE_SECONDS),
+    )
+    .await
 }

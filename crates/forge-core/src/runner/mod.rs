@@ -1321,7 +1321,11 @@ pub async fn run_task<H: RunHooks>(
                         .filter(|j| j.state == crate::background::State::Running)
                         .map(|j| format!("#{} `{}`", j.id, j.command))
                         .collect();
-                    store.add_event(run_id, "nudge", &json!({"why": "background commands running"}))?;
+                    store.add_event(
+                        run_id,
+                        "nudge",
+                        &json!({"why": "background commands running"}),
+                    )?;
                     hooks.event("nudge", &json!({"why": "background commands running"}));
                     let ask = ChatMessage::user(format!(
                         "[Forge: still running in the background: {}. They are stopped when you finish. \
