@@ -194,6 +194,8 @@ pub struct Toolbox {
     browser_profile: PathBuf,
     http: reqwest::Client,
     pub command_timeout: Duration,
+    /// Most a background command may run (see `background.rs`).
+    pub background_timeout: Duration,
     /// Forge's memory, if this task may use it.
     pub memory: Option<crate::memory::Memory>,
     /// The task, for the source of facts it adds.
@@ -293,6 +295,7 @@ impl Toolbox {
             browser_profile,
             http,
             command_timeout: Duration::from_secs(300),
+            background_timeout: Duration::from_secs(crate::background::DEFAULT_MINUTES * 60),
             memory: None,
             task_id: None,
             epic_id: None,

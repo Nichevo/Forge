@@ -64,7 +64,20 @@ impl Toolbox {
             }
             "write_file" => self.tool_write_file(call).await,
             "replace_in_file" => self.tool_replace_in_file(call).await,
+            "run_command" if a.get("background").and_then(Value::as_bool) == Some(true) => {
+                Ok(local(self.run_command_background(&s("command"))?))
+            }
             "run_command" => Ok(local(self.run_command(&s("command")).await?)),
+            "check_command" => Ok(local(
+                self.check_background(
+                    a.get("id").and_then(Value::as_u64).unwrap_or(0),
+                    a.get("wait_seconds").and_then(Value::as_u64).unwrap_or(0),
+                )
+                .await?,
+            )),
+            "stop_command" => Ok(local(
+                self.stop_background(a.get("id").and_then(Value::as_u64).unwrap_or(0))?,
+            )),
             "git" => {
                 let args: Vec<String> = a["args"]
                     .as_array()

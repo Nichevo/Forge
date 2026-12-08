@@ -228,6 +228,14 @@ impl Toolbox {
             }
             // Kept by Forge itself (see the runner), so always allowed.
             "update_checklist" => Plan::Act(Vec::new()),
+            // Only this task's own background commands, started with its
+            // permission already.
+            "check_command" | "stop_command" => {
+                a.get("id")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| anyhow!("{} needs the command's number as 'id'", call.name))?;
+                Plan::Act(Vec::new())
+            }
             "request_tool" if self.can_request_tool => {
                 s("name")?;
                 Plan::Act(Vec::new())

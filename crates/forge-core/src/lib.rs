@@ -6,6 +6,7 @@ pub mod allow;
 pub mod anthropic;
 pub mod aside;
 pub mod backend;
+pub mod background;
 pub mod backup;
 pub mod bench;
 pub mod brief;

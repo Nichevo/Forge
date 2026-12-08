@@ -201,6 +201,10 @@ const HELP = {
   "Using the GPU right now": [
     "Who has work on the GPU this moment: Forge's tasks, other apps using Ollama, InvokeAI's queue, and models that only sit loaded (they hold VRAM but do no work). Other apps are found by who is connected to Ollama and which model it was last asked for.",
   ],
+  "Running commands": [
+    "Builds, test runs and servers that tasks started in the background. The task keeps working meanwhile, and the output goes back to it at its next step when the command ends, so it never has to sit and wait.",
+    "**Stop** ends the command and every program it started (on Windows, the whole tree under cmd.exe). A task's commands also stop when its run ends, and any command stops after an hour. Ended commands stay listed for a day.",
+  ],
   // This PC › AI use
   "Share of AI time": [
     "How the time the GPU spent on AI work splits between apps. Time two apps overlapped counts for each.",
