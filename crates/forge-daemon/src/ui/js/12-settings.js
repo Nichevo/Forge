@@ -166,13 +166,18 @@ async function pairSettings() {
   const finish = select(await modelOptions("The drafter"), s.finish_model || "", { style: "width:auto" });
   const creative = select(PAIR_CREATIVITY.map((w, i) => [String(i + 1), w]), String(s.creativity || 3), { style: "width:auto", title: PAIR_STYLE_HELP.creativity });
   const tough = select(PAIR_TOUGHNESS.map((w, i) => [String(i + 1), w]), String(s.toughness || 3), { style: "width:auto", title: PAIR_STYLE_HELP.toughness });
+  const subs = h("input", { type: "checkbox", checked: s.subquestions !== false || null });
+  const subRounds = num(s.sub_rounds || 2, 1, 4);
   return h("div", { class: "card" },
     h("div", { class: "row" }, "Stop when both rate it at least ", th, "% complete, or after ", rounds, " reviews or ", mins, " minutes."),
     h("div", { class: "row", style: "margin-top:6px" }, "The final answer is written by ", finish),
     h("div", { class: "row", style: "margin-top:6px" }, "Drafter: ", creative, " Reviewer: ", tough),
     h("p", { class: "muted small" }, PAIR_STYLE_HELP.creativity + " " + PAIR_STYLE_HELP.toughness + " Each task's page can change them for that task."),
     h("p", { class: "muted small" }, "It also stops when two rounds go by without the reviewer's % rising. Pick Research pair under Options on the ask box, or on a task's page."),
-    h("button", { class: "small", onclick: act(() => api("POST", "/api/pair", { threshold: Number(th.value), max_rounds: Number(rounds.value), max_minutes: Number(mins.value), finish_model: finish.value || null, creativity: Number(creative.value), toughness: Number(tough.value) }), "Saved") }, "Save"));
+    h("h3", {}, "Sub-questions settled first"),
+    h("label", { class: "row", style: "gap:6px" }, subs, "Allow the pair to split off a sub-question and settle it first, in a side debate of at most ", subRounds, " reviews"),
+    h("p", { class: "muted small" }, PAIR_SUB_HELP),
+    h("button", { class: "small", onclick: act(() => api("POST", "/api/pair", { threshold: Number(th.value), max_rounds: Number(rounds.value), max_minutes: Number(mins.value), finish_model: finish.value || null, creativity: Number(creative.value), toughness: Number(tough.value), subquestions: subs.checked, sub_rounds: Number(subRounds.value) }), "Saved") }, "Save"));
 }
 
 async function splitSettings() {

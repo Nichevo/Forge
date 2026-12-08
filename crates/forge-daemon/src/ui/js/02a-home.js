@@ -93,7 +93,8 @@ async function taskOptions(here, prompt) {
     title: "The model that researches and writes each draft. Forge picks: the best model for this kind of work." });
   const pairReviewer = select([["", "Reviewer model: Forge picks"], ...names.map(([v, n]) => [v, "Reviewer model: " + n])], "", { "data-keep": "new-pair-reviewer", style: "width:auto", "aria-label": "Reviewer model",
     title: "The model that reviews each draft and gives it a % complete. Forge picks: a capable model that differs from the drafter, so it catches more." });
-  const pairBox = h("div", { class: "row", style: "gap:8px;flex-wrap:wrap" }, pairAt, pairRounds, pairCreative, pairTough, pairDrafter, pairReviewer);
+  const pairSubs = select([["", "Sub-questions: as Settings"], ["1", "Sub-questions: allowed"], ["0", "Sub-questions: not allowed"]], "", { "data-keep": "new-pair-subs", style: "width:auto", "aria-label": "Sub-questions", title: PAIR_SUB_HELP });
+  const pairBox = h("div", { class: "row", style: "gap:8px;flex-wrap:wrap" }, pairAt, pairRounds, pairCreative, pairTough, pairDrafter, pairReviewer, pairSubs);
   const showPair = () => { pairBox.style.display = minds.value === "pair" ? "" : "none"; };
   minds.addEventListener("change", showPair);
   showPair();
@@ -110,10 +111,10 @@ async function taskOptions(here, prompt) {
       docsPick && docsPick.value ? pickText(docsPick) : "",
       minds.value === "minds" ? "two minds" : minds.value === "pair" ? "research pair" + (pairAt.value ? " at " + pairAt.value + "%" : "") + (pairRounds.value ? ", at most " + pairRounds.value + " rounds" : "") +
         (pairDrafter.value ? ", " + pairDrafter.value + " drafts" : "") + (pairReviewer.value ? ", " + pairReviewer.value + " reviews" : "") +
-        (pairCreative.value ? ", " + PAIR_CREATIVITY[pairCreative.value - 1].toLowerCase() + " drafter" : "") + (pairTough.value ? ", " + PAIR_TOUGHNESS[pairTough.value - 1].toLowerCase() + " reviewer" : "") : "",
+        (pairCreative.value ? ", " + PAIR_CREATIVITY[pairCreative.value - 1].toLowerCase() + " drafter" : "") + (pairTough.value ? ", " + PAIR_TOUGHNESS[pairTough.value - 1].toLowerCase() + " reviewer" : "") + (pairSubs.value ? (pairSubs.value === "1" ? ", sub-questions allowed" : ", no sub-questions") : "") : "",
     ].filter(Boolean).join(" · ");
   };
-  for (const el of [role, model, when, python, docsPick, minds, pairAt, pairRounds, pairCreative, pairTough, pairDrafter, pairReviewer]) if (el) {
+  for (const el of [role, model, when, python, docsPick, minds, pairAt, pairRounds, pairCreative, pairTough, pairDrafter, pairReviewer, pairSubs]) if (el) {
     // Start from what was picked before a redraw, so the summary line says it.
     const was = document.querySelector(`#main [data-keep="${el.dataset.keep}"]`);
     if (was && was.value && [...el.options].some((o) => o.value === was.value)) el.value = was.value;
@@ -140,6 +141,7 @@ async function taskOptions(here, prompt) {
       pair_toughness: minds.value === "pair" && pairTough.value ? Number(pairTough.value) : null,
       pair_drafter: minds.value === "pair" && pairDrafter.value ? pairDrafter.value : null,
       pair_reviewer: minds.value === "pair" && pairReviewer.value ? pairReviewer.value : null,
+      pair_subquestions: minds.value === "pair" && pairSubs.value ? pairSubs.value === "1" : null,
     }),
     reset: () => { minds.value = ""; showPair(); say(); },
     // The Research pair chip sets the pair here; picking it here lights the chip.

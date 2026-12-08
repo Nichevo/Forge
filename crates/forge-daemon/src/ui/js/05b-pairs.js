@@ -48,7 +48,26 @@ function showTurn(taskId) {
   if (!d) return;
   d.open = true;
   const el = d.querySelector('[data-turn="' + taskId + '"]');
-  if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  if (!el) return;
+  const sub = el.closest("details.pair-sub");
+  if (sub) sub.open = true;
+  el.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+// A sub-question in words, for the chart and the table.
+function pairSubState(x) {
+  if (!x.finished) return "being settled now";
+  if (!x.answer) return "could not be settled";
+  return x.agreed ? "settled, both agreed" : "not fully agreed, used as provisional";
+}
+
+// Where each sub-question's side debate sits on the chart: just after the
+// turn that raised it.
+function pairSubMarks(p, pts) {
+  return (p.subs || []).filter((x) => x.n > 0).map((x) => {
+    const i = pts.findIndex((y) => y.task_id === x.raised_turn);
+    return i < 0 ? null : { x, at: i + 0.5 };
+  }).filter(Boolean);
 }
 
 function pairChart(p) {
@@ -89,6 +108,22 @@ function pairChart(p) {
     if (x.going) svg.append(svgEl("circle", { cx: X(x.i), cy: Y(lo) - 8, r: 5, class: (x.who === "A" ? "pa-a" : "pa-b") + " hollow" }, svgEl("title", {}, x.label + " is being written")));
   });
   if (a.agreed) svg.append(svgEl("text", { x: X(a.turns_to_agree - 1), y: H - B + 34, "text-anchor": "middle", class: "pa-agreed" }, "Agreed"));
+  // Sub-questions settled first: a band after the turn that raised each,
+  // with the side debate's last % in its tooltip. They are not rounds.
+  for (const { x, at } of pairSubMarks(p, pts)) {
+    const cx = Math.min(X(at), W - R + 20), last = x.turns.filter((t) => t.percent !== null && t.percent !== undefined);
+    const tip = "Sub-question " + x.n + ": " + x.question + " · " + pairSubState(x) + " · " + x.turns.length + (x.turns.length === 1 ? " turn" : " turns") +
+      (last.length ? ", last " + last.map((t) => (t.who === "A" ? "drafter " : "reviewer ") + t.percent + "%").slice(-2).join(", ") : "") + ". Click to read it.";
+    const g = svgEl("g", { class: "pa-click pa-sub" + (x.finished ? "" : " going"), tabindex: 0 },
+      svgEl("title", {}, tip),
+      svgEl("line", { x1: cx, x2: cx, y1: T, y2: H - B, class: "pa-sub-line", "stroke-dasharray": "1 4" }),
+      svgEl("rect", { x: cx - 13, y: T - 2, width: 26, height: 16, rx: 4, class: "pa-sub-tag" }),
+      svgEl("text", { x: cx, y: T + 10, "text-anchor": "middle", class: "pa-sub-text" }, "S" + x.n));
+    const open = () => { if (x.turns.length) showTurn(x.turns[0].task_id); };
+    g.addEventListener("click", open);
+    g.addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
+    svg.append(g);
+  }
   return svg;
 }
 
@@ -107,6 +142,17 @@ function pairTable(p) {
           h("td", { class: "num" }, d && pts[i].percent !== null ? Math.abs(d.percent - pts[i].percent) : ""),
           h("td", { class: "num" }, x.minutes),
           h("td", { class: "muted" }, x.used ? "Agree at " + x.used.threshold + "%, at most " + x.used.max_rounds + " · " + PAIR_CREATIVITY[x.used.creativity - 1] + " / " + PAIR_TOUGHNESS[x.used.toughness - 1] : ""));
+      }))),
+    (p.subs || []).length > 0 && h("div", { class: "table-wrap", style: "margin-top:8px" }, h("table", {},
+      h("tr", {}, h("th", {}, "Sub-question"), h("th", {}, "Raised in"), h("th", {}, "How it went"), h("th", { class: "num" }, "Turns"), h("th", { class: "num" }, "Last %")),
+      p.subs.map((x) => {
+        const last = x.turns.filter((t) => t.percent !== null && t.percent !== undefined).slice(-2).map((t) => t.percent + "%").join(" / ");
+        return h("tr", { class: x.n ? null : "muted" },
+          h("td", {}, (x.n ? "S" + x.n + ": " : "") + x.question),
+          h("td", {}, x.raised_by),
+          h("td", {}, x.n ? pairSubState(x) : "Not split off: " + x.skipped),
+          h("td", { class: "num" }, x.turns.length || "–"),
+          h("td", { class: "num" }, last || "–"));
       }))));
 }
 
@@ -122,7 +168,8 @@ function pairAgreement(t, p) {
     h("div", { class: "pa-legend small" },
       pairLegendItem("pa-a", "Drafter says" + (drafter ? " (" + drafter + ")" : "")),
       pairLegendItem("pa-b", "Reviewer says" + (reviewer ? " (" + reviewer + ")" : "")),
-      pairLegendItem("pa-th", "Agree at", true)),
+      pairLegendItem("pa-th", "Agree at", true),
+      pairSubMarks(p, pairPoints(p.turns)).length > 0 && h("span", { class: "pa-key" }, h("span", { class: "pa-sub-key" }, "S1"), "Sub-question settled first (not a round)")),
     pairChart(p),
     h("div", { class: "row spread small", style: "flex-wrap:wrap;gap:8px" },
       h("span", { class: "muted" }, "Each dot is one turn: hover for it, click to read it in the debate below."),
@@ -141,7 +188,9 @@ function pairControls(t, p) {
   const rounds = select(Array.from({ length: most }, (_, i) => [String(i + 1), String(i + 1)]), String(s.max_rounds), { class: "small", "aria-label": "Most rounds", title: "The most reviews before the final answer is written from what there is" });
   const creative = select(words(p.creativity_words || PAIR_CREATIVITY), String(p.creativity || 3), { class: "small", "aria-label": "Drafter", title: PAIR_STYLE_HELP.creativity });
   const tough = select(words(p.toughness_words || PAIR_TOUGHNESS), String(p.toughness || 3), { class: "small", "aria-label": "Reviewer", title: PAIR_STYLE_HELP.toughness });
-  const save = () => api("POST", `/api/tasks/${t.id}/pair-style`, { creativity: Number(creative.value), toughness: Number(tough.value), threshold: Number(at.value), max_rounds: Number(rounds.value) });
+  const subs = h("input", { type: "checkbox", checked: s.subquestions !== false || null, "aria-label": "Sub-questions", title: PAIR_SUB_HELP });
+  const save = () => api("POST", `/api/tasks/${t.id}/pair-style`, { creativity: Number(creative.value), toughness: Number(tough.value), threshold: Number(at.value), max_rounds: Number(rounds.value), subquestions: subs.checked });
+  subs.addEventListener("change", act(save, () => subs.checked ? "Sub-questions allowed for this pair" : "No sub-questions for this pair"));
   at.addEventListener("change", act(save, "Saved: from the next review, both must reach " + at.value + "%"));
   rounds.addEventListener("change", act(save, "Saved for this task"));
   creative.addEventListener("change", act(save, "The drafter's next turns follow it"));
@@ -166,6 +215,8 @@ function pairControls(t, p) {
       h("label", {}, "Agree at ", at), h("label", {}, "Most rounds ", rounds),
       h("span", { class: "pa-sep" }),
       h("label", {}, "Drafter ", creative), h("label", {}, "Reviewer ", tough),
+      h("span", { class: "pa-sep" }),
+      h("label", { title: PAIR_SUB_HELP }, subs, "Sub-questions first"),
       h("span", { class: "pa-sep" }),
       h("label", {}, "Drafter model ", dModel), h("label", {}, "Reviewer model ", rModel),
       canMore && h("span", { class: "row", style: "gap:6px;margin-left:auto" }, extra,

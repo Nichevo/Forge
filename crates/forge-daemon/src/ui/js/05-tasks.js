@@ -221,40 +221,82 @@ const PAIR_STYLE_HELP = {
   creativity: "Drafter: Careful sticks to well-sourced facts at a low temperature; Bold and Wild look for unusual angles and original ideas at a higher one, labelling speculation. Balanced leaves the model as tuned.",
   toughness: "Reviewer: Gentle raises only what matters and rates generously; Demanding and Harsh challenge every claim, hunt for counter-evidence and rate strictly. Expert is a fair expert check.",
 };
+const PAIR_SUB_HELP = "When the answer hinges on something the two must agree on first (how to judge \"best\", what a key term means, which years or places count), either may raise it with a reason. " +
+  "Forge splits it off only in the first two rounds, at most two per pair, and turns down a fact to look up, the main question reworded or a repeat. The side debate does not count toward Most rounds.";
 function pairDebate(t, turns) {
   const going = turns.find((m) => m.working);
   const next = turns.find((m) => m.pending);
-  const done = turns.filter((m) => !m.working && !m.pending);
+  // The main debate's turns: side debates on sub-questions are folded
+  // inside it and counted apart.
+  const done = turns.filter((m) => !m.working && !m.pending && !m.sub && m.kind === "turn");
+  const subs = [...new Map(turns.filter((m) => m.sub && m.sub.n > 0).map((m) => [m.sub.n, m.sub])).values()];
   const reviews = done.filter((m) => m.pair_who === "B" && !m.redone).length;
   const lastPct = (who) => { const x = [...done].reverse().find((m) => m.pair_who === who && m.percent != null); return x ? x.percent + "%" : null; };
   const where = going ? going.label + " by " + (going.model || "the " + going.role) + " is being written now"
     : next ? next.label + " is next"
     : "";
-  const tally = [reviews ? reviews + (reviews === 1 ? " review" : " reviews") : "", lastPct("A") && "drafter " + lastPct("A"), lastPct("B") && "reviewer " + lastPct("B")].filter(Boolean).join(" · ");
+  const tally = [reviews ? reviews + (reviews === 1 ? " review" : " reviews") : "", lastPct("A") && "drafter " + lastPct("A"), lastPct("B") && "reviewer " + lastPct("B"),
+    subs.length ? subs.length + (subs.length === 1 ? " sub-question" : " sub-questions") + " settled first" : ""].filter(Boolean).join(" · ");
   const summary = "See the debate" + (done.length ? " (" + done.length + (done.length === 1 ? " turn" : " turns") + ")" : "") +
     (tally ? " · " + tally : "") + (where ? " · " + where : "");
   const sparkValues = done.filter((m) => m.pair_who === "B" && m.percent != null).map((m) => m.percent);
   return h("details", { class: "pair-debate", "data-keep": "debate-" + t.id },
     h("summary", { class: "link" }, summary, pairSpark(sparkValues, null)),
-    h("div", { class: "pair-turns" }, turns.map((m) => {
-      const head = (m.pair_who === "A" ? "Drafter" : "Reviewer") + " · " + m.label + (m.model ? " · " + m.model : "") +
-        (m.percent != null ? " · " + m.percent + "% complete" : "") + (m.at && !m.pending ? " · " + ago(m.at) : "");
-      const body = m.pending ? h("span", { class: "muted" }, "Waiting for its turn.")
-        : m.working ? liveReply(m.live || "")
-        : m.failed ? h("span", {}, h("b", {}, "This turn did not finish: "), m.body || "no answer")
-        : markdown(m.body);
-      // A turn that finished but was no use: tried once more, not counted.
-      const why = m.broken && h("div", { class: "small muted", style: "margin-top:6px" },
-        "Not counted as a round: " + m.broken + (m.redone ? ". Forge asked for it again." : "."));
-      return h("div", { class: "event msg model pair-" + (m.pair_who === "A" ? "a" : "b"), "data-turn": m.task_id },
-        h("div", { class: "who" }, head),
-        h("div", { class: "bubble" }, body, why),
-        m.tools && toolsFolded(m.tools),
-        m.run && h("div", { class: "pair-stats small muted" },
-          [m.run.model + (m.run.backend ? " on " + m.run.backend : ""), m.run.total_ms ? "took " + secs(m.run.total_ms) : "",
-            m.run.cost && m.run.cost.cost ? money(m.run.cost.cost, status.currency || "") : ""].filter(Boolean).join(" · ") + " · ",
-          h("a", { href: "#/tasks/" + m.task_id }, "this turn on its own")));
-    })));
+    h("div", { class: "pair-turns" }, pairGroups(turns)));
+}
+
+// The debate's items in order, with each sub-question's side debate
+// folded into one box where it happened.
+function pairGroups(turns) {
+  const out = [];
+  for (let i = 0; i < turns.length; i++) {
+    const m = turns[i];
+    if (m.kind === "sub-skipped") {
+      out.push(h("div", { class: "msg-note muted small pair-sub-skipped" },
+        "Sub-question not split off: “" + m.sub.question + "” (raised in " + m.sub.raised_by + "). Why not: " + m.sub.skipped + "."));
+      continue;
+    }
+    if (!m.sub) { out.push(pairTurnEl(m)); continue; }
+    const n = m.sub.n, group = [];
+    while (i < turns.length && turns[i].sub && turns[i].sub.n === n && turns[i].kind === "turn") group.push(turns[i++]);
+    i--;
+    out.push(pairSubBox(group[group.length - 1].sub, group));
+  }
+  return out;
+}
+
+// One sub-question's side debate: folded, with how it was settled.
+function pairSubBox(sub, group) {
+  const state = !sub.finished ? "being settled now"
+    : !sub.answer ? "could not be settled"
+    : sub.agreed ? "settled, both agreed" + (sub.percents ? " (" + sub.percents[0] + "% / " + sub.percents[1] + "%)" : "")
+    : "not fully agreed, used as provisional";
+  return h("details", { class: "pair-sub", "data-keep": "sub-" + group[0].task_id, open: !sub.finished || null },
+    h("summary", { class: "link" }, h("b", {}, "Sub-question " + sub.n + ": "), sub.question, h("span", { class: "muted" }, " · " + state + " · " + group.length + (group.length === 1 ? " turn" : " turns"))),
+    h("div", { class: "small muted", style: "margin:4px 0 8px" }, "Raised in " + sub.raised_by + ". Why first: " + (sub.why_first || "not given").replace(/\.+$/, "") +
+      ". Settled in a short side debate before the main one went on; it does not count toward Most rounds."),
+    group.map(pairTurnEl),
+    sub.answer && h("div", { class: "small", style: "margin-top:6px" }, h("b", {}, "The main debate went on with the last answer above.")));
+}
+
+function pairTurnEl(m) {
+  const head = (m.pair_who === "A" ? "Drafter" : "Reviewer") + " · " + m.label + (m.model ? " · " + m.model : "") +
+    (m.percent != null ? " · " + m.percent + "% complete" : "") + (m.at && !m.pending ? " · " + ago(m.at) : "");
+  const body = m.pending ? h("span", { class: "muted" }, "Waiting for its turn.")
+    : m.working ? liveReply(m.live || "")
+    : m.failed ? h("span", {}, h("b", {}, "This turn did not finish: "), m.body || "no answer")
+    : markdown(m.body);
+  // A turn that finished but was no use: tried once more, not counted.
+  const why = m.broken && h("div", { class: "small muted", style: "margin-top:6px" },
+    "Not counted as a round: " + m.broken + (m.redone ? ". Forge asked for it again." : "."));
+  return h("div", { class: "event msg model pair-" + (m.pair_who === "A" ? "a" : "b"), "data-turn": m.task_id },
+    h("div", { class: "who" }, head),
+    h("div", { class: "bubble" }, body, why),
+    m.tools && toolsFolded(m.tools),
+    m.run && h("div", { class: "pair-stats small muted" },
+      [m.run.model + (m.run.backend ? " on " + m.run.backend : ""), m.run.total_ms ? "took " + secs(m.run.total_ms) : "",
+        m.run.cost && m.run.cost.cost ? money(m.run.cost.cost, status.currency || "") : ""].filter(Boolean).join(" · ") + " · ",
+      h("a", { href: "#/tasks/" + m.task_id }, "this turn on its own")));
 }
 
 // A long ask (an epic step's requirements, say) as one line, with the

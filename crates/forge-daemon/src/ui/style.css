@@ -1117,6 +1117,15 @@ table.kv td { word-break: break-word; }
 .pair-debate .msg.pair-b { margin-left: 28px; }
 .pair-debate .pair-stats { margin-top: 4px; }
 .pair-debate .msg.pair-b .bubble { border-left: 3px solid var(--accent, #7a5cff); }
+.pair-sub { margin: 2px 0 2px 14px; padding: 8px 12px; border-left: 3px solid var(--ok); background: var(--panel-2); border-radius: 8px; }
+.pair-sub > summary { cursor: pointer; }
+.pair-sub .msg { margin-top: 8px; }
+.pair-sub-skipped { margin-left: 14px; }
+.pa-sub-line { stroke: var(--ok); stroke-width: 1.5; }
+.pa-sub-tag { fill: var(--panel); stroke: var(--ok); stroke-width: 1.5; }
+.pa-sub.going .pa-sub-tag { stroke-dasharray: 3 2; }
+.pa-sub-text { fill: var(--ok); font-size: 10px; font-weight: 600; }
+.pa-sub-key { display: inline-block; font-size: 10px; font-weight: 600; color: var(--ok); border: 1.5px solid var(--ok); border-radius: 4px; padding: 0 4px; line-height: 13px; }
 /* Research pair: how fast they agreed (05b-pairs.js) */
 :root { --pair-b: #d97706; }
 @media (prefers-color-scheme: dark) { :root { --pair-b: #e8922b; } }
