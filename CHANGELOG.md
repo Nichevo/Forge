@@ -4,6 +4,13 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.64.0
+
+- **Apps that log their own AI calls show call by call.** An app that writes one JSON line for each model call it makes (when it finished, the model, seconds, whether it worked; the job, tokens and GPU watts if it has them) in `.jsonl` files can now be added under **This PC › AI use › Apps' own AI logs**: give it a name and the folder (`%LOCALAPPDATA%` and other variables are filled in), or put it in forge.toml as `[[ai_use.app_logs]]` with `name`, `folder` and `step_aside`. Forge reads new lines every 10 seconds, and the first time takes the last 90 days. Each app gets a card with its calls, model time, GPU power and cost, **By job**, **By model** with its speed in tokens a second, **Why calls failed** and what took the most model time. Its calls are runs like any other app's, in the lanes, the by app and by model tables, Every run and the CSV.
+- **The same app is counted once.** When the log's calls line up with a program Forge saw connected to Ollama (same model, same time, three times or more), Forge knows they are one app: that program takes the app's name and its guessed runs give way to the log's exact calls.
+- **Forge steps aside while such an app works.** While its log shows a call in the last two minutes, Forge pauses its tasks and frees the VRAM its models hold, even when Forge itself is busy on the GPU, where a busy GPU alone couldn't tell who was at work. The step-aside reason names the app and its model. Untick **Step aside while it works** (or `step_aside = false`) to leave it out; calls to cloud models never count. Live use's **Using the GPU right now** shows the app at work, and a model it uses stays loaded when Forge unloads its own.
+- A call that failed because the GPU ran out of memory goes under **Problems with model runs** (and the Problems page), with what was running at the time.
+
 ## 0.62.0
 
 - **Push a model up or down.** Each model under Models › Installed models now has **How often to use it**: **Use less**, **Normal**, **Use more** or **Use a lot**. Use more gives it about 1 in 7 of your everyday tasks that it is reasonably good at, even when another model ranks first; Use a lot about 1 in 3; Use less hands about half of its picks to the next best model. This replaces the **Give it a turn** box, which did nothing unless you had also set a share per kind of work; ticked boxes become Use more. The per-kind share is now **Extra for Use more**, on top. Epic steps, split parts, bench and builder tasks still always get the best pick.
