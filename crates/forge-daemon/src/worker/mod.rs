@@ -832,13 +832,103 @@ fn timed_out(shared: &Shared, task_id: i64, minutes: u64) -> Result<()> {
     Err(anyhow!("task {task_id} {why}"))
 }
 
-/// Stop a running task now.
+/// Stop a running task now. Its request to the model is dropped, and its
+/// model is unloaded when nothing else uses it, so the GPU is free at once
+/// rather than when Ollama's keep-alive runs out.
 pub(crate) fn stop_task(shared: &Shared, task_id: i64, why: &str) -> Result<()> {
+    stop_task_inner(shared, task_id, why, true)
+}
+
+fn stop_task_inner(shared: &Shared, task_id: i64, why: &str, free: bool) -> Result<()> {
+    let model = shared
+        .running
+        .locked()
+        .get(&task_id)
+        .map(|(t, _)| (t.backend.clone(), t.model.clone()));
     end_run(shared, task_id, why, TaskStatus::Cancelled)?;
     shared
         .store()?
         .add_note(task_id, "forge", "message", &format!("Stopped: {why}"))?;
+    if let Some((backend, model)) = model.filter(|_| free) {
+        free_model(shared, &backend, &model);
+    }
     Ok(())
+}
+
+/// Unload `model` from a local Ollama when no running Forge task and no
+/// other app on this PC is using it. Ollama only lets a model go once its
+/// requests end, which they do now that the task's request was dropped.
+fn free_model(shared: &Shared, backend: &str, model: &str) {
+    let in_use = shared
+        .running
+        .locked()
+        .values()
+        .any(|(t, _)| t.backend == backend && t.model == model);
+    if in_use || models_others_use(shared).iter().any(|m| m == model) {
+        return;
+    }
+    let Some(cfg) = shared
+        .env
+        .config
+        .find(backend)
+        .filter(|b| b.is_local() && b.kind == BackendKind::Ollama)
+        .cloned()
+    else {
+        return;
+    };
+    let Ok(rt) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let model = model.to_string();
+    rt.spawn(async move {
+        // A moment for the dropped request to reach Ollama.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if let Ok(b) = Backend::connect(&cfg) {
+            if let Err(e) = b.unload(&model).await {
+                forge_core::log_err!("could not unload {model} after stopping a task: {e:#}");
+            }
+        }
+    });
+}
+
+/// End a task's unfinished child steps (a research pair's turns, the
+/// parts it was split into), and theirs in turn: a running one is stopped,
+/// which also drops its request to the model, and one not started yet is
+/// cancelled. Called when you stop or cancel the task, so its children
+/// don't carry on using the GPU unseen. Returns how many it ended.
+pub(crate) fn end_children(shared: &Shared, parent: i64, why: &str) -> Result<usize> {
+    fn walk(shared: &Shared, parent: i64, why: &str, depth: u32) -> Result<usize> {
+        if depth > 6 {
+            return Ok(0);
+        }
+        let children = shared.store()?.children_of(parent)?;
+        let mut n = 0;
+        for c in children {
+            if !matches!(
+                c.status,
+                TaskStatus::Done | TaskStatus::Failed | TaskStatus::Cancelled
+            ) {
+                if shared.running.locked().contains_key(&c.id) {
+                    stop_task(shared, c.id, why)?;
+                } else {
+                    let store = shared.store()?;
+                    for run in store.list_runs(Some(c.id))? {
+                        if run.status == RunStatus::Running {
+                            store.finish_run(run.id, RunStatus::Cancelled, "", Some(why), None)?;
+                        }
+                        store.expire_approvals(Some(run.id))?;
+                    }
+                    store.set_task_status(c.id, TaskStatus::Cancelled)?;
+                    store.add_note(c.id, "forge", "message", &format!("Stopped: {why}"))?;
+                    shared.set_waiting_reason(c.id, None);
+                }
+                n += 1;
+            }
+            n += walk(shared, c.id, why, depth + 1)?;
+        }
+        Ok(n)
+    }
+    walk(shared, parent, why, 0)
 }
 
 /// Pause a running task: its run stops, and what it did so far is kept for
@@ -868,7 +958,8 @@ fn end_run(shared: &Shared, task_id: i64, why: &str, then: TaskStatus) -> Result
 pub(crate) fn requeue_running(shared: &Shared, why: &str) -> Result<usize> {
     let ids: Vec<i64> = shared.running.locked().keys().copied().collect();
     for &id in &ids {
-        stop_task(shared, id, why)?;
+        // Its model stays loaded: the task carries on once Forge is back.
+        stop_task_inner(shared, id, why, false)?;
         let store = shared.store()?;
         store.set_task_status(id, TaskStatus::Queued)?;
         store.add_note(

@@ -154,6 +154,11 @@ pub struct Others {
     pub ram_mb: u64,
     /// VRAM they hold, where the driver reports it per program.
     pub vram_mb: Option<u64>,
+    /// `vram_mb` is worked out (VRAM in use less what Ollama's models
+    /// hold), not reported program by program: Windows often doesn't say,
+    /// and a program in Docker or WSL never shows.
+    #[serde(default)]
+    pub vram_estimated: bool,
     /// The busiest few, for the window.
     pub top: Vec<OtherApp>,
     /// A full-screen game or app, a presentation, or nothing.
@@ -192,6 +197,26 @@ pub struct OtherApp {
 impl Reading {
     pub fn ram_free_mb(&self) -> u64 {
         self.ram_total_mb.saturating_sub(self.ram_used_mb)
+    }
+
+    /// Fill in the VRAM other programs hold where Windows doesn't say it
+    /// program by program (it often doesn't, and a program in Docker or WSL,
+    /// such as InvokeAI, never shows): the VRAM in use on the biggest GPU
+    /// less what Ollama's loaded models hold (`ollama_mb`, Forge's and other
+    /// apps'). Only the larger of that and what was reported is kept.
+    pub fn estimate_other_vram(&mut self, ollama_mb: u64) {
+        let Some(gpu) = self.gpus.iter().max_by_key(|g| g.vram_total_mb) else {
+            return;
+        };
+        if gpu.vram_total_mb == 0 {
+            return;
+        }
+        let est = gpu.vram_used_mb.saturating_sub(ollama_mb);
+        let reported = self.others.vram_mb.unwrap_or(0);
+        if est > reported {
+            self.others.vram_mb = Some(est);
+            self.others.vram_estimated = true;
+        }
     }
 
     /// Why Forge should step aside for something else on the PC right now,
@@ -271,9 +296,15 @@ impl Reading {
             .vram_mb
             .filter(|v| *v > limits.max_other_vram_mb && (busy_util.is_some() || nearly_full))
         {
+            let doing = if busy_util.is_some() {
+                "are using the GPU"
+            } else {
+                "the GPU is nearly full"
+            };
             return Some(AsideWhy {
                 why: format!(
-                    "other programs hold {} of VRAM and are using the GPU ([limits] max_other_vram_mb is {})",
+                    "other programs hold {}{} of VRAM and {doing} ([limits] max_other_vram_mb is {})",
+                    if o.vram_estimated { "about " } else { "" },
                     fmt_mb(v),
                     fmt_mb(limits.max_other_vram_mb)
                 ),
@@ -951,6 +982,39 @@ mod tests {
         r.gpus[0].util_percent = Some(95);
         assert!(r.step_aside(&l, false).unwrap().contains("GPU"));
         assert_eq!(r.step_aside(&l, true), None);
+    }
+
+    #[test]
+    fn vram_windows_cant_name_still_counts_while_forge_generates() {
+        // Forge's 22 GB model generating, a program in Docker (InvokeAI)
+        // holding 10 GB that Windows can't name: the GPU is nearly full.
+        let l = LimitsConfig::default();
+        let mut r = reading();
+        r.gpus[0].vram_used_mb = 31_200;
+        r.gpus[0].util_percent = Some(99);
+        assert_eq!(r.step_aside(&l, true), None, "nothing named, nothing seen");
+        r.estimate_other_vram(21_400);
+        assert_eq!(r.others.vram_mb, Some(9_800));
+        assert!(r.others.vram_estimated);
+        let a = r.step_aside_why(&l, true).unwrap();
+        assert!(!a.firm);
+        assert!(
+            a.why
+                .starts_with("other programs hold about 9.6 GB of VRAM and the GPU is nearly full"),
+            "{}",
+            a.why
+        );
+        // Only the desktop's own VRAM besides Forge's model: no reason.
+        let mut r = reading();
+        r.gpus[0].vram_used_mb = 23_000;
+        r.estimate_other_vram(21_400);
+        assert_eq!(r.step_aside(&l, true), None);
+        // What Windows reports wins when it is more.
+        let mut r = reading();
+        r.others.vram_mb = Some(5_000);
+        r.estimate_other_vram(0);
+        assert_eq!(r.others.vram_mb, Some(5_000));
+        assert!(!r.others.vram_estimated);
     }
 
     #[test]

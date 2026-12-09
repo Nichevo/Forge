@@ -32,6 +32,9 @@ pub(crate) struct AiNow {
     pub log_links: BTreeMap<String, String>,
     /// An app log was added or removed in the window: read the list again.
     pub reload_logs: bool,
+    /// VRAM Ollama's loaded models hold (Forge's and other apps'), from
+    /// the last look; `None` when Ollama didn't answer.
+    pub ollama_vram_mb: Option<u64>,
 }
 
 /// The store setting with the app logs added in the window.
@@ -206,6 +209,7 @@ impl Watch {
         let docker_key = probe::docker_caller(&self.last_containers);
         let mut models = Vec::new();
         let mut ollama_ok = false;
+        let mut ollama_vram: u64 = 0;
         for b in shared
             .env
             .config
@@ -216,10 +220,12 @@ impl Watch {
             if let Ok(backend) = Backend::connect(b) {
                 if let Ok(Some(list)) = backend.loaded_models().await {
                     ollama_ok = true;
+                    ollama_vram += list.iter().map(|m| m.size_vram / 1_048_576).sum::<u64>();
                     models.extend(list.into_iter().map(|m| (m.name, m.expires_at)));
                 }
             }
         }
+        shared.ai_now.locked().ollama_vram_mb = ollama_ok.then_some(ollama_vram);
         if self.tickn % 30 == 1 {
             set_source(
                 shared,
@@ -356,7 +362,7 @@ impl Watch {
 
     async fn look_invoke(&mut self, shared: &Arc<Shared>) {
         // InvokeAI's queue.
-        if self.tickn % 8 == 1 && !self.cfg.invokeai_url.is_empty() {
+        if self.tickn % 4 == 1 && !self.cfg.invokeai_url.is_empty() {
             match probe::invoke_queue(&shared.http, &self.cfg.invokeai_url).await {
                 Ok(items) => {
                     set_source(
@@ -640,7 +646,7 @@ impl Watch {
     }
 }
 
-/// Look every two seconds at who is using Ollama and the GPU; every 15 s
+/// Look every two seconds at who is using Ollama and the GPU; every 8 s
 /// at InvokeAI; every 30 s at Docker; every minute at Ollama's log; every
 /// five minutes at the Windows event log.
 pub(crate) async fn watch_ai_use(shared: Arc<Shared>) {
