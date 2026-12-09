@@ -188,6 +188,9 @@ pub struct Shared {
     pub(crate) approvals: Mutex<HashMap<i64, oneshot::Sender<Answer>>>,
     /// Why Forge is stepping aside for another program right now, if it is.
     pub(crate) stepping_aside: Arc<Mutex<Option<String>>>,
+    /// VRAM Forge freed by unloading its own models to step aside, which
+    /// its paused tasks will need back (0 when none was freed).
+    pub(crate) aside_freed_mb: Mutex<u64>,
     /// The other PCs' GPU readings, and when they were last asked for.
     /// The window's status shows these rather than waiting on each PC.
     pub(crate) agent_reports: Mutex<(Option<std::time::Instant>, serde_json::Value)>,
@@ -377,6 +380,7 @@ impl Shared {
             paths,
             approvals: Mutex::new(HashMap::new()),
             stepping_aside: Arc::new(Mutex::new(None)),
+            aside_freed_mb: Mutex::new(0),
             agent_reports: Mutex::new((None, serde_json::Value::Array(Vec::new()))),
             step_aside_list: Mutex::new(Vec::new()),
             never_aside_list: Mutex::new(Vec::new()),

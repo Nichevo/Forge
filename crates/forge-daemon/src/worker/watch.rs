@@ -16,6 +16,7 @@ pub(crate) async fn watch_stepping_aside(shared: Arc<Shared>) {
             }
             told = false;
             unloaded = false;
+            *shared.aside_freed_mb.locked() = 0;
             continue;
         };
         if !told {
@@ -40,12 +41,31 @@ pub(crate) async fn watch_stepping_aside(shared: Arc<Shared>) {
                 .filter(|b| b.is_local() && b.kind == BackendKind::Ollama)
             {
                 if let Ok(backend) = Backend::connect(b) {
+                    // What each holds now, so Forge knows how much its
+                    // paused tasks will need back.
+                    let held: Vec<(String, u64)> = backend
+                        .loaded_models()
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|m| (m.name, m.size_vram / 1_048_576))
+                        .collect();
                     match backend.unload_own(&keep).await {
-                        Ok(gone) if !gone.is_empty() => forge_core::log_err!(
-                            "unloaded Forge's {} from {} to step aside",
-                            gone.join(", "),
-                            b.name
-                        ),
+                        Ok(gone) if !gone.is_empty() => {
+                            let freed: u64 = held
+                                .iter()
+                                .filter(|(n, _)| gone.contains(n))
+                                .map(|(_, mb)| mb)
+                                .sum();
+                            *shared.aside_freed_mb.locked() += freed;
+                            forge_core::log_err!(
+                                "unloaded Forge's {} from {} to step aside",
+                                gone.join(", "),
+                                b.name
+                            )
+                        }
                         Ok(_) => {}
                         Err(e) => {
                             forge_core::log_err!("could not unload models from {}: {e:#}", b.name)
@@ -58,7 +78,7 @@ pub(crate) async fn watch_stepping_aside(shared: Arc<Shared>) {
 }
 
 /// Models other apps on this PC have used through Ollama lately.
-fn models_others_use(shared: &Shared) -> Vec<String> {
+pub(crate) fn models_others_use(shared: &Shared) -> Vec<String> {
     shared
         .ai_now
         .locked()
@@ -156,6 +176,111 @@ fn log_aside(shared: &Shared) -> Option<forge_core::resources::AsideWhy> {
     })
 }
 
+/// Another app at work on a model right now. While Forge itself is
+/// generating, a busy GPU can't say who else is at work, so this is how
+/// Forge sees them then: an app's own AI log (as [`log_aside`]), an
+/// InvokeAI queue item in progress (at once: an image takes seconds, and
+/// sharing the GPU with it slows both to a crawl), or an app asking Ollama
+/// for a model that isn't Forge's in the last 15 s (once it keeps up, like
+/// a busy GPU). Apps on the never-step-aside list are left out.
+fn apps_aside(shared: &Shared, never: &[String]) -> Option<forge_core::resources::AsideWhy> {
+    if let Some(l) = log_aside(shared) {
+        return Some(l);
+    }
+    let recent = Utc::now() - chrono::Duration::seconds(15);
+    let runs: Vec<forge_core::ai_use::AiRun> = shared
+        .ai_now
+        .locked()
+        .runs
+        .iter()
+        .filter(|r| r.app != forge_core::ai_use::tracker::UNKNOWN_GPU && r.ended_at >= recent)
+        .cloned()
+        .collect();
+    if runs.is_empty() {
+        return None;
+    }
+    let names = shared
+        .store()
+        .and_then(|s| s.caller_names())
+        .unwrap_or_default();
+    let mut best: Option<forge_core::resources::AsideWhy> = None;
+    for r in &runs {
+        let name = forge_core::ai_use::app_name(&r.app, &names);
+        if forge_core::aside::matches(&name, never) || forge_core::aside::matches(&r.app, never) {
+            continue;
+        }
+        let with = if r.model.is_empty() {
+            String::new()
+        } else {
+            format!(" with {}", r.model)
+        };
+        if r.source == "InvokeAI" {
+            return Some(forge_core::resources::AsideWhy {
+                why: format!("{name} is making an image{with}"),
+                firm: true,
+                gpu_busy: true,
+            });
+        }
+        if best.is_none() {
+            best = Some(forge_core::resources::AsideWhy {
+                why: format!("{name} is at work{with} through Ollama"),
+                firm: false,
+                gpu_busy: true,
+            });
+        }
+    }
+    best
+}
+
+/// After Forge unloaded its models to step aside, its paused tasks would
+/// load them straight back once the other app goes quiet. An app such as
+/// InvokeAI keeps its own model in VRAM after it finishes, and loading
+/// Forge's next to it overfills the GPU: Windows then spills into system
+/// memory and both crawl, the GPU "busy" at a fraction of its power. So
+/// Forge keeps waiting, and says so, until what it freed fits again.
+fn hold_for_room(
+    r: &forge_core::resources::Reading,
+    limits: &forge_core::resources::LimitsConfig,
+    freed_mb: u64,
+) -> Option<forge_core::resources::AsideWhy> {
+    if freed_mb == 0 {
+        return None;
+    }
+    let gpu = r.gpus.iter().max_by_key(|g| g.vram_total_mb)?;
+    let free = gpu
+        .vram_total_mb
+        .saturating_sub(gpu.vram_used_mb)
+        .saturating_sub(limits.vram_reserve_mb);
+    if free >= freed_mb {
+        return None;
+    }
+    let held = r
+        .others
+        .vram_mb
+        .filter(|v| *v >= 1024)
+        .map(|v| {
+            format!(
+                "other programs hold {}{}",
+                if r.others.vram_estimated {
+                    "about "
+                } else {
+                    ""
+                },
+                forge_core::resources::fmt_mb(v)
+            )
+        })
+        .unwrap_or_else(|| "the GPU is in use".into());
+    Some(forge_core::resources::AsideWhy {
+        why: format!(
+            "waiting for room on the GPU: {held}, and Forge's paused work needs {} back but only {} is free",
+            forge_core::resources::fmt_mb(freed_mb),
+            forge_core::resources::fmt_mb(free)
+        ),
+        firm: false,
+        gpu_busy: false,
+    })
+}
+
 /// Take a reading of this PC every two seconds, for the limits and the
 /// window. Runs on its own thread: GPU and process readings block.
 pub(crate) fn start_sampler(shared: Arc<Shared>) {
@@ -174,6 +299,12 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                 let mut list = limits.step_aside_for.clone();
                 list.extend(shared.step_aside_list.locked().iter().cloned());
                 let mut r = sampler.read(&list, limits.lower_model_priority);
+                // Windows often can't say which program holds VRAM (and
+                // never for one in Docker or WSL): work it out from what
+                // Ollama's models hold.
+                if let Some(ollama) = shared.ai_now.locked().ollama_vram_mb {
+                    r.estimate_other_vram(ollama);
+                }
                 let mut never = limits.never_step_aside_for.clone();
                 never.extend(shared.never_aside_list.locked().iter().cloned());
                 forge_core::aside::ignore(&mut r, &never);
@@ -186,11 +317,27 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                     .values()
                     .any(|(t, _)| t.paused.is_none())
                     || forge_core::backend::own_model_work(Duration::from_secs(6));
-                let why = match (r.step_aside_why(limits, generating), log_aside(&shared)) {
+                let apps = apps_aside(&shared, &never).filter(|_| limits.step_aside);
+                let why = match (r.step_aside_why(limits, generating), apps) {
                     (Some(a), _) if a.firm => Some(a),
-                    (_, Some(l)) if limits.step_aside => Some(l),
-                    (w, _) => w,
+                    (_, Some(l)) if l.firm => Some(l),
+                    (Some(a), _) => Some(a),
+                    (None, l) => l,
                 };
+                // Already stepped aside and unloaded: wait until what was
+                // freed fits again, rather than overfill the GPU.
+                let why = why.or_else(|| {
+                    let paused = shared
+                        .running
+                        .locked()
+                        .values()
+                        .any(|(t, _)| t.paused.is_some());
+                    let aside = shared.stepping_aside.locked().is_some();
+                    let freed = *shared.aside_freed_mb.locked();
+                    (aside && paused && limits.step_aside)
+                        .then(|| hold_for_room(&r, limits, freed))
+                        .flatten()
+                });
                 let named = why.as_ref().map(|a| name_gpu_users(&shared, a));
                 {
                     let mut now = shared.stepping_aside.locked();
@@ -259,4 +406,56 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use forge_core::monitor::GpuSnapshot;
+    use forge_core::resources::{LimitsConfig, Reading};
+
+    fn gpu(used: u64) -> Reading {
+        Reading {
+            at: Utc::now(),
+            gpus: vec![GpuSnapshot {
+                index: 0,
+                name: "GPU".into(),
+                vram_used_mb: used,
+                vram_total_mb: 32_000,
+                util_percent: Some(3),
+                temperature_c: None,
+                power_w: None,
+            }],
+            cpu_percent: 5.0,
+            ram_used_mb: 30_000,
+            ram_total_mb: 96_000,
+            net_down_kbps: 0.0,
+            net_up_kbps: 0.0,
+            disk_free_mb: None,
+            forge: Default::default(),
+            model_server: Default::default(),
+            others: Default::default(),
+        }
+    }
+
+    #[test]
+    fn paused_work_waits_until_what_it_freed_fits_again() {
+        let l = LimitsConfig::default();
+        // Forge freed 21 GB; another app still holds 10 GB.
+        let mut r = gpu(11_000);
+        r.estimate_other_vram(0);
+        let a = hold_for_room(&r, &l, 21_400).unwrap();
+        assert!(!a.firm);
+        assert!(
+            a.why
+                .starts_with("waiting for room on the GPU: other programs hold about 10.7 GB"),
+            "{}",
+            a.why
+        );
+        // The app let its VRAM go: carry on.
+        let r = gpu(1_500);
+        assert!(hold_for_room(&r, &l, 21_400).is_none());
+        // Nothing was freed: nothing to wait for.
+        assert!(hold_for_room(&gpu(30_000), &l, 0).is_none());
+    }
 }
