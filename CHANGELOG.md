@@ -4,6 +4,10 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.66.2
+
+- **Release builds stop failing on two test hiccups.** The v0.66.1 Windows build failed on a test that waited for a Noticed look: every Forge service in the test run shared one "a look is running" flag, so one service's slow look held up another's. Each service now has its own flag (on your PC there is only one service, so nothing changes there). A second test's fake model server could hand a scripted reply to a request that reached it late on a busy runner; it now waits for the request before answering.
+
 ## 0.66.1
 
 - **Turns no longer stop empty because the model ran out of room.** A trial of qwen4:35b-a3b on a research pair turn (task #302) ended three times with "the model stopped without an answer, even after being asked 2 times to carry on", and waited for you. Its window was only 16k: the model (35 GB) is bigger than the 32 GB GPU, so Forge gave it the smallest window. The pair turn's ask, the draft and a few search results took about 14k of it, and the model then thought until the window was full, so no answer came out. Asking it to carry on sent the same full conversation back, with folded steps brought back on top, and it filled up again.

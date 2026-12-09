@@ -240,6 +240,10 @@ pub struct Shared {
     pub(crate) pulls: Mutex<HashMap<String, models_api::Pull>>,
     /// Runs whose answers are being scored now.
     pub(crate) scoring: Mutex<std::collections::HashSet<i64>>,
+    /// True while a Noticed look runs, so two never overlap. Kept per
+    /// service, not for the whole program, so the tests' many services
+    /// don't wait on each other's looks.
+    pub(crate) noticed_looking: std::sync::atomic::AtomicBool,
     http: reqwest::Client,
 }
 
@@ -380,6 +384,7 @@ impl Shared {
             paths,
             approvals: Mutex::new(HashMap::new()),
             stepping_aside: Arc::new(Mutex::new(None)),
+            noticed_looking: std::sync::atomic::AtomicBool::new(false),
             aside_freed_mb: Mutex::new(0),
             agent_reports: Mutex::new((None, serde_json::Value::Array(Vec::new()))),
             step_aside_list: Mutex::new(Vec::new()),
