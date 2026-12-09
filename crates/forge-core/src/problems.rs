@@ -353,6 +353,59 @@ fn is_ours(data_dir: &Path) -> bool {
     }
 }
 
+/// The service process named in the running marker, if it is still alive:
+/// its id, when its marker names one and a `forged` program has that id.
+pub fn marked_service_alive(data_dir: &Path) -> Option<u32> {
+    use sysinfo::{Pid, ProcessesToUpdate, System};
+    let (Some(pid), _) = read_marker(data_dir)? else {
+        return None;
+    };
+    let mut sys = System::new();
+    let p = Pid::from_u32(pid);
+    sys.refresh_processes(ProcessesToUpdate::Some(&[p]), true);
+    let proc = sys.process(p)?;
+    proc.name()
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .starts_with("forged")
+        .then_some(pid)
+}
+
+/// End a service that is running but no longer answers, so a fresh one can
+/// take its port, and say so in its log. True if it was ended.
+pub fn end_stuck_service(data_dir: &Path, pid: u32, why: &str) -> bool {
+    use sysinfo::{Pid, ProcessesToUpdate, System};
+    let mut sys = System::new();
+    let p = Pid::from_u32(pid);
+    sys.refresh_processes(ProcessesToUpdate::Some(&[p]), true);
+    let Some(proc) = sys.process(p) else {
+        return true;
+    };
+    if !proc.kill() {
+        return false;
+    }
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        sys.refresh_processes(ProcessesToUpdate::Some(&[p]), true);
+        if sys.process(p).is_none() {
+            break;
+        }
+    }
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(data_dir.join("forged.log"))
+    {
+        let _ = writeln!(
+            f,
+            "{} error: the background service (process {pid}) {why}; Forge ended it and started a new one",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S %:z")
+        );
+    }
+    sys.process(p).is_none()
+}
+
 /// True once the service has finished stopping: its marker is gone.
 pub fn service_stopped(data_dir: &Path) -> bool {
     !running_marker(data_dir).exists()
@@ -562,6 +615,23 @@ pub fn diagnostics(store: &Store, env: &crate::runner::Env, live: Value) -> Resu
 mod tests {
     use super::*;
     use anyhow::Context;
+
+    #[test]
+    fn only_a_live_forged_counts_as_the_running_service() {
+        let dir = std::env::temp_dir().join(format!("forge-marker-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // No marker: nothing running.
+        assert_eq!(marked_service_alive(&dir), None);
+        // A marker naming this test program: alive, but not a forged.
+        mark_started(&dir);
+        assert_eq!(marked_service_alive(&dir), None);
+        // A marker naming a process that is gone.
+        std::fs::write(running_marker(&dir), "4294967000\n2026-12-09T00:00:00Z\n").unwrap();
+        assert_eq!(marked_service_alive(&dir), None);
+        // Ending a process that is gone is done already.
+        assert!(end_stuck_service(&dir, 4_294_967_000, "test"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn problems_keep_their_cause_and_repeats_are_counted() {

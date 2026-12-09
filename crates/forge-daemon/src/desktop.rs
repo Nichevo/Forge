@@ -26,11 +26,41 @@ async fn healthy(base: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// How long a service that is running but not answering gets before Forge
+/// takes it for stuck (it may be starting up, or busy for a moment).
+const STUCK_AFTER: Duration = Duration::from_secs(20);
+
 /// Start the background service if it is not running, and wait for it.
+/// A service that is running but has stopped answering (stuck, as 0.64.0
+/// could get while stepping aside) is ended first: it holds the port, so a
+/// new one could not start, and Forge only said "did not start".
 pub async fn ensure_service(paths: &Paths, cfg: &ForgeConfig) -> Result<()> {
     let base = base_url(cfg);
     if healthy(&base).await {
         return Ok(());
+    }
+    if let Some(pid) = forge_core::problems::marked_service_alive(&paths.data_dir) {
+        let waited = std::time::Instant::now();
+        while waited.elapsed() < STUCK_AFTER {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if healthy(&base).await {
+                return Ok(());
+            }
+        }
+        if forge_core::problems::marked_service_alive(&paths.data_dir) == Some(pid) {
+            let ended = forge_core::problems::end_stuck_service(
+                &paths.data_dir,
+                pid,
+                "was running but had not answered for 20 seconds",
+            );
+            if !ended {
+                bail!(
+                    "the background service is running but not answering, and Forge could not end it. \
+                     End forged.exe in Task Manager (Details tab), then open Forge again. Its log is {}",
+                    paths.data_dir.join("forged.log").display()
+                );
+            }
+        }
     }
     let dir = forge_core::update::install_dir()?;
     forge_core::service::start_service(&dir, &paths.data_dir)?;

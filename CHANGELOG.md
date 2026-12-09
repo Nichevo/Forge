@@ -4,6 +4,10 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.65.1
+
+- **Forge starts even when its service got stuck.** A background service that was still running but had stopped answering (as 0.64.0 could, after it locked itself up while stepping aside) kept hold of its port, so opening Forge started a second one that could not listen, and all you saw was "the background service did not start". Opening Forge now waits up to 20 seconds for a running service to answer; if it still doesn't, Forge ends it, notes that in forged.log, and starts a fresh one. If it can't end it, the message says to end forged.exe in Task Manager.
+
 ## 0.65.0
 
 - **Web searches can't run away any more.** On 8 Dec Forge sent about 465 searches to Brave in one day, where 0 to 50 is usual. Nearly all came from research pairs: about a dozen pair questions ran that day, each turn of a pair searched again (6 searches a turn on average, 46 in one turn that never finished), and the other model's turns searched the same ground in other words. Only 2 were word-for-word repeats.
