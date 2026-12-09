@@ -239,3 +239,55 @@ async fn questions_wait_for_your_answer_then_resume() {
     assert!(text.contains("What Forge knows about the person"), "{text}");
     assert!(text.contains("they answered: Green"), "{text}");
 }
+
+#[tokio::test]
+async fn cancelling_a_task_stops_its_child_steps_too() {
+    // A research pair cancelled while its turn ran kept that turn going,
+    // and the GPU busy, with nothing on the list to stop.
+    let ollama = fake_ollama(vec![
+        call_tool("ask_human", json!({"question": "Which one?"})),
+        call_tool("ask_human", json!({"question": "And this?"})),
+    ])
+    .await;
+    let paths = temp_paths("cancel-children");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (_, parent) = c
+        .post("/api/tasks", json!({"project": "p", "title": "The pair"}))
+        .await;
+    let parent = parent["id"].as_i64().unwrap();
+    wait_for_status(&c, parent, "waiting").await;
+    let (_, child) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "[pair A1] its turn"}),
+        )
+        .await;
+    let child = child["id"].as_i64().unwrap();
+    wait_for_status(&c, child, "waiting").await;
+    shared.store().unwrap().set_parent(child, parent).unwrap();
+
+    let (code, r) = c
+        .post(&format!("/api/tasks/{parent}/drop"), json!({}))
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["children"], 1, "{r}");
+    let (_, t) = c.get(&format!("/api/tasks/{child}")).await;
+    assert_eq!(t["task"]["status"], "cancelled", "{t}");
+    let (_, s) = c.get("/api/status").await;
+    assert!(
+        !s["waiting"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["id"] == child),
+        "{s}"
+    );
+}

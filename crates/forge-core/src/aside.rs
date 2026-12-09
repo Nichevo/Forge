@@ -62,7 +62,7 @@ pub fn kind_of(why: &str) -> (&'static str, Option<String>) {
             .map(|s| s.trim().to_string());
         return ("cpu", program);
     }
-    if w.contains("of vram") {
+    if w.contains("of vram") || w.contains("room on the gpu") {
         return ("vram", None);
     }
     if w.contains("gpu") && w.contains("busy") {
@@ -404,6 +404,7 @@ mod tests {
                 listed: vec![],
                 on_battery: false,
                 idle_secs: None,
+                vram_estimated: false,
             },
         };
         ignore(&mut r, &["Steam".into()]);

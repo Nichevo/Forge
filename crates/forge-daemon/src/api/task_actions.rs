@@ -125,8 +125,13 @@ pub(super) async fn add_note(
 }
 
 pub(super) async fn stop_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
-    crate::worker::stop_task(&shared, id, "stopped by you")?;
-    Ok(Json(json!({"stopped": id})))
+    let stopped = crate::worker::stop_task(&shared, id, "stopped by you");
+    // Its child steps stop with it (a research pair's running turn).
+    let children = crate::worker::end_children(&shared, id, &format!("#{id} was stopped by you"))?;
+    if children == 0 {
+        stopped?;
+    }
+    Ok(Json(json!({"stopped": id, "children": children})))
 }
 
 /// Pause a task: a running one stops where it is, a queued or waiting one
@@ -273,12 +278,23 @@ pub(super) async fn drop_task(State(shared): State<Arc<Shared>>, Path(id): Path<
         task.status,
         TaskStatus::Ready | TaskStatus::Draft | TaskStatus::Queued
     );
+    // Its child steps go with it: a research pair's turn kept running (and
+    // the GPU busy) after the pair itself was cancelled.
+    let children_why = format!("#{id} was cancelled by you");
     if matches!(task.status, TaskStatus::Running | TaskStatus::Checking) {
         drop(store);
         crate::worker::stop_task(&shared, id, "cancelled by you")?;
-        return Ok(Json(json!({"dropped": id})));
+        let children = crate::worker::end_children(&shared, id, &children_why)?;
+        return Ok(Json(json!({"dropped": id, "children": children})));
     }
     if matches!(task.status, TaskStatus::Done | TaskStatus::Cancelled) {
+        // Cancelled before this fix with a turn still running: cancelling
+        // again ends what it left behind.
+        drop(store);
+        let children = crate::worker::end_children(&shared, id, &children_why)?;
+        if children > 0 {
+            return Ok(Json(json!({"dropped": id, "children": children})));
+        }
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             format!("task {id} is already {}", task.status.as_str()),
@@ -290,6 +306,7 @@ pub(super) async fn drop_task(State(shared): State<Arc<Shared>>, Path(id): Path<
     }
     store.set_task_status(id, TaskStatus::Cancelled)?;
     shared.set_waiting_reason(id, None);
+    let children = crate::worker::end_children(&shared, id, &children_why)?;
     store.add_note(
         id,
         "forge",
@@ -300,7 +317,7 @@ pub(super) async fn drop_task(State(shared): State<Arc<Shared>>, Path(id): Path<
             "Dropped by you."
         },
     )?;
-    Ok(Json(json!({"dropped": id})))
+    Ok(Json(json!({"dropped": id, "children": children})))
 }
 
 #[derive(Deserialize)]
