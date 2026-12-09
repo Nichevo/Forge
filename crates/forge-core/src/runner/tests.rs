@@ -346,3 +346,33 @@ fn garbled_tool_calls_are_told_apart() {
     ));
     assert!(!garbled_call("model does not support tools"));
 }
+
+#[test]
+fn a_turn_that_filled_the_window_is_seen() {
+    // Task #302's turns: 16,383 or 16,384 of a 16,384 window, nothing said.
+    assert!(filled_window(16_384, 16_384));
+    assert!(filled_window(16_383, 16_384));
+    assert!(!filled_window(14_000, 16_384));
+    assert!(!filled_window(0, 16_384));
+    // After one, half the window is left for thinking and the answer.
+    assert_eq!(room_for_prompt(16_384, 0), prompt_budget(16_384));
+    assert_eq!(room_for_prompt(16_384, 1), 8_192);
+}
+
+#[test]
+fn a_resumed_run_drops_empty_turns_and_their_nudges() {
+    let mut m = vec![
+        ChatMessage::system("sys"),
+        ChatMessage::user("task"),
+        ChatMessage::assistant(String::new(), Vec::new()),
+        ChatMessage::user(nudge_text("gave no answer", true)),
+        ChatMessage::assistant("<think>hmm</think>".to_string(), Vec::new()),
+        ChatMessage::user(nudge_text("gave no answer", true)),
+        ChatMessage::assistant("Costa Rica.".to_string(), Vec::new()),
+        // A nudge-like message that does not follow an empty turn stays.
+        ChatMessage::user(nudge_text("gave no answer", true)),
+    ];
+    assert_eq!(drop_empty_turns(&mut m), 4);
+    assert_eq!(m.len(), 4);
+    assert_eq!(m[2].content, "Costa Rica.");
+}

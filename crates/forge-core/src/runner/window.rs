@@ -235,3 +235,34 @@ pub(super) async fn summarise_steps(
             .join("\n"),
     }
 }
+
+/// A resumed run starts from the earlier run's conversation: drop the
+/// turns where the model said nothing, and Forge's "carry on" asks after
+/// them, so the new run does not start with a window full of dead ends.
+/// Returns how many messages went.
+pub fn drop_empty_turns(messages: &mut Vec<ChatMessage>) -> usize {
+    let before = messages.len();
+    let mut out: Vec<ChatMessage> = Vec::with_capacity(messages.len());
+    let mut after_empty = false;
+    for m in messages.drain(..) {
+        let empty = m.role == "assistant"
+            && m.tool_calls.is_empty()
+            && super::visible(&m.content).is_empty();
+        if empty {
+            after_empty = true;
+            continue;
+        }
+        if after_empty
+            && m.role == "user"
+            && (m.content.starts_with("You stopped there:")
+                || m.content
+                    .starts_with("[Forge: your last turn ran out of room"))
+        {
+            continue;
+        }
+        after_empty = false;
+        out.push(m);
+    }
+    *messages = out;
+    before - messages.len()
+}

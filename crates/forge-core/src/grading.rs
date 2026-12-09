@@ -477,7 +477,8 @@ pub(crate) fn same_task_key(t: &Task) -> (String, String) {
     )
 }
 
-fn is_test_batch(t: &Task) -> bool {
+/// A re-run to test a model (trial, bake-off, replay), not your own work.
+pub(crate) fn is_test_batch(t: &Task) -> bool {
     t.batch.as_deref().is_some_and(|b| {
         b.starts_with("trial-") || b.starts_with("bakeoff-") || b.starts_with("replay-")
     })

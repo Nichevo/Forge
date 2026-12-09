@@ -151,6 +151,48 @@ pub fn auto_context(
 /// RAM left for Windows and your programs when a model spills into RAM.
 const RAM_KEEP_MB: u64 = 8 * 1024;
 
+/// The window a model gets with auto_context, counting RAM for a
+/// mixture-of-experts model that is bigger than the GPU anyway. Such a
+/// model runs partly from RAM at little cost, so held to the floor it would
+/// get a window too small for real work (a 35 GB `35b-a3b` model on a
+/// 32 GB card got 16k and filled it before it could answer). It gets the
+/// biggest window whose cache takes at most a quarter of the GPU and that
+/// still fits GPU plus RAM, keeping RAM for Windows and your programs.
+#[allow(clippy::too_many_arguments)]
+pub fn auto_context_spill(
+    moe: bool,
+    size_mb: Option<u64>,
+    kv_per_token: Option<u64>,
+    model_max: Option<u64>,
+    vram_mb: Option<u64>,
+    ram_mb: Option<u64>,
+    floor: u32,
+    most: u32,
+) -> u32 {
+    let ctx = auto_context(size_mb, kv_per_token, model_max, vram_mb, floor, most);
+    let (Some(size), Some(vram), Some(ram)) = (size_mb, vram_mb, ram_mb) else {
+        return ctx;
+    };
+    let floor = context_for(floor, model_max);
+    // Only a model that does not fit the GPU even at the floor spills.
+    if !moe || ctx > floor || needed_mb_ctx(size, kv_per_token, floor) + 1024 <= vram {
+        return ctx;
+    }
+    let kv = kv_per_token.filter(|k| *k > 0).unwrap_or(KV_GUESS);
+    let room = vram + ram.saturating_sub(RAM_KEEP_MB);
+    AUTO_STEPS
+        .iter()
+        .copied()
+        .filter(|c| *c <= most && *c > floor)
+        .map(|c| context_for(c, model_max))
+        .find(|c| {
+            kv * u64::from(*c) / 1_048_576 <= vram / 4
+                && needed_mb_ctx(size, kv_per_token, *c) <= room
+        })
+        .unwrap_or(ctx)
+        .max(ctx)
+}
+
 /// Does a model fit a GPU with `vram_mb`, counting `ctx` tokens of context?
 /// `ram_mb` is the PC's RAM, when known: a model bigger than the GPU can
 /// still run with part of it in RAM, unless even both are too small.
@@ -563,11 +605,13 @@ pub fn assemble(store: &Store, cfg: &ForgeConfig, lives: &[Live]) -> Result<Vec<
                 let kv = rec.and_then(|r| r.kv_per_token);
                 let max = rec.and_then(|r| r.context_length);
                 let ctx = if cfg.models.auto_context {
-                    auto_context(
+                    auto_context_spill(
+                        is_moe(&m.name, rec.and_then(|r| r.family.as_deref())),
                         size_mb,
                         kv,
                         max,
                         live.vram_mb,
+                        live.ram_mb,
                         cfg.models.context,
                         cfg.models.max_context,
                     )
@@ -906,6 +950,39 @@ mod tests {
         assert_eq!(
             auto_context(Some(5_000), None, Some(8_192), Some(32_607), 16_384, 65_536),
             8_192
+        );
+        // A 35 GB mixture-of-experts model on a 32 GB card spills into RAM
+        // anyway: it gets 64k, not the 16k floor. A dense one keeps the
+        // floor, and so does a PC without the RAM for it.
+        let qwen = |moe, ram| {
+            auto_context_spill(
+                moe,
+                Some(35_267),
+                Some(83_968),
+                Some(1_048_576),
+                Some(32_607),
+                ram,
+                16_384,
+                65_536,
+            )
+        };
+        assert_eq!(qwen(true, Some(96_000)), 65_536);
+        assert_eq!(qwen(false, Some(96_000)), 16_384);
+        assert_eq!(qwen(true, Some(8_000)), 16_384);
+        assert_eq!(qwen(true, None), 16_384);
+        // A model that fits is sized to the GPU as before.
+        assert_eq!(
+            auto_context_spill(
+                true,
+                Some(19_000),
+                None,
+                Some(262_144),
+                Some(32_607),
+                Some(96_000),
+                16_384,
+                65_536
+            ),
+            65_536
         );
         let info = serde_json::json!({
             "qwen3moe.block_count": 48, "qwen3moe.attention.head_count": 32,

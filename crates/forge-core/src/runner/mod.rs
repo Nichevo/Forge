@@ -338,11 +338,20 @@ pub async fn run_task<H: RunHooks>(
             let max = rec.as_ref().and_then(|m| m.context_length);
             let mc = &env.config.models;
             if mc.auto_context {
-                crate::models::auto_context(
+                // A mixture-of-experts model bigger than the GPU runs
+                // partly from RAM: its window counts this PC's RAM too.
+                let moe = rec
+                    .as_ref()
+                    .is_some_and(|m| crate::models::is_moe(&m.name, m.family.as_deref()));
+                crate::models::auto_context_spill(
+                    moe,
                     rec.as_ref().and_then(|m| m.size_mb),
                     rec.as_ref().and_then(|m| m.kv_per_token),
                     max,
                     crate::router::vram_mb(backend),
+                    (moe && backend.config().is_local())
+                        .then(crate::models::ram_total_mb)
+                        .flatten(),
                     mc.context,
                     mc.max_context,
                 )
@@ -506,6 +515,7 @@ pub async fn run_task<H: RunHooks>(
     let mut messages = match opts.resume_from {
         Some((from, upto)) => {
             let mut m = store.messages_until(from, upto)?;
+            drop_empty_turns(&mut m);
             if m.is_empty() {
                 m = build_messages(
                     &task,
@@ -832,6 +842,13 @@ pub async fn run_task<H: RunHooks>(
     let mut gaps_noted: std::collections::HashSet<String> = Default::default();
     // Tokens in use after the last turn, to shorten older steps in time.
     let mut last_used = 0u64;
+    // Turns that filled the whole window before any answer came out (a
+    // thinking model thinks until the window is full): each one folds
+    // older steps and leaves half the window for thinking and the answer.
+    let mut out_of_room = 0usize;
+    let mut fold_now = false;
+    // The most of the window the conversation may take, once known.
+    let mut room_budget: Option<u64> = None;
     // Steps folded into a summary, kept whole for recall_steps; what the
     // model read on its last turn; sources the run drew on.
     let mut folded = crate::recall::Folded::default();
@@ -962,7 +979,8 @@ pub async fn run_task<H: RunHooks>(
                     store.add_event(run_id, "note", &json!({"split_nudge": pct}))?;
                     messages.push(m);
                 }
-                if last_used.max(estimate) * 4 >= window as u64 * 3 {
+                if fold_now || last_used.max(estimate) * 4 >= window as u64 * 3 {
+                    fold_now = false;
                     if let Some(cut) = compact_range(&messages) {
                         folded.keep(&messages[cut.clone()]);
                         if !all_specs.iter().any(|s| s.name == "recall_steps") {
@@ -1009,9 +1027,10 @@ pub async fn run_task<H: RunHooks>(
                 // would otherwise drop the start of the conversation,
                 // which holds the task itself.
                 // The tool definitions take room on every turn too.
-                let budget = prompt_budget(window)
+                let budget = room_for_prompt(window, out_of_room)
                     .saturating_sub(crate::lean::spec_tokens(&specs))
                     .max(window as u64 / 4);
+                room_budget = Some(budget);
                 let shortened = fit_to_window(&mut messages, budget);
                 if shortened > 0 {
                     trims += 1;
@@ -1053,7 +1072,16 @@ pub async fn run_task<H: RunHooks>(
             }
             // Folded steps that match what the model is doing now come
             // back on their own, a few at a time.
-            if let Some(back) = folded.bring_back(&crate::recall::now_query(&messages)) {
+            // Not when they would overfill the window again: a turn that
+            // starts full has no room left to answer.
+            if let Some(back) = folded
+                .bring_back(&crate::recall::now_query(&messages))
+                .filter(|back| {
+                    room_budget.is_none_or(|b| {
+                        estimate_tokens(&messages) + (back.chars().count() / 3) as u64 <= b
+                    })
+                })
+            {
                 let m = ChatMessage::user(back);
                 store.add_event(run_id, "message", &serde_json::to_value(&m)?)?;
                 store.add_event(run_id, "note", &json!({"recalled": folded.recalled}))?;
@@ -1176,6 +1204,32 @@ pub async fn run_task<H: RunHooks>(
                 .filter(|raw| tuning.keep_thinking || raw.get("thinking").is_none());
             store.add_event(run_id, "message", &serde_json::to_value(&msg)?)?;
             messages.push(msg);
+            // The whole window filled before any answer came out: asking it
+            // to carry on with the same conversation fills it again. Fold
+            // older steps, leave half the window for the answer, and the
+            // second time turn its thinking off.
+            if reply.tool_calls.is_empty()
+                && visible(&reply.content).is_empty()
+                && out_of_room < MAX_ROOM_RETRIES
+                && num_ctx.is_some_and(|w| {
+                    filled_window(reply.stats.prompt_tokens + reply.stats.completion_tokens, w)
+                })
+            {
+                out_of_room += 1;
+                fold_now = true;
+                messages.pop();
+                let think_off = out_of_room >= 2 && thinks && can_turn_off_thinking(&opts.model);
+                if think_off {
+                    chat_opts.think = Some(false);
+                }
+                let why = json!({"why": "ran out of room before answering", "round": out_of_room, "thinking_off": think_off});
+                store.add_event(run_id, "nudge", &why)?;
+                hooks.event("nudge", &why);
+                let ask = ChatMessage::user(ROOM_NUDGE.to_string());
+                store.add_event(run_id, "message", &serde_json::to_value(&ask)?)?;
+                messages.push(ask);
+                continue;
+            }
             if reply.tool_calls.is_empty() {
                 // Small models often stop with nothing, only thinking, or
                 // "Let me check…" and no tool call. Ask them to carry on.
@@ -1190,9 +1244,17 @@ pub async fn run_task<H: RunHooks>(
                         continue;
                     }
                     if visible(&reply.content).is_empty() {
-                        break LoopEnd::HandBack(format!(
-                            "the model stopped without an answer, even after being asked {MAX_NUDGES} times to carry on"
-                        ));
+                        break LoopEnd::HandBack(if out_of_room > 0 {
+                            format!(
+                                "the model ran out of room in its {}k context window before it could answer, \
+                                 even after Forge folded older steps to make room",
+                                num_ctx.unwrap_or(0) / 1024
+                            )
+                        } else {
+                            format!(
+                                "the model stopped without an answer, even after being asked {MAX_NUDGES} times to carry on"
+                            )
+                        });
                     }
                 }
                 // Finishing with lines of "done when" still open: ask once
@@ -2106,6 +2168,18 @@ pub async fn run_task<H: RunHooks>(
             None,
             Outcome::Waiting(why),
         ),
+        // A re-run that tests a model (a trial, a bake-off) has nobody
+        // waiting on its answer: handing back is how that model did on
+        // it, so it counts as failed rather than wait for you.
+        LoopEnd::HandBack(reason) if crate::grading::is_test_batch(&task) => {
+            let why = format!("the model handed it back: {reason}");
+            (
+                RunStatus::Failed,
+                String::new(),
+                Some(why.clone()),
+                Outcome::Failed(why),
+            )
+        }
         LoopEnd::HandBack(reason) => (
             RunStatus::Succeeded,
             String::new(),
@@ -2362,6 +2436,36 @@ pub async fn run_task<H: RunHooks>(
 
 /// How many times a run asks a model to carry on after it stopped short.
 pub const MAX_NUDGES: usize = 2;
+
+/// Times a run makes room after a turn filled the whole window.
+pub const MAX_ROOM_RETRIES: usize = 2;
+
+/// Said after a turn that filled the window before it answered.
+const ROOM_NUDGE: &str = "[Forge: your last turn ran out of room in your context window before you answered, \
+so nothing came out. Older steps are folded into a summary now to make room. Think briefly, then call the \
+one tool you need or give your final answer from what you have. If something cannot be checked, say so in \
+the answer rather than look further.]";
+
+/// Did a turn that used `used` tokens fill a window of `window`?
+pub fn filled_window(used: u64, window: u32) -> bool {
+    used > 0 && used + 32 >= u64::from(window)
+}
+
+/// The most of the window the conversation may take: three quarters
+/// usually, half once a turn has run out of room before answering.
+pub fn room_for_prompt(window: u32, out_of_room: usize) -> u64 {
+    if out_of_room > 0 {
+        u64::from(window) / 2
+    } else {
+        prompt_budget(window)
+    }
+}
+
+/// Models whose thinking can be switched off with `think: false`
+/// (gpt-oss only takes levels).
+fn can_turn_off_thinking(model: &str) -> bool {
+    !model.to_ascii_lowercase().contains("gpt-oss")
+}
 
 /// Said to a model whose tool call the model server could not read twice.
 const GARBLED_NUDGE: &str = "Your last reply had a tool call the model server could not read. \
