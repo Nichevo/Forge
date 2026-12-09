@@ -137,6 +137,10 @@ pub async fn resources(
         "minutes": minutes,
         "since": from,
         "history": history,
+        // Web searches a minute at a time over the same range.
+        "searches": forge_core::web_searches::slots(&shared.store()?, from, chrono::Utc::now(), 60)?,
+        // Forge tasks running, a minute at a time.
+        "tasks_going": forge_core::usage::runs_going(&shared.store()?, from, chrono::Utc::now(), 60)?,
         "who": who,
         "marks": marks,
         "gpu_now": gpu_now,
@@ -342,8 +346,13 @@ pub async fn resources_history(
             "range is one of 1h, 6h, 24h, 7d, 30d".into(),
         )
     })?;
-    let o = forge_core::usage::over_time(&shared.store()?, chrono::Utc::now(), seconds, 240)?;
-    Ok(Json(json!({"range": q.range, "over": o})))
+    let store = shared.store()?;
+    let o = forge_core::usage::over_time(&store, chrono::Utc::now(), seconds, 240)?;
+    // Web searches in the same steps as the chart's points.
+    let searches = forge_core::web_searches::slots(&store, o.since, o.until, o.step_s)?;
+    Ok(Json(
+        json!({"range": q.range, "over": o, "searches": searches}),
+    ))
 }
 
 #[derive(Deserialize)]

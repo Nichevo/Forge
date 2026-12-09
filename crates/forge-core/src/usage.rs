@@ -333,9 +333,89 @@ pub fn over_time(
     })
 }
 
+/// How many Forge task runs were going in each slot of `step_s` seconds
+/// from `since` to `until`, oldest first, for Recent use's chart. A run
+/// counts in every slot it overlaps; one still going counts up to now.
+pub fn runs_going(
+    store: &Store,
+    since: DateTime<Utc>,
+    until: DateTime<Utc>,
+    step_s: i64,
+) -> Result<Vec<u32>> {
+    let step_s = step_s.max(1);
+    // Whole microseconds, as the times are stored, so a run that started
+    // exactly on a slot's edge falls in that slot.
+    let since = since
+        .with_nanosecond(since.nanosecond() / 1000 * 1000)
+        .unwrap_or(since);
+    let n = ((until - since).num_seconds().max(0) + step_s - 1) / step_s;
+    let mut out = vec![0u32; n.clamp(0, 10_000) as usize];
+    let ts = |t: DateTime<Utc>| t.to_rfc3339_opts(SecondsFormat::Micros, true);
+    let mut stmt = store.conn.prepare(
+        "SELECT started_at, finished_at FROM runs
+         WHERE started_at <= ?2
+           AND ((finished_at IS NULL AND status = 'running') OR finished_at >= ?1)",
+    )?;
+    let rows = stmt.query_map(params![ts(since), ts(until)], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+    })?;
+    for row in rows {
+        let (start, end) = row?;
+        let parse = |s: &str| {
+            DateTime::parse_from_rfc3339(s)
+                .ok()
+                .map(|t| t.with_timezone(&Utc))
+        };
+        let Some(start) = parse(&start) else { continue };
+        let end = end.as_deref().and_then(parse).unwrap_or(until);
+        let first = ((start - since).num_seconds() / step_s).max(0);
+        let last = ((end.min(until) - since).num_seconds() / step_s).min(out.len() as i64 - 1);
+        for i in first..=last {
+            if let Some(c) = out.get_mut(i as usize) {
+                *c += 1;
+            }
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runs_going_counts_each_minute_a_run_overlaps() {
+        let store = Store::open_in_memory().unwrap();
+        let task = store
+            .add_task(&crate::store::NewTask {
+                project: "p".into(),
+                title: "t".into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .id;
+        let now = Utc::now();
+        let ts = |t: DateTime<Utc>| t.to_rfc3339_opts(SecondsFormat::Micros, true);
+        // One finished 8 to 6 minutes ago, one still going since 3 minutes ago.
+        let a = store.start_run(task, "local", "m", None).unwrap();
+        let b = store.start_run(task, "local", "m", None).unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE runs SET started_at = ?2, finished_at = ?3, status = 'succeeded' WHERE id = ?1",
+                params![a, ts(now - Duration::minutes(8)), ts(now - Duration::minutes(6))],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE runs SET started_at = ?2 WHERE id = ?1",
+                params![b, ts(now - Duration::minutes(3))],
+            )
+            .unwrap();
+        let v = runs_going(&store, now - Duration::minutes(10), now, 60).unwrap();
+        assert_eq!(v, vec![0, 0, 1, 1, 1, 0, 0, 1, 1, 1]);
+    }
 
     fn minute(at: DateTime<Utc>, cpu: f64, gpu: Option<f64>) -> Minute {
         Minute {
