@@ -37,6 +37,13 @@ pub(crate) async fn run_schedules(shared: Arc<Shared>) {
         if samples_pruned.is_none_or(|t| t.elapsed() > Duration::from_secs(24 * 3600)) {
             samples_pruned = Some(std::time::Instant::now());
             prune_samples(&shared);
+            // Old search results kept for the cache, and old search rows.
+            if let Err(e) = shared
+                .store()
+                .and_then(|s| forge_core::web_searches::prune(&s))
+            {
+                shared.error("pruning web searches", &e);
+            }
         }
         // Forge noticed: the nightly look, once you are away.
         if let Err(e) = crate::noticed_api::look_if_due(&shared).await {

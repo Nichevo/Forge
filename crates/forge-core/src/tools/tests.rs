@@ -1064,3 +1064,60 @@ fn outside_text_is_labelled_with_its_source() {
         "the connection calendar"
     );
 }
+
+#[tokio::test]
+async fn web_searches_use_the_cache_and_stop_at_the_budget() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let served = hits.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            served.fetch_add(1, Ordering::SeqCst);
+            let mut buf = vec![0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let body = r#"{"web":{"results":[{"title":"Found it","url":"https://example.com/x","description":"yes"}]}}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(reply.as_bytes()).await.unwrap();
+        }
+    });
+    let (mut tb, dir) = toolbox("research");
+    tb.secrets = Arc::new(Secrets::fixed(&[("brave", "BSAtestkey")]));
+    tb.brave_url = format!("http://{addr}");
+    let db = dir.join("searches.db");
+    crate::store::Store::open(&db).unwrap();
+    let mut ledger = crate::web_searches::Ledger::for_db(
+        &db,
+        crate::web_searches::Limits {
+            per_task: 2,
+            ..Default::default()
+        },
+    );
+    ledger.task_id = 7;
+    ledger.question_id = 7;
+    tb.searches = Some(ledger);
+
+    let first = tb.web_search("FPH share price NZX").await.unwrap();
+    assert!(first.contains("Found it"), "{first}");
+    let again = tb.web_search("nzx FPH share price").await.unwrap();
+    assert!(
+        again.contains("same words") && again.contains("Found it"),
+        "{again}"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    tb.web_search("Fisher Paykel revenue outlook")
+        .await
+        .unwrap();
+    let stopped = tb.web_search("electric cars New Zealand").await.unwrap();
+    assert!(stopped.contains("No search was made"), "{stopped}");
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    let store = crate::store::Store::open(&db).unwrap();
+    let c = crate::web_searches::task_count(&store, 7).unwrap();
+    assert_eq!((c.sent, c.cached, c.refused), (2, 1, 1));
+}

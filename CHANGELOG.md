@@ -4,6 +4,13 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.65.0
+
+- **Web searches can't run away any more.** On 8 Dec Forge sent about 465 searches to Brave in one day, where 0 to 50 is usual. Nearly all came from research pairs: about a dozen pair questions ran that day, each turn of a pair searched again (6 searches a turn on average, 46 in one turn that never finished), and the other model's turns searched the same ground in other words. Only 2 were word-for-word repeats.
+- **A search cache.** The same words (in any order, small words left out) within 24 hours get the stored results from any task, and nothing is sent. Inside one question (a task with its steps, or a pair with its turns), a search that shares most of its words with an earlier one gets that one's results back, with a note to the model to use different words for something new.
+- **Search budgets.** At most 10 searches in one task (one pair turn is a task) and 30 in one question with all its steps and turns; past them the model is told to work with what it found. At most 100 paid Brave searches in any 24 hours, Noticed's news searches included; past that, task searches use the free search and Noticed skips its news searches.
+- **See and change them.** **This PC › Health › Web searches** shows every search by day (paid, free, from the cache, stopped by a budget), the questions that searched most in the last 24 hours, and the four limits to change (0 for no limit). Live use has a **Web searches, last 24 h** tile, and each task's page shows its searches (and its whole question's) against the limit.
+
 ## 0.64.0
 
 - **Apps that log their own AI calls show call by call.** An app that writes one JSON line for each model call it makes (when it finished, the model, seconds, whether it worked; the job, tokens and GPU watts if it has them) in `.jsonl` files can now be added under **This PC › AI use › Apps' own AI logs**: give it a name and the folder (`%LOCALAPPDATA%` and other variables are filled in), or put it in forge.toml as `[[ai_use.app_logs]]` with `name`, `folder` and `step_aside`. Forge reads new lines every 10 seconds, and the first time takes the last 90 days. Each app gets a card with its calls, model time, GPU power and cost, **By job**, **By model** with its speed in tokens a second, **Why calls failed** and what took the most model time. Its calls are runs like any other app's, in the lanes, the by app and by model tables, Every run and the CSV.

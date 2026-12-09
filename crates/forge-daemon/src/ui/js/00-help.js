@@ -6,6 +6,12 @@
 // do and when to use them.
 
 const HELP = {
+  // This PC
+  "Web searches": [
+    "Every web search Forge makes, by day: **paid** ones sent to Brave with your key, **free** ones (DuckDuckGo or the browser on this PC), ones **answered from the cache** and ones **stopped by a budget**. Noticed's news searches count as paid.",
+    "**The cache:** the same words (in any order, small words left out) within the cache time get the stored results, from any task, and no search is sent. Inside one question, a search sharing most of its words with an earlier one gets that one's results back, with a note to use different words for something new.",
+    "**Why the limits:** on 8 Dec 2026 research pairs sent about 465 searches in a day, where 0 to 50 is usual. Each turn of a pair searched again, often for the same thing in other words, and one turn that never finished made 46. The limits stop that: a task or a question past its limit is told to work with what it found, and past the daily limit searches use the free search.",
+  ],
   // Models
   "Bench": [
     "A fixed set of test tasks, each with its own pass check, run the same way again and again. It is the one number that says whether Forge, its prompts or your models are really getting better at your work.",

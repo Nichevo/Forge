@@ -814,6 +814,7 @@ async fn demo_window_for_screenshots() {
     demo_bench(&shared);
     demo_ai_use(&shared);
     demo_app_log(&shared);
+    demo_searches(&shared);
     let token = read_local_token(&paths.data_dir).unwrap();
     println!("DEMO {base}/#token={token} task {id} brief {brief} code {code} epic {epic}");
     let secs: u64 = std::env::var("FORGE_DEMO_SECS")
@@ -2678,4 +2679,56 @@ async fn an_idle_loaded_model_says_when_it_frees_and_can_be_freed_now() {
         r["error"].as_str().unwrap_or("").contains("nowhere") || r.to_string().contains("nowhere"),
         "{r}"
     );
+}
+
+/// Web searches for This PC › Health and a task page: a research pair that
+/// hit its question's limit, with turns answered from the cache.
+fn demo_searches(shared: &Arc<Shared>) {
+    use forge_core::web_searches::{Ledger, Limits};
+    let store = shared.store().unwrap();
+    let new = |title: &str| {
+        store
+            .add_task(&forge_core::store::NewTask {
+                project: "default".into(),
+                title: title.into(),
+                spec: title.into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .id
+    };
+    let pair = new("Is FPH a good investment?");
+    let other = new("Which Ollama model should I use for coding on a 5090?");
+    let mut sent = 0;
+    for turn in 0..4 {
+        let t = new(&format!("[pair A{}] Is FPH a good investment?", turn + 1));
+        store.set_parent(t, pair).unwrap();
+        let mut l = Ledger::for_db(&shared.paths.db, Limits::default());
+        l.task_id = t;
+        l.question_id = pair;
+        for i in 0..9 {
+            let outcome = if sent >= 30 {
+                "refused"
+            } else if i % 4 == 3 {
+                "cached"
+            } else {
+                sent += 1;
+                "sent"
+            };
+            l.record(
+                &format!("FPH search {turn} {i}"),
+                "brave",
+                outcome,
+                "results",
+            );
+        }
+    }
+    let mut l = Ledger::for_db(&shared.paths.db, Limits::default());
+    l.task_id = other;
+    l.question_id = other;
+    for i in 0..6 {
+        l.record(&format!("coding model {i}"), "brave", "sent", "results");
+    }
+    l.record("coding model 0", "brave", "cached", "");
+    println!("searches pair {pair}");
 }

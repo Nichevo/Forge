@@ -446,6 +446,11 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/bench/stop", post(crate::bench_api::stop))
         .route("/api/bench/skip", post(crate::bench_api::skip))
         .route("/api/health-report", get(crate::health_api::page))
+        .route("/api/web-searches", get(crate::health_api::web_searches))
+        .route(
+            "/api/web-searches/limits",
+            post(crate::health_api::set_web_search_limits),
+        )
         .route("/api/use", post(crate::health_api::count_page))
         .route("/api/bench/tasks", post(crate::bench_api::put_task))
         .route(

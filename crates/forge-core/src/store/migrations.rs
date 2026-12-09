@@ -631,9 +631,29 @@ pub(super) const MIGRATION_32: &str = r#"
 ALTER TABLE ai_runs ADD COLUMN detail TEXT NOT NULL DEFAULT '';
 "#;
 
+/// Every web search, for the cache, the budgets and the counts
+/// (`web_searches.rs`).
+pub(super) const MIGRATION_33: &str = r#"
+CREATE TABLE web_searches (
+    id          INTEGER PRIMARY KEY,
+    at          TEXT NOT NULL,
+    task_id     INTEGER,
+    question_id INTEGER,
+    query       TEXT NOT NULL,
+    norm        TEXT NOT NULL,
+    provider    TEXT NOT NULL,
+    outcome     TEXT NOT NULL,
+    result      TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX web_searches_at ON web_searches(at);
+CREATE INDEX web_searches_norm ON web_searches(norm);
+CREATE INDEX web_searches_task ON web_searches(task_id);
+CREATE INDEX web_searches_question ON web_searches(question_id);
+"#;
+
 /// Every migration in order; the schema version is how many have run.
 /// Add a new one at the end.
-pub(super) const MIGRATIONS: [&str; 32] = [
+pub(super) const MIGRATIONS: [&str; 33] = [
     MIGRATION_1,
     MIGRATION_2,
     MIGRATION_3,
@@ -666,4 +686,5 @@ pub(super) const MIGRATIONS: [&str; 32] = [
     MIGRATION_30,
     MIGRATION_31,
     MIGRATION_32,
+    MIGRATION_33,
 ];

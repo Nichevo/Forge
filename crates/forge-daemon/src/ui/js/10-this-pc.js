@@ -402,8 +402,8 @@ function gpuNowCard(list) {
 }
 
 async function system() {
-  const [d, spend, aside, today, bg] = await Promise.all([api("GET", "/api/resources?minutes=" + recentMinutes), api("GET", "/api/spend"), api("GET", "/api/step-aside"), aiToday(),
-    api("GET", "/api/commands/background").catch(() => ({ commands: [] }))]);
+  const [d, spend, aside, today, bg, ws] = await Promise.all([api("GET", "/api/resources?minutes=" + recentMinutes), api("GET", "/api/spend"), api("GET", "/api/step-aside"), aiToday(),
+    api("GET", "/api/commands/background").catch(() => ({ commands: [] })), api("GET", "/api/web-searches").catch(() => null)]);
   const r = d.now;
   const lim = d.limits;
   const hist = d.history || [];
@@ -430,6 +430,11 @@ async function system() {
       tile("Network, whole PC", "↓ " + rate(r.net_down_kbps), "↑ " + rate(r.net_up_kbps)),
       tile("Cloud spend this month", "$" + spend.summary.month_usd.toFixed(2) + " / $" + spend.summary.monthly_cap_usd.toFixed(0),
         spend.backend ? "today $" + spend.summary.today_usd.toFixed(2) + " · at most $" + spend.summary.task_cap_usd.toFixed(2) + " a task" : "no cloud backend set"),
+      ws && h("a", { class: "card tile clickable", href: "#/health", style: "text-decoration:none;color:inherit" },
+        h("div", { class: "muted small" }, "Web searches, last 24 h"),
+        h("div", { class: "big" + (ws.summary.limits.per_day && ws.summary.paid_last_day >= ws.summary.limits.per_day ? " warn" : "") },
+          ws.summary.paid_last_day + (ws.summary.limits.per_day ? " / " + ws.summary.limits.per_day : "")),
+        h("div", { class: "muted small" }, "paid (Brave) searches · " + searchesToday(ws).cached + " answered from the cache today")),
       tile("Free disk", r.disk_free_mb === null || r.disk_free_mb === undefined ? "–" : gb(r.disk_free_mb) + " GB", "where Forge keeps its data"),
       today && h("a", { class: "card tile clickable", href: "#/ai-use", style: "text-decoration:none;color:inherit" },
         h("div", { class: "muted small" }, "AI use today, every app"), h("div", { class: "big" }, hm(today.total.seconds)),
@@ -511,6 +516,56 @@ async function system() {
        ["Unload models while stepping aside", lim.unload_when_stepping_aside ? "yes" : "no"],
        ["Send to the cloud after", spend.backend && spend.escalate_after_handbacks ? spend.escalate_after_handbacks + " hand-backs" : "never by itself"]]
         .map(([k, v]) => h("tr", {}, h("td", {}, k), h("td", { class: "num" }, v))))));
+}
+
+// ---------- Web searches ----------
+// How many searches Forge made (paid Brave ones, free ones, answered from
+// the cache, stopped by a budget), the questions that searched most, and
+// the limits, which you can change here.
+function searchesToday(ws) {
+  return ws.summary.days[ws.summary.days.length - 1] || { paid: 0, free: 0, cached: 0, refused: 0 };
+}
+
+function webSearchesSection(ws) {
+  const s = ws.summary, lim = s.limits, days = s.days;
+  const top = Math.max(1, ...days.map((d) => d.paid + d.free + d.cached + d.refused));
+  const bar = (n, color, title) => n ? h("div", { title: title + ": " + n, style: "background:" + color + ";height:" + Math.max(2, Math.round(n / top * 80)) + "px" }) : "";
+  const chartEl = h("div", { class: "row", style: "align-items:flex-end;gap:4px;height:100px;margin:8px 0" },
+    days.map((d) => h("div", { style: "flex:1;display:flex;flex-direction:column-reverse;min-width:14px", title: d.day },
+      bar(d.paid, COLORS.a, "Paid (Brave)"), bar(d.free, COLORS.b, "Free search"), bar(d.cached, COLORS.c, "From the cache"), bar(d.refused, COLORS.d, "Stopped by a budget"))));
+  const labels = h("div", { class: "row spread muted small" }, h("span", {}, days[0] ? days[0].day.slice(5) : ""), h("span", {}, "today"));
+  const key = h("div", { class: "chip-row muted small" },
+    [[COLORS.a, "Paid (Brave)"], [COLORS.b, "Free search"], [COLORS.c, "From the cache"], [COLORS.d, "Stopped by a budget"]].map(([c, t]) =>
+      h("span", {}, h("span", { style: "display:inline-block;width:10px;height:10px;margin-right:4px;background:" + c }), t)));
+  const num = (v) => h("input", { type: "number", min: "0", max: "10000", value: String(v), style: "width:80px" });
+  const f = { per_task: num(lim.per_task), per_question: num(lim.per_question), per_day: num(lim.per_day), cache_hours: num(lim.cache_hours) };
+  const save = h("button", { class: "primary", onclick: async () => {
+    const body = {};
+    for (const k of Object.keys(f)) body[k] = Math.max(0, parseInt(f[k].value, 10) || 0);
+    try { await api("POST", "/api/web-searches/limits", body); toast("Web search limits saved."); render(); } catch (e) { toast(e.message, true); }
+  } }, "Save");
+  const reset = h("button", { onclick: () => { for (const k of Object.keys(f)) f[k].value = String(ws.defaults[k]); } }, "Defaults");
+  const row = (label, input, note) => h("tr", {}, h("td", {}, label), h("td", {}, input), h("td", { class: "muted small" }, note));
+  return h("div", { id: "web-searches" },
+    h("h2", {}, "Web searches"),
+    h("p", { class: "muted small" }, "Every web search Forge's tasks and Noticed make, over the last 14 days. "
+      + (ws.provider === "brave" ? "Paid searches go to Brave with your key; " : "Searches go to " + ws.provider + "; ")
+      + "the same words within the cache time are answered from the cache, and so is a near repeat inside one question."),
+    chartEl, labels, key,
+    s.top_last_day.length ? h("div", { class: "table-wrap", style: "margin-top:8px" }, h("table", {},
+      h("tr", {}, h("th", {}, "Searched most in the last 24 h"), h("th", { class: "num" }, "Sent"), h("th", { class: "num" }, "From cache"), h("th", { class: "num" }, "Stopped")),
+      s.top_last_day.map((t) => h("tr", { class: "clickable", onclick: () => (location.hash = "#/tasks/" + t.task_id) },
+        h("td", {}, "#" + t.task_id + " " + (t.title || "")), h("td", { class: "num" + (lim.per_question && t.sent >= lim.per_question ? " warn" : "") }, String(t.sent)),
+        h("td", { class: "num" }, String(t.cached)), h("td", { class: "num" }, String(t.refused))))))
+      : empty("No task searched the web in the last 24 hours."),
+    h("h3", {}, "Search limits"),
+    h("div", { class: "table-wrap" }, h("table", {},
+      row("Most searches in one task", f.per_task, "One research pair turn is a task. Past it, the model is told to use what it found."),
+      row("Most searches in one question", f.per_question, "A task with all its steps, or a research pair with all its turns."),
+      row("Most paid searches in any 24 hours", f.per_day, "Past it, searches use the free search instead (Noticed's news searches skip). Counts Noticed's news searches too."),
+      row("Reuse results for the same words for", h("span", { style: "white-space:nowrap" }, f.cache_hours, " hours"), "0 turns the cache off."))),
+    h("p", { class: "muted small" }, "0 means no limit."),
+    h("div", { class: "row" }, save, reset));
 }
 
 // "Forge waited 6 h today: the GPU busy 4 h, a full-screen app 2 h", with
@@ -600,7 +655,7 @@ function healthArrow(now, before) {
   return h("span", { class: "small " + (good ? "ok-text" : "bad-text"), title: "Against the 7 days before" }, (up ? " ▲ " : " ▼ ") + diff);
 }
 async function health() {
-  const r = await api("GET", "/api/health-report");
+  const [r, ws] = await Promise.all([api("GET", "/api/health-report"), api("GET", "/api/web-searches").catch(() => null)]);
   const rep = r.report;
   const now = rep.this_week.numbers, before = rep.last_week.numbers;
   const find = (list, k) => list.find((n) => n.key === k);
@@ -639,5 +694,6 @@ async function health() {
       h("p", { class: "muted small" }, "Calls are what models used; offered is how many runs had the tool. The reason for a tool not being used is Forge's best guess."),
       h("div", { class: "scroll-x" }, tools),
       rep.pages.length ? h("p", { class: "small" }, h("b", {}, "Pages you opened: "), rep.pages.map(([p, n]) => p + " " + n).join(" · ")) : null),
-    h("details", { class: "health-more" }, h("summary", {}, h("b", {}, "Notifications"), " · last 30 days"), notices));
+    h("details", { class: "health-more" }, h("summary", {}, h("b", {}, "Notifications"), " · last 30 days"), notices),
+    ws && webSearchesSection(ws));
 }
