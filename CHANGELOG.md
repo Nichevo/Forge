@@ -4,6 +4,14 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.66.1
+
+- **Turns no longer stop empty because the model ran out of room.** A trial of qwen4:35b-a3b on a research pair turn (task #302) ended three times with "the model stopped without an answer, even after being asked 2 times to carry on", and waited for you. Its window was only 16k: the model (35 GB) is bigger than the 32 GB GPU, so Forge gave it the smallest window. The pair turn's ask, the draft and a few search results took about 14k of it, and the model then thought until the window was full, so no answer came out. Asking it to carry on sent the same full conversation back, with folded steps brought back on top, and it filled up again.
+- **Mixture-of-experts models bigger than the GPU get a real window.** A model like `35b-a3b` runs partly from RAM at little cost, so Forge now counts the PC's RAM for it: it gets the biggest window (up to `max_context`, 64k by default) whose cache takes at most a quarter of the GPU, keeping 8 GB of RAM for Windows. qwen4:35b-a3b goes from 16k to 64k on your PC. The Models page shows the same window.
+- **A turn that fills the window gets room, not a "carry on".** Forge now sees a turn that used the whole window without answering. It folds older steps at once, keeps the conversation to half the window for the rest of the run, tells the model it ran out of room and to answer from what it has, and the second time turns the model's thinking off. Folded steps are only brought back when they fit. If it still can't answer, the reason says it ran out of room in its window.
+- **Trial runs don't wait for you.** When a model hands back a trial, bake-off or replay task, that is how it did on the test: the task now fails with the reason instead of landing on you as "waiting for you".
+- **Resuming starts clean.** A resumed or carried-on run drops the earlier run's empty turns and the "carry on" asks after them, so it doesn't start with the window full of dead ends.
+
 ## 0.66.0
 
 - **Forge starts even when its service got stuck.** A background service that was still running but had stopped answering (as 0.64.0 could, after it locked itself up while stepping aside) kept hold of its port, so opening Forge started a second one that could not listen, and all you saw was "the background service did not start". Opening Forge now waits up to 20 seconds for a running service to answer; if it still doesn't, Forge ends it, notes that in forged.log, and starts a fresh one. If it can't end it, the message says to end forged.exe in Task Manager.
