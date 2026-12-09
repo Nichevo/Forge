@@ -32,12 +32,18 @@ pub(crate) async fn fake_ollama(replies: Vec<String>) -> String {
         let mut replies = replies.into_iter();
         loop {
             let (mut sock, _) = listener.accept().await.unwrap();
+            // Read until the request line is in: on a busy Windows runner
+            // it can come later than a fixed short wait, and an empty read
+            // used to hand that request's scripted reply to nothing.
             let mut buf = vec![0u8; 256 * 1024];
-            let n = tokio::time::timeout(Duration::from_millis(300), sock.read(&mut buf))
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .unwrap_or(0);
+            let mut n = 0;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while n < buf.len() && !buf[..n].windows(2).any(|w| w == b"\r\n") {
+                match tokio::time::timeout_at(deadline, sock.read(&mut buf[n..])).await {
+                    Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+                    Ok(Ok(k)) => n += k,
+                }
+            }
             let head = String::from_utf8_lossy(&buf[..n]);
             // Model lists are empty, so the router falls back to default_model;
             // chats get the next scripted reply.

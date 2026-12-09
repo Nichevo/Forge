@@ -162,8 +162,7 @@ async fn forge_noticed_finds_repeat_failures_and_news_and_learns() {
     let (code, _) = c.post("/api/noticed/settings", s).await;
     assert_eq!(code, 400);
 
-    // The "looking" flag is shared by every daemon in this test binary, so
-    // another test's look may be running: wait for it to finish.
+    // This service's own background look may be running: wait for it.
     let mut r = Value::Null;
     for _ in 0..600 {
         r = c.post("/api/noticed/look", json!({})).await.1;

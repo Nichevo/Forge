@@ -4,7 +4,7 @@
 //! `forge_core::noticed`.
 
 use forge_core::Locked;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,9 +19,6 @@ use serde_json::json;
 
 use crate::api::ApiResult;
 use crate::Shared;
-
-/// True while a look runs, so two never overlap.
-static LOOKING: AtomicBool = AtomicBool::new(false);
 
 fn zone(shared: &Shared) -> chrono_tz::Tz {
     forge_core::everyday::local_zone(shared.env.config.timezone.as_deref())
@@ -72,11 +69,11 @@ fn local_model(shared: &Shared, wanted: Option<&str>) -> Result<Option<(Backend,
 /// Look now: every source that is on, then keep the best few. Returns
 /// `None` when a look is already running.
 pub(crate) async fn look(shared: &Arc<Shared>, by_hand: bool) -> Result<Option<noticed::LastLook>> {
-    if LOOKING.swap(true, Ordering::SeqCst) {
+    if shared.noticed_looking.swap(true, Ordering::SeqCst) {
         return Ok(None);
     }
     let r = look_inner(shared, by_hand).await;
-    LOOKING.store(false, Ordering::SeqCst);
+    shared.noticed_looking.store(false, Ordering::SeqCst);
     r.map(Some)
 }
 
@@ -414,7 +411,7 @@ pub async fn page(State(shared): State<Arc<Shared>>) -> ApiResult {
         "settings": s,
         "sources": noticed::source_names(),
         "last": noticed::last_look(&store)?,
-        "looking": LOOKING.load(Ordering::SeqCst),
+        "looking": shared.noticed_looking.load(Ordering::SeqCst),
         "learned": noticed::learned(&store)?,
         "day": day::today(&shared.paths.data_dir, &s.day, now, zone(&shared)),
         "models": models,
@@ -424,7 +421,7 @@ pub async fn page(State(shared): State<Arc<Shared>>) -> ApiResult {
 }
 
 pub async fn look_now(State(shared): State<Arc<Shared>>) -> ApiResult {
-    if LOOKING.load(Ordering::SeqCst) {
+    if shared.noticed_looking.load(Ordering::SeqCst) {
         return Ok(Json(json!({"started": false, "looking": true})));
     }
     let bg = shared.clone();
