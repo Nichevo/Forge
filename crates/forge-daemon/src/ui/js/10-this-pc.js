@@ -228,9 +228,10 @@ let usageCache = null;
 async function usageOverTime(g) {
   // The page redraws every 2 s; the minutes change once a minute.
   if (!usageCache || usageCache.range !== usageRange || Date.now() - usageCache.got > 30000) {
-    usageCache = { range: usageRange, got: Date.now(), data: (await api("GET", "/api/resources/history?range=" + usageRange)).over };
+    usageCache = { range: usageRange, got: Date.now(), data: await api("GET", "/api/resources/history?range=" + usageRange) };
   }
-  const o = usageCache.data;
+  const o = usageCache.data.over;
+  const searches = usageCache.data.searches || [];
   const chips = h("div", { class: "chip-row" }, USAGE_RANGES.map(([k, label]) =>
     h("button", { class: "small" + (k === usageRange ? " primary" : ""), onclick: () => {
       usageRange = k; try { localStorage.setItem("forge-usage-range", k); } catch (e) { /* fine */ }
@@ -286,9 +287,11 @@ async function usageOverTime(g) {
       card("RAM", chart([{ label: "Peak", color: COLORS.a, values: line("ram_max_mb") }, { label: "Average", color: COLORS.a, dash: true, values: line("ram_avg_mb") },
         { label: "Models", color: COLORS.b, values: line("models_max_mb") }, { label: "Forge", color: COLORS.c, values: line("forge_max_mb") }], o.ram_total_mb, mb, { legend: "peak", labels })),
       o.vram_total_mb && card("VRAM, " + gpuName, chart([{ label: "Peak", color: COLORS.a, values: line("vram_max_mb") }, { label: "Average", color: COLORS.a, dash: true, values: line("vram_avg_mb") }], o.vram_total_mb, mb, { legend: "peak", labels })),
+      pk.power_w && card("GPU power", chart([{ label: "Average", color: COLORS.a, values: line("power_avg_w") }], 0, (v) => Math.round(v) + " W", { legend: "peak", labels })),
       pk.gpu && card("GPU busy", chart([{ label: "Peak", color: COLORS.b, values: line("gpu_max") }, { label: "Average", color: COLORS.b, dash: true, values: line("gpu_avg") }], 100, pct, { legend: "peak", labels })),
       card("Network", chart([{ label: "Down", color: COLORS.b, values: line("down_max_kbps") }, { label: "Up", color: COLORS.d, values: line("up_max_kbps") }], 0, rate, { legend: "peak", labels })),
-      card("Tasks running", chart([{ label: "Most at once", color: COLORS.c, values: line("tasks") }], 2, (v) => String(Math.round(v)), { legend: "peak", labels }))),
+      card("Tasks running", chart([{ label: "Most at once", color: COLORS.c, values: line("tasks") }], 2, (v) => String(Math.round(v)), { legend: "peak", labels })),
+      searchesCard(searches, (o.step_s >= 3600 ? Math.round(o.step_s / 360) / 10 + " h" : Math.round(o.step_s / 60) + " min"), labels)),
     h("h3", {}, "Busiest hours of the day"),
     h("p", { class: "muted small" }, "The average for each hour of the day over the " + USAGE_RANGES.find((r) => r[0] === usageRange)[1] + ", in your time. Darker is busier; point at a square for the number."),
     h("div", { class: "card hours" },
@@ -464,7 +467,10 @@ async function system() {
         { label: "Forge", color: COLORS.c, values: col("forge_ram_mb") }], r.ram_total_mb, mb)),
       h("div", { class: "card" }, h("h3", {}, "Network"), chart([
         { label: "Down", color: COLORS.b, values: col("net_down_kbps") },
-        { label: "Up", color: COLORS.d, values: col("net_up_kbps") }], 0, rate))),
+        { label: "Up", color: COLORS.d, values: col("net_up_kbps") }], 0, rate)),
+      h("div", { class: "card" }, h("h3", {}, "Tasks running"),
+        chart([{ label: "Most at once", color: COLORS.c, values: d.tasks_going || [] }], 2, (v) => String(Math.round(v)), { labels: recentOpts.labels, legend: "peak" })),
+      searchesCard(d.searches || [], "minute", recentOpts.labels)),
     await usageOverTime(g),
     h("h2", {}, "Running tasks"),
     d.running.length ? h("div", { class: "table-wrap" }, h("table", {},
@@ -516,6 +522,23 @@ async function system() {
        ["Unload models while stepping aside", lim.unload_when_stepping_aside ? "yes" : "no"],
        ["Send to the cloud after", spend.backend && spend.escalate_after_handbacks ? spend.escalate_after_handbacks + " hand-backs" : "never by itself"]]
         .map(([k, v]) => h("tr", {}, h("td", {}, k), h("td", { class: "num" }, v))))));
+}
+
+// Web searches over a chart's range: paid (Brave), free, answered from
+// the cache, in slots of `per` ("minute", "15 min", "1 h").
+function searchesCard(slots, per, labels) {
+  const sum = (k) => slots.reduce((a, x) => a + x[k], 0);
+  const total = sum("paid") + sum("free") + sum("cached") + sum("refused");
+  return h("div", { class: "card" },
+    h("h3", {}, "Web searches"),
+    total ? chart([
+      { label: "Paid (Brave)", color: COLORS.a, values: slots.map((x) => x.paid) },
+      { label: "Free", color: COLORS.b, values: slots.map((x) => x.free) },
+      { label: "From the cache", color: COLORS.c, values: slots.map((x) => x.cached) },
+      { label: "Stopped", color: COLORS.d, values: slots.map((x) => x.refused) }], 2, (v) => Math.round(v) + " per " + per, { labels, legend: "peak" })
+      : h("p", { class: "muted small" }, "No web searches in this range."),
+    total ? h("div", { class: "muted small" }, sum("paid") + " paid · " + sum("free") + " free · " + sum("cached") + " from the cache"
+      + (sum("refused") ? " · " + sum("refused") + " stopped by a limit" : "")) : "");
 }
 
 // ---------- Web searches ----------

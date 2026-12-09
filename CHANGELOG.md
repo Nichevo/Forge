@@ -4,9 +4,11 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
-## 0.65.1
+## 0.66.0
 
 - **Forge starts even when its service got stuck.** A background service that was still running but had stopped answering (as 0.64.0 could, after it locked itself up while stepping aside) kept hold of its port, so opening Forge started a second one that could not listen, and all you saw was "the background service did not start". Opening Forge now waits up to 20 seconds for a running service to answer; if it still doesn't, Forge ends it, notes that in forged.log, and starts a fresh one. If it can't end it, the message says to end forged.exe in Task Manager.
+- **Web searches on This PC's charts.** Live use's **Recent use** and **Over time** each have a **Web searches** chart: paid (Brave), free, answered from the cache and stopped by a limit, a minute at a time (or in Over time's steps), with the totals for the range under it.
+- **Tasks running in Recent use, GPU power in Over time.** Recent use has a **Tasks running** chart (how many Forge tasks ran, a minute at a time), as Over time already had. Over time has a **GPU power** chart (average watts in each step) next to its highest-power tile.
 
 ## 0.65.0
 

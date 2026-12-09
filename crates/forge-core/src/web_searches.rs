@@ -499,6 +499,63 @@ pub fn summary(store: &Store) -> Result<Summary> {
     })
 }
 
+/// Searches in one time slot of a chart.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Slot {
+    pub paid: u32,
+    pub free: u32,
+    pub cached: u32,
+    pub refused: u32,
+}
+
+/// Searches from `since` to `until` in slots of `step_s` seconds, oldest
+/// first, for This PC's Recent use and Over time charts.
+pub fn slots(
+    store: &Store,
+    since: chrono::DateTime<Utc>,
+    until: chrono::DateTime<Utc>,
+    step_s: i64,
+) -> Result<Vec<Slot>> {
+    let step_s = step_s.max(1);
+    let since = chrono::Timelike::with_nanosecond(&since, since.timestamp_subsec_micros() * 1000)
+        .unwrap_or(since);
+    let n = ((until - since).num_seconds().max(0) + step_s - 1) / step_s;
+    let mut out = vec![Slot::default(); n.clamp(0, 10_000) as usize];
+    let mut stmt = store
+        .conn
+        .prepare("SELECT at, provider, outcome FROM web_searches WHERE at >= ?1 AND at <= ?2")?;
+    for row in stmt.query_map(
+        params![
+            since.to_rfc3339_opts(SecondsFormat::Micros, true),
+            until.to_rfc3339_opts(SecondsFormat::Micros, true)
+        ],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        },
+    )? {
+        let (at, provider, outcome) = row?;
+        let Ok(t) = chrono::DateTime::parse_from_rfc3339(&at) else {
+            continue;
+        };
+        let i = (t.with_timezone(&Utc) - since).num_seconds() / step_s;
+        let Some(s) = usize::try_from(i).ok().and_then(|i| out.get_mut(i)) else {
+            continue;
+        };
+        match (outcome.as_str(), provider.as_str()) {
+            ("sent", "brave" | "news") => s.paid += 1,
+            ("sent", _) => s.free += 1,
+            ("cached" | "similar", _) => s.cached += 1,
+            ("refused", _) => s.refused += 1,
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -656,6 +713,17 @@ mod tests {
         assert_eq!((today.paid, today.refused), (4, 1));
         assert_eq!(s.top_last_day[0].task_id, 10);
         assert_eq!(s.top_last_day[0].sent, 3);
+        let now = Utc::now();
+        let sl = slots(
+            &store,
+            now - Duration::minutes(10),
+            now + Duration::seconds(1),
+            60,
+        )
+        .unwrap();
+        assert_eq!(sl.len(), 11);
+        let last = sl.iter().rev().find(|x| x.paid > 0).unwrap();
+        assert_eq!((last.paid, last.refused), (4, 1));
     }
 
     #[test]
