@@ -78,22 +78,17 @@ pub(crate) async fn watch_stepping_aside(shared: Arc<Shared>) {
 }
 
 /// Models other apps on this PC have used through Ollama lately.
+///
+/// One lock for both lists: taking `ai_now` a second time while the first
+/// guard is still alive (as 0.64.0 did, in one chained expression) never
+/// returns, which froze stepping aside and every page that reads `ai_now`,
+/// This PC among them.
 pub(crate) fn models_others_use(shared: &Shared) -> Vec<String> {
-    shared
-        .ai_now
-        .locked()
-        .runs
+    let now = shared.ai_now.locked();
+    now.runs
         .iter()
+        .chain(now.log_busy.iter().map(|(r, _)| r))
         .filter(|r| r.source == "Ollama")
-        .chain(
-            shared
-                .ai_now
-                .locked()
-                .log_busy
-                .iter()
-                .map(|(r, _)| r)
-                .filter(|r| r.source == "Ollama"),
-        )
         .flat_map(|r| r.model.split(", ").map(str::to_string).collect::<Vec<_>>())
         .filter(|m| !m.is_empty())
         .collect()
@@ -436,6 +431,35 @@ mod tests {
             model_server: Default::default(),
             others: Default::default(),
         }
+    }
+
+    #[test]
+    fn models_others_use_returns_rather_than_lock_twice() {
+        let dir = std::env::temp_dir().join(format!("forge-others-use-{}", std::process::id()));
+        let paths = crate::Paths {
+            config: dir.join("forge.toml"),
+            db: dir.join("forge.db"),
+            data_dir: dir,
+        };
+        let shared = Shared::new(paths, Default::default());
+        let run = |model: &str| forge_core::ai_use::AiRun {
+            app: "proc:node.exe".into(),
+            model: model.into(),
+            source: "Ollama".into(),
+            ..Default::default()
+        };
+        shared.ai_now.locked().runs = vec![run("gemma3:27b")];
+        shared.ai_now.locked().log_busy = vec![(run("devstral:24b, nomic-embed-text"), true)];
+        // On a separate thread, so a deadlock fails the test instead of
+        // hanging it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let s = std::sync::Arc::new(shared);
+        let s2 = s.clone();
+        std::thread::spawn(move || tx.send(models_others_use(&s2)).unwrap());
+        let got = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("models_others_use locked ai_now twice and never returned");
+        assert_eq!(got, ["gemma3:27b", "devstral:24b", "nomic-embed-text"]);
     }
 
     #[test]
