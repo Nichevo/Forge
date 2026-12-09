@@ -781,6 +781,19 @@ pub(super) async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i
         // What "done" meant and what was shown, and the Ask Claude card.
         "feedback": crate::feedback_api::for_task(&shared, &store, &task)?,
         "docs": crate::docs_api::for_task(&shared, &task),
+        // Web searches: this task's, and its question's with all its steps
+        // and turns when it has any.
+        "searches": json!({
+            "task": forge_core::web_searches::task_count(&store, id)?,
+            "question": if task.parent_id.is_none() && store.children_of(id)?.is_empty() {
+                None
+            } else {
+                Some(forge_core::web_searches::question_count(
+                    &store,
+                    forge_core::web_searches::question_of(&store, id),
+                )?)
+            },
+        }),
         "conversation": conversation(&shared, &store, &task)?,
     })))
 }

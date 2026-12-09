@@ -205,6 +205,10 @@ async fn look_inner(shared: &Arc<Shared>, by_hand: bool) -> Result<noticed::Last
             brave_key,
             brave_url: std::env::var("FORGE_BRAVE_URL")
                 .unwrap_or_else(|_| "https://api.search.brave.com".into()),
+            searches: Some(forge_core::web_searches::Ledger::for_db(
+                &shared.paths.db,
+                forge_core::web_searches::limits(&shared.store()?),
+            )),
             github_url: std::env::var("FORGE_NOTICED_GITHUB_URL")
                 .unwrap_or_else(|_| "https://github.com".into()),
             model: model.as_ref().map(|(b, n)| (b, n.clone())),

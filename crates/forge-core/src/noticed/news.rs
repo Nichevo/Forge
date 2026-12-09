@@ -126,6 +126,8 @@ pub struct NewsCtx<'a> {
     /// The Brave key, when you have one and turned search on.
     pub brave_key: Option<String>,
     pub brave_url: String,
+    /// Where news searches are counted against the daily search limit.
+    pub searches: Option<crate::web_searches::Ledger>,
     pub github_url: String,
     /// A local model to rank with, if any.
     pub model: Option<(&'a crate::backend::Backend, String)>,
@@ -208,6 +210,15 @@ pub async fn from_news(
             }
             Some(key) => {
                 for t in topics.iter().take(6) {
+                    if ctx.searches.as_ref().is_some_and(|l| !l.paid_allowed()) {
+                        problems.push(
+                            "news search skipped: Forge reached its daily web search limit (This PC > Health > Web searches)".into(),
+                        );
+                        break;
+                    }
+                    if let Some(l) = &ctx.searches {
+                        l.record(t, "news", "sent", "");
+                    }
                     checked.looked_at.push(format!(
                         "web search for \u{201c}{t}\u{201d} (only these words were sent)"
                     ));

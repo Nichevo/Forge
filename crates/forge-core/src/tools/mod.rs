@@ -268,6 +268,9 @@ pub struct Toolbox {
     /// Each connection read or change, `(name, what, result)`, for the
     /// runner to log.
     pub connection_log: Arc<std::sync::Mutex<Vec<ConnectionUse>>>,
+    /// Where this task's web searches are written down, cached and
+    /// budgeted (`web_searches.rs`). None in tests.
+    pub searches: Option<crate::web_searches::Ledger>,
     /// Why the task's container would not start, once it failed: the
     /// runner stops and asks you, rather than let the model flail.
     pub container_down: Option<String>,
@@ -338,6 +341,7 @@ impl Toolbox {
             container_down: None,
             specialists: Vec::new(),
             kept_outputs: 0,
+            searches: None,
         })
     }
 

@@ -102,6 +102,7 @@ pub mod variety;
 pub mod verdict;
 pub mod waiting;
 pub mod walkthrough;
+pub mod web_searches;
 pub mod workspace;
 
 pub use backend::{Backend, BackendConfig, ForgeConfig};

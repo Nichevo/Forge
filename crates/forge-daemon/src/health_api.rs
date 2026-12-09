@@ -76,3 +76,27 @@ pub async fn count_page(State(shared): State<Arc<Shared>>, Json(b): Json<UseBody
     }
     Ok(Json(json!({"ok": true})))
 }
+
+/// This PC › Health › Web searches: counts by day, the questions that searched most,
+/// and the limits.
+pub async fn web_searches(State(shared): State<Arc<Shared>>) -> ApiResult {
+    let store = shared.store()?;
+    let s = forge_core::web_searches::summary(&store)?;
+    Ok(Json(json!({
+        "summary": s,
+        "provider": shared.env.config.search.provider,
+        "defaults": forge_core::web_searches::Limits::default(),
+    })))
+}
+
+/// Change the web search limits (0: no limit).
+pub async fn set_web_search_limits(
+    State(shared): State<Arc<Shared>>,
+    Json(l): Json<forge_core::web_searches::Limits>,
+) -> ApiResult {
+    let store = shared.store()?;
+    forge_core::web_searches::set_limits(&store, &l)?;
+    Ok(Json(
+        json!({"limits": forge_core::web_searches::limits(&store)}),
+    ))
+}

@@ -322,19 +322,87 @@ impl Toolbox {
         })
     }
 
+    /// Search the web, through the cache and the budgets
+    /// (`web_searches.rs`) when the task has them.
     pub(super) async fn web_search(&self, query: &str) -> Result<String> {
-        match self.search.provider.as_str() {
+        let provider = self.search.provider.as_str();
+        if !matches!(provider, "brave" | "duckduckgo" | "keyless" | "browser") {
+            bail!("search provider '{provider}' is not supported; use 'brave', 'browser' or 'duckduckgo'");
+        }
+        let Some(ledger) = &self.searches else {
+            return Ok(self.search_with(query, provider).await?.0);
+        };
+        use crate::web_searches::Before;
+        let decided = ledger.before(query, provider).unwrap_or_else(|e| {
+            crate::log_err!("could not check the web search budget: {e:#}");
+            Before::Send
+        });
+        let free_note = match decided {
+            Before::Cached { text, minutes_ago } => {
+                ledger.record(query, provider, "cached", "");
+                let ago = match minutes_ago {
+                    0 => "just now".to_string(),
+                    1 => "a minute ago".to_string(),
+                    m if m < 120 => format!("{m} minutes ago"),
+                    m => format!("{} hours ago", m / 60),
+                };
+                return Ok(format!(
+                    "(Forge searched these same words {ago} and kept the results, so no new search was sent.)\n{text}"
+                ));
+            }
+            Before::Similar { text, earlier } => {
+                ledger.record(query, provider, "similar", "");
+                return Ok(format!(
+                    "(No new search was sent: this question already searched \"{earlier}\", nearly the same words. \
+                     Its results are below. To find something new, search with clearly different words, \
+                     or read one of the pages with web_fetch.)\n{text}"
+                ));
+            }
+            Before::Refuse(why) => {
+                ledger.record(query, provider, "refused", "");
+                return Ok(why);
+            }
+            Before::Free { used, limit } => Some(format!(
+                "\n(Forge has sent {used} paid searches in the last 24 hours, its daily limit of {limit}, so this one used the free search. Results may be fewer.)\n"
+            )),
+            Before::Send => None,
+        };
+        let result = match free_note {
+            Some(_) => self
+                .browser_search(query, false)
+                .await
+                .map(|t| (t, "keyless")),
+            None => self.search_with(query, provider).await,
+        };
+        match result {
+            Ok((mut text, used)) => {
+                ledger.record(query, used, "sent", &text);
+                if let Some(note) = free_note {
+                    text.push_str(&note);
+                }
+                Ok(text)
+            }
+            Err(e) => {
+                ledger.record(query, provider, "failed", "");
+                Err(e)
+            }
+        }
+    }
+
+    /// One search through `provider`, and which search it really went to:
+    /// `brave` (paid), or `browser`/`keyless` (free).
+    async fn search_with(&self, query: &str, provider: &str) -> Result<(String, &'static str)> {
+        match provider {
             "brave" => {}
-            "duckduckgo" | "keyless" => return self.keyless_search(query, false).await,
-            "browser" => return self.browser_search(query, false).await,
-            other => bail!(
-                "search provider '{other}' is not supported; use 'brave', 'browser' or 'duckduckgo'"
-            ),
+            "duckduckgo" | "keyless" => {
+                return Ok((self.keyless_search(query, false).await?, "keyless"))
+            }
+            _ => return Ok((self.browser_search(query, false).await?, "browser")),
         }
         // No Brave key yet: search anyway, without one, rather than leave
         // the model thinking the tool is broken.
         let Ok(key) = self.secrets.resolve_reference(&self.search.api_key) else {
-            return self.browser_search(query, true).await;
+            return Ok((self.browser_search(query, true).await?, "browser"));
         };
         let resp = self
             .http
@@ -352,7 +420,7 @@ impl Toolbox {
         let bytes = self.read_body(resp, "Brave Search").await?;
         let body: BraveResponse =
             serde_json::from_slice(&bytes).context("reading Brave Search results")?;
-        Ok(format_search_results(query, &body))
+        Ok((format_search_results(query, &body), "brave"))
     }
 
     /// Search in the browser on this PC (Forge's own signed-out profile),

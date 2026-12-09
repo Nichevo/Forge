@@ -62,6 +62,7 @@ pub(super) async fn set_up_tools(
         toolbox.brave_url = url;
     }
     toolbox.task_id = Some(task.id);
+    toolbox.searches = crate::web_searches::Ledger::for_task(store, task.id);
     toolbox.epic_id = task.epic_id;
     // What kind of folder it is in, and whether it may ask for a real one.
     let space_kind =
