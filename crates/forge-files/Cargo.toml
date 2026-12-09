@@ -19,16 +19,16 @@ zip.workspace = true
 getrandom.workspace = true
 calamine = { version = "0.39", default-features = false, features = ["dates"] }
 quick-xml = "0.42"
-cfb = "0.16"
+cfb = "0.17"
 csv = "1"
-lopdf = "0.42"
-fax = "0.2.7"
+lopdf = "0.48"
+fax = "0.3.0"
 flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "webp", "gif", "bmp"] }
 ocrs = "0.14"
 rten = "0.28"
 rten-tensor = "0.28"
-symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4", "mp3", "flac", "wav", "pcm", "ogg", "vorbis", "adpcm"] }
+symphonia = { version = "0.6", default-features = false, features = ["aac", "isomp4", "mp3", "flac", "wav", "pcm", "ogg", "vorbis", "adpcm"] }
 
 [lints]
 workspace = true
