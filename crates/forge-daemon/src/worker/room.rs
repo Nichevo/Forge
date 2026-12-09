@@ -108,10 +108,28 @@ pub(super) async fn check_room(
             backend.name()
         )));
     }
-    let reading = shared.reading();
+    // Just started: the first reading of this PC comes within moments.
+    // Without one nothing can tell whether the model fits next to what
+    // else is on the GPU (a task resumed after an update once loaded a
+    // 22 GB model next to another app's 10 GB that way), so wait for it.
+    let mut reading = shared.reading();
+    if reading.is_none() && local_gpu {
+        for _ in 0..25 {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            reading = shared.reading();
+            if reading.is_some() {
+                break;
+            }
+        }
+    }
     if let Some(r) = &reading {
         forge_core::resources::may_start(r, &shared.env.config.limits, total, &need)
             .map_err(|why| frees(format!("waits for {model} on {}: {why}", backend.name())))?;
+    } else if local_gpu {
+        return Err(format!(
+            "waits for {model} on {}: Forge has only just started and is taking its first reading of this PC",
+            backend.name()
+        ));
     } else if total >= shared.env.config.limits.max_running.max(1) {
         return Err(frees(format!(
             "waits for {model} on {}: another task is running",
