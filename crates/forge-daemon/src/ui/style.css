@@ -1407,3 +1407,15 @@ table.hist td { vertical-align: top; }
 .pill.show-report { background: var(--accent-soft); color: var(--accent); font-weight: 600; text-decoration: none; }
 .pill.show-maybe { background: transparent; border: 1px dashed var(--muted); color: var(--muted); text-decoration: none; }
 a.web-link { word-break: break-word; }
+
+/* Every container on this PC and Library › Runbooks */
+.why-box { background: var(--panel-2); border-radius: 8px; padding: 8px 10px; }
+.rb-steps { margin: 6px 0 0 18px; padding: 0; }
+.rb-steps li { margin: 4px 0; }
+.rb-steps li.rb-at { font-weight: 600; }
+.rb-kind { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 6px; background: var(--panel-2); color: var(--muted); }
+.rb-kind.rb-you { background: #b7791f22; color: var(--warn); }
+.rb-kind.rb-model { background: #2f6fb022; color: var(--info); }
+.rb-edit-step { display: grid; grid-template-columns: 20px 110px 1fr auto auto; gap: 8px; align-items: center; margin: 4px 0; }
+.rb-edit-step textarea { min-height: 32px; font-family: var(--mono, monospace); }
+.rb-turn { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }

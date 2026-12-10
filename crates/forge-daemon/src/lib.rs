@@ -17,6 +17,7 @@ mod bench_api;
 mod code_api;
 mod connections_api;
 pub mod desktop;
+mod docker_api;
 pub(crate) mod docs_api;
 mod events_api;
 mod feedback_api;
@@ -39,6 +40,7 @@ mod quick_api;
 mod reading_api;
 mod reports_api;
 mod review_api;
+mod runbooks_api;
 mod sandbox_api;
 mod schedule_api;
 mod schedule_tools_api;
@@ -206,6 +208,8 @@ pub struct Shared {
     pub(crate) running: Mutex<HashMap<i64, (RunningTask, tokio::task::AbortHandle)>>,
     pub(crate) missed: Mutex<Vec<Missed>>,
     pub(crate) wake: Notify,
+    /// Wakes the runbook loop (a step ended, a run started).
+    pub(crate) runbook_wake: Notify,
     /// Set by `POST /api/shutdown` (used by `forge update`).
     pub(crate) shutdown: Notify,
     /// A newer release, if the daily check found one.
@@ -396,6 +400,7 @@ impl Shared {
             running: Mutex::new(HashMap::new()),
             missed: Mutex::new(Vec::new()),
             wake: Notify::new(),
+            runbook_wake: Notify::new(),
             shutdown: Notify::new(),
             update: Mutex::new(None),
             update_checked: Mutex::new(None),
@@ -528,6 +533,10 @@ impl Shared {
         }
     }
 
+    pub(crate) fn wake_runbooks(&self) {
+        self.runbook_wake.notify_one();
+    }
+
     pub(crate) fn add_notice(&self, title: &str, body: &str, tags: &str) {
         self.add_notice_as(title, body, tags, None);
     }
@@ -616,6 +625,8 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
         tokio::spawn(worker::watch_stepping_aside(shared.clone())),
         tokio::spawn(worker::watch_ai_use(shared.clone())),
         tokio::spawn(worker::keep_command_history(shared.clone())),
+        tokio::spawn(docker_api::watch_containers(shared.clone())),
+        tokio::spawn(runbooks_api::run_runbooks(shared.clone())),
         tokio::spawn(docs_api::embed_loop(shared.clone())),
         tokio::spawn(worker::run_queue(shared.clone())),
         tokio::spawn(worker::run_schedules(shared.clone())),

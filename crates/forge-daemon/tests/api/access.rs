@@ -803,3 +803,98 @@ async fn tools_run_in_the_panel_and_land_in_the_history() {
         .await;
     assert_eq!(code, 403);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_runbook_runs_its_steps_and_waits_for_you() {
+    let paths = temp_paths("runbook");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths, "").await;
+    let http = reqwest::Client::new();
+    let local = Client {
+        base: base.clone(),
+        token: read_local_token(&data).unwrap(),
+        http: http.clone(),
+    };
+    let book = json!({"books": [{"name": "Tidy up", "folder": data.display().to_string(), "steps": [
+        {"kind": "command", "text": "echo step-one", "minutes": 1},
+        {"kind": "you", "text": "Check the folder looks right"},
+        {"kind": "command", "text": "echo step-three", "minutes": 1},
+    ]}]});
+    let (code, saved) = local.post("/api/runbooks", book).await;
+    assert_eq!(code, 200, "{saved}");
+    let (code, started) = local
+        .post("/api/runbooks/start", json!({"name": "tidy up"}))
+        .await;
+    assert_eq!(code, 200, "{started}");
+    let id = started["run"]["id"].as_i64().unwrap();
+    let wait_for = |want: &'static str| {
+        let local = &local;
+        async move {
+            let mut run = Value::Null;
+            for _ in 0..150 {
+                let (_, all) = local.get("/api/runbooks").await;
+                run = all["runs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|r| r["id"] == id)
+                    .cloned()
+                    .unwrap();
+                if run["state"] == want {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            run
+        }
+    };
+    let run = wait_for("needs_you").await;
+    assert_eq!(run["state"], "needs_you", "{run}");
+    assert!(run["results"][0]["output"]
+        .as_str()
+        .unwrap()
+        .contains("step-one"));
+    // Paused for days, then picked up again.
+    let (code, _) = local
+        .post(&format!("/api/runbooks/runs/{id}/pause"), json!({}))
+        .await;
+    assert_eq!(code, 200);
+    let (code, _) = local
+        .post(&format!("/api/runbooks/runs/{id}/resume"), json!({}))
+        .await;
+    assert_eq!(code, 200);
+    let (code, r) = local
+        .post(
+            &format!("/api/runbooks/runs/{id}/done"),
+            json!({"note": "all good"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let run = wait_for("done").await;
+    assert_eq!(run["state"], "done", "{run}");
+    assert!(run["results"][2]["output"]
+        .as_str()
+        .unwrap()
+        .contains("step-three"));
+    assert_eq!(run["results"][1]["output"], "all good");
+
+    let (code, d) = local.get("/api/docker").await;
+    assert_eq!(code, 200, "{d}");
+
+    let (_, paired) = local.post("/api/devices", json!({"name": "phone"})).await;
+    let phone = Client {
+        base,
+        token: paired["token"].as_str().unwrap().into(),
+        http,
+    };
+    assert_eq!(phone.get("/api/runbooks").await.0, 200);
+    let (code, _) = phone
+        .post("/api/runbooks/start", json!({"name": "Tidy up"}))
+        .await;
+    assert_eq!(code, 403);
+    let (code, _) = phone
+        .post("/api/docker/open-webui/do/restart", json!({}))
+        .await;
+    assert_eq!(code, 403);
+}

@@ -246,6 +246,22 @@ pub fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/tools/mine/add", post(crate::toolkit_api::add_mine))
         .route("/api/history", get(crate::toolkit_api::history))
+        .route("/api/docker", get(crate::docker_api::list))
+        .route("/api/docker/space", get(crate::docker_api::space))
+        .route("/api/docker/free", post(crate::docker_api::free))
+        .route("/api/docker/:name/why", get(crate::docker_api::why))
+        .route("/api/docker/:name/update", post(crate::docker_api::update))
+        .route("/api/docker/:name/watch", post(crate::docker_api::watch))
+        .route("/api/docker/:name/do/:what", post(crate::docker_api::act))
+        .route(
+            "/api/runbooks",
+            get(crate::runbooks_api::list).post(crate::runbooks_api::save),
+        )
+        .route("/api/runbooks/start", post(crate::runbooks_api::start))
+        .route(
+            "/api/runbooks/runs/:id/:what",
+            post(crate::runbooks_api::act),
+        )
         .route("/api/conda", get(crate::toolkit_api::conda_envs))
         .route(
             "/api/conda/:name/packages",
