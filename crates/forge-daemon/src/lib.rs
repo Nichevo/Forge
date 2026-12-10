@@ -622,6 +622,9 @@ pub fn app(shared: Arc<Shared>) -> axum::Router {
 /// Start the queue worker and the scheduler.
 pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
     worker::start_sampler(shared.clone());
+    if let Ok(store) = shared.store() {
+        forge_core::conda::load_choice(&store);
+    }
     vec![
         tokio::spawn(worker::watch_stepping_aside(shared.clone())),
         tokio::spawn(worker::watch_ai_use(shared.clone())),

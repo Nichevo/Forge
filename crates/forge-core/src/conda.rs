@@ -74,8 +74,81 @@ fn root_of(exe: &Path) -> Option<PathBuf> {
     exe.parent()?.parent().map(Path::to_path_buf)
 }
 
-/// Find conda: `CONDA_EXE`, then `PATH`, then the usual install folders.
+/// The conda install folder you pointed Forge at (This PC ›
+/// Environments), if any; it wins over looking.
+static CHOSEN: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// The last look: what it found and when (a miss is looked for again
+/// after a minute, a find while its program is still there).
+static LAST: Mutex<Option<(Instant, Option<Conda>)>> = Mutex::new(None);
+const MISS_KEPT: Duration = Duration::from_secs(60);
+
+/// The setting that keeps the install folder you chose.
+pub const SETTING: &str = "conda_root";
+
+/// Use this install folder (or a `conda.exe` / `conda.bat` in it), or
+/// look again with `None`.
+pub fn choose(root: Option<PathBuf>) {
+    *CHOSEN.locked() = root;
+    *LAST.locked() = None;
+}
+
+/// Use the install folder kept in the store, if you chose one.
+pub fn load_choice(store: &crate::store::Store) {
+    let typed = store
+        .get_setting(SETTING)
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(PathBuf::from))
+        .filter(|p| !p.as_os_str().is_empty());
+    if typed != chosen() {
+        choose(typed);
+    }
+}
+
+/// The install folder you chose, if any.
+pub fn chosen() -> Option<PathBuf> {
+    CHOSEN.locked().clone()
+}
+
+/// The install folder from what you typed: the folder itself, or its
+/// `Scripts`, `condabin` or `bin` folder, or a conda program in one.
+pub fn root_from(typed: &Path) -> Option<PathBuf> {
+    let mut p = typed.to_path_buf();
+    if p.is_file() {
+        p = p.parent()?.to_path_buf();
+    }
+    for _ in 0..2 {
+        if program_in(&p).is_some() {
+            return Some(p);
+        }
+        p = p.parent()?.to_path_buf();
+    }
+    None
+}
+
+/// Find conda: the folder you chose, `CONDA_EXE`, `PATH`, conda's own
+/// list of environments, the Windows registry, then the usual install
+/// folders under your user folder, on every drive. Kept between calls.
 pub fn find() -> Option<Conda> {
+    if let Some((at, last)) = LAST.locked().as_ref() {
+        match last {
+            Some(c) if c.exe.is_file() => return Some(c.clone()),
+            None if at.elapsed() < MISS_KEPT => return None,
+            _ => {}
+        }
+    }
+    let found = look();
+    *LAST.locked() = Some((Instant::now(), found.clone()));
+    found
+}
+
+fn look() -> Option<Conda> {
+    if let Some(root) = chosen().and_then(|c| root_from(&c)) {
+        if let Some(exe) = program_in(&root) {
+            return Some(Conda { exe, root });
+        }
+    }
     let mut tries: Vec<PathBuf> = Vec::new();
     if let Ok(e) = std::env::var("CONDA_EXE") {
         tries.push(PathBuf::from(e));
@@ -97,21 +170,113 @@ pub fn find() -> Option<Conda> {
             return Some(Conda { exe: real, root });
         }
     }
-    let mut homes: Vec<PathBuf> = Vec::new();
+    let homes = homes();
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for home in &homes {
+        roots.extend(roots_in_list(&home.join(".conda").join("environments.txt")));
+    }
+    roots.extend(registry_roots());
+    for home in &homes {
+        roots.extend(INSTALLS.iter().map(|n| home.join(n)));
+    }
+    roots.extend(other_drives(&homes));
+    roots
+        .into_iter()
+        .find_map(|root| program_in(&root).map(|exe| Conda { exe, root }))
+}
+
+/// Your user folder and the other places installers use.
+fn homes() -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
     for var in ["USERPROFILE", "HOME", "LOCALAPPDATA", "ProgramData"] {
-        if let Some(v) = std::env::var_os(var) {
-            homes.push(PathBuf::from(v));
+        if let Some(v) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+            out.push(PathBuf::from(v));
         }
     }
-    for home in homes {
-        for name in INSTALLS {
-            let root = home.join(name);
-            if let Some(exe) = program_in(&root) {
-                return Some(Conda { exe, root });
+    out
+}
+
+/// Install folders from conda's own list of environments
+/// (`~/.conda/environments.txt`): each line is an environment, either an
+/// install folder itself or `<install>/envs/<name>`.
+pub fn roots_in_list(file: &Path) -> Vec<PathBuf> {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let env = PathBuf::from(line);
+        if program_in(&env).is_some() {
+            out.push(env.clone());
+        }
+        if let Some(root) = env
+            .parent()
+            .filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("envs"))
+            })
+            .and_then(Path::parent)
+        {
+            out.push(root.to_path_buf());
+        }
+    }
+    out
+}
+
+/// Install folders the Anaconda and Miniconda installers record in the
+/// registry (`Software\Python\ContinuumAnalytics\…\InstallPath`).
+fn registry_roots() -> Vec<PathBuf> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for hive in ["HKCU", "HKLM"] {
+        let key = format!("{hive}\\Software\\Python\\ContinuumAnalytics");
+        let Ok(o) = std::process::Command::new("reg")
+            .no_window()
+            .args(["query", &key, "/s"])
+            .stdin(std::process::Stdio::null())
+            .output()
+        else {
+            continue;
+        };
+        out.extend(paths_in_reg(&String::from_utf8_lossy(&o.stdout)));
+    }
+    out
+}
+
+/// The folders in `reg query` output's `REG_SZ` values.
+pub fn paths_in_reg(text: &str) -> Vec<PathBuf> {
+    text.lines()
+        .filter_map(|l| l.split_once("REG_SZ"))
+        .map(|(_, v)| PathBuf::from(v.trim()))
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect()
+}
+
+/// The usual install folders on the other drives: a user folder like
+/// `C:\Users\you` is also tried as `D:\Users\you`, and each drive's
+/// top level too (`D:\miniconda3`).
+fn other_drives(homes: &[PathBuf]) -> Vec<PathBuf> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for d in b'C'..=b'Z' {
+        let drive = format!("{}:\\", d as char);
+        if !Path::new(&drive).is_dir() {
+            continue;
+        }
+        for home in homes {
+            let s = home.to_string_lossy();
+            if let Some(rest) = s.get(1..).filter(|r| r.starts_with(":\\")) {
+                let moved = PathBuf::from(format!("{}{}", d as char, rest));
+                out.extend(INSTALLS.iter().map(|n| moved.join(n)));
             }
         }
+        out.extend(INSTALLS.iter().map(|n| Path::new(&drive).join(n)));
     }
-    None
+    out
 }
 
 /// The Python version in an environment, from its conda-meta records
@@ -145,14 +310,20 @@ fn packages_in(env: &Path) -> usize {
 }
 
 /// An environment's name: `base` for the install folder, the folder's
-/// name otherwise.
+/// name for one in an `envs` folder, and its whole path for one made
+/// elsewhere with `-p` (conda gives those no name).
 pub fn name_of(root: &Path, env: &Path) -> String {
     if env == root {
         return "base".into();
     }
-    env.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| env.display().to_string())
+    let in_envs = env
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|n| n.eq_ignore_ascii_case("envs"));
+    match env.file_name() {
+        Some(n) if in_envs => n.to_string_lossy().into_owned(),
+        _ => env.display().to_string(),
+    }
 }
 
 /// What `conda env list --json` lists, as environments.
@@ -402,6 +573,48 @@ mod tests {
                 ". \"/opt/conda/bin/activate\" \"/opt/conda/envs/ml\" && python -V"
             );
         }
+    }
+
+    #[test]
+    fn conda_is_found_from_its_list_the_registry_or_your_pick() {
+        let tmp = std::env::temp_dir().join(format!("forge-conda-find-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let root = tmp.join("miniconda3");
+        let exe = if cfg!(windows) {
+            root.join("Scripts").join("conda.exe")
+        } else {
+            root.join("bin").join("conda")
+        };
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        // conda's own list: base itself, one in envs, one made elsewhere.
+        let list = tmp.join("environments.txt");
+        let other = tmp.join("invoice-tool").join("env");
+        std::fs::write(
+            &list,
+            format!(
+                "{}\n{}\n{}\n",
+                root.join("envs").join("genome").display(),
+                other.display(),
+                root.display()
+            ),
+        )
+        .unwrap();
+        let roots = roots_in_list(&list);
+        assert_eq!(roots, vec![root.clone(), root.clone()]);
+        // The registry's InstallPath values.
+        let reg = "HKEY_CURRENT_USER\\Software\\Python\\ContinuumAnalytics\\Anaconda3x-64\\InstallPath\n    (Default)    REG_SZ    D:\\conda\\miniconda3\n    ExecutablePath    REG_SZ    D:\\conda\\miniconda3\\python.exe\n";
+        let found = paths_in_reg(reg);
+        assert_eq!(found[0], PathBuf::from("D:\\conda\\miniconda3"));
+        // Typing the folder, its Scripts/bin folder or the program all work.
+        assert_eq!(root_from(&root), Some(root.clone()));
+        assert_eq!(root_from(exe.parent().unwrap()), Some(root.clone()));
+        assert_eq!(root_from(&exe), Some(root.clone()));
+        assert_eq!(root_from(&tmp.join("nothing")), None);
+        // Environments made outside conda's folders go by their path.
+        assert_eq!(name_of(&root, &root.join("envs").join("genome")), "genome");
+        assert_eq!(name_of(&root, &other), other.display().to_string());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[tokio::test]

@@ -9,6 +9,11 @@ file, so every pull request adds its lines under the version it will ship in.
 - **News schedules get the web.** A schedule made from a chat (like "every weekday at 7am, give me a Morning Brief") copied the chat's permissions, which have no web, so its runs said they had no way to search. Asks for the news ("headlines", "morning brief", "the news from the last 24 hours") now count as needing the web, the same as "look up" or a link. A schedule with no permissions of its own runs with the research ones when its words need the web, including schedules you already have. Your default profile, if you set one, still wins.
 - **Allow web sticks for schedules.** "Allow web and run again" on a scheduled run also gives the schedule's later runs the web.
 
+## 0.73.1
+
+- **Forge finds conda in more places.** Besides PATH, it now reads conda's own list of environments, the installer's registry entry, and looks for miniconda3, anaconda3 and miniforge3 under your user folder on every drive (so a Miniconda on D: is found). If it still can't, This PC › Environments lets you paste conda's folder, kept for next time; **Change** does the same when it found a different one.
+- **Environments made outside conda's folder show by their path** (one made with `conda create -p`), instead of a bare `env`.
+
 ## 0.73.0
 
 - **Tools and runbooks on a timetable.** Give one of My tools, a project's saved command or a runbook a **Runs by itself** time in plain words ("every Sunday at 9am"). It runs in the Terminal panel (or starts a runbook run) and lands in the history; a notification says when one fails. Schedules lists them with their next and last run.
