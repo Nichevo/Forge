@@ -136,12 +136,28 @@ pub async fn list(bin: &str) -> Result<Vec<Container>> {
 
 /// Start, stop or restart a container.
 pub async fn act(bin: &str, name: &str, what: &str) -> Result<()> {
-    let name = check_name(name)?;
-    if !["start", "stop", "restart"].contains(&what) {
-        bail!("{what} isn't something Forge does to a container");
-    }
-    run(bin, &[what, name], 120).await?;
+    let what = match what {
+        "start" => "start",
+        "stop" => "stop",
+        "restart" => "restart",
+        _ => bail!("{what} isn't something Forge does to a container"),
+    };
+    let name = known(bin, name).await?;
+    run(bin, &[what, &name], 120).await?;
     Ok(())
+}
+
+/// A container's name as Docker lists it: what the window sent is only
+/// used to pick one of Docker's own names, never passed on itself.
+pub async fn known(bin: &str, name: &str) -> Result<String> {
+    check_name(name)?;
+    let names = run(bin, &["ps", "-a", "--format", "{{.Names}}"], 20).await?;
+    names
+        .lines()
+        .map(str::trim)
+        .find(|n| *n == name)
+        .map(str::to_string)
+        .ok_or_else(|| anyhow!("there is no container called {name}"))
 }
 
 /// Why a container stopped (or keeps restarting), in plain words.
@@ -254,7 +270,8 @@ pub fn why_from(v: &Value) -> Why {
 
 /// Why a container stopped, with its last lines.
 pub async fn why(bin: &str, name: &str) -> Result<Why> {
-    let name = check_name(name)?;
+    let name = known(bin, name).await?;
+    let name = name.as_str();
     let text = run(bin, &["inspect", name], 20).await?;
     let v: Value = serde_json::from_str(&text).context("reading docker inspect")?;
     let mut w = why_from(&v[0]);
