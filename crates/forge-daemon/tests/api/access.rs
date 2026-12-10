@@ -695,7 +695,8 @@ async fn the_terminal_panel_is_this_pc_only_for_typing() {
     }
     assert!(seen.contains("typed-4"), "{seen}");
     let (_, list) = local.get("/api/terminal").await;
-    assert_eq!(list["shells"], 1);
+    // Other tests open shells at the same time.
+    assert!(list["shells"].as_u64().unwrap() >= 1);
 
     let (_, paired) = local.post("/api/devices", json!({"name": "phone"})).await;
     let phone = Client {
@@ -722,4 +723,83 @@ async fn the_terminal_panel_is_this_pc_only_for_typing() {
         .post(&format!("/api/terminal/{id}/stop"), json!({}))
         .await;
     assert_eq!(code, 200);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn tools_run_in_the_panel_and_land_in_the_history() {
+    let paths = temp_paths("tools");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths, "").await;
+    let http = reqwest::Client::new();
+    let local = Client {
+        base: base.clone(),
+        token: read_local_token(&data).unwrap(),
+        http: http.clone(),
+    };
+    let (_, found) = local
+        .get("/api/tools?q=why%20did%20my%20container%20stop")
+        .await;
+    assert_eq!(found["tools"][0]["id"], "docker-why", "{found}");
+    assert_eq!(found["tools"][0]["slots"][0]["pick"], "containers");
+    let (_, line) = local
+        .post(
+            "/api/tools/preview",
+            json!({"command": "echo {ask:Word|hi}", "values": {}}),
+        )
+        .await;
+    assert_eq!(line["line"], "echo hi");
+    let (code, added) = local
+        .post("/api/tools/mine/add", json!({"name": "Say it", "command": "echo said-{ask:Word|it}", "minutes": 5, "note": "test"}))
+        .await;
+    assert_eq!(code, 200, "{added}");
+    let (_, all) = local.get("/api/tools?q=say").await;
+    assert_eq!(all["mine"][0]["name"], "Say it");
+    assert_eq!(all["mine"][0]["slots"][0]["default"], "it");
+
+    let (code, ran) = local
+        .post("/api/tools/run", json!({"command": "echo said-{ask:Word|it}", "values": {"Word": "tool-ran"}, "name": "Say it"}))
+        .await;
+    assert_eq!(code, 200, "{ran}");
+    assert_eq!(ran["line"], "echo said-tool-ran");
+    let id = ran["id"].as_u64().unwrap();
+    let mut row = Value::Null;
+    for _ in 0..100 {
+        let (_, h) = local.get("/api/history?q=said-tool-ran").await;
+        if let Some(r) = h["commands"].as_array().and_then(|a| a.first()) {
+            row = r.clone();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(row["source"], "Say it", "{row}");
+    assert_eq!(row["kind"], "shell");
+    local
+        .post(&format!("/api/terminal/{id}/stop"), json!({}))
+        .await;
+
+    let (_, conda) = local.get("/api/conda").await;
+    assert!(conda["found"].is_boolean(), "{conda}");
+
+    let (_, paired) = local.post("/api/devices", json!({"name": "phone"})).await;
+    let phone = Client {
+        base,
+        token: paired["token"].as_str().unwrap().into(),
+        http,
+    };
+    assert_eq!(phone.get("/api/history").await.0, 200);
+    let (code, _) = phone
+        .post(
+            "/api/tools/run",
+            json!({"command": "echo no", "values": {}}),
+        )
+        .await;
+    assert_eq!(code, 403);
+    let (code, _) = phone
+        .post(
+            "/api/tools/mine/add",
+            json!({"name": "x", "command": "echo x"}),
+        )
+        .await;
+    assert_eq!(code, 403);
 }

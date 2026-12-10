@@ -5,6 +5,7 @@ mod memory_cmd;
 mod models_cmd;
 mod phase2;
 mod phase3;
+mod tool_cmd;
 mod top;
 mod update;
 
@@ -92,6 +93,9 @@ async fn real_main() -> Result<()> {
             Ok(())
         }
         Command::Top => top::run(&cfg).await,
+        Command::Tool { words, run, set } => {
+            tool_cmd::run(&cfg, &open_store()?, &words, run, &set).await
+        }
         Command::Update { check, now } => update::run(&cfg, check, now).await,
         Command::Memory(cmd) => memory_cmd::run(&open_store()?, &cfg, wanted, cmd).await,
         Command::Walkthrough { task, run, open } => {

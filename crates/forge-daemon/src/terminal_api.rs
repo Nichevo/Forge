@@ -146,6 +146,15 @@ pub struct ShellBody {
     /// A command it runs first (a hand-off), then stays open.
     #[serde(default)]
     command: Option<String>,
+    /// Open it inside this conda environment (Command Prompt on Windows).
+    #[serde(default)]
+    conda_env: Option<String>,
+    /// With shell `container`: any running container, by name.
+    #[serde(default)]
+    container: Option<String>,
+    /// Where it came from, for the history (a tool's name).
+    #[serde(default)]
+    source: String,
 }
 
 /// Where a shell or terminal window starts: the folder named, the task's
@@ -182,11 +191,31 @@ pub async fn open_shell(
 ) -> ApiResult {
     require_local(&device)?;
     let folder = folder_for(&shared, &b).map_err(bad)?;
-    let shell = if b.shell == "container" {
-        let epic = b
-            .epic
-            .ok_or_else(|| bad(anyhow::anyhow!("a container shell needs its epic")))?;
-        container_shell(&shared, epic).await.map_err(bad)?
+    let conda_env = b
+        .conda_env
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty());
+    let mut first = b.command.clone().filter(|c| !c.trim().is_empty());
+    let shell = if let Some(env) = conda_env {
+        first = Some(crate::toolkit_api::conda_first(env, first.as_deref()).map_err(bad)?);
+        if cfg!(windows) {
+            Shell::Cmd
+        } else {
+            Shell::Sh
+        }
+    } else if b.shell == "container" {
+        match (b.container.as_deref().map(str::trim), b.epic) {
+            (Some(name), _) if !name.is_empty() => {
+                named_container_shell(&shared, name).await.map_err(bad)?
+            }
+            (_, Some(epic)) => container_shell(&shared, epic).await.map_err(bad)?,
+            _ => {
+                return Err(bad(anyhow::anyhow!(
+                    "a container shell needs its epic or the container's name"
+                )))
+            }
+        }
     } else {
         Shell::parse(&b.shell).map_err(bad)?
     };
@@ -199,9 +228,10 @@ pub async fn open_shell(
         ShellAsk {
             shell,
             folder,
-            first: b.command.filter(|c| !c.trim().is_empty()),
+            first,
             task_id: b.task,
             epic_id: b.epic,
+            source: b.source.trim().to_string(),
         },
         Some(shared.env.secrets.clone()),
     )
@@ -236,6 +266,19 @@ async fn container_shell(shared: &Shared, epic: i64) -> anyhow::Result<Shell> {
         }
     }
     Ok(Shell::Container(cfg.docker.clone(), name))
+}
+
+/// A shell inside any running container, by name.
+async fn named_container_shell(shared: &Shared, name: &str) -> anyhow::Result<Shell> {
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+    {
+        anyhow::bail!("{name} isn't a container name");
+    }
+    let store = shared.store()?;
+    let (cfg, _) = forge_core::sandbox::effective(&store, &shared.env.config.sandbox)?;
+    Ok(Shell::Container(cfg.docker.clone(), name.to_string()))
 }
 
 /// Open a command in a terminal window of its own (Windows Terminal, or a
