@@ -412,3 +412,92 @@ async fn starter_schedules_are_added_and_removed_together() {
     let (_, all) = c.get("/api/schedules").await;
     assert!(all.as_array().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn a_schedule_set_to_report_reads_as_news() {
+    let ollama = fake_ollama(vec![say(
+        "In short: one real change.\n\n\
+         - NEW: **llama.cpp b13104** — a Vulkan fix. [Release](https://github.com/ggml-org/llama.cpp/releases/tag/b13104)\n\
+         - NO CHANGE: **Ollama** — still v0.40.22.\n\n\
+         Assumed: pre-releases count.",
+    )])
+    .await;
+    let paths = temp_paths("sched-report");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (code, r) = c
+        .post(
+            "/api/schedules",
+            json!({"ask": "Find what's new for local AI models", "when": "every day at 7am", "profile": "chat"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let name = r["name"].as_str().unwrap().to_string();
+
+    // A Task until you say; Forge only suggests, with its reason.
+    let (_, list) = c.get("/api/schedules").await;
+    assert_eq!(list[0]["show_as"]["report"], false, "{list}");
+    assert!(list[0]["show_as"]["suggest"]
+        .as_str()
+        .unwrap()
+        .contains("what's new"));
+    let (_, reps) = c.get("/api/reports").await;
+    assert_eq!(reps["reports"], json!([]));
+    assert_eq!(reps["suggested"][0]["name"], name.as_str(), "{reps}");
+
+    let (code, r) = c
+        .post(
+            &format!("/api/schedules/{name}/show-as"),
+            json!({"as": "report"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["show_as"]["why"], "You set this schedule to Report.");
+
+    let (_, run) = c
+        .post(&format!("/api/schedules/{name}/run"), json!({}))
+        .await;
+    let id = run["task"].as_i64().unwrap();
+    wait_for_status(&c, id, "done").await;
+
+    // Read in Reports, not in To read; the sidebar counts it as new.
+    let (_, st) = c.get("/api/status").await;
+    assert_eq!(st["reports"]["count"], 1, "{}", st["reports"]);
+    assert_eq!(st["reports"]["unread"], 1);
+    assert!(!st["to_read"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["id"] == id));
+    let (code, rep) = c.get(&format!("/api/reports/{name}")).await;
+    assert_eq!(code, 200, "{rep}");
+    let issue = &rep["issue"];
+    assert_eq!(issue["task"], id);
+    assert_eq!(issue["n"], 1);
+    assert_eq!(issue["read"]["short"], "one real change.");
+    assert_eq!(issue["read"]["items"][0]["title"], "llama.cpp b13104");
+    assert_eq!(issue["read"]["items"][0]["links"][0]["text"], "Release");
+    assert_eq!(issue["read"]["items"][1]["kind"], "same");
+    assert_eq!(rep["issues"][0]["headline"], "llama.cpp b13104");
+
+    // Opening it reads it.
+    c.post("/api/inbox/read", json!({"ids": [id]})).await;
+    let (_, st) = c.get("/api/status").await;
+    assert_eq!(st["reports"]["unread"], 0);
+
+    // Back to a Task: its results go back to To read.
+    c.post(
+        &format!("/api/schedules/{name}/show-as"),
+        json!({"as": "task"}),
+    )
+    .await;
+    let (_, st) = c.get("/api/status").await;
+    assert_eq!(st["reports"]["count"], 0);
+}

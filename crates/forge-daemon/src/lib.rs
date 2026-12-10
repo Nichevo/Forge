@@ -37,6 +37,7 @@ mod plan_api;
 mod projects_api;
 mod quick_api;
 mod reading_api;
+mod reports_api;
 mod review_api;
 mod sandbox_api;
 mod schedule_api;

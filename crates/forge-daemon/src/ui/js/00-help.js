@@ -337,6 +337,19 @@ const HELP = {
     "The chips show **All**, **★ Important**, **Mine** (what you asked for), **Schedules** or **Forge's own** (bench rounds, model trials and look-back replays). Forge remembers the one you picked.",
     "**★ Important** results come first and stay until you read them, however old and however many (others show for three days, 15 at most), and your phone gets a ping when one finishes. Star a result with ☆, star an ask before it runs with **☆ Important** by the Start button, or make all of a schedule's results important (its ··· menu) or a project's (Project settings).",
   ],
+  "Today's reports": [
+    "The newest issue of each schedule set to **Report**: its headline and the day it came out. A dot means you haven't opened it yet. Press one to read it in **Reports**.",
+    "Issues of reports don't fill **Results to read**; a run that failed or needs you still shows there and in **Needs you**.",
+  ],
+  "Show results as": [
+    "**Report:** each run is a dated issue in **Reports**, read like news: a one-line **In short**, what is new with its links, what hasn't changed, and what the model assumed. Score, steps and checklist are folded under **How this issue was made**. The model is also asked to write each answer in that shape.",
+    "**Task:** each run is a normal task page, for work you check, reply to or carry on.",
+    "**What decides it:** your pick always wins. Starter schedules that are news (Local AI news, NZ tech news, Forge repo check, Power vs cloud, What I asked this week, Week wrap-up) start as Report; every other schedule stays a Task until you switch it. Forge marks a repeating schedule whose ask reads like news with **Task · report?** and says why, but never switches one by itself.",
+    "**Never in Reports:** one-off tasks and epics, a watch schedule's cheap checks (only the real run after one), and rounds schedules.",
+  ],
+  "Read these as reports?": [
+    "Schedules that repeat and whose ask reads like news (\"what's new\", summary, digest, report, recap…) but show as tasks. **Yes** moves their results to Reports; **Keep as task** stops the suggestion.",
+  ],
   "Coming up": [
     "Schedules and tasks set to start later, over the next two days, at your PC's time. A run in your quiet hours waits until they end. The bench or a model trial running at night shows here too, with **Skip tonight**.",
   ],

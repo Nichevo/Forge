@@ -407,6 +407,19 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Tasks made under one batch name (such as `schedule:NAME`), newest
+    /// first, at most `limit`.
+    pub fn latest_in_batch(&self, batch: &str, limit: usize) -> Result<Vec<Task>> {
+        let sql = format!(
+            "SELECT {} FROM tasks t JOIN projects p ON p.id = t.project_id
+             WHERE t.batch = ?1 ORDER BY t.id DESC LIMIT ?2",
+            Self::TASK_COLUMNS
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(params![batch, limit as i64], Self::task_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// Hold a task until `at` (None: run as soon as there is room).
     /// Make `id` a child step of `parent`.
     pub fn set_parent(&self, id: i64, parent: i64) -> Result<()> {

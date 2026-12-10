@@ -142,6 +142,12 @@ pub fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/schedules/:name/edit", post(crate::schedule_api::edit))
         .route(
+            "/api/schedules/:name/show-as",
+            post(crate::reports_api::set_show_as),
+        )
+        .route("/api/reports", get(crate::reports_api::list))
+        .route("/api/reports/:name", get(crate::reports_api::one))
+        .route(
             "/api/schedules/:name",
             axum::routing::delete(crate::schedule_api::delete),
         )

@@ -190,6 +190,9 @@ pub(super) async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         .map(|n| n.id)
         .collect::<Vec<_>>());
     out["terminal"] = terminal;
+    // Schedules shown as Reports and their new issues, for the sidebar.
+    out["reports"] =
+        crate::reports_api::summary(&store, &all, &forge_core::reports::report_names(&store)?)?;
     // Moves the line-up suggests: promote a model, or move one out.
     out["lineup_decide"] = json!(crate::lineup_api::to_decide(&store)?);
     // Epics near or past their budget, waiting for Raise, Pause or Carry on.
