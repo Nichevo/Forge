@@ -4,6 +4,11 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.73.1
+
+- **Forge finds conda in more places.** Besides PATH, it now reads conda's own list of environments, the installer's registry entry, and looks for miniconda3, anaconda3 and miniforge3 under your user folder on every drive (so a Miniconda on D: is found). If it still can't, This PC › Environments lets you paste conda's folder, kept for next time; **Change** does the same when it found a different one.
+- **Environments made outside conda's folder show by their path** (one made with `conda create -p`), instead of a bare `env`.
+
 ## 0.73.0
 
 - **Tools and runbooks on a timetable.** Give one of My tools, a project's saved command or a runbook a **Runs by itself** time in plain words ("every Sunday at 9am"). It runs in the Terminal panel (or starts a runbook run) and lands in the history; a notification says when one fails. Schedules lists them with their next and last run.

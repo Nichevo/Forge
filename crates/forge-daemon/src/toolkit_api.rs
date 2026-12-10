@@ -367,7 +367,11 @@ fn used_by(shared: &Shared) -> HashMap<String, Vec<String>> {
 /// background: `sizes_pending` says to look again) and who uses each.
 pub async fn conda_envs(State(shared): State<Arc<Shared>>) -> ApiResult {
     let Some(c) = conda::find() else {
-        return Ok(Json(json!({ "found": false, "envs": [] })));
+        return Ok(Json(json!({
+            "found": false,
+            "envs": [],
+            "chosen": conda::chosen(),
+        })));
     };
     let envs = c.envs().await?;
     conda::sizes(envs.iter().map(|e| e.path.clone()).collect());
@@ -384,6 +388,7 @@ pub async fn conda_envs(State(shared): State<Arc<Shared>>) -> ApiResult {
     let total: u64 = envs.iter().filter_map(|e| e.size).sum();
     Ok(Json(json!({
         "found": true,
+        "chosen": conda::chosen(),
         "exe": c.exe,
         "root": c.root,
         "envs": rows,
@@ -391,6 +396,40 @@ pub async fn conda_envs(State(shared): State<Arc<Shared>>) -> ApiResult {
         "total_size": total,
         "exports": exports_dir(&shared),
     })))
+}
+
+#[derive(Deserialize)]
+pub struct CondaWhere {
+    /// conda's install folder (or its Scripts folder, or conda.exe);
+    /// empty to let Forge look again.
+    #[serde(default)]
+    folder: String,
+}
+
+/// Point Forge at conda's install folder, kept for next time.
+pub async fn conda_where(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Json(b): Json<CondaWhere>,
+) -> ApiResult {
+    require_local(&device)?;
+    let typed = b.folder.trim().trim_matches('"');
+    let root = if typed.is_empty() {
+        None
+    } else {
+        Some(conda::root_from(std::path::Path::new(typed)).ok_or_else(|| {
+            anyhow::anyhow!(
+                "there is no conda in {typed}: pick the folder that has Scripts\\conda.exe in it (the one conda env list shows for base)"
+            )
+        })?)
+    };
+    shared
+        .store()?
+        .set_setting(conda::SETTING, &json!(root.clone().unwrap_or_default()))?;
+    conda::choose(root.clone());
+    Ok(Json(
+        json!({ "found": conda::find().is_some(), "root": root }),
+    ))
 }
 
 fn exports_dir(shared: &Shared) -> PathBuf {

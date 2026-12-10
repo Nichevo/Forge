@@ -151,6 +151,7 @@ pub async fn run(
     }
     let mut line = commands::fill(&chosen.command, &values)?;
     if !chosen.conda_env.is_empty() {
+        forge_core::conda::load_choice(store);
         let Some(c) = forge_core::conda::find() else {
             bail!(
                 "it runs in the conda environment {}, but conda isn't on this PC",
