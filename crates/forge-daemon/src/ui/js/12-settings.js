@@ -606,16 +606,32 @@ async function taskToolsCard() {
   });
   const profiles = t.mcp_profiles.map((p) => p.name + " (" + p.mode + ")").join(", ");
   const ws = t.web_search || {};
-  const keyless = ws.provider === "duckduckgo" || ws.provider === "keyless" || ws.provider === "browser";
+  const choices = ws.choices || [];
+  const why = h("p", { class: "small" });
+  const explain = (p) => refill(why, p === "browser"
+    ? "Tasks search in the browser on this PC (Forge's own signed-out profile), with DuckDuckGo. Free, no key, finds a little less than Brave."
+    : p === "duckduckgo" || p === "keyless"
+      ? "Tasks search DuckDuckGo directly. Free, no key, fastest, finds the least."
+      : ws.key
+        ? "Tasks search with Brave, using your key (secret 'brave'). Past the daily paid limit on This PC › Health › Web searches, they search free in the browser instead."
+        : ["Forge can't find a Brave key, so tasks search with DuckDuckGo instead, in the browser on this PC when there is one. To use Brave, run ",
+           h("code", {}, "forge secrets set brave"), " on this PC and paste your key (or add an item named brave to the Forge folder in Bitwarden). No key yet? Get one at ",
+           h("a", { href: "https://brave.com/search/api/", target: "_blank", rel: "noopener" }, "brave.com/search/api"), "."]);
+  explain(ws.provider);
+  const pick = select(choices.map((c) => [c.name, c.label]), ws.provider, {
+    "data-keep": "search-provider",
+    onchange: (ev) => {
+      const v = ev.target.value;
+      const label = (choices.find((c) => c.name === v) || {}).label || v;
+      explain(v);
+      return act(() => api("POST", "/api/web-searches/provider", { provider: v }), "Web searches now go to " + label + ".")();
+    },
+  });
   return h("div", { class: "card" },
     h("h3", {}, "Web search"),
-    h("p", { class: "small" }, keyless
-      ? (ws.provider === "browser" ? "Tasks search in the browser on this PC (Forge's own signed-out profile), with DuckDuckGo, which needs no key." : "Tasks search with DuckDuckGo, which needs no key.")
-      : ws.key
-        ? "Tasks search with Brave, using your key (secret 'brave')."
-        : ["Forge can't find a Brave key, so tasks search with DuckDuckGo instead, in the browser on this PC when there is one. It needs no key but finds less. To use your Brave key, run ",
-           h("code", {}, "forge secrets set brave"), " on this PC and paste it (or add an item named brave to the Forge folder in Bitwarden). No key yet? Get a free one at ",
-           h("a", { href: "https://brave.com/search/api/", target: "_blank", rel: "noopener" }, "brave.com/search/api"), "."]),
+    h("div", { class: "row" }, h("label", {}, "Search with "), pick),
+    why,
+    h("p", { class: "muted small" }, "Whether a task may search at all is set by its permissions: the research profile can, chat can't. Each schedule has a Web switch on the Schedules page."),
     h("h3", {}, "MCP servers"),
     servers.length ? servers : h("p", { class: "muted small" }, "None yet. Add [[mcp_servers]] to forge.toml."),
     h("p", { class: "muted small" }, profiles ? "Permission profiles that may use them: " + profiles + "." : "No permission profile has mcp turned on yet, so tasks don't see them."),

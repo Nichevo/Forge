@@ -185,7 +185,11 @@ async fn look_inner(shared: &Arc<Shared>, by_hand: bool) -> Result<noticed::Last
                 ..reading
             };
         }
-        let brave_key = if reading.search {
+        let paid = forge_core::web_searches::provider(
+            &shared.store()?,
+            &shared.env.config.search.provider,
+        ) == "brave";
+        let brave_key = if reading.search && paid {
             shared
                 .env
                 .secrets

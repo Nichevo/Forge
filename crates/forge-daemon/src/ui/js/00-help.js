@@ -6,6 +6,14 @@
 // do and when to use them.
 
 const HELP = {
+  "Web search": [
+    "**Search with** picks where every task's web searches go. **Brave** uses your key and finds the most; past the daily paid limit (This PC › Health › Web searches) Forge searches free instead. **Browser on this PC** searches DuckDuckGo in Forge's own signed-out browser: free, no key. **DuckDuckGo** asks DuckDuckGo directly: free, quickest, finds the least.",
+    "This only chooses the search engine. Whether a task may use the web at all comes from its permissions: research can, chat can't. Asks that need the web (a link, \"look up\", the news) get research by themselves.",
+  ],
+  "Can it use the web?": [
+    "**On** gives each run of this schedule the research permissions: it can search and read web pages, and write notes in its own folder. **Off** gives it chat permissions: no web, it answers from what it is given and what Forge remembers.",
+    "Until you pick, Forge guesses from what the schedule asks: news, headlines, links or \"look up\" mean On. Which search engine it uses is set in Settings › Tools inside tasks › Web search.",
+  ],
   // This PC
   "Web searches": [
     "Every web search Forge makes, by day: **paid** ones sent to Brave with your key, **free** ones (DuckDuckGo or the browser on this PC), ones **answered from the cache** and ones **stopped by a budget**. Noticed's news searches count as paid.",

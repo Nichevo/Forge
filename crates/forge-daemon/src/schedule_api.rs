@@ -31,9 +31,58 @@ pub async fn list(State(shared): State<Arc<Shared>>) -> ApiResult {
         let mut v = schedule_json(&s, &runs, quiet, now);
         // Report or Task, why, and Forge's suggestion.
         v["show_as"] = json!(forge_core::reports::choice(&picks, &s));
+        v["web"] = web_of(&shared, &s);
         out.push(v);
     }
     Ok(Json(json!(out)))
+}
+
+/// Whether the schedule's runs may search and read the web, and why: the
+/// permission profile it was given, or the one its words get.
+fn web_of(shared: &Shared, s: &forge_core::store::Schedule) -> Value {
+    let cfg = &shared.env.config;
+    let t = &s.template;
+    let (name, why) = match t.profile.as_deref() {
+        Some(p) => (p.to_string(), "set on this schedule".to_string()),
+        None => match forge_core::permissions::web_profile_for(
+            &t.title,
+            &t.spec,
+            None,
+            t.kind.as_deref(),
+            cfg.default_profile.as_deref(),
+        ) {
+            Some((p, why)) => (p.to_string(), format!("Forge's guess: {why}")),
+            None => (
+                cfg.default_profile.clone().unwrap_or_else(|| "chat".into()),
+                "the usual permissions".to_string(),
+            ),
+        },
+    };
+    let on = forge_core::permissions::find_profile(&cfg.profiles, &name)
+        .map(|p| forge_core::permissions::reaches_web(&p))
+        .unwrap_or(false);
+    json!({"on": on, "profile": name, "why": why})
+}
+
+#[derive(serde::Deserialize)]
+pub struct WebSwitch {
+    pub on: bool,
+}
+
+/// The Web switch on a schedule: its runs get the research permissions
+/// (search and read the web, notes in their own folder), or chat (no web).
+pub async fn set_web(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(name): Path<String>,
+    Json(b): Json<WebSwitch>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let s = found(&store, &name)?;
+    store.set_schedule_profile(&s.name, Some(if b.on { "research" } else { "chat" }))?;
+    let s = found(&store, &name)?;
+    Ok(Json(json!({"web": web_of(&shared, &s)})))
 }
 
 fn local(t: chrono::DateTime<chrono::Utc>) -> String {
@@ -431,6 +480,7 @@ pub async fn runs(State(shared): State<Arc<Shared>>, Path(name): Path<String>) -
         &forge_core::reports::picks(&store)?,
         &s
     ));
+    v["web"] = web_of(&shared, &s);
     // The brief its next run gets, for drilling in.
     v["next_brief"] = json!(schedule_plan::brief(
         &s.name,

@@ -142,6 +142,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/schedules/:name/edit", post(crate::schedule_api::edit))
         .route(
+            "/api/schedules/:name/web",
+            post(crate::schedule_api::set_web),
+        )
+        .route(
             "/api/schedules/:name/show-as",
             post(crate::reports_api::set_show_as),
         )
@@ -520,6 +524,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/bench/skip", post(crate::bench_api::skip))
         .route("/api/health-report", get(crate::health_api::page))
         .route("/api/web-searches", get(crate::health_api::web_searches))
+        .route(
+            "/api/web-searches/provider",
+            post(crate::health_api::set_web_search_provider),
+        )
         .route(
             "/api/web-searches/limits",
             post(crate::health_api::set_web_search_limits),
