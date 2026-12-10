@@ -377,7 +377,13 @@ pub(crate) async fn fire_due(shared: &Arc<Shared>) -> Result<Vec<i64>> {
                 // Became due since the looks ran: look on the next pass.
                 continue;
             }
-            let fired = match forge_core::schedule_plan::fire(&store, &mut s, now, min_gap) {
+            let fired = match forge_core::schedule_plan::fire(
+                &store,
+                &mut s,
+                now,
+                min_gap,
+                shared.env.config.default_profile.as_deref(),
+            ) {
                 Ok(f) => f,
                 Err(e) => {
                     shared.error(&format!("starting schedule '{}'", s.name), &e);

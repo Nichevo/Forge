@@ -74,6 +74,21 @@ function showAsBadge(sc) {
   return "";
 }
 
+// The Web switch: whether the schedule's runs may search and read the web.
+function webSwitch(name, w, after) {
+  const set = (on, msg) => act(async () => {
+    await api("POST", schedPath(name, "/web"), { on });
+    if (after) after();
+  }, msg);
+  return h("div", { class: "show-as" },
+    h("div", { class: "seg", role: "group", "aria-label": "Web for this schedule" },
+      h("button", { type: "button", class: w.on ? "on" : "", "aria-pressed": w.on ? "true" : "false",
+        title: "Runs may search and read web pages (research permissions)", onclick: w.on ? null : set(true, "Its runs can use the web now") }, "On"),
+      h("button", { type: "button", class: w.on ? "" : "on", "aria-pressed": w.on ? "false" : "true",
+        title: "Runs answer without the web (chat permissions)", onclick: w.on ? set(false, "Its runs no longer use the web") : null }, "Off")),
+    h("span", { class: "small muted" }, (w.on ? "Runs can search and read the web" : "Runs have no web") + " · " + w.why + "."));
+}
+
 function schedRow(sc) {
   return h("div", { class: "card sched-row" + (sc.status.key === "needs-you" ? " attention" : "") + (sc.enabled || sc.status.key === "needs-you" ? "" : " off") },
     schedGlyph(sc.kind),
@@ -81,7 +96,8 @@ function schedRow(sc) {
       h("div", { class: "row" },
         h("a", { class: "sched-title", href: "#/schedules/" + encodeURIComponent(sc.name) }, sc.template.title),
         h("span", { class: "pill sched-" + sc.status.key }, sc.status.label),
-        showAsBadge(sc)),
+        showAsBadge(sc),
+        sc.web && sc.web.on && h("span", { class: "pill", title: "Its runs can search and read the web. Change it on the schedule's page." }, "🌐 Web")),
       h("div", { class: "small" }, h("strong", {}, sc.kind_label), " · ", sc.summary),
       h("div", { class: "small muted" }, sc.now_line),
       sc.probe_line && h("div", { class: "tiny muted" }, "👁 " + sc.probe_line),
@@ -560,6 +576,10 @@ async function scheduleDetail(name) {
       h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "Show results as"),
         sc.show_as.report && h("a", { class: "small", href: "#/reports/" + encodeURIComponent(name) }, "Read its issues ›")),
       showAsSwitch(name, sc.show_as, () => render(true))),
+    sc.web && h("div", { class: "card show-as-card" },
+      h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "Can it use the web?"),
+        h("a", { class: "small", href: "#/settings" }, "Search engine: Settings › Tools inside tasks ›")),
+      webSwitch(name, sc.web, () => render(true))),
     h("div", { class: "grid tiles", style: "margin-top:12px" },
       h("div", { class: "card tile" }, h("h3", { style: "margin-top:0" }, "Stop rules"), meters),
       h("div", { class: "card tile" }, h("h3", { style: "margin-top:0" }, "Next"), h("div", { class: "big" }, sc.next_local || (st.finished ? "Finished" : sc.runs.length && sc.runs[0].outcome === "running" ? "After this run" : sc.enabled ? "–" : "Paused")),

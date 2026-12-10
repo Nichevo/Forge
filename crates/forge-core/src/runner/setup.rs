@@ -51,10 +51,12 @@ pub(super) async fn set_up_tools(
         guard.also_ignore(repo);
     }
     let browser = crate::browser::find_browser(env.config.browser.path.as_deref());
+    let mut search = env.config.search.clone();
+    search.provider = crate::web_searches::provider(store, &search.provider);
     let mut toolbox = Toolbox::new(
         guard,
         env.secrets.clone(),
-        env.config.search.clone(),
+        search,
         browser,
         env.data_dir.join("browser-profile"),
     )?;

@@ -501,3 +501,69 @@ async fn a_schedule_set_to_report_reads_as_news() {
     let (_, st) = c.get("/api/status").await;
     assert_eq!(st["reports"]["count"], 0);
 }
+
+#[tokio::test]
+async fn web_for_a_schedule_and_the_search_engine_are_yours_to_pick() {
+    let ollama = fake_ollama(vec![]).await;
+    let paths = temp_paths("sched-web");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (code, r) = c
+        .post(
+            "/api/schedules",
+            json!({"ask": "Give me a Morning Brief of the news from the last 24 hours", "when": "every weekday at 7am"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let name = r["name"].as_str().unwrap().to_string();
+
+    // No profile set: Forge's guess, shown with its reason.
+    let (_, list) = c.get("/api/schedules").await;
+    let web = &list[0]["web"];
+    assert_eq!(web["on"], true, "{web}");
+    assert_eq!(web["profile"], "research");
+    assert!(web["why"].as_str().unwrap().contains("guess"), "{web}");
+
+    // Off, then on again: your pick, kept on the schedule.
+    let (code, r) = c
+        .post(&format!("/api/schedules/{name}/web"), json!({"on": false}))
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["web"]["on"], false);
+    assert_eq!(r["web"]["profile"], "chat");
+    assert_eq!(r["web"]["why"], "set on this schedule");
+    let (_, r) = c
+        .post(&format!("/api/schedules/{name}/web"), json!({"on": true}))
+        .await;
+    assert_eq!(r["web"]["on"], true);
+    assert_eq!(r["web"]["profile"], "research");
+
+    // The search engine: forge.toml's until you pick one in the window.
+    let (_, t) = c.get("/api/task-tools").await;
+    assert_eq!(t["web_search"]["provider"], "brave", "{t}");
+    assert_eq!(t["web_search"]["choices"].as_array().unwrap().len(), 3);
+    let (code, r) = c
+        .post("/api/web-searches/provider", json!({"provider": "browser"}))
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["provider"], "browser");
+    let (_, t) = c.get("/api/task-tools").await;
+    assert_eq!(t["web_search"]["provider"], "browser");
+    let (_, h) = c.get("/api/web-searches").await;
+    assert_eq!(h["provider"], "browser");
+    let (code, _) = c
+        .post("/api/web-searches/provider", json!({"provider": "bing"}))
+        .await;
+    assert_eq!(code, 400);
+    let (_, r) = c
+        .post("/api/web-searches/provider", json!({"provider": null}))
+        .await;
+    assert_eq!(r["provider"], "brave");
+}

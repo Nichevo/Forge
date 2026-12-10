@@ -84,8 +84,27 @@ pub async fn web_searches(State(shared): State<Arc<Shared>>) -> ApiResult {
     let s = forge_core::web_searches::summary(&store)?;
     Ok(Json(json!({
         "summary": s,
-        "provider": shared.env.config.search.provider,
+        "provider": forge_core::web_searches::provider(&store, &shared.env.config.search.provider),
         "defaults": forge_core::web_searches::Limits::default(),
+    })))
+}
+
+#[derive(serde::Deserialize)]
+pub struct ProviderPick {
+    /// brave, browser or duckduckgo; none goes back to forge.toml's.
+    pub provider: Option<String>,
+}
+
+/// Pick where tasks' web searches go (Settings › Tools inside tasks).
+pub async fn set_web_search_provider(
+    State(shared): State<Arc<Shared>>,
+    Json(p): Json<ProviderPick>,
+) -> ApiResult {
+    let store = shared.store()?;
+    forge_core::web_searches::set_provider(&store, p.provider.as_deref())
+        .map_err(|e| crate::api::ApiError(axum::http::StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(json!({
+        "provider": forge_core::web_searches::provider(&store, &shared.env.config.search.provider),
     })))
 }
 

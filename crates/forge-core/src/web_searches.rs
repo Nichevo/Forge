@@ -84,6 +84,41 @@ pub fn set_limits(store: &Store, l: &Limits) -> Result<()> {
     store.set_setting(SETTING, &serde_json::to_value(l)?)
 }
 
+/// Where searches go, picked in the window (Settings › Tools inside tasks);
+/// it wins over `[search] provider` in forge.toml.
+pub const PROVIDER_SETTING: &str = "search_provider";
+
+/// The search providers Forge knows: name, label, whether it is paid.
+pub const PROVIDERS: &[(&str, &str, bool)] = &[
+    ("brave", "Brave (your key)", true),
+    ("browser", "Browser on this PC (DuckDuckGo, free)", false),
+    ("duckduckgo", "DuckDuckGo (free)", false),
+];
+
+/// Where searches go: your pick in the window, else forge.toml's.
+pub fn provider(store: &Store, config: &str) -> String {
+    store
+        .get_setting(PROVIDER_SETTING)
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .filter(|p| PROVIDERS.iter().any(|(n, _, _)| n == p))
+        .unwrap_or_else(|| config.to_string())
+}
+
+/// Pick where searches go; `None` goes back to forge.toml's.
+pub fn set_provider(store: &Store, provider: Option<&str>) -> Result<()> {
+    match provider {
+        Some(p) => {
+            if !PROVIDERS.iter().any(|(n, _, _)| *n == p) {
+                anyhow::bail!("unknown search provider '{p}'; use brave, browser or duckduckgo");
+            }
+            store.set_setting(PROVIDER_SETTING, &serde_json::Value::String(p.into()))
+        }
+        None => store.set_setting(PROVIDER_SETTING, &serde_json::Value::Null),
+    }
+}
+
 /// Small words left out when comparing searches.
 const STOP: &[&str] = &[
     "a", "an", "the", "of", "in", "on", "for", "and", "or", "is", "are", "to", "vs", "with",

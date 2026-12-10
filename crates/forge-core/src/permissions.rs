@@ -1249,11 +1249,66 @@ pub fn web_reason(text: &str) -> Option<&'static str> {
         "on the internet",
         "find online",
         "research ",
+        "web search",
+        "web_search",
+        "web_fetch",
+        "search queries",
+        "source link",
     ];
     if words.iter().any(|w| t.contains(w)) {
         return Some("it asks to look something up");
     }
+    // News of the day can only come from the web. Whole words, so a
+    // "newsletter" does not count, and one loose word is not enough.
+    let whole = |w: &str| {
+        t.match_indices(w).any(|(i, _)| {
+            let before = t[..i].chars().next_back();
+            let after = t[i + w.len()..].chars().next();
+            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+        })
+    };
+    let strong = [
+        "headlines",
+        "current events",
+        "news curator",
+        "morning brief",
+        "news brief",
+        "news summary",
+        "news digest",
+    ];
+    let loose = [
+        "news",
+        "last 24 hours",
+        "past 24 hours",
+        "since yesterday",
+        "today's",
+        "this week's",
+    ];
+    if strong.iter().any(|w| whole(w)) || loose.iter().filter(|w| whole(w)).count() >= 2 {
+        return Some("it asks for the news");
+    }
     None
+}
+
+/// The profile an ask gets when nothing chose one: "research" (and why)
+/// when its words need the web, else none, so the usual default applies.
+/// Only for plain tasks with no role, and only when no default profile is
+/// set. The same rule serves the ask box, schedules a task makes, and each
+/// run a schedule starts.
+pub fn web_profile_for(
+    title: &str,
+    spec: &str,
+    role: Option<&str>,
+    kind: Option<&str>,
+    default_profile: Option<&str>,
+) -> Option<(&'static str, &'static str)> {
+    if role.is_some()
+        || default_profile.is_some()
+        || kind.is_some_and(|k| !k.is_empty() && k != "task")
+    {
+        return None;
+    }
+    web_reason(&format!("{title}\n{spec}")).map(|why| ("research", why))
 }
 
 /// A message asking for web access, like "you should have web access".
@@ -1317,6 +1372,43 @@ mod tests {
             Some("it asks to look something up")
         );
         assert_eq!(web_reason("Write a haiku about rain"), None);
+        // A scheduled news brief that never says "search" or "look up".
+        assert_eq!(
+            web_reason("You are an intelligent news curator. Generate a 'Morning Brief' summarizing important events from the last 24 hours."),
+            Some("it asks for the news")
+        );
+        assert_eq!(
+            web_reason("Give me the top 5 headlines in NZ"),
+            Some("it asks for the news")
+        );
+        assert_eq!(
+            web_reason("What's in the news since yesterday about Ollama?"),
+            Some("it asks for the news")
+        );
+        // One loose word, or "news" inside another word, is not enough.
+        assert_eq!(
+            web_reason("Fix the signup form on the newsletter page"),
+            None
+        );
+        assert_eq!(web_reason("Rename the news page component"), None);
+        // Who decides first: a role, a set kind, or your default profile.
+        let brief = "Morning Brief: the news from the last 24 hours";
+        assert_eq!(
+            web_profile_for("Brief", brief, None, None, None),
+            Some(("research", "it asks for the news"))
+        );
+        assert_eq!(
+            web_profile_for("Brief", brief, Some("writer"), None, None),
+            None
+        );
+        assert_eq!(
+            web_profile_for("Brief", brief, None, Some("code"), None),
+            None
+        );
+        assert_eq!(
+            web_profile_for("Brief", brief, None, None, Some("chat")),
+            None
+        );
         assert!(asks_for_web("you should have web access"));
         assert!(asks_for_web("Allow internet for this"));
         assert!(!asks_for_web("thanks, looks good"));

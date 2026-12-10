@@ -282,6 +282,19 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// The permission profile every run of the schedule gets.
+    pub fn set_schedule_profile(&self, name: &str, profile: Option<&str>) -> Result<()> {
+        let mut s = self
+            .get_schedule(name)?
+            .ok_or_else(|| anyhow::anyhow!("no schedule named '{name}'"))?;
+        s.template.profile = profile.map(str::to_string);
+        self.conn.execute(
+            "UPDATE schedules SET template = ?2 WHERE id = ?1",
+            params![s.id, serde_json::to_string(&s.template)?],
+        )?;
+        Ok(())
+    }
+
     pub fn set_schedule_fired(&self, id: i64, at: DateTime<Utc>) -> Result<()> {
         self.conn.execute(
             "UPDATE schedules SET last_fired_at = ?2 WHERE id = ?1",

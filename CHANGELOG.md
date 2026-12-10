@@ -4,6 +4,13 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.73.2
+
+- **News schedules get the web.** A schedule made from a chat (like "every weekday at 7am, give me a Morning Brief") copied the chat's permissions, which have no web, so its runs said they had no way to search. Asks for the news ("headlines", "morning brief", "the news from the last 24 hours") now count as needing the web, the same as "look up" or a link. A schedule with no permissions of its own runs with the research ones when its words need the web, including schedules you already have. Your default profile, if you set one, still wins.
+- **Allow web sticks for schedules.** "Allow web and run again" on a scheduled run also gives the schedule's later runs the web.
+- **A Web switch on each schedule.** A schedule's page has **Can it use the web?** with **On** / **Off** and why it is set that way (your pick, or Forge's guess from what it asks). Schedules that can use the web show a 🌐 Web badge in the list.
+- **Pick the search engine in the window.** Settings › Tools inside tasks › Web search has **Search with**: Brave (your key), Browser on this PC (DuckDuckGo, free) or DuckDuckGo (free). Your pick wins over `[search] provider` in forge.toml, and Noticed news stops using Brave when you pick a free one.
+
 ## 0.73.1
 
 - **Forge finds conda in more places.** Besides PATH, it now reads conda's own list of environments, the installer's registry entry, and looks for miniconda3, anaconda3 and miniforge3 under your user folder on every drive (so a Miniconda on D: is found). If it still can't, This PC › Environments lets you paste conda's folder, kept for next time; **Change** does the same when it found a different one.

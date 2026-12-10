@@ -252,6 +252,7 @@ pub(super) fn add_schedule_from_call(
     task: &Task,
     model: &str,
     call: &ToolCall,
+    default_profile: Option<&str>,
 ) -> Result<String> {
     let ask = call
         .arguments
@@ -280,9 +281,20 @@ pub(super) fn add_schedule_from_call(
         cron.as_deref().unwrap_or(""),
         &crate::store::TaskTemplate {
             project: task.project.clone(),
-            title,
+            title: title.clone(),
             spec: ask.clone(),
-            profile: task.profile.clone(),
+            // Its own words decide too: an ask made in a chat task (no web)
+            // that needs the news still gets the web on every run.
+            profile: task.profile.clone().or_else(|| {
+                crate::permissions::web_profile_for(
+                    &title,
+                    &ask,
+                    task.role.as_deref(),
+                    None,
+                    default_profile,
+                )
+                .map(|(p, _)| p.to_string())
+            }),
             ..Default::default()
         },
         &plan,

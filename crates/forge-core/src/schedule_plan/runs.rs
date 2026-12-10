@@ -187,12 +187,15 @@ pub struct Fired {
 /// Start the schedule's next run if it is due: make its task with the
 /// brief for where it is up to, and a row of history. A skipped run is
 /// recorded and not started. `min_gap` keeps timetables from firing too
-/// often.
+/// often. A template with no profile whose words need the web (news,
+/// look-ups) runs with the research profile, unless `default_profile` is
+/// set.
 pub fn fire(
     store: &crate::store::Store,
     s: &mut crate::store::Schedule,
     now: DateTime<Utc>,
     min_gap: Duration,
+    default_profile: Option<&str>,
 ) -> Result<Option<Fired>> {
     use crate::store::TaskStatus;
     // Paused until a time: it resumes by itself.
@@ -276,7 +279,16 @@ pub fn fire(
         kind: t.kind.clone(),
         model: t.model.clone(),
         backend: t.backend.clone(),
-        profile: t.profile.clone(),
+        profile: t.profile.clone().or_else(|| {
+            crate::permissions::web_profile_for(
+                &t.title,
+                &t.spec,
+                None,
+                t.kind.as_deref(),
+                default_profile,
+            )
+            .map(|(p, _)| p.to_string())
+        }),
         reviewer: None,
         queued: true,
         batch: Some(batch),

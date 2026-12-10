@@ -298,7 +298,12 @@ pub async fn task_tools(State(shared): State<Arc<Shared>>) -> ApiResult {
         "screen_model": screen,
         "screen_backend": cfg.screen.backend,
         "web_search": {
-            "provider": cfg.search.provider,
+            "provider": forge_core::web_searches::provider(&shared.store()?, &cfg.search.provider),
+            "in_toml": cfg.search.provider,
+            "choices": forge_core::web_searches::PROVIDERS
+                .iter()
+                .map(|(n, l, paid)| json!({"name": n, "label": l, "paid": paid}))
+                .collect::<Vec<_>>(),
             "key": shared.env.secrets.resolve_reference(&cfg.search.api_key).is_ok(),
         },
     })))
