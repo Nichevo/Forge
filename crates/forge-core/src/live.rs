@@ -731,6 +731,7 @@ pub fn open_shell(ask: ShellAsk, secrets: Option<Arc<Secrets>>) -> Result<u64> {
         .take_writer()
         .context("writing to the terminal")?;
     let killer = Mutex::new(child.clone_killer());
+    let pid = child.process_id();
     let master = Mutex::new(pair.master);
     let (place, contained) = match &ask.shell {
         Shell::Container(_, name) => (name.clone(), true),
@@ -766,8 +767,16 @@ pub fn open_shell(ask: ShellAsk, secrets: Option<Arc<Secrets>>) -> Result<u64> {
         }));
         e.stop = Some(Box::new(move || {
             let _ = killer.locked().kill();
+            // A shell can ignore the hang-up the line above sends; its
+            // process group (and on Windows its children) goes too.
+            if let Some(pid) = pid {
+                std::thread::spawn(move || crate::tools::kill_tree(pid));
+            }
         }));
     });
+    // The shell's end is when its process ends: the terminal's output can
+    // stay open after that while something else still holds it.
+    let (read_done, output_over) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
         let mut buf = [0u8; 8 * 1024];
         loop {
@@ -776,7 +785,12 @@ pub fn open_shell(ask: ShellAsk, secrets: Option<Arc<Secrets>>) -> Result<u64> {
                 Ok(n) => append(id, &buf[..n]),
             }
         }
+        let _ = read_done.send(());
+    });
+    std::thread::spawn(move || {
         let code = child.wait().ok().map(|s| s.exit_code() as i32);
+        // Let the last of its output arrive first.
+        let _ = output_over.recv_timeout(Duration::from_secs(2));
         end(id, code);
     });
     Ok(id)
