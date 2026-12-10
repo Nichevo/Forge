@@ -4,7 +4,7 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
-## 0.73.1
+## 0.73.2
 
 - **News schedules get the web.** A schedule made from a chat (like "every weekday at 7am, give me a Morning Brief") copied the chat's permissions, which have no web, so its runs said they had no way to search. Asks for the news ("headlines", "morning brief", "the news from the last 24 hours") now count as needing the web, the same as "look up" or a link. A schedule with no permissions of its own runs with the research ones when its words need the web, including schedules you already have. Your default profile, if you set one, still wins.
 - **Allow web sticks for schedules.** "Allow web and run again" on a scheduled run also gives the schedule's later runs the web.
