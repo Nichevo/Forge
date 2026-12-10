@@ -259,10 +259,8 @@ async fn lines_of(program: &str, args: &[&str]) -> Result<Vec<String>> {
 /// Program output as text; `wsl -l` prints UTF-16.
 pub fn text_of(bytes: &[u8]) -> String {
     if bytes.len() >= 2 && bytes.iter().skip(1).step_by(2).take(8).all(|b| *b == 0) {
-        let wide: Vec<u16> = bytes
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
+        let (pairs, _) = bytes.as_chunks::<2>();
+        let wide: Vec<u16> = pairs.iter().map(|c| u16::from_le_bytes(*c)).collect();
         return String::from_utf16_lossy(&wide).replace('\u{feff}', "");
     }
     String::from_utf8_lossy(bytes).into_owned()
