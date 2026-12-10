@@ -816,6 +816,32 @@ async fn tools_run_in_the_panel_and_land_in_the_history() {
 
     let (_, conda) = local.get("/api/conda").await;
     assert!(conda["found"].is_boolean(), "{conda}");
+    // Pointing Forge at conda's folder: refused where there is none,
+    // kept where there is, and "" lets it look again.
+    let (code, _) = local
+        .post("/api/conda/where", json!({"folder": "/no/conda/here"}))
+        .await;
+    assert_ne!(code, 200);
+    let install = std::env::temp_dir().join(format!("forge-conda-where-{}", std::process::id()));
+    let program = if cfg!(windows) {
+        install.join("Scripts").join("conda.exe")
+    } else {
+        install.join("bin").join("conda")
+    };
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::write(&program, "").unwrap();
+    let (code, chose) = local
+        .post(
+            "/api/conda/where",
+            json!({"folder": program.parent().unwrap()}),
+        )
+        .await;
+    assert_eq!(code, 200, "{chose}");
+    assert_eq!(chose["found"], true);
+    assert_eq!(chose["root"], json!(install));
+    let (_, chose) = local.post("/api/conda/where", json!({"folder": ""})).await;
+    assert!(chose["root"].is_null(), "{chose}");
+    let _ = std::fs::remove_dir_all(&install);
 
     let (_, paired) = local.post("/api/devices", json!({"name": "phone"})).await;
     let phone = Client {
@@ -824,6 +850,8 @@ async fn tools_run_in_the_panel_and_land_in_the_history() {
         http,
     };
     assert_eq!(phone.get("/api/history").await.0, 200);
+    let (code, _) = phone.post("/api/conda/where", json!({"folder": ""})).await;
+    assert_eq!(code, 403);
     let (code, _) = phone
         .post(
             "/api/tools/run",

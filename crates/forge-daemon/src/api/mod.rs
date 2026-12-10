@@ -273,6 +273,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
             post(crate::runbooks_api::act),
         )
         .route("/api/conda", get(crate::toolkit_api::conda_envs))
+        .route("/api/conda/where", post(crate::toolkit_api::conda_where))
         .route(
             "/api/conda/:name/packages",
             get(crate::toolkit_api::conda_packages),

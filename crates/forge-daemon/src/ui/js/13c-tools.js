@@ -294,7 +294,24 @@ function sizeText(n) {
   return Math.max(1, Math.round(n / 1e3)) + " KB";
 }
 
-const envs = { packages: {}, sure: null, exported: {}, timer: null, tries: 0 };
+const envs = { packages: {}, sure: null, exported: {}, timer: null, tries: 0, where: false };
+
+// Tell Forge where conda is installed (kept for next time); empty looks again.
+function condaWhereForm(chosen) {
+  const folder = h("input", { type: "text", value: chosen || "", placeholder: "e.g. D:\\miniconda3", style: "min-width:320px" });
+  return h("div", { class: "row", style: "margin-top:6px" }, folder,
+    h("button", { type: "button", class: "small primary", onclick: act(async () => {
+      const r = await api("POST", "/api/conda/where", { folder: folder.value });
+      envs.where = false;
+      condaCache.names = null;
+      return r;
+    }, (r) => r.root ? "Using conda in " + r.root : "Forge will look for conda itself") }, "Use this folder"),
+    chosen ? h("button", { type: "button", class: "small", onclick: act(async () => {
+      const r = await api("POST", "/api/conda/where", { folder: "" });
+      envs.where = false;
+      return r;
+    }, "Forge will look for conda itself") }, "Let Forge look") : "");
+}
 
 async function environmentsPage() {
   const d = await api("GET", "/api/conda");
@@ -304,7 +321,9 @@ async function environmentsPage() {
   if (!d.found) {
     return h("div", {}, h("h1", {}, "Environments"),
       h("div", { class: "card" }, h("p", {}, "Forge can't find conda on this PC."),
-        h("p", { class: "muted small" }, "It looks for conda on PATH and in the usual install folders (miniconda3, anaconda3, miniforge3 in your user folder). Install Miniconda or Miniforge, or add conda to PATH, then open this page again.")));
+        h("p", { class: "muted small" }, "It looks on PATH, in conda's own list of environments, in the registry, and for miniconda3, anaconda3 and miniforge3 in your user folder on every drive. ",
+          "If conda is somewhere else, tell Forge where: run ", h("code", {}, "conda env list"), " and paste the folder shown for base."),
+        condaWhereForm(d.chosen)));
   }
   condaCache.names = d.envs.map((e) => e.name);
   condaCache.at = Date.now();
@@ -344,11 +363,13 @@ async function environmentsPage() {
       "Saved commands and My tools can run in one: pick it when you save them."),
     h("div", { class: "row", style: "margin-bottom:10px" },
       h("span", { class: "muted small" }, d.envs.length + " environments · " + (sizeText(d.total_size) || "0 KB") + (d.sizes_pending ? " so far" : "") + " · conda in " + d.root),
+      h("button", { type: "button", class: "small", title: "Point Forge at a different conda install", onclick: () => { envs.where = !envs.where; render(); } }, "Change"),
       h("a", { href: "#/tools", class: "button small", onclick: () => { tools.q = "conda"; } }, "Make, copy or update one"),
       h("button", { type: "button", class: "small", onclick: act(async () => {
         const r = await api("POST", "/api/tools/run", { command: "conda clean --all -y", values: {}, name: "Clean conda's cache" });
         openTerminal(r.id);
       }, "Cleaning conda's cache in the Terminal panel") }, "Clean conda's cache")),
+    envs.where ? h("div", { class: "card", style: "margin-bottom:10px" }, condaWhereForm(d.chosen)) : "",
     h("div", { class: "table-wrap" }, h("table", {},
       h("tr", {}, h("th", {}, "Environment"), h("th", {}, "Python"), h("th", {}, "Packages"), h("th", {}, "Size"), h("th", {}, "Used by"), h("th", {}, "")),
       rows.flat())));
