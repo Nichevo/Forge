@@ -512,3 +512,68 @@ fn notifications_are_kept_with_what_you_said() {
         vec![("health".to_string(), 2)]
     );
 }
+
+#[test]
+fn the_command_history_keeps_and_finds_commands() {
+    let store = Store::open_in_memory().unwrap();
+    let mut c = CommandRecord {
+        id: 0,
+        live_key: "k1".into(),
+        started_at: Utc::now(),
+        ended_at: None,
+        kind: "task".into(),
+        task_id: Some(7),
+        epic_id: None,
+        command: "cargo test".into(),
+        source: String::new(),
+        place: "/work".into(),
+        contained: false,
+        exit_code: None,
+        last_line: String::new(),
+        tail: String::new(),
+    };
+    store.keep_command(&c).unwrap();
+    c.ended_at = Some(Utc::now());
+    c.exit_code = Some(1);
+    c.last_line = "1 failed".into();
+    store.keep_command(&c).unwrap();
+    let mine = CommandRecord {
+        live_key: "k2".into(),
+        kind: "background".into(),
+        task_id: None,
+        command: "docker logs open-webui".into(),
+        source: "A container's last lines".into(),
+        ..c.clone()
+    };
+    store.keep_command(&mine).unwrap();
+    let all = store
+        .command_history(&HistoryQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].command, "docker logs open-webui");
+    assert_eq!(all[1].exit_code, Some(1));
+    let tasks = store
+        .command_history(&HistoryQuery {
+            who: "tasks".into(),
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(tasks.len(), 1);
+    let found = store
+        .command_history(&HistoryQuery {
+            text: "container".into(),
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].source, "A container's last lines");
+    assert_eq!(
+        store.command_record(found[0].id).unwrap().unwrap(),
+        found[0]
+    );
+}

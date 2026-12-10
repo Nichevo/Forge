@@ -68,6 +68,10 @@ impl Toolbox {
                 Ok(local(self.run_command_background(&s("command"))?))
             }
             "run_command" => Ok(local(self.run_command(&s("command")).await?)),
+            "run_saved" => {
+                let line = self.saved_line(a)?;
+                Ok(local(self.run_command(&line).await?))
+            }
             "check_command" => Ok(local(
                 self.check_background(
                     a.get("id").and_then(Value::as_u64).unwrap_or(0),

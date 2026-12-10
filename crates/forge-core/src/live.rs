@@ -114,6 +114,13 @@ pub struct Info {
     pub size: u64,
     /// The last line it printed, for a card.
     pub last_line: String,
+    /// The command line it ran: a task's command, or what a shell ran
+    /// first (empty for a plain shell). Kept in the command history.
+    pub command: String,
+    /// Where it came from, for the history: a library tool's name, a saved
+    /// command's, or empty.
+    #[serde(default)]
+    pub source: String,
 }
 
 /// What a new session is for.
@@ -196,6 +203,12 @@ pub fn open(n: New, secrets: Option<Arc<Secrets>>) -> u64 {
             asked_secret: false,
             size: 0,
             last_line: String::new(),
+            command: if n.kind == Kind::Shell {
+                String::new()
+            } else {
+                crate::tools::truncate_middle(n.title.trim(), 4000)
+            },
+            source: String::new(),
         },
         buf: VecDeque::new(),
         start: 0,
@@ -391,6 +404,12 @@ pub fn end(id: u64, exit_code: Option<i32>) {
         e.stop = None;
         e.resize = None;
     });
+}
+
+/// Say where a session came from (a library tool, a saved command), for
+/// the command history.
+pub fn set_source(id: u64, source: &str) {
+    with(id, |e| e.info.source = source.to_string());
 }
 
 /// Type into a session. A command on this PC gets the text as it is
@@ -687,6 +706,9 @@ pub struct ShellAsk {
     pub first: Option<String>,
     pub task_id: Option<i64>,
     pub epic_id: Option<i64>,
+    /// What it was opened for, for the history: a tool's or saved
+    /// command's name, or empty.
+    pub source: String,
 }
 
 /// Open one of your shells in a real terminal; its session.
@@ -754,6 +776,8 @@ pub fn open_shell(ask: ShellAsk, secrets: Option<Arc<Secrets>>) -> Result<u64> {
         secrets,
     );
     with(id, |e| {
+        e.info.command = ask.first.clone().unwrap_or_default();
+        e.info.source = ask.source.clone();
         e.input = Some(Input::Pty(Arc::new(Mutex::new(writer))));
         e.info.terminal = true;
         e.info.accepts_input = true;
@@ -958,6 +982,7 @@ mod tests {
                 first: Some("echo forge-hello".into()),
                 task_id: None,
                 epic_id: None,
+                source: String::new(),
             },
             None,
         )
