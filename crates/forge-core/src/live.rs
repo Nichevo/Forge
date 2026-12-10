@@ -801,7 +801,10 @@ pub fn open_outside(folder: &std::path::Path, command: Option<&str>) -> Result<(
     if wt.spawn().is_ok() {
         return Ok(());
     }
+    // `start` gives the new cmd.exe a console of its own; the one that
+    // runs `start` needs none.
     let mut c = std::process::Command::new("cmd.exe");
+    crate::quiet::NoWindow::no_window(&mut c);
     c.args(["/C", "start", "Forge", "/D", &dir, "cmd.exe"]);
     if let Some(line) = command {
         c.args(["/K", line]);
