@@ -44,6 +44,7 @@ mod schedule_api;
 mod schedule_tools_api;
 mod scout_api;
 mod terminal_api;
+mod toolkit_api;
 #[cfg(windows)]
 pub mod tray;
 mod try_api;
@@ -614,6 +615,7 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
     vec![
         tokio::spawn(worker::watch_stepping_aside(shared.clone())),
         tokio::spawn(worker::watch_ai_use(shared.clone())),
+        tokio::spawn(worker::keep_command_history(shared.clone())),
         tokio::spawn(docs_api::embed_loop(shared.clone())),
         tokio::spawn(worker::run_queue(shared.clone())),
         tokio::spawn(worker::run_schedules(shared.clone())),

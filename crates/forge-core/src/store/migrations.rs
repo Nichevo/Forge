@@ -651,9 +651,31 @@ CREATE INDEX web_searches_task ON web_searches(task_id);
 CREATE INDEX web_searches_question ON web_searches(question_id);
 "#;
 
+/// The command history: every command a task ran, every tool and saved
+/// command you ran, and what your shells ran first (see `store/history.rs`).
+pub(super) const MIGRATION_34: &str = r#"
+CREATE TABLE command_history (
+    id INTEGER PRIMARY KEY,
+    live_key TEXT NOT NULL UNIQUE,
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    kind TEXT NOT NULL,
+    task_id INTEGER,
+    epic_id INTEGER,
+    command TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT '',
+    place TEXT NOT NULL DEFAULT '',
+    contained INTEGER NOT NULL DEFAULT 0,
+    exit_code INTEGER,
+    last_line TEXT NOT NULL DEFAULT '',
+    tail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX command_history_started ON command_history(started_at);
+"#;
+
 /// Every migration in order; the schema version is how many have run.
 /// Add a new one at the end.
-pub(super) const MIGRATIONS: [&str; 33] = [
+pub(super) const MIGRATIONS: [&str; 34] = [
     MIGRATION_1,
     MIGRATION_2,
     MIGRATION_3,
@@ -687,4 +709,5 @@ pub(super) const MIGRATIONS: [&str; 33] = [
     MIGRATION_31,
     MIGRATION_32,
     MIGRATION_33,
+    MIGRATION_34,
 ];

@@ -258,6 +258,9 @@ pub struct Toolbox {
     pub docs_found: Arc<std::sync::Mutex<Vec<crate::docs_meaning::HowFound>>>,
     /// Your MCP servers' tools, if this task may use them.
     pub mcp: Option<Arc<crate::mcp_client::McpSet>>,
+    /// The person's saved commands for the task's project, then My tools:
+    /// `run_saved` runs one by name.
+    pub saved_commands: Vec<crate::commands::Saved>,
     /// Coding agents this task may hand work to.
     pub delegates: Vec<DelegateConfig>,
     /// Reads Word, Excel, PDFs, scans, pictures and recordings.
@@ -334,6 +337,7 @@ impl Toolbox {
             docs: None,
             docs_found: Arc::default(),
             mcp: None,
+            saved_commands: Vec::new(),
             delegates: Vec::new(),
             reader: None,
             readings: Arc::default(),

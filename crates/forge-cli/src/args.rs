@@ -358,6 +358,18 @@ pub(super) enum Command {
     App,
     /// Live dashboard: GPUs, running tasks, approvals, scores
     Top,
+    /// Find a ready-made tool or one of your saved commands by plain
+    /// words, and run it here (e.g. `forge tool container logs`)
+    Tool {
+        /// What you want to do, in your words; leave out to list them all
+        words: Vec<String>,
+        /// Run this one from the list
+        #[arg(long)]
+        run: Option<usize>,
+        /// A value it needs, as Name=value (repeat for more)
+        #[arg(long = "set")]
+        set: Vec<String>,
+    },
     /// Install the latest version of Forge from its releases
     Update {
         /// Only say whether a newer version is out

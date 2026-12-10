@@ -297,6 +297,7 @@ pub const KNOWN_TOOLS: &[&str] = &[
     "run_check",
     "run_command",
     "run_python",
+    "run_saved",
     "run_script",
     "screenshot_page",
     "search_docs",

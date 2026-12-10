@@ -819,6 +819,7 @@ async fn demo_window_for_screenshots() {
     let report = demo_reports(&shared);
     println!("DEMO report task {report}");
     println!("DEMO terminal task {live_task} handoff {handoff}");
+    demo_tools(&shared, &paths.data_dir);
     let token = read_local_token(&paths.data_dir).unwrap();
     println!("DEMO {base}/#token={token} task {id} brief {brief} code {code} epic {epic}");
     let secs: u64 = std::env::var("FORGE_DEMO_SECS")
@@ -2908,4 +2909,187 @@ fn demo_terminal(shared: &Arc<Shared>) -> (i64, i64) {
         .unwrap();
     store.set_task_status(publish, TaskStatus::Waiting).unwrap();
     (fix, publish)
+}
+
+/// Library › Tools, the command history and conda environments, for
+/// screenshots: My tools, a project's saved command in an environment,
+/// a day of commands, and a made-up conda with three environments.
+// `data` holds the fake conda script, made on Linux and macOS only.
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn demo_tools(shared: &Arc<Shared>, data: &std::path::Path) {
+    use forge_core::commands::{self, Saved};
+    use forge_core::store::CommandRecord;
+    let store = shared.store().unwrap();
+    let tool = |name: &str, command: &str, note: &str, group: &str, env: &str| Saved {
+        name: name.into(),
+        command: command.into(),
+        minutes: 10,
+        note: note.into(),
+        conda_env: env.into(),
+        group: group.into(),
+    };
+    commands::save_mine(
+        &store,
+        &[
+            tool(
+                "Open WebUI logs",
+                "docker logs -f --tail 100 open-webui",
+                "Watch Open WebUI as it answers",
+                "Docker",
+                "",
+            ),
+            tool(
+                "Restart InvokeAI",
+                "docker restart invokeai",
+                "When pictures stop coming",
+                "Docker",
+                "",
+            ),
+            tool(
+                "Notebook server",
+                "jupyter lab --port {ask:Port|8888}",
+                "Jupyter in the ml environment",
+                "Python",
+                "ml",
+            ),
+        ],
+    )
+    .unwrap();
+    commands::save(
+        &store,
+        "default",
+        &[tool(
+            "Run the tests",
+            "pytest -q {ask:Tests|tests}",
+            "The project's tests",
+            "",
+            "ml",
+        )],
+    )
+    .unwrap();
+    let now = chrono::Utc::now();
+    let rec = |key: &str,
+               mins: i64,
+               task: Option<i64>,
+               command: &str,
+               source: &str,
+               place: &str,
+               contained: bool,
+               code: Option<i32>,
+               last: &str| CommandRecord {
+        id: 0,
+        live_key: key.into(),
+        started_at: now - chrono::Duration::minutes(mins),
+        ended_at: code.map(|_| now - chrono::Duration::minutes(mins - 1)),
+        kind: if task.is_some() { "task" } else { "shell" }.into(),
+        task_id: task,
+        epic_id: None,
+        command: command.into(),
+        source: source.into(),
+        place: place.into(),
+        contained,
+        exit_code: code,
+        last_line: last.into(),
+        tail: format!("{last}\n"),
+    };
+    let task = store.list_tasks(None).unwrap().first().map(|t| t.id);
+    for r in [
+        rec(
+            "d1",
+            240,
+            task,
+            "cargo test importer",
+            "",
+            "/work/shop-app",
+            false,
+            Some(101),
+            "test result: FAILED. 13 passed; 1 failed",
+        ),
+        rec(
+            "d2",
+            200,
+            task,
+            "cargo build --release",
+            "",
+            "forge-task-318",
+            true,
+            Some(0),
+            "Finished release profile in 41.02s",
+        ),
+        rec(
+            "d3",
+            95,
+            None,
+            "docker logs --tail 200 open-webui",
+            "A container's last lines",
+            "/work",
+            false,
+            Some(0),
+            "INFO: 172.17.0.1 - POST /api/chat 200",
+        ),
+        rec(
+            "d4",
+            60,
+            None,
+            "conda create -y -n sd-tools --clone ml",
+            "Copy an environment",
+            "/work",
+            false,
+            Some(0),
+            "done",
+        ),
+        rec(
+            "d5",
+            12,
+            None,
+            "docker restart invokeai",
+            "Restart InvokeAI",
+            "/work",
+            false,
+            Some(0),
+            "invokeai",
+        ),
+        rec(
+            "d6",
+            2,
+            task,
+            "pytest -q tests",
+            "Run the tests",
+            "/work/shop-app",
+            false,
+            None,
+            "....F.....",
+        ),
+    ] {
+        store.keep_command(&r).unwrap();
+    }
+    // A made-up conda: a script that answers like conda does.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let root = data.join("miniconda3");
+        let env = |p: &std::path::Path, py: &str, mb: usize| {
+            let meta = p.join("conda-meta");
+            std::fs::create_dir_all(&meta).unwrap();
+            std::fs::write(meta.join(format!("python-{py}-h123_0.json")), "{}").unwrap();
+            for n in ["numpy-1.26.4", "pandas-2.2.2", "pip-24.0"] {
+                std::fs::write(meta.join(format!("{n}-0.json")), "{}").unwrap();
+            }
+            std::fs::write(p.join("lib.bin"), vec![0u8; mb * 1_000_000]).unwrap();
+        };
+        env(&root, "3.12.4", 9);
+        env(&root.join("envs").join("ml"), "3.11.9", 31);
+        env(&root.join("envs").join("sd-tools"), "3.10.14", 22);
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let r = root.display();
+        let script = format!(
+            "#!/bin/sh\ncase \"$1 $2\" in\n  \"env list\") echo '{{\"envs\": [\"{r}\", \"{r}/envs/ml\", \"{r}/envs/sd-tools\"]}}' ;;\n  \"list -p\") echo '[{{\"name\":\"numpy\",\"version\":\"1.26.4\",\"channel\":\"conda-forge\"}},{{\"name\":\"pandas\",\"version\":\"2.2.2\",\"channel\":\"conda-forge\"}},{{\"name\":\"torch\",\"version\":\"2.5.1\",\"channel\":\"pytorch\"}}]' ;;\nesac\n"
+        );
+        let exe = bin.join("conda");
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: set once, before anything reads it, in a demo run.
+        unsafe { std::env::set_var("CONDA_EXE", &exe) };
+    }
 }

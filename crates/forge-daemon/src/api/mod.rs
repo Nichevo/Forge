@@ -236,6 +236,29 @@ pub fn router(shared: Arc<Shared>) -> Router {
             "/api/commands/background/:id/stop",
             post(gui_api::stop_background_command),
         )
+        .route("/api/tools", get(crate::toolkit_api::list))
+        .route("/api/tools/pick/:kind", get(crate::toolkit_api::pick))
+        .route("/api/tools/preview", post(crate::toolkit_api::preview))
+        .route("/api/tools/run", post(crate::toolkit_api::run))
+        .route(
+            "/api/tools/mine",
+            get(crate::toolkit_api::mine).post(crate::toolkit_api::save_mine),
+        )
+        .route("/api/tools/mine/add", post(crate::toolkit_api::add_mine))
+        .route("/api/history", get(crate::toolkit_api::history))
+        .route("/api/conda", get(crate::toolkit_api::conda_envs))
+        .route(
+            "/api/conda/:name/packages",
+            get(crate::toolkit_api::conda_packages),
+        )
+        .route(
+            "/api/conda/:name/export",
+            post(crate::toolkit_api::conda_export),
+        )
+        .route(
+            "/api/conda/:name/remove",
+            post(crate::toolkit_api::conda_remove),
+        )
         .route("/api/terminal", get(crate::terminal_api::list))
         .route("/api/terminal/shell", post(crate::terminal_api::open_shell))
         .route(

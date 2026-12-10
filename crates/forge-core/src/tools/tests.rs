@@ -1171,3 +1171,46 @@ async fn web_searches_use_the_cache_and_stop_at_the_budget() {
     let c = crate::web_searches::task_count(&store, 7).unwrap();
     assert_eq!((c.sent, c.cached, c.refused), (2, 1, 1));
 }
+
+#[tokio::test]
+async fn saved_commands_run_by_name_with_their_values() {
+    let (mut tb, _dir) = toolbox("builder");
+    assert!(!tb.specs().iter().any(|s| s.name == "run_saved"));
+    tb.saved_commands = vec![crate::commands::Saved {
+        name: "Greet".into(),
+        command: "echo hello-{ask:Who|world}".into(),
+        minutes: 1,
+        note: String::new(),
+        conda_env: String::new(),
+        group: String::new(),
+    }];
+    let spec = tb
+        .specs()
+        .into_iter()
+        .find(|s| s.name == "run_saved")
+        .expect("run_saved is offered once there are saved commands");
+    assert!(spec.description.contains("Greet (values: Who)"));
+    // It plans as the command it runs, so your rules and approvals apply.
+    match tb
+        .plan(&call(
+            "run_saved",
+            json!({"name": "greet", "values": {"Who": "forge"}}),
+        ))
+        .unwrap()
+    {
+        Plan::Act(a) => assert!(format!("{a:?}").contains("echo hello-forge")),
+        other => panic!("{other:?}"),
+    }
+    let out = tb
+        .execute(&call("run_saved", json!({"name": "Greet"})))
+        .await;
+    assert!(out.text.contains("hello-world"), "{}", out.text);
+    let out = tb
+        .execute(&call("run_saved", json!({"name": "Build"})))
+        .await;
+    assert!(
+        out.text.contains("the saved ones are: Greet"),
+        "{}",
+        out.text
+    );
+}

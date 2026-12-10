@@ -54,6 +54,8 @@ const CORE: &[&str] = &[
     "write_file",
     "replace_in_file",
     "run_command",
+    // Your saved commands: set up on purpose, so always to hand.
+    "run_saved",
     "git",
     "run_python",
     "run_check",

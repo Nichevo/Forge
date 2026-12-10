@@ -2,9 +2,15 @@
 //! project (build, test, deploy a preview), saved once and run with a
 //! click, in the project's folder or in a container, in the background
 //! with a time limit. `{ask:What}` in a command asks for a value each
-//! time it runs.
+//! time it runs; `{pick:What=kind}` asks you to pick one from a list
+//! Forge fills (your containers, conda environments, models; see
+//! `toolkit::pick_list`).
+//!
+//! "My tools" are saved commands that belong to no project: the ones you
+//! use anywhere on this PC. They show in Library › Tools.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -30,6 +36,12 @@ pub struct Saved {
     pub minutes: u64,
     #[serde(default)]
     pub note: String,
+    /// A conda environment it runs in (its name), or empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub conda_env: String,
+    /// The group it shows under in Library › Tools (My tools only).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
 }
 
 fn ten() -> u64 {
@@ -57,6 +69,9 @@ fn key(project: &str) -> String {
     format!("project_commands:{project}")
 }
 
+/// The setting My tools are kept in.
+const MINE: &str = "my_tools";
+
 fn runs_key(project: &str) -> String {
     format!("project_command_runs:{project}")
 }
@@ -71,6 +86,35 @@ pub fn load(store: &Store, project: &str) -> Result<Vec<Saved>> {
 /// Save a project's commands, checked: a name and a command each, names
 /// unique, and a time limit within reach.
 pub fn save(store: &Store, project: &str, list: &[Saved]) -> Result<Vec<Saved>> {
+    let out = checked(list)?;
+    store.set_setting(&key(project), &json!(out))?;
+    Ok(out)
+}
+
+/// My tools: saved commands for anywhere on this PC.
+pub fn load_mine(store: &Store) -> Result<Vec<Saved>> {
+    Ok(store
+        .get_setting(MINE)?
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default())
+}
+
+pub fn save_mine(store: &Store, list: &[Saved]) -> Result<Vec<Saved>> {
+    let out = checked(list)?;
+    store.set_setting(MINE, &json!(out))?;
+    Ok(out)
+}
+
+/// Add one to My tools (from the history or the library), or replace the
+/// one with its name.
+pub fn add_mine(store: &Store, s: Saved) -> Result<Vec<Saved>> {
+    let mut list = load_mine(store)?;
+    list.retain(|o| !o.name.trim().eq_ignore_ascii_case(s.name.trim()));
+    list.push(s);
+    save_mine(store, &list)
+}
+
+fn checked(list: &[Saved]) -> Result<Vec<Saved>> {
     let mut out: Vec<Saved> = Vec::new();
     for s in list {
         let name = s.name.trim();
@@ -81,29 +125,99 @@ pub fn save(store: &Store, project: &str, list: &[Saved]) -> Result<Vec<Saved>> 
         if out.iter().any(|o| o.name.eq_ignore_ascii_case(name)) {
             bail!("two saved commands are called {name}");
         }
+        for slot in slots(command) {
+            if let Some(kind) = &slot.pick {
+                if !crate::toolkit::PICK_KINDS.iter().any(|(k, _)| k == kind) {
+                    bail!(
+                        "{name}: there is no list called {kind} to pick from; use one of {}",
+                        crate::toolkit::PICK_KINDS
+                            .iter()
+                            .map(|(k, _)| *k)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                }
+            }
+        }
         out.push(Saved {
             name: name.to_string(),
             command: command.to_string(),
             minutes: s.minutes.clamp(1, MAX_MINUTES),
             note: s.note.trim().to_string(),
+            conda_env: s.conda_env.trim().to_string(),
+            group: s.group.trim().to_string(),
         });
     }
-    store.set_setting(&key(project), &json!(out))?;
     Ok(out)
 }
 
-/// The values a command asks for, in order, once each: `{ask:Branch}`.
+/// A value a command needs each time it runs: typed (`{ask:Branch}`) or
+/// picked from a list (`{pick:Container=containers}`, or `{pick:containers}`
+/// where the list's own name is the label).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Slot {
+    pub label: String,
+    /// The list to pick from (see `toolkit::PICK_KINDS`), if any.
+    pub pick: Option<String>,
+    /// The value used when you give none (`{ask:Lines|200}`).
+    pub default: Option<String>,
+    #[serde(skip)]
+    token: String,
+}
+
+/// The values a command needs, in order, once each.
+pub fn slots(command: &str) -> Vec<Slot> {
+    let mut out: Vec<Slot> = Vec::new();
+    let mut rest = command;
+    loop {
+        let a = rest.find("{ask:");
+        let p = rest.find("{pick:");
+        let (i, picked) = match (a, p) {
+            (None, None) => break,
+            (Some(a), None) => (a, false),
+            (None, Some(p)) => (p, true),
+            (Some(a), Some(p)) => (a.min(p), p < a),
+        };
+        let skip = if picked { 6 } else { 5 };
+        let after = &rest[i + skip..];
+        let Some(end) = after.find('}') else { break };
+        let (inner, default) = match after[..end].split_once('|') {
+            Some((i, d)) => (
+                i.trim(),
+                Some(d.trim().to_string()).filter(|d| !d.is_empty()),
+            ),
+            None => (after[..end].trim(), None),
+        };
+        let token = rest[i..i + skip + end + 1].to_string();
+        rest = &after[end + 1..];
+        let (label, pick) = if picked {
+            match inner.split_once('=') {
+                Some((l, k)) => (l.trim().to_string(), Some(k.trim().to_string())),
+                None => (inner.to_string(), Some(inner.to_string())),
+            }
+        } else {
+            (inner.to_string(), None)
+        };
+        if label.is_empty() || out.iter().any(|s| s.token == token) {
+            continue;
+        }
+        out.push(Slot {
+            label,
+            pick,
+            default,
+            token,
+        });
+    }
+    out
+}
+
+/// The labels of the values a command needs, in order, once each.
 pub fn asks(command: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    let mut rest = command;
-    while let Some(i) = rest.find("{ask:") {
-        let after = &rest[i + 5..];
-        let Some(end) = after.find('}') else { break };
-        let label = after[..end].trim().to_string();
-        if !label.is_empty() && !out.contains(&label) {
-            out.push(label);
+    for s in slots(command) {
+        if !out.contains(&s.label) {
+            out.push(s.label);
         }
-        rest = &after[end + 1..];
     }
     out
 }
@@ -114,21 +228,23 @@ const UNSAFE: &[char] = &[
     '&', '|', ';', '<', '>', '`', '$', '%', '^', '"', '\'', '\n', '\r', '(', ')', '!',
 ];
 
-/// The command with its `{ask:…}` values filled in. A value with shell
-/// characters in it is refused rather than quoted, since quoting differs
-/// between cmd and sh.
+/// The command with its `{ask:…}` and `{pick:…}` values filled in. A
+/// value with shell characters in it is refused rather than quoted, since
+/// quoting differs between cmd and sh.
 pub fn fill(command: &str, values: &std::collections::HashMap<String, String>) -> Result<String> {
     let mut out = command.to_string();
-    for label in asks(command) {
+    for slot in slots(command) {
+        let label = &slot.label;
         let v = values
-            .get(&label)
+            .get(label)
             .map(|v| v.trim())
             .filter(|v| !v.is_empty())
+            .or(slot.default.as_deref())
             .with_context(|| format!("{label} needs a value"))?;
         if let Some(c) = v.chars().find(|c| UNSAFE.contains(c)) {
             bail!("{label} can't contain {c:?}: put that in the saved command itself");
         }
-        out = out.replace(&format!("{{ask:{label}}}"), v);
+        out = out.replace(&slot.token, v);
     }
     Ok(out)
 }
@@ -150,12 +266,25 @@ pub fn keep_run(store: &Store, project: &str, run: &Run) -> Result<()> {
 }
 
 /// Run a command line in a folder on this PC, quietly, with a time limit.
+/// Its output shows in the Terminal panel as it prints, under `title`.
 /// Returns (exit code, output, timed out).
 pub async fn run_here(
     dir: &Path,
     command: &str,
     minutes: u64,
 ) -> Result<(Option<i32>, String, bool)> {
+    run_shown(dir, command, minutes, "").await
+}
+
+/// [`run_here`], with where it came from (a saved command's or tool's
+/// name) for the command history.
+pub async fn run_shown(
+    dir: &Path,
+    command: &str,
+    minutes: u64,
+    source: &str,
+) -> Result<(Option<i32>, String, bool)> {
+    use tokio::io::AsyncReadExt;
     let mut cmd = if cfg!(windows) {
         let mut c = tokio::process::Command::new("cmd");
         c.arg("/C").arg(command);
@@ -168,27 +297,75 @@ pub async fn run_here(
     cmd.no_window()
         .current_dir(dir)
         .kill_on_drop(true)
-        .stdin(std::process::Stdio::null());
-    let limit = Duration::from_secs(minutes.clamp(1, MAX_MINUTES) * 60);
-    match tokio::time::timeout(limit, cmd.output()).await {
-        Err(_) => Ok((None, format!("Stopped after {minutes} minutes."), true)),
-        Ok(out) => {
-            let out = out.with_context(|| format!("starting {command}"))?;
-            let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-            let err = String::from_utf8_lossy(&out.stderr);
-            if !err.trim().is_empty() {
-                if !text.is_empty() {
-                    text.push('\n');
-                }
-                text.push_str(&err);
-            }
-            Ok((
-                out.status.code(),
-                crate::tools::truncate_middle(&text, 20_000),
-                false,
-            ))
-        }
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let mut child = cmd.spawn().with_context(|| format!("starting {command}"))?;
+    let id = crate::live::open(
+        crate::live::New {
+            kind: crate::live::Kind::Background,
+            task_id: None,
+            epic_id: None,
+            background: None,
+            title: command.to_string(),
+            place: dir.display().to_string(),
+            contained: false,
+        },
+        None,
+    );
+    crate::live::set_source(id, source);
+    if let Some(pid) = child.id() {
+        crate::live::set_stop(id, Box::new(move || crate::tools::kill_tree(pid)));
     }
+    let text = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let pump = |mut r: Box<dyn tokio::io::AsyncRead + Send + Unpin>| {
+        let text = text.clone();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = r.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                crate::live::append(id, &buf[..n]);
+                let mut t = text.lock().unwrap_or_else(|e| e.into_inner());
+                if t.len() < 4 * 1024 * 1024 {
+                    t.extend_from_slice(&buf[..n]);
+                }
+            }
+        })
+    };
+    let out = pump(Box::new(child.stdout.take().context("no output")?));
+    let err = pump(Box::new(child.stderr.take().context("no output")?));
+    let limit = Duration::from_secs(minutes.clamp(1, MAX_MINUTES) * 60);
+    let waited = tokio::time::timeout(limit, child.wait()).await;
+    let (code, timed_out) = match waited {
+        Err(_) => {
+            if let Some(pid) = child.id() {
+                crate::tools::kill_tree(pid);
+            }
+            let _ = child.kill().await;
+            (None, true)
+        }
+        Ok(status) => (status.ok().and_then(|s| s.code()), false),
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        let _ = out.await;
+        let _ = err.await;
+    })
+    .await;
+    crate::live::end(id, code);
+    let bytes = text.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if timed_out {
+        text.push_str(&format!("\nStopped after {minutes} minutes."));
+    }
+    Ok((
+        code,
+        crate::tools::truncate_middle(&text, 20_000),
+        timed_out,
+    ))
 }
 
 /// What a task in the project is told about its saved commands, or None.
@@ -250,6 +427,8 @@ mod tests {
             command: c.into(),
             minutes: 500,
             note: String::new(),
+            conda_env: String::new(),
+            group: String::new(),
         };
         assert!(save(&store, "app", &[s("Test", "")]).is_err());
         assert!(save(&store, "app", &[s("Test", "a"), s("test", "b")]).is_err());
@@ -268,6 +447,8 @@ mod tests {
             command: "cargo test".into(),
             minutes: 10,
             note: "fast".into(),
+            conda_env: String::new(),
+            group: String::new(),
         }])
         .unwrap();
         assert!(n.contains("- Test: `cargo test` (fast)"));
@@ -297,6 +478,46 @@ mod tests {
         assert_eq!(runs(&store, "app").unwrap()[0].state, "passed");
     }
 
+    #[test]
+    fn picks_are_slots_too() {
+        let c = "docker logs --tail {ask:Lines|200} {pick:Container=containers} && docker inspect {pick:Container=containers} {pick:conda_envs}";
+        let s = slots(c);
+        assert_eq!(s.len(), 3);
+        assert_eq!(s[0].label, "Lines");
+        assert_eq!(s[0].pick, None);
+        assert_eq!(s[0].default.as_deref(), Some("200"));
+        assert_eq!(s[1].label, "Container");
+        assert_eq!(s[1].pick.as_deref(), Some("containers"));
+        assert_eq!(s[2].label, "conda_envs");
+        let mut v = HashMap::new();
+        v.insert("Container".to_string(), "open-webui".to_string());
+        v.insert("conda_envs".to_string(), "ml".to_string());
+        assert_eq!(
+            fill(c, &v).unwrap(),
+            "docker logs --tail 200 open-webui && docker inspect open-webui ml"
+        );
+    }
+
+    #[test]
+    fn my_tools_are_kept_and_checked() {
+        let store = Store::open_in_memory().unwrap();
+        let t = |n: &str, c: &str| Saved {
+            name: n.into(),
+            command: c.into(),
+            minutes: 5,
+            note: String::new(),
+            conda_env: "ml".into(),
+            group: "Mine".into(),
+        };
+        add_mine(&store, t("Logs", "docker logs {pick:containers}")).unwrap();
+        add_mine(&store, t("logs", "docker logs -f {pick:containers}")).unwrap();
+        let mine = load_mine(&store).unwrap();
+        assert_eq!(mine.len(), 1);
+        assert!(mine[0].command.contains("-f"));
+        assert_eq!(mine[0].conda_env, "ml");
+        assert!(save_mine(&store, &[t("x", "echo {pick:nonsense}")]).is_err());
+    }
+
     #[tokio::test]
     async fn a_command_runs_in_its_folder() {
         let dir = std::env::temp_dir();
@@ -304,5 +525,16 @@ mod tests {
         assert_eq!(code, Some(0));
         assert!(out.contains("hello"));
         assert!(!timed_out);
+        // It showed in the Terminal panel, with where it came from.
+        let (code, _, _) = run_shown(&dir, "echo shown-here", 1, "Test tool")
+            .await
+            .unwrap();
+        assert_eq!(code, Some(0));
+        let s = crate::live::list()
+            .into_iter()
+            .find(|i| i.command == "echo shown-here")
+            .unwrap();
+        assert_eq!(s.source, "Test tool");
+        assert!(s.ended.is_some());
     }
 }

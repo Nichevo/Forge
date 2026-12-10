@@ -228,6 +228,61 @@ impl Toolbox {
         }
     }
 
+    /// The command line a `run_saved` call runs: the saved command by
+    /// name, its values filled in, inside its conda environment if it has
+    /// one.
+    pub(super) fn saved_line(&self, a: &Value) -> Result<String> {
+        let name = a
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("run_saved needs the saved command's 'name'"))?
+            .trim();
+        let saved = self
+            .saved_commands
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(name))
+            .ok_or_else(|| {
+                let names: Vec<&str> = self
+                    .saved_commands
+                    .iter()
+                    .map(|c| c.name.as_str())
+                    .collect();
+                anyhow!(
+                    "there is no saved command called {name}; the saved ones are: {}",
+                    names.join(", ")
+                )
+            })?;
+        let values: std::collections::HashMap<String, String> = a
+            .get("values")
+            .and_then(Value::as_object)
+            .map(|o| {
+                o.iter()
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            v.as_str()
+                                .map(str::to_string)
+                                .unwrap_or_else(|| v.to_string()),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let line = crate::commands::fill(&saved.command, &values)?;
+        if saved.conda_env.is_empty() || self.contained(&line) {
+            return Ok(line);
+        }
+        let conda = crate::conda::find().ok_or_else(|| {
+            anyhow!(
+                "{} runs in the conda environment {}, but conda isn't on this PC",
+                saved.name,
+                saved.conda_env
+            )
+        })?;
+        // conda's activate takes an environment's name as well as its path.
+        Ok(conda.wrap(std::path::Path::new(&saved.conda_env), &line))
+    }
+
     pub(super) async fn run_command(&self, command: &str) -> Result<String> {
         // A key typed out in full is refused; {{secret:NAME}} is the way.
         self.check_no_secret(command)?;

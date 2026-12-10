@@ -156,6 +156,7 @@ pub fn ask_human_spec() -> ToolSpec {
 /// sentence for the approval card. Commands and git must give one.
 pub(super) const WHY_TOOLS: &[(&str, bool)] = &[
     ("run_command", true),
+    ("run_saved", false),
     ("git", true),
     ("write_file", false),
     ("replace_in_file", false),
@@ -273,6 +274,26 @@ impl Toolbox {
                 &format!("Run a command in the workspace and return its output. Windows uses cmd.exe. Run programs by name (python, git, npm), not by their full path. For a long build, test run or server, set background to true: it returns at once and the output comes back to you when it ends, so you can keep working.{secrets}"),
                 json!({"type":"object","properties":{"command":{"type":"string"},"background":{"type":"boolean","description":"Run it in the background and carry on; its output comes back when it ends."}},"required":["command"]}),
             ));
+            if !self.saved_commands.is_empty() {
+                let names: Vec<String> = self
+                    .saved_commands
+                    .iter()
+                    .take(20)
+                    .map(|c| {
+                        let slots = crate::commands::asks(&c.command);
+                        if slots.is_empty() {
+                            c.name.clone()
+                        } else {
+                            format!("{} (values: {})", c.name, slots.join(", "))
+                        }
+                    })
+                    .collect();
+                out.push(spec(
+                    "run_saved",
+                    &format!("Run one of the person's saved commands by name: the way they build, test or run things here. Prefer it to writing the command yourself. Saved: {}.", names.join("; ")),
+                    json!({"type":"object","properties":{"name":{"type":"string","description":"The saved command's name."},"values":{"type":"object","description":"Values it asks for, by name.","additionalProperties":{"type":"string"}}},"required":["name"]}),
+                ));
+            }
             out.push(spec(
                 "check_command",
                 "Wait for a command you started in the background, or see whether it is still running.",

@@ -27,23 +27,8 @@ impl Toolbox {
                 Plan::Act(vec![Action::ReadFile(dir)])
             }
             "write_file" | "replace_in_file" => Plan::Act(vec![Action::WriteFile(path("path")?)]),
-            "run_command" => {
-                let command = s("command")?;
-                let mut actions: Vec<Action> = command_secret_refs(&command)
-                    .into_iter()
-                    .map(Action::UseSecret)
-                    .collect();
-                // A task with a container runs every command there.
-                actions.insert(
-                    0,
-                    if self.contained(&command) {
-                        Action::Contained(command)
-                    } else {
-                        Action::Run(command)
-                    },
-                );
-                Plan::Act(actions)
-            }
+            "run_command" => self.plan_command(s("command")?),
+            "run_saved" => self.plan_command(self.saved_line(a)?),
             "git" => {
                 let args: Vec<String> = a
                     .get("args")
@@ -329,4 +314,25 @@ fn background_plan(call: &ToolCall) -> Result<Plan> {
         .and_then(Value::as_u64)
         .ok_or_else(|| anyhow!("{} needs the command's number as 'id'", call.name))?;
     Ok(Plan::Act(Vec::new()))
+}
+
+impl Toolbox {
+    /// What running a command line would do: run it here or in the
+    /// task's container, using the keys it names.
+    fn plan_command(&self, command: String) -> Plan {
+        let mut actions: Vec<Action> = command_secret_refs(&command)
+            .into_iter()
+            .map(Action::UseSecret)
+            .collect();
+        // A task with a container runs every command there.
+        actions.insert(
+            0,
+            if self.contained(&command) {
+                Action::Contained(command)
+            } else {
+                Action::Run(command)
+            },
+        );
+        Plan::Act(actions)
+    }
 }
