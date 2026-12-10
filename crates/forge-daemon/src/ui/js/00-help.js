@@ -217,6 +217,11 @@ const HELP = {
   "Remembered": [
     "Facts kept for every task, or only for one project. Pick a project on a fact to keep it there. In a project's settings you can also say its tasks get only that project's facts.",
   ],
+  "Terminal": [
+    "Every command tasks run shows in the Terminal panel as it prints: on this PC or in a container, waited for or in the background. Your own shells open there too (New shell), in the task's or project's folder, or inside an epic's container.",
+    "When a command on this PC stops on a question, the panel opens by itself (you can change that in its header) and you can answer it. If nobody answers, after about 20 quiet seconds it gets its default answer, as it always did. Forge never types a password: a command that asks for one is handed to you.",
+    "Typing and shells work only on this PC, never from a paired phone. Ctrl+` shows or hides the panel; Simple pages start with it hidden, Deep pages with it open, and each page remembers what you pick.",
+  ],
   "Running commands": [
     "Builds, test runs and servers that tasks started in the background. The task keeps working meanwhile, and the output goes back to it at its next step when the command ends, so it never has to sit and wait.",
     "**Stop** ends the command and every program it started (on Windows, the whole tree under cmd.exe). A task's commands also stop when its run ends, and any command stops after an hour. Ended commands stay listed for a day.",

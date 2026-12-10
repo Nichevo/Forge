@@ -815,6 +815,8 @@ async fn demo_window_for_screenshots() {
     demo_ai_use(&shared);
     demo_app_log(&shared);
     demo_searches(&shared);
+    let (live_task, handoff) = demo_terminal(&shared);
+    println!("DEMO terminal task {live_task} handoff {handoff}");
     let token = read_local_token(&paths.data_dir).unwrap();
     println!("DEMO {base}/#token={token} task {id} brief {brief} code {code} epic {epic}");
     let secs: u64 = std::env::var("FORGE_DEMO_SECS")
@@ -2731,4 +2733,95 @@ fn demo_searches(shared: &Arc<Shared>) {
     }
     l.record("coding model 0", "brave", "cached", "");
     println!("searches pair {pair}");
+}
+
+/// The Terminal panel, for screenshots: a task's command stopped on a
+/// yes/no question, a finished build, and a task waiting for you to run
+/// a sign-in command yourself.
+fn demo_terminal(shared: &Arc<Shared>) -> (i64, i64) {
+    use forge_core::live::{self, Kind, New};
+    use forge_core::store::{NewTask, RunStatus, TaskStatus};
+    let store = shared.store().unwrap();
+    let new = |title: &str| {
+        store
+            .add_task(&NewTask {
+                project: "default".into(),
+                title: title.into(),
+                spec: title.into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .id
+    };
+    let fix = new("Fix the failing importer tests");
+    let session = |task: i64, title: &str, contained: bool| {
+        live::open(
+            New {
+                kind: Kind::Task,
+                task_id: Some(task),
+                epic_id: None,
+                background: None,
+                title: title.into(),
+                place: if contained {
+                    "forge-task-318".into()
+                } else {
+                    "/work/shop-app".into()
+                },
+                contained,
+            },
+            None,
+        )
+    };
+    let build = session(fix, "cargo build --release", true);
+    live::append(
+        build,
+        b"   Compiling shop-app v0.3.1 (/work/shop-app)\n    Finished release profile in 41.02s\n",
+    );
+    live::end(build, Some(0));
+    let test = session(fix, "cargo test importer", false);
+    live::append(
+        test,
+        "   Compiling shop-app v0.3.1 (/work/shop-app)\n    Finished test profile in 18.42s\n     Running unittests src/lib.rs\nrunning 14 tests\ntest importer::reads_csv_header ... \x1b[32mok\x1b[0m\ntest importer::parses_nz_dates ... \x1b[32mok\x1b[0m\ntest importer::parses_us_dates ... \x1b[31mFAILED\x1b[0m\ntest importer::rounds_gst ... \x1b[32mok\x1b[0m\nSnapshot file changed. Update snapshots? [y/N] "
+            .as_bytes(),
+    );
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    live::set_pipe(test, tx);
+    std::mem::forget(rx);
+    // Marked waiting once it has sat quiet a moment.
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        live::watch(test, std::time::Duration::from_secs(3600));
+    });
+
+    let publish = new("Publish the preview image");
+    let run = store
+        .start_run(publish, "local", "qwen3-coder:30b", None)
+        .unwrap();
+    let asked = forge_core::handoff::question(
+        &serde_json::json!({"command": "docker login ghcr.io -u shop-dev", "why": "it asks for your password and a code from your phone; Forge never types those", "check": "docker info shows the registry signed in"}),
+        std::path::Path::new("/work/shop-app"),
+    )
+    .unwrap();
+    let q = asked.text();
+    store
+        .add_note(publish, "qwen3-coder:30b", "question", &q)
+        .unwrap();
+    store
+        .add_event(
+            run,
+            "question",
+            &serde_json::json!({"question": q, "asked": asked}),
+        )
+        .unwrap();
+    store
+        .finish_run(
+            run,
+            RunStatus::Succeeded,
+            &format!("asked: {q}"),
+            None,
+            None,
+        )
+        .unwrap();
+    store.set_task_status(publish, TaskStatus::Waiting).unwrap();
+    (fix, publish)
 }

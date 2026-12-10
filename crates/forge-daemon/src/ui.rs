@@ -38,9 +38,18 @@ const SCRIPT: &str = concat!(
     include_str!("ui/js/11b-research.js"),
     include_str!("ui/js/12-settings.js"),
     include_str!("ui/js/13-code-view.js"),
+    include_str!("ui/js/13b-terminal.js"),
     include_str!("ui/js/14-start.js"),
 );
 const STYLE: &str = include_str!("ui/style.css");
+/// xterm.js (MIT, see ui/vendor/xterm/xterm.LICENSE) and the page that
+/// runs it, in a sandboxed frame, for the Terminal panel.
+const TERMINAL: &str = include_str!("ui/terminal.html");
+const TERMINAL_JS: &str = include_str!("ui/terminal-frame.js");
+const TERMINAL_CSS: &str = include_str!("ui/terminal-frame.css");
+const XTERM_JS: &str = include_str!("ui/vendor/xterm/xterm.js");
+const XTERM_CSS: &str = include_str!("ui/vendor/xterm/xterm.css");
+const XTERM_FIT: &str = include_str!("ui/vendor/xterm/addon-fit.js");
 const ICON: &str = include_str!("ui/icon.svg");
 const MANIFEST: &str = include_str!("ui/manifest.webmanifest");
 /// Mermaid (MIT, see ui/vendor/mermaid.LICENSE) and the page that runs it
@@ -140,6 +149,24 @@ const KATEX_FONTS: &[(&str, &[u8])] = &[
 /// only be framed by the window itself. It has no network.
 const DIAGRAM_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; font-src data:; frame-ancestors 'self'";
 
+/// The terminal frame: xterm.js sets its own styles inline, and it has no
+/// network.
+const TERMINAL_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-ancestors 'self'";
+
+fn terminal_page(mime: &'static str, body: &'static str) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CONTENT_SECURITY_POLICY, TERMINAL_CSP),
+            (header::X_FRAME_OPTIONS, "SAMEORIGIN"),
+            (header::CACHE_CONTROL, "no-cache"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 const CSP: &str = "default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'";
 
 fn page(mime: &'static str, body: &'static str) -> Response {
@@ -221,6 +248,30 @@ pub fn router() -> Router<Arc<Shared>> {
             get(|| async { page("text/css; charset=utf-8", KATEX_CSS) }),
         )
         .route("/katex/fonts/:name", get(katex_font))
+        .route(
+            "/terminal-frame",
+            get(|| async { terminal_page("text/html; charset=utf-8", TERMINAL) }),
+        )
+        .route(
+            "/terminal-frame.js",
+            get(|| async { terminal_page("text/javascript; charset=utf-8", TERMINAL_JS) }),
+        )
+        .route(
+            "/terminal-frame.css",
+            get(|| async { terminal_page("text/css; charset=utf-8", TERMINAL_CSS) }),
+        )
+        .route(
+            "/xterm/xterm.js",
+            get(|| async { terminal_page("text/javascript; charset=utf-8", XTERM_JS) }),
+        )
+        .route(
+            "/xterm/xterm.css",
+            get(|| async { terminal_page("text/css; charset=utf-8", XTERM_CSS) }),
+        )
+        .route(
+            "/xterm/addon-fit.js",
+            get(|| async { terminal_page("text/javascript; charset=utf-8", XTERM_FIT) }),
+        )
         .route(
             "/manifest.webmanifest",
             get(|| async { page("application/manifest+json", MANIFEST) }),
