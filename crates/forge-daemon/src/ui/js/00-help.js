@@ -217,6 +217,19 @@ const HELP = {
   "Remembered": [
     "Facts kept for every task, or only for one project. Pick a project on a fact to keep it there. In a project's settings you can also say its tasks get only that project's facts.",
   ],
+  "Tools": [
+    "Ready-made commands for the programs on this PC: Docker, Git, Ollama, uv, WSL, the GPU and conda. Type what you want to do in your own words; each tool says what it does and how careful to be. Safe only looks, Asks first starts or opens something, and Changes things shows you the exact command and waits for you to say yes.",
+    "A tool runs in the Terminal panel, in a shell that stays open, so you can answer it or type more. Values it needs are typed, or picked from lists Forge fills from this PC: your containers, images, conda environments, Ollama models and WSL distributions.",
+    "My tools are your own commands for anywhere on this PC; each project keeps its own saved commands too. Either can run in a conda environment. Tasks can run them by name with run_saved (through your usual approvals), and forge tool finds them from a terminal.",
+  ],
+  "Command history": [
+    "Every command a task ran, every tool and saved command you ran, and what your shells ran first, for 90 days. The Terminal panel only keeps the last hour.",
+    "Rerun opens the command in the Terminal panel where it ran (its folder, or its container if that still runs). Save as tool keeps it in Library › Tools, under My tools or with a project.",
+  ],
+  "Environments": [
+    "Your conda environments on this PC, outside Docker: each one's Python, packages, size and what of yours runs in it. Forge finds conda on PATH or in the usual install folders.",
+    "Terminal opens a shell inside the environment. Export keeps its .yml in Forge's data folder (conda-exports), so you can make it again with conda env create -f. Remove keeps that .yml first, and Forge never removes base.",
+  ],
   "Terminal": [
     "Every command tasks run shows in the Terminal panel as it prints: on this PC or in a container, waited for or in the background. Your own shells open there too (New shell), in the task's or project's folder, or inside an epic's container.",
     "When a command on this PC stops on a question, the panel opens by itself (you can change that in its header) and you can answer it. If nobody answers, after about 20 quiet seconds it gets its default answer, as it always did. Forge never types a password: a command that asks for one is handed to you.",

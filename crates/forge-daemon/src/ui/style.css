@@ -1342,3 +1342,29 @@ body.term-bar main { padding-bottom: 80px; }
   .terminal.open { height: 260px; }
 }
 .term-head select { width: auto; max-width: 230px; padding: 4px 8px; font-size: 12px; }
+
+/* Library › Tools, This PC › History and Environments */
+.risk { display: inline-block; border-radius: 10px; padding: 1px 8px; font-size: 12px; white-space: nowrap; }
+.risk-safe { background: #2f8a4c22; color: var(--ok); }
+.risk-asks_first { background: #2f6fb022; color: var(--info); }
+.risk-changes { background: #c0392b22; color: var(--bad); }
+.tools-search { font-size: 16px; padding: 10px 12px; width: 100%; max-width: 780px; }
+.tool { border-top: 1px solid var(--line, #8882); }
+.tool:first-of-type { border-top: 0; }
+.tool.missing .tool-name { color: var(--muted, #777); }
+.tool-row { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; background: none; border: 0; padding: 8px 4px; color: var(--text); cursor: pointer; }
+.tool-row:hover, .tool-row.on { background: var(--panel-2); }
+.tool-name { font-weight: 600; min-width: 220px; }
+.tool-what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-form { padding: 8px 4px 14px; }
+.tool-values { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px 14px; margin-bottom: 8px; }
+.tool-line { background: #15171c; color: #e6e9ef; padding: 8px 10px; border-radius: 6px; white-space: pre-wrap; word-break: break-all; margin: 2px 0 8px; }
+.tool-save { margin-top: 6px; }
+.tool-save input { width: 220px; }
+.chip { display: inline-block; border-radius: 10px; padding: 1px 8px; background: var(--panel-2); font-size: 12px; }
+p.warn { color: var(--warn); }
+table.hist td { vertical-align: top; }
+.hist-cmd { display: block; max-width: 520px; white-space: pre-wrap; word-break: break-all; }
+.hist-tail { max-height: 260px; overflow: auto; white-space: pre-wrap; font-size: 12px; }
+.nowrap { white-space: nowrap; }
+.env-packages { display: flex; flex-wrap: wrap; gap: 4px; max-height: 220px; overflow: auto; }

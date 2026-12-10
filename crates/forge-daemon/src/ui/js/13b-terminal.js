@@ -246,11 +246,15 @@ function newShellPicker() {
   if (term.windows) opts.push(["powershell", "PowerShell"], ["cmd", "Command Prompt"], ["wsl", "WSL"]);
   else opts.push(["sh", "Shell"]);
   if (view.name === "epic") opts.push(["container", "Shell in this epic's container"]);
+  // Your conda environments, once Forge has looked (it looks the first
+  // time the panel opens).
+  if (condaCache.names) for (const n of condaCache.names) opts.push(["conda:" + n, "conda: " + n]);
+  else condaNames().catch(() => {});
   return select(opts, "", { class: "small", "aria-label": "Open a new shell", onchange: (e) => {
     const shell = e.target.value;
     e.target.value = "";
     if (!shell) return;
-    const body = { shell };
+    const body = shell.startsWith("conda:") ? { conda_env: shell.slice(6), source: "conda " + shell.slice(6) } : { shell };
     if (view.name === "epic") body.epic = Number(view.arg);
     if (view.name === "task") body.task = Number(view.arg);
     if (currentProject) body.project = currentProject;
@@ -263,7 +267,11 @@ function termFoot(s) {
   if (!s) return h("span", { class: "muted small" }, "Commands tasks run show here as they print. Open a shell with New shell.");
   const where = h("span", { class: "muted small term-where", title: s.place }, s.contained ? "In its container " + s.place : s.place);
   const stop = !s.ended && h("button", { type: "button", class: "small danger", onclick: act(() => api("POST", "/api/terminal/" + s.id + "/stop"), s.kind === "shell" ? "Closed" : "Stopped") }, s.kind === "shell" ? "Close" : "Stop");
-  if (s.ended) return h("div", { class: "row" }, where, h("span", { class: "muted small" }, "Ended " + ago(s.ended) + (s.exit_code !== null && s.exit_code !== undefined ? " · exit code " + s.exit_code : "")));
+  if (s.ended) {
+    return h("div", { class: "row" }, where, h("span", { class: "muted small" }, "Ended " + ago(s.ended) + (s.exit_code !== null && s.exit_code !== undefined ? " · exit code " + s.exit_code : "")),
+      s.command ? h("button", { type: "button", class: "small", title: "Run it again in a shell, where it ran", onclick: act(() => rerun({ command: s.command, source: s.source, contained: s.contained, place: s.place }), "Running again") }, "Run again") : "",
+      s.command ? h("a", { href: "#/history", class: "small" }, "History") : "");
+  }
   if (s.terminal) return h("div", { class: "row" }, where, h("span", { class: "muted small" }, "Keys go straight to it. Forge doesn't keep what you type."), stop);
   if (!s.accepts_input) return h("div", { class: "row" }, where, h("span", { class: "muted small" }, s.contained ? "Shown live; commands in a container take no typing." : "Its input is closed: it gets no more answers."), stop);
   const send = (text) => act(() => api("POST", "/api/terminal/" + s.id + "/input", { text }), "Sent");

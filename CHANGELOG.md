@@ -4,6 +4,17 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.68.0
+
+- **A tools library, so you don't have to remember commands.** Library › Tools has 50 ready-made commands for the programs on this PC: Docker (a container's last lines, why did it stop, restart, update an image, free up space), Git, Ollama, uv, WSL, the GPU and conda. Type what you want to do in your own words ("why did my container stop"). Each tool says what it does and how careful to be: **Safe** only looks, **Asks first** starts or opens something, and **Changes things** shows the exact command and waits for your yes. Values come from lists Forge fills from this PC (your containers, images, conda environments, Ollama models, WSL distributions) or a box with a default. A tool runs in the Terminal panel in a shell that stays open, so you can answer it or type more. Tools whose program isn't on this PC say so.
+- **My tools.** Your own commands for anywhere on this PC, beside each project's saved commands, with the same `{ask:Name}` boxes plus `{pick:Name=list}` lists and `{ask:Lines|200}` defaults. Add them on the Tools page, from a built-in tool (**Save to My tools**), or from the history.
+- **Command history.** This PC › History keeps every command a task ran, every tool and saved command you ran, and what your shells ran first, for 90 days (the Terminal panel keeps an hour). Search it, see what each printed, **Rerun** it where it ran (its folder, or its container), or **Save as tool** to My tools or a project. An ended command in the Terminal panel has **Run again** too.
+- **Your conda environments.** This PC › Environments lists them like containers: Python version, packages, size and what of yours runs in each. **Terminal** opens a shell inside one, **Packages** lists what's installed, **Export** keeps its `.yml` in Forge's data folder, and **Remove** keeps that `.yml` first and never touches base. **Clean conda's cache** frees disk space. New shell in the Terminal panel lists your environments too.
+- **Saved commands can run in a conda environment.** Pick one when you save a project command or one of My tools; Forge switches into it before running.
+- **Tasks run your saved commands by name.** A new `run_saved` tool runs a project's saved command or one of My tools by name, with its values, through your usual rules and approvals, so a model uses your way of building and testing instead of guessing.
+- **`forge tool`.** Find a tool or saved command from a terminal by plain words (`forge tool container logs`), fill in its values, and run it there; anything that isn't Safe asks first.
+- Saved project commands now show their output live in the Terminal panel while they run.
+
 ## 0.67.0
 
 - **A Terminal panel on every page.** Every command a task runs now shows as it prints, on this PC or in a container, waited for or in the background: no more waiting for a command to end to see what it did. The panel sits at the bottom of every page with a tab per command, and hides to a thin bar that still says what's running and whether anything waits for you. Simple pages start with it hidden, Deep pages with it open; each page remembers what you pick, and Ctrl+` shows or hides it. **Pop out** opens it in a window of its own, and **This PC › Terminal** lists every command of the last hour.
