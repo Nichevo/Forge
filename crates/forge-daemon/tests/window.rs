@@ -2914,6 +2914,8 @@ fn demo_terminal(shared: &Arc<Shared>) -> (i64, i64) {
 /// Library › Tools, the command history and conda environments, for
 /// screenshots: My tools, a project's saved command in an environment,
 /// a day of commands, and a made-up conda with three environments.
+// `data` holds the fake conda script, made on Linux and macOS only.
+#[cfg_attr(not(unix), allow(unused_variables))]
 fn demo_tools(shared: &Arc<Shared>, data: &std::path::Path) {
     use forge_core::commands::{self, Saved};
     use forge_core::store::CommandRecord;
