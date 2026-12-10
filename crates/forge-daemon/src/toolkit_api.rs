@@ -96,7 +96,6 @@ pub async fn list(State(shared): State<Arc<Shared>>, Query(s): Query<Search>) ->
         "windows": cfg!(windows),
         "tools_dir": commands::tools_dir(&data_dir),
         "file_problems": problems,
-        "pcs": other_pcs(&shared),
     })))
 }
 
@@ -156,67 +155,6 @@ pub struct RunTool {
     folder: Option<String>,
     #[serde(default)]
     project: Option<String>,
-    /// Another PC to run it on (a backend with `forge agent`); empty for
-    /// this one.
-    #[serde(default)]
-    pc: String,
-    #[serde(default)]
-    minutes: Option<u64>,
-}
-
-/// The other PCs commands can run on: backends with a `forge agent`.
-pub fn other_pcs(shared: &Shared) -> Vec<String> {
-    shared
-        .env
-        .config
-        .backends
-        .iter()
-        .filter(|b| b.agent_url.is_some())
-        .map(|b| b.name.clone())
-        .collect()
-}
-
-/// The backend of another PC by name.
-pub fn pc_named(shared: &Shared, pc: &str) -> anyhow::Result<forge_core::backend::BackendConfig> {
-    shared
-        .env
-        .config
-        .backends
-        .iter()
-        .find(|b| b.agent_url.is_some() && b.name.eq_ignore_ascii_case(pc.trim()))
-        .cloned()
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "there is no other PC called {pc}: add agent_url and agent_token to its backend in forge.toml"
-            )
-        })
-}
-
-/// Start a command on another PC, shown in the Terminal panel here; its
-/// session.
-pub async fn run_on_pc(
-    shared: &Shared,
-    pc: &str,
-    command: &str,
-    folder: &str,
-    minutes: u64,
-    source: &str,
-) -> anyhow::Result<(
-    u64,
-    tokio::task::JoinHandle<forge_core::agent::RemoteResult>,
-)> {
-    let cfg = pc_named(shared, pc)?;
-    forge_core::agent::start_remote_shown(
-        &cfg,
-        shared.env.secrets.clone(),
-        forge_core::agent::RemoteStart {
-            command: command.to_string(),
-            folder: folder.to_string(),
-            minutes,
-        },
-        source,
-    )
-    .await
 }
 
 /// The folder a tool runs in.
@@ -261,26 +199,6 @@ pub async fn run(
     Json(b): Json<RunTool>,
 ) -> ApiResult {
     require_local(&device)?;
-    if !b.pc.trim().is_empty() {
-        if !b.fill.conda_env.trim().is_empty() {
-            return Err(anyhow::anyhow!(
-                "conda environments are only known on this PC: put the activate step in the command to run it on {}",
-                b.pc
-            )
-            .into());
-        }
-        let line = commands::fill(&b.fill.command, &b.fill.values)?;
-        let (id, _) = run_on_pc(
-            &shared,
-            &b.pc,
-            &line,
-            b.folder.as_deref().unwrap_or(""),
-            b.minutes.unwrap_or(30),
-            b.name.trim(),
-        )
-        .await?;
-        return Ok(Json(json!({ "id": id, "line": line, "pc": b.pc })));
-    }
     let line = line_of(&b.fill)?;
     let folder = folder_of(&shared, b.folder.as_deref(), b.project.as_deref());
     let id = live::open_shell(
@@ -550,7 +468,6 @@ struct Found {
     command: String,
     conda_env: String,
     minutes: u64,
-    pc: String,
     folder: PathBuf,
     changes: bool,
 }
@@ -564,7 +481,6 @@ fn find_by_name(shared: &Shared, name: &str, project: Option<&str>) -> anyhow::R
         command: s.command,
         conda_env: s.conda_env,
         minutes: s.minutes,
-        pc: s.pc,
         folder,
         changes: false,
     };
@@ -597,7 +513,6 @@ fn find_by_name(shared: &Shared, name: &str, project: Option<&str>) -> anyhow::R
             command: t.command.into(),
             conda_env: String::new(),
             minutes: 30,
-            pc: String::new(),
             folder: shared.paths.data_dir.clone(),
             changes: t.risk == toolkit::Risk::Changes,
         });
@@ -623,36 +538,30 @@ pub async fn run_by_name(
         })));
     }
     let source = format!("{} (asked over MCP)", f.name);
-    let (id, done) = if f.pc.is_empty() {
-        let line = line_of(&Fill {
-            command: f.command.clone(),
-            values: b.values.clone(),
-            conda_env: f.conda_env.clone(),
-        })?;
-        let (folder, minutes, src) = (f.folder.clone(), f.minutes, source.clone());
-        let done = tokio::spawn(async move {
-            commands::run_shown(&folder, &line, minutes, &src)
-                .await
-                .unwrap_or_else(|e| (None, format!("{e:#}"), false))
-        });
-        // Its session shows as soon as it starts.
-        let mut id = None;
-        for _ in 0..30 {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            id = live::list()
-                .into_iter()
-                .filter(|i| i.source == source)
-                .map(|i| i.id)
-                .max();
-            if id.is_some() || done.is_finished() {
-                break;
-            }
+    let run_line = line_of(&Fill {
+        command: f.command.clone(),
+        values: b.values.clone(),
+        conda_env: f.conda_env.clone(),
+    })?;
+    let (folder, minutes, src) = (f.folder.clone(), f.minutes, source.clone());
+    let done = tokio::spawn(async move {
+        commands::run_shown(&folder, &run_line, minutes, &src)
+            .await
+            .unwrap_or_else(|e| (None, format!("{e:#}"), false))
+    });
+    // Its session shows as soon as it starts.
+    let mut id = None;
+    for _ in 0..30 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        id = live::list()
+            .into_iter()
+            .filter(|i| i.source == source)
+            .map(|i| i.id)
+            .max();
+        if id.is_some() || done.is_finished() {
+            break;
         }
-        (id, done)
-    } else {
-        let (id, done) = run_on_pc(&shared, &f.pc, &line, "", f.minutes, &source).await?;
-        (Some(id), done)
-    };
+    }
     let wait = std::time::Duration::from_secs(b.wait_seconds.min(600));
     match tokio::time::timeout(wait, done).await {
         Ok(Ok((code, out, timed_out))) => Ok(Json(json!({

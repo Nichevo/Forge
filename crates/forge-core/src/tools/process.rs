@@ -565,7 +565,7 @@ impl Drop for TreeKill {
 
 /// End a process and its children: `taskkill /T` on Windows, the process
 /// group elsewhere (commands start in a group of their own).
-pub fn kill_tree(pid: u32) {
+pub(crate) fn kill_tree(pid: u32) {
     use crate::quiet::NoWindow;
     let mut c = if cfg!(windows) {
         let mut c = std::process::Command::new("taskkill");

@@ -143,10 +143,9 @@ async fn real_main() -> Result<()> {
             println!("and add to that PC's backend in forge.toml:\n  agent_url = \"http://<this-pc>.<tailnet>.ts.net:7172\"\n  agent_token = \"secret:office-agent\"");
             Ok(())
         }
-        Command::Agent(AgentCommand::Serve {
-            listen,
-            allow_commands,
-        }) => forge_daemon::serve_agent(&config::data_dir()?, &listen, allow_commands).await,
+        Command::Agent(AgentCommand::Serve { listen }) => {
+            forge_daemon::serve_agent(&config::data_dir()?, &listen).await
+        }
         Command::Plan {
             goal,
             project,

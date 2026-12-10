@@ -524,7 +524,7 @@ pub async fn run_command(
             .ok_or_else(|| anyhow::anyhow!("{name} has no saved command {}", b.name))?
     };
     let mut line = forge_core::commands::fill(&saved.command, &b.values)?;
-    if !saved.conda_env.is_empty() && saved.pc.is_empty() {
+    if !saved.conda_env.is_empty() {
         let c = forge_core::conda::find().ok_or_else(|| {
             anyhow::anyhow!(
                 "{} runs in the conda environment {}, but conda isn't on this PC",
@@ -549,23 +549,7 @@ pub async fn run_command(
     let project = name.clone();
     let id = run.id.clone();
     tokio::spawn(async move {
-        let r = if saved.pc.is_empty() {
-            forge_core::commands::run_shown(&folder, &line, saved.minutes, &saved.name).await
-        } else {
-            match crate::toolkit_api::run_on_pc(
-                &sh,
-                &saved.pc,
-                &line,
-                "",
-                saved.minutes,
-                &saved.name,
-            )
-            .await
-            {
-                Ok((_, done)) => done.await.map_err(anyhow::Error::from),
-                Err(e) => Err(e),
-            }
-        };
+        let r = forge_core::commands::run_shown(&folder, &line, saved.minutes, &saved.name).await;
         match r {
             Ok((code, output, timed_out)) => {
                 run.exit_code = code;

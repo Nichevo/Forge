@@ -136,16 +136,15 @@ pub async fn list(State(shared): State<Arc<Shared>>) -> ApiResult {
         .into_iter()
         .map(|e| {
             let last = done.get(&e.key).cloned().unwrap_or_default();
-            let (kind, project, pc) = match &e.what {
-                What::Tool { project, saved, .. } => ("tool", project.clone(), saved.pc.clone()),
-                What::Runbook(b) => ("runbook", b.project.clone(), String::new()),
+            let (kind, project) = match &e.what {
+                What::Tool { project, .. } => ("tool", project.clone()),
+                What::Runbook(b) => ("runbook", b.project.clone()),
             };
             json!({
                 "key": e.key,
                 "name": e.name(),
                 "kind": kind,
                 "project": project,
-                "pc": pc,
                 "when": forge_core::schedule::describe(&e.cron),
                 "next": next_time(&e.cron, last.at.map_or(now, |t| t.max(now))),
                 "last": last,
@@ -162,30 +161,23 @@ async fn run_tool(shared: &Arc<Shared>, project: &str, root: Option<&str>, s: &S
         Ok(l) => l,
         Err(e) => return failed(format!("{e:#}")),
     };
-    let r = if s.pc.is_empty() {
-        let mut line = line;
-        if !s.conda_env.is_empty() {
-            match forge_core::conda::find() {
-                Some(c) => line = c.wrap(std::path::Path::new(&s.conda_env), &line),
-                None => {
-                    return failed(format!(
-                        "it runs in the conda environment {}, but conda isn't on this PC",
-                        s.conda_env
-                    ))
-                }
+    let mut line = line;
+    if !s.conda_env.is_empty() {
+        match forge_core::conda::find() {
+            Some(c) => line = c.wrap(std::path::Path::new(&s.conda_env), &line),
+            None => {
+                return failed(format!(
+                    "it runs in the conda environment {}, but conda isn't on this PC",
+                    s.conda_env
+                ))
             }
         }
-        let dir = root
-            .map(PathBuf::from)
-            .filter(|p| p.is_dir())
-            .unwrap_or_else(|| shared.paths.data_dir.clone());
-        commands::run_shown(&dir, &line, s.minutes, &source).await
-    } else {
-        match crate::toolkit_api::run_on_pc(shared, &s.pc, &line, "", s.minutes, &source).await {
-            Ok((_, h)) => h.await.map_err(anyhow::Error::from),
-            Err(e) => Err(e),
-        }
-    };
+    }
+    let dir = root
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| shared.paths.data_dir.clone());
+    let r = commands::run_shown(&dir, &line, s.minutes, &source).await;
     let where_ = if project.is_empty() {
         "My tools".to_string()
     } else {

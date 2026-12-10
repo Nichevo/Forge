@@ -35,7 +35,6 @@ pub async fn list(State(shared): State<Arc<Shared>>) -> ApiResult {
                 v
             })
             .collect::<Vec<_>>(),
-        "pcs": crate::toolkit_api::other_pcs(&shared),
         "runs": runbooks::runs(&store)?,
         // The Terminal panel session of each command running now.
         "live": RUNNING
@@ -143,12 +142,6 @@ fn folder_of(shared: &Shared, run: &Run) -> PathBuf {
 fn start_command(shared: &Arc<Shared>, run: &Run) -> anyhow::Result<()> {
     let step = &run.steps[run.at];
     let mut line = step.text.clone();
-    let pc = step.pc.clone();
-    if !pc.is_empty() && !step.conda_env.is_empty() {
-        anyhow::bail!(
-            "conda environments are only known on this PC: put the activate step in the command to run it on {pc}"
-        );
-    }
     if !step.conda_env.is_empty() {
         let c = forge_core::conda::find().ok_or_else(|| {
             anyhow::anyhow!(
@@ -164,14 +157,7 @@ fn start_command(shared: &Arc<Shared>, run: &Run) -> anyhow::Result<()> {
     RUNNING.locked().push((id, at, None));
     let sh = shared.clone();
     tokio::spawn(async move {
-        let r = if pc.is_empty() {
-            forge_core::commands::run_shown(&folder, &line, minutes, &source).await
-        } else {
-            match crate::toolkit_api::run_on_pc(&sh, &pc, &line, "", minutes, &source).await {
-                Ok((_, done)) => done.await.map_err(anyhow::Error::from),
-                Err(e) => Err(e),
-            }
-        };
+        let r = forge_core::commands::run_shown(&folder, &line, minutes, &source).await;
         RUNNING.locked().retain(|(r, s, _)| !(*r == id && *s == at));
         let Ok(store) = sh.store() else { return };
         let _ = runbooks::change(&store, id, |run| {

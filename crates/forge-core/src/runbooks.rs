@@ -43,10 +43,6 @@ pub struct Step {
     /// Most minutes a command may run.
     #[serde(default = "ten")]
     pub minutes: u64,
-    /// Another PC a command runs on (a backend with `forge agent`), in its
-    /// home folder; empty for this PC.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub pc: String,
 }
 
 fn ten() -> u64 {
@@ -141,7 +137,6 @@ pub fn save(store: &Store, list: &[Runbook]) -> Result<Vec<Runbook>> {
                 text: s.text.trim().to_string(),
                 conda_env: s.conda_env.trim().to_string(),
                 minutes: s.minutes.clamp(1, crate::commands::MAX_MINUTES),
-                pc: s.pc.trim().to_string(),
             })
             .collect();
         if steps.is_empty() {
@@ -351,7 +346,6 @@ mod tests {
             text: text.into(),
             conda_env: String::new(),
             minutes: 5,
-            pc: String::new(),
         };
         Runbook {
             name: "Update the image model".into(),
@@ -376,7 +370,6 @@ mod tests {
             text: "  ".into(),
             conda_env: String::new(),
             minutes: 999,
-            pc: String::new(),
         });
         let kept = save(&store, &[b]).unwrap();
         assert_eq!(kept[0].steps.len(), 3);

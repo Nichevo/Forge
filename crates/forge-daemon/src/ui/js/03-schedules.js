@@ -446,7 +446,7 @@ function timetableCard() {
         h("tr", {}, h("th", {}, "What"), h("th", {}, "When"), h("th", {}, "Next"), h("th", {}, "Last time")),
         list.map((e) => h("tr", {},
           h("td", {}, h("a", { href: e.kind === "runbook" ? "#/runbooks" : "#/tools" }, e.name),
-            h("div", { class: "muted small" }, (e.kind === "runbook" ? "Runbook" : e.project ? "Saved in " + e.project : "My tools") + (e.pc ? " · on " + e.pc : ""))),
+            h("div", { class: "muted small" }, (e.kind === "runbook" ? "Runbook" : e.project ? "Saved in " + e.project : "My tools"))),
           h("td", { class: "small" }, e.when),
           h("td", { class: "small" }, e.next ? new Date(e.next).toLocaleString() : "–"),
           h("td", { class: "small" }, e.last && e.last.at && e.last.result !== "waiting" ? [h("span", { class: "dot " + (e.last.result === "failed" ? "bad" : e.last.result === "skipped" ? "none" : "ok") }), " " + (words[e.last.result] || e.last.result) + " " + ago(e.last.at), e.last.note ? h("div", { class: "muted" }, shortText(e.last.note, 120)) : ""] : "Not yet")))))

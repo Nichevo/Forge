@@ -48,10 +48,6 @@ pub struct Saved {
     /// only when you run it. Saved from plain words ("every Sunday at 9am").
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub every: String,
-    /// The other PC it runs on (a backend with `forge agent`), or empty
-    /// for this PC.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub pc: String,
     /// The file it was read from, for tools kept as files.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub file: String,
@@ -140,7 +136,7 @@ pub fn project_tools_dir(root: &Path) -> std::path::PathBuf {
 
 /// Tools kept as files: one `.toml` file each, with `command` and
 /// optionally `name` (else the file's name), `note`, `group`, `conda_env`,
-/// `minutes`, `every` (plain words) and `pc`. Files that can't be read are
+/// and `minutes`, `every` (plain words). Files that can't be read are
 /// listed as problems instead.
 pub fn load_files(dir: &Path) -> (Vec<Saved>, Vec<String>) {
     let mut found: Vec<Saved> = Vec::new();
@@ -302,7 +298,6 @@ fn checked(list: &[Saved]) -> Result<Vec<Saved>> {
             conda_env: s.conda_env.trim().to_string(),
             group: s.group.trim().to_string(),
             every,
-            pc: s.pc.trim().to_string(),
             file: String::new(),
         });
     }

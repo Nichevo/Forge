@@ -3106,7 +3106,6 @@ fn demo_runbooks(shared: &Arc<Shared>) {
         text: text.into(),
         conda_env: env.into(),
         minutes: 10,
-        pc: String::new(),
     };
     runbooks::save(
         &store,

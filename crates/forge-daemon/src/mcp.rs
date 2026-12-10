@@ -109,7 +109,7 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {
             "query": {"type": "string", "description": "What you want to do."}}}},
         {"name": "forge_tool_run",
-         "description": "Run one of those tools by name on the person's PC (or the other PC it is set to run on). It shows in their Forge Terminal panel and command history. A tool marked 'changes things' first answers with its exact command: check with the person, then call again with sure: true.",
+         "description": "Run one of those tools by name on the person's PC. It shows in their Forge Terminal panel and command history. A tool marked 'changes things' first answers with its exact command: check with the person, then call again with sure: true.",
          "inputSchema": {"type": "object", "properties": {
             "name": {"type": "string"},
             "values": {"type": "object", "description": "The values it needs, by label, e.g. {\"Container\": \"open-webui\"}.", "additionalProperties": {"type": "string"}},
@@ -311,18 +311,12 @@ fn describe_tools(v: &Value) -> String {
         let place = t["project"]
             .as_str()
             .map_or("My tools".to_string(), |p| format!("project {p}"));
-        let pc = t["pc"]
-            .as_str()
-            .filter(|p| !p.is_empty())
-            .map(|p| format!(" Runs on {p}."))
-            .unwrap_or_default();
         out.push(format!(
-            "- {} ({place}): `{}` {}{}{}",
+            "- {} ({place}): `{}` {}{}",
             t["name"].as_str().unwrap_or(""),
             t["command"].as_str().unwrap_or(""),
             t["note"].as_str().unwrap_or(""),
             needs(&t["slots"]),
-            pc
         ));
     }
     for t in v["tools"].as_array().into_iter().flatten().take(15) {
