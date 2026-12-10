@@ -42,6 +42,7 @@ mod sandbox_api;
 mod schedule_api;
 mod schedule_tools_api;
 mod scout_api;
+mod terminal_api;
 #[cfg(windows)]
 pub mod tray;
 mod try_api;

@@ -165,6 +165,7 @@ impl Toolbox {
                 }])
             }
             "ask_human" => Plan::AskHuman(crate::question::Asked::from_args(a)?),
+            "hand_to_you" => Plan::AskHuman(crate::handoff::question(a, self.guard.workspace())?),
             "ask_for_space" => Plan::AskHuman(crate::space::question(
                 a.get("reason").and_then(Value::as_str).unwrap_or(""),
                 self.epic_id,

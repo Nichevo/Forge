@@ -10,6 +10,8 @@ const SEEN: &[(&str, &str)] = &[
     ("forge-daemon/src/desktop.rs", ""),
     ("forge-core/src/sandbox.rs", "Command::new(&desktop)"),
     ("forge-daemon/src/plan_api.rs", "Command::new(program)"),
+    // A terminal window you asked for from the Terminal panel.
+    ("forge-core/src/live.rs", "Command::new(\"wt.exe\")"),
     // The service starter is run from a console you opened.
     ("forge-core/src/service.rs", ""),
 ];

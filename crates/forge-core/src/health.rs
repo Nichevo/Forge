@@ -276,6 +276,7 @@ pub const KNOWN_TOOLS: &[&str] = &[
     "get_repo",
     "git",
     "hand_back",
+    "hand_to_you",
     "http_request",
     "list_dir",
     "list_schedules",

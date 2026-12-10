@@ -168,7 +168,11 @@ function chatView(t, conv, clamp, live) {
     if (m.who === "forge") return h("div", { class: "msg-note muted small" }, m.body);
     if (m.who === "step") return stepNote(t, m);
     if (m.who === "you" && m.kind === "ask" && longAsk(t, m.body)) return askOneLine(t, m);
-    if (m.who === "working") return h("div", { class: "msg model working" }, h("div", { class: "who" }, "Writing now" + (m.run ? " · " + m.run.model : "")), h("div", { class: "bubble" }, live !== undefined ? liveReply(live) : h("span", { class: "muted" }, "On it…")));
+    if (m.who === "working") {
+      const r = ((status && status.running) || []).find((x) => String(x.task_id) === String(t.id));
+      return h("div", { class: "msg model working" }, h("div", { class: "who" }, "Writing now" + (m.run ? " · " + m.run.model : "")), h("div", { class: "bubble" }, live !== undefined ? liveReply(live) : h("span", { class: "muted" }, "On it…"),
+        r && r.live && h("button", { type: "button", class: "link small", title: "Show it in the Terminal panel", onclick: () => openTerminal(r.live.id) }, liveLine(r))));
+    }
     const stepped = conv.some((x) => x.who === "step");
     const who = { you: "You", model: stepped ? "Result" : "Forge", ask: "Forge asks you", error: "What went wrong" }[m.who] || m.author || "Forge";
     const fullKey = t.id + ":" + i;
@@ -410,6 +414,7 @@ const questionPicks = {};
 // click an answer per question (or write your own), add a note, send. Once
 // answered: what it asked and what it offered, with your reply below it.
 function questionCard(t, m, open) {
+  if (m.asked.handoff) return handoffCard(t, m, open);
   const qs = m.asked.questions;
   const key = t.id + "|" + m.at;
   // A recommended answer starts picked; a question with none starts blank.

@@ -708,6 +708,56 @@ async fn commands_run_in_the_workspace() {
 }
 
 #[tokio::test]
+async fn commands_show_live_and_say_when_they_need_you() {
+    let (mut tb, _dir) = toolbox("builder");
+    tb.task_id = Some(-8_101);
+    let out = tb
+        .execute(&call(
+            "run_command",
+            json!({"command": "echo forge-live && echo The requested operation requires elevation"}),
+        ))
+        .await;
+    assert!(out.text.contains("hand_to_you"), "{}", out.text);
+    let s = crate::live::list()
+        .into_iter()
+        .find(|i| i.task_id == Some(-8_101))
+        .expect("a live session for the command");
+    assert!(s.ended.is_some());
+    assert_eq!(s.exit_code, Some(0));
+    assert!(crate::live::read(s.id, 0)
+        .unwrap()
+        .data
+        .contains("forge-live"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn you_can_answer_a_command_from_the_window() {
+    let (mut tb, _dir) = toolbox("builder");
+    tb.task_id = Some(-8_102);
+    let answer = tokio::spawn(async {
+        for _ in 0..100 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            if let Some(s) = crate::live::list()
+                .into_iter()
+                .find(|i| i.task_id == Some(-8_102) && i.accepts_input)
+            {
+                crate::live::input(s.id, b"yes-from-you\n").unwrap();
+                return;
+            }
+        }
+    });
+    let out = tb
+        .execute(&call(
+            "run_command",
+            json!({"command": "printf 'Go on? [y/N] '; read a; echo got-$a"}),
+        ))
+        .await;
+    answer.await.unwrap();
+    assert!(out.text.contains("got-yes-from-you"), "{}", out.text);
+}
+
+#[tokio::test]
 async fn endless_command_output_is_cut_short() {
     if cfg!(windows) {
         return;

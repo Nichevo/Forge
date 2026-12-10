@@ -69,6 +69,22 @@ pub(super) async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
             })
         })
         .collect();
+    // Each running task's command as it prints, for its card.
+    let running: Vec<Value> = running
+        .into_iter()
+        .map(|r| {
+            let mut v = json!(r);
+            if let Some((id, line, waiting)) = forge_core::live::line_for_task(r.task_id) {
+                v["live"] = json!({"id": id, "line": line, "waiting": waiting});
+            }
+            v
+        })
+        .collect();
+    // The Terminal panel's bar.
+    let terminal = json!({
+        "running": forge_core::live::list().iter().filter(|i| i.ended.is_none()).count(),
+        "waiting": forge_core::live::waiting_count(),
+    });
     let mut out = json!({
         "running": running,
         "queued": queued_list.len(),
@@ -173,6 +189,7 @@ pub(super) async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         .take(99)
         .map(|n| n.id)
         .collect::<Vec<_>>());
+    out["terminal"] = terminal;
     // Moves the line-up suggests: promote a model, or move one out.
     out["lineup_decide"] = json!(crate::lineup_api::to_decide(&store)?);
     // Epics near or past their budget, waiting for Raise, Pause or Carry on.

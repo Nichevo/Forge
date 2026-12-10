@@ -265,6 +265,20 @@ const GROUPS: &[(&[&str], &[&str])] = &[
         ],
     ),
     (
+        &["hand_to_you"],
+        &[
+            "sign in",
+            "log in",
+            "login",
+            "password",
+            "admin",
+            "sudo",
+            "install driver",
+            "2fa",
+            "auth",
+        ],
+    ),
+    (
         &["ask_for_space"],
         &["save it somewhere", "keep the files", "folder for"],
     ),

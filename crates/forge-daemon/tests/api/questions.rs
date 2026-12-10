@@ -291,3 +291,59 @@ async fn cancelling_a_task_stops_its_child_steps_too() {
         "{s}"
     );
 }
+
+/// A command only you can run: the task waits with the command on its
+/// card, and your "done" (with what it printed) goes back to the model.
+#[tokio::test]
+async fn a_task_hands_a_command_to_you_and_carries_on() {
+    let ollama = fake_ollama(vec![
+        call_tool(
+            "hand_to_you",
+            json!({"command": "docker login ghcr.io", "why": "it asks for your password", "check": "docker info shows you signed in"}),
+        ),
+        say("Signed in; carrying on."),
+    ])
+    .await;
+    let paths = temp_paths("handoff");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (_, task) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "p", "title": "Publish the preview image", "profile": "builder"}),
+        )
+        .await;
+    let id = task["id"].as_i64().unwrap();
+    wait_for_status(&c, id, "waiting").await;
+    let (_, s) = c.get("/api/status").await;
+    let w = s["waiting"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == id)
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        w["asked"]["handoff"]["command"], "docker login ghcr.io",
+        "{w}"
+    );
+    assert_eq!(
+        w["asked"]["handoff"]["check"],
+        "docker info shows you signed in"
+    );
+    let (code, _) = c
+        .post(
+            &format!("/api/tasks/{id}/notes"),
+            json!({"kind": "answer", "body": "I've done it\nWhat it printed:\nLogin Succeeded"}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    wait_for_status(&c, id, "done").await;
+}

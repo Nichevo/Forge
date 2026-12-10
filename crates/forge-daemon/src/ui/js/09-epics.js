@@ -181,6 +181,7 @@ async function epic(id) {
       h("h2", {}, "Waiting for you", h("span", { class: "h2-note" }, "answer here, or open the step")),
       approvals.map(approvalCard),
       waiting.map((t) => homeWaiting(t, splitOpts))),
+    epicWorkingNow(e, mine),
     goalCard(c),
     epicControls(c),
     epicBudgetCard(c),
@@ -805,4 +806,18 @@ function epicTrail(c) {
   for (const l of c.log.filter((l) => l.kind === "goal" || l.kind === "you").slice(-2)) nodes.push({ label: "Follow-up", sub: "“" + shortText(l.text, 34) + "”", kind: "ask" });
   if (e.stage === "done") nodes.push({ label: "Done", sub: c.done + " of " + c.total + " steps", kind: "ok" });
   return nodes;
+}
+
+// The epic's steps working now, each with its command's last line, and a
+// way into the Terminal panel for this epic.
+function epicWorkingNow(e, mine) {
+  const te = (status && status.task_epics) || {};
+  const now = ((status && status.running) || []).filter((r) => mine.has(r.task_id) || te[String(r.task_id)] === e.id);
+  if (!now.length) return null;
+  return h("div", { class: "card epic-now" },
+    h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "Working now"),
+      h("button", { type: "button", class: "small", title: "Shows this epic's commands, and a shell inside its container", onclick: () => setTermOpen(true) }, "Open the terminal")),
+    now.map((r) => h("div", { class: "epic-now-row" },
+      h("a", { href: "#/tasks/" + r.task_id }, "#" + r.task_id + " " + r.title),
+      r.live ? h("button", { type: "button", class: "link", title: "Show it in the Terminal panel", onclick: () => openTerminal(r.live.id) }, liveLine(r)) : h("span", { class: "muted small" }, r.step || "Starting…"))));
 }

@@ -430,7 +430,8 @@ async function home() {
       h("div", { class: "hb-body" },
         running.length ? running.map((x) => h("a", { class: "hb-run", href: "#/tasks/" + x.task_id },
           h("span", { class: "row spread" }, h("b", {}, "#" + x.task_id + " " + x.title), h("span", { class: "muted small" }, ago(x.started_at))),
-          h("span", { class: "muted small" }, x.paused ? "Paused while Forge steps aside" : [x.step ? x.step + (x.steps ? " · step " + x.steps : "") : "Starting…", x.model].filter(Boolean).join(" · "))))
+          h("span", { class: "muted small" }, x.paused ? "Paused while Forge steps aside" : [x.step ? x.step + (x.steps ? " · step " + x.steps : "") : "Starting…", x.model].filter(Boolean).join(" · ")),
+          liveLine(x)))
           : h("div", { class: "muted small" }, s.on_hold ? "Nothing is running: new tasks are on hold." : "Nothing is running."),
         queued.length ? h("div", { class: "hb-next" }, h("div", { class: "muted small" }, "Next up (" + queued.length + " queued)"),
           queued.slice(0, 3).map((t) => h("a", { class: "row spread small", href: "#/tasks/" + t.id }, h("span", {}, "#" + t.id + " " + t.title),

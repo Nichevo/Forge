@@ -20,4 +20,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   writeFileSync(join(here, "build", "app.js"), bundle());
   // The diagram frame's own script, linted on its own.
   writeFileSync(join(here, "build", "diagram.js"), readFileSync(join(jsDir, "..", "diagram.js"), "utf8"));
+  // And the Terminal panel's screen.
+  writeFileSync(join(here, "build", "terminal-frame.js"), readFileSync(join(jsDir, "..", "terminal-frame.js"), "utf8"));
 }

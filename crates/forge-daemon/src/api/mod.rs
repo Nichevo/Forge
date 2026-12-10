@@ -230,6 +230,23 @@ pub fn router(shared: Arc<Shared>) -> Router {
             "/api/commands/background/:id/stop",
             post(gui_api::stop_background_command),
         )
+        .route("/api/terminal", get(crate::terminal_api::list))
+        .route("/api/terminal/shell", post(crate::terminal_api::open_shell))
+        .route(
+            "/api/terminal/outside",
+            post(crate::terminal_api::open_outside),
+        )
+        .route("/api/terminal/:id", get(crate::terminal_api::read))
+        .route("/api/terminal/:id/input", post(crate::terminal_api::input))
+        .route(
+            "/api/terminal/:id/resize",
+            post(crate::terminal_api::resize),
+        )
+        .route("/api/terminal/:id/stop", post(crate::terminal_api::stop))
+        .route(
+            "/api/terminal/:id/close-input",
+            post(crate::terminal_api::close_input),
+        )
         .route("/api/ai-use", get(gui_api::ai_use))
         .route("/api/ai-use/name", post(gui_api::ai_use_name))
         .route("/api/ai-use/logs", post(gui_api::ai_use_log_add))
