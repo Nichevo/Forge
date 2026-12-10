@@ -273,7 +273,19 @@ const HELP = {
   "Why calls failed": ["The app's failed calls by the error it logged, with the model and when it last happened. Errors that say the GPU ran out of memory also show under Problems with model runs."],
   "Containers with AI work": ["Docker containers that use the GPU or call Ollama, or that Forge knows as AI apps (Open WebUI, InvokeAI, ComfyUI…)."],
   // This PC › Containers
-  "Containers running now": [
+  "Every container on this PC": [
+    "All your Docker containers, not only Forge's: Open WebUI, InvokeAI and the rest, with their CPU and memory now. Forge's own are hidden unless you tick Show Forge's own.",
+    "**Logs** follows its output in the Terminal panel, **Shell** opens a shell inside it, and **Why did it stop?** reads its exit code, whether it ran out of memory, its restart policy and its last lines, in plain words with what to try.",
+    "**Update image…** pulls the newest image. A compose service is started again with it (its volumes stay); a container made with docker run keeps the old image until you make it again. **Watch** tells you when a container stops without you, restarts or comes back.",
+  ],
+  "Free up space": [
+    "How much Docker's images, containers, volumes and build cache take, and how much could go. The buttons clear the build cache, images no tag points to, and stopped containers. Running containers, tagged images and volumes are never touched here.",
+  ],
+  "Runbooks": [
+    "A job done in steps, saved to do again. **Command** steps run in the Terminal panel in the runbook's folder (or its project's), maybe in a conda environment. **You** steps wait until you press I've done it, for days if need be. **Model** steps become a task in the runbook's project and the run waits for its answer.",
+    "Pause a run and Resume it later. When a step fails the run stops there: Retry it, Skip it and go on, or Stop. Forge keeps the last 40 runs and sends a notification when one needs you, fails or finishes.",
+  ],
+  "Forge's own containers": [
     "Each container Forge runs, what it is for, and its **Check**: proof that it is as locked down as Forge meant.",
     "A **full check** reads Docker's real settings (no network, every capability dropped, read-only system, no new privileges, process and memory caps, only the task's folder mounted and other folders read-only, no Docker socket) and runs escape probes inside (reach the internet, write to the system or a read-only folder, see Docker or the PC's processes). It runs the first time, after each Forge update, weekly, and when you press **Check now**. A **quick check** of the settings runs each time a container is made.",
     "Your rules that let commands in a container go ahead without asking only work while its last full check passed and is fresh. Otherwise those commands ask, with the reason, and a failed check shows on the Problems page.",

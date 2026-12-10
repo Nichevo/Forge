@@ -820,6 +820,7 @@ async fn demo_window_for_screenshots() {
     println!("DEMO report task {report}");
     println!("DEMO terminal task {live_task} handoff {handoff}");
     demo_tools(&shared, &paths.data_dir);
+    demo_runbooks(&shared);
     let token = read_local_token(&paths.data_dir).unwrap();
     println!("DEMO {base}/#token={token} task {id} brief {brief} code {code} epic {epic}");
     let secs: u64 = std::env::var("FORGE_DEMO_SECS")
@@ -3092,4 +3093,98 @@ fn demo_tools(shared: &Arc<Shared>, data: &std::path::Path) {
         // SAFETY: set once, before anything reads it, in a demo run.
         unsafe { std::env::set_var("CONDA_EXE", &exe) };
     }
+}
+
+/// Runbooks, for screenshots: two saved, one run waiting for you, one done.
+fn demo_runbooks(shared: &Arc<Shared>) {
+    use forge_core::runbooks::{self, Kind, Runbook, Step};
+    let store = shared.store().unwrap();
+    let step = |kind: Kind, text: &str, env: &str| Step {
+        kind,
+        text: text.into(),
+        conda_env: env.into(),
+        minutes: 10,
+    };
+    runbooks::save(
+        &store,
+        &[
+            Runbook {
+                name: "Update my AI apps".into(),
+                note: "Newest Open WebUI and InvokeAI, then a quick check".into(),
+                project: String::new(),
+                folder: String::new(),
+                steps: vec![
+                    step(
+                        Kind::Command,
+                        "docker pull ghcr.io/open-webui/open-webui:main",
+                        "",
+                    ),
+                    step(
+                        Kind::Command,
+                        "docker compose -f invoke/compose.yml up -d",
+                        "",
+                    ),
+                    step(
+                        Kind::You,
+                        "Open http://localhost:3000 and ask it something short",
+                        "",
+                    ),
+                    step(
+                        Kind::Model,
+                        "Read the steps above and say whether anything looks wrong",
+                        "",
+                    ),
+                ],
+            },
+            Runbook {
+                name: "New Python project".into(),
+                note: "uv project, tests, first commit".into(),
+                project: "default".into(),
+                folder: String::new(),
+                steps: vec![
+                    step(Kind::Command, "uv init --app", "ml"),
+                    step(Kind::Command, "uv add pytest", "ml"),
+                    step(Kind::You, "Pick the project's name in pyproject.toml", ""),
+                    step(
+                        Kind::Command,
+                        "git init && git add -A && git commit -m start",
+                        "",
+                    ),
+                ],
+            },
+        ],
+    )
+    .unwrap();
+    let done = runbooks::start(&store, "New Python project").unwrap();
+    runbooks::change(&store, done.id, |r| {
+        for (i, out) in [
+            "Initialized project `demo`",
+            "Resolved 6 packages in 0.4s",
+            "Called it shop-tools",
+            "[main (root-commit) 3f2a9c1] start",
+        ]
+        .iter()
+        .enumerate()
+        {
+            r.at = i;
+            runbooks::finish_step(r, "done", out, if i == 2 { None } else { Some(0) });
+        }
+        r.state = "done".into();
+        Ok(())
+    })
+    .unwrap();
+    let run = runbooks::start(&store, "Update my AI apps").unwrap();
+    runbooks::change(&store, run.id, |r| {
+        runbooks::finish_step(
+            r,
+            "done",
+            "main: Pulling from open-webui/open-webui\nStatus: Downloaded newer image",
+            Some(0),
+        );
+        runbooks::finish_step(r, "done", "Container invokeai  Started", Some(0));
+        r.results[2].state = "needs_you".into();
+        r.state = "needs_you".into();
+        Ok(())
+    })
+    .unwrap();
 }

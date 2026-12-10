@@ -4,6 +4,15 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.72.0
+
+- **Every container on this PC, not only Forge's.** This PC › Containers now lists all your Docker containers (Open WebUI, InvokeAI, compose services and the rest) with their state, ports, CPU and memory, and how much of the PC Docker may use. Each has **Logs** (followed live in the Terminal panel), **Shell**, **Start**, **Stop** and **Restart**.
+- **Why did it stop?** Reads a stopped container's exit code, whether it ran out of memory, its restart policy, health and last lines, and says in plain words what happened and what to try.
+- **Update image.** Pulls the newest image after you say yes; a compose service starts again on it (volumes stay), and a `docker run` container is told it keeps the old image until made again. A notification says when it's done.
+- **Watch for me.** Tick Watch on a container and Forge tells you when it stops without you, restarts or comes back.
+- **Free up space.** What images, containers, volumes and the build cache take and how much could go, with buttons to clear the build cache, dangling images and stopped containers. Running containers, tagged images and volumes are never touched.
+- **Runbooks.** Library › Runbooks keeps jobs done in steps: commands Forge runs in the Terminal panel (in a folder or a conda environment), steps only you can do (the run waits, for days if need be), and asks for a model (a task the run waits for). Pause and resume a run; a failed step waits for you to retry, skip or stop. Notifications when a run needs you, fails or finishes.
+
 ## 0.71.0
 
 - **A tools library, so you don't have to remember commands.** Library › Tools has 50 ready-made commands for the programs on this PC: Docker (a container's last lines, why did it stop, restart, update an image, free up space), Git, Ollama, uv, WSL, the GPU and conda. Type what you want to do in your own words ("why did my container stop"). Each tool says what it does and how careful to be: **Safe** only looks, **Asks first** starts or opens something, and **Changes things** shows the exact command and waits for your yes. Values come from lists Forge fills from this PC (your containers, images, conda environments, Ollama models, WSL distributions) or a box with a default. A tool runs in the Terminal panel in a shell that stays open, so you can answer it or type more. Tools whose program isn't on this PC say so.
