@@ -27,8 +27,10 @@ pub const RUNS_KEPT: usize = 10;
 pub const MAX_MINUTES: u64 = 120;
 
 /// One saved command.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
+    /// Empty in a tool file means the file's name.
+    #[serde(default)]
     pub name: String,
     pub command: String,
     /// Minutes before it is stopped.
@@ -42,6 +44,17 @@ pub struct Saved {
     /// The group it shows under in Library › Tools (My tools only).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub group: String,
+    /// When it runs by itself, as a cron time ("0 9 * * 0"); empty for
+    /// only when you run it. Saved from plain words ("every Sunday at 9am").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub every: String,
+    /// The other PC it runs on (a backend with `forge agent`), or empty
+    /// for this PC.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pc: String,
+    /// The file it was read from, for tools kept as files.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
 }
 
 fn ten() -> u64 {
@@ -114,6 +127,131 @@ pub fn add_mine(store: &Store, s: Saved) -> Result<Vec<Saved>> {
     save_mine(store, &list)
 }
 
+/// The folder of tools kept as files in Forge's data folder.
+pub fn tools_dir(data_dir: &Path) -> std::path::PathBuf {
+    data_dir.join("tools")
+}
+
+/// The folder of a project's tools kept as files, inside the project's own
+/// folder so they travel with it (and its git repository).
+pub fn project_tools_dir(root: &Path) -> std::path::PathBuf {
+    root.join(".forge").join("tools")
+}
+
+/// Tools kept as files: one `.toml` file each, with `command` and
+/// optionally `name` (else the file's name), `note`, `group`, `conda_env`,
+/// `minutes`, `every` (plain words) and `pc`. Files that can't be read are
+/// listed as problems instead.
+pub fn load_files(dir: &Path) -> (Vec<Saved>, Vec<String>) {
+    let mut found: Vec<Saved> = Vec::new();
+    let mut problems: Vec<String> = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return (found, problems);
+    };
+    let mut paths: Vec<std::path::PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .collect();
+    paths.sort();
+    for path in paths {
+        let shown = path.display().to_string();
+        let read = std::fs::read_to_string(&path)
+            .map_err(anyhow::Error::from)
+            .and_then(|t| toml::from_str::<Saved>(&t).map_err(anyhow::Error::from));
+        let mut s = match read {
+            Ok(s) => s,
+            Err(e) => {
+                problems.push(format!("{shown}: {e}"));
+                continue;
+            }
+        };
+        if s.name.trim().is_empty() {
+            s.name = path
+                .file_stem()
+                .map(|x| x.to_string_lossy().replace(['-', '_'], " "))
+                .unwrap_or_default();
+        }
+        match checked(std::slice::from_ref(&s)) {
+            Ok(mut ok) if !found.iter().any(|f| f.name.eq_ignore_ascii_case(&s.name)) => {
+                let mut one = ok.remove(0);
+                one.file = shown;
+                found.push(one);
+            }
+            Ok(_) => problems.push(format!("{shown}: another file is also called {}", s.name)),
+            Err(e) => problems.push(format!("{shown}: {e:#}")),
+        }
+    }
+    (found, problems)
+}
+
+/// A tool as the text of a `.toml` file.
+pub fn to_file_text(s: &Saved) -> Result<String> {
+    let mut plain = s.clone();
+    plain.file = String::new();
+    Ok(toml::to_string_pretty(&plain)?)
+}
+
+/// Keep one of My tools as a file in Forge's tools folder instead of in
+/// its settings: it moves there. Returns the file.
+pub fn move_to_file(store: &Store, data_dir: &Path, name: &str) -> Result<std::path::PathBuf> {
+    let mut list = load_mine(store)?;
+    let i = list
+        .iter()
+        .position(|s| s.name.eq_ignore_ascii_case(name.trim()))
+        .ok_or_else(|| anyhow::anyhow!("there is no tool of yours called {name}"))?;
+    let dir = tools_dir(data_dir);
+    std::fs::create_dir_all(&dir)?;
+    let stem: String = list[i]
+        .name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|x| !x.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let path = dir.join(format!(
+        "{}.toml",
+        if stem.is_empty() { "tool" } else { &stem }
+    ));
+    if path.exists() {
+        bail!(
+            "{} already exists: rename the tool or that file first",
+            path.display()
+        );
+    }
+    std::fs::write(&path, to_file_text(&list[i])?)?;
+    list.remove(i);
+    save_mine(store, &list)?;
+    Ok(path)
+}
+
+/// My tools: the ones in settings, then the ones kept as files (a file
+/// with the same name as a saved one is left out).
+pub fn mine_with_files(store: &Store, data_dir: &Path) -> Result<Vec<Saved>> {
+    let mut list = load_mine(store)?;
+    for f in load_files(&tools_dir(data_dir)).0 {
+        if !list.iter().any(|s| s.name.eq_ignore_ascii_case(&f.name)) {
+            list.push(f);
+        }
+    }
+    Ok(list)
+}
+
+/// A project's saved commands, then the ones kept as files in its folder.
+pub fn project_with_files(store: &Store, project: &str, root: Option<&str>) -> Result<Vec<Saved>> {
+    let mut list = load(store, project)?;
+    if let Some(root) = root.filter(|r| !r.trim().is_empty()) {
+        for f in load_files(&project_tools_dir(Path::new(root))).0 {
+            if !list.iter().any(|s| s.name.eq_ignore_ascii_case(&f.name)) {
+                list.push(f);
+            }
+        }
+    }
+    Ok(list)
+}
+
 fn checked(list: &[Saved]) -> Result<Vec<Saved>> {
     let mut out: Vec<Saved> = Vec::new();
     for s in list {
@@ -139,6 +277,23 @@ fn checked(list: &[Saved]) -> Result<Vec<Saved>> {
                 }
             }
         }
+        let every = if s.every.trim().is_empty() {
+            String::new()
+        } else {
+            let cron = crate::schedule::from_words(&s.every)
+                .with_context(|| format!("{name}: when should it run by itself"))?;
+            if let Some(slot) = slots(command)
+                .iter()
+                .find(|x| x.pick.is_some() || x.default.is_none())
+            {
+                bail!(
+                    "{name} runs by itself, so nobody is there to fill in {}: give it a value ({{ask:{}|value}}) or take it out",
+                    slot.label,
+                    slot.label
+                );
+            }
+            cron
+        };
         out.push(Saved {
             name: name.to_string(),
             command: command.to_string(),
@@ -146,6 +301,9 @@ fn checked(list: &[Saved]) -> Result<Vec<Saved>> {
             note: s.note.trim().to_string(),
             conda_env: s.conda_env.trim().to_string(),
             group: s.group.trim().to_string(),
+            every,
+            pc: s.pc.trim().to_string(),
+            file: String::new(),
         });
     }
     Ok(out)
@@ -429,6 +587,7 @@ mod tests {
             note: String::new(),
             conda_env: String::new(),
             group: String::new(),
+            ..Default::default()
         };
         assert!(save(&store, "app", &[s("Test", "")]).is_err());
         assert!(save(&store, "app", &[s("Test", "a"), s("test", "b")]).is_err());
@@ -449,6 +608,7 @@ mod tests {
             note: "fast".into(),
             conda_env: String::new(),
             group: String::new(),
+            ..Default::default()
         }])
         .unwrap();
         assert!(n.contains("- Test: `cargo test` (fast)"));
@@ -499,6 +659,66 @@ mod tests {
     }
 
     #[test]
+    fn tools_kept_as_files_and_on_a_timetable() {
+        let store = Store::open_in_memory().unwrap();
+        let dir = std::env::temp_dir().join(format!("forge-tool-files-{}", std::process::id()));
+        let tools = tools_dir(&dir);
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::write(
+            tools.join("clean-docker.toml"),
+            "command = \"docker system prune -f\"\nnote = \"Tidy Docker\"\nevery = \"every sunday at 9am\"\n",
+        )
+        .unwrap();
+        std::fs::write(tools.join("broken.toml"), "command = [").unwrap();
+        std::fs::write(
+            tools.join("asks.toml"),
+            "name = \"Asks\"\ncommand = \"echo {ask:Who}\"\nevery = \"daily at 7am\"\n",
+        )
+        .unwrap();
+        let (found, problems) = load_files(&tools);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "clean docker");
+        assert_eq!(found[0].every, "0 9 * * SUN");
+        assert!(found[0].file.ends_with("clean-docker.toml"));
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("nobody is there to fill in Who")),
+            "{problems:?}"
+        );
+        // My tools and the files, together; a saved one wins a name clash.
+        add_mine(
+            &store,
+            Saved {
+                name: "Clean docker".into(),
+                command: "docker image prune -f".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        add_mine(
+            &store,
+            Saved {
+                name: "Logs".into(),
+                command: "docker logs {pick:containers}".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let all = mine_with_files(&store, &dir).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].command, "docker image prune -f");
+        // Moving one of My tools to a file.
+        let path = move_to_file(&store, &dir, "Logs").unwrap();
+        assert!(path.ends_with("logs.toml"));
+        assert_eq!(load_mine(&store).unwrap().len(), 1);
+        assert!(load_files(&tools).0.iter().any(|t| t.name == "Logs"));
+        assert!(move_to_file(&store, &dir, "Logs").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn my_tools_are_kept_and_checked() {
         let store = Store::open_in_memory().unwrap();
         let t = |n: &str, c: &str| Saved {
@@ -508,6 +728,7 @@ mod tests {
             note: String::new(),
             conda_env: "ml".into(),
             group: "Mine".into(),
+            ..Default::default()
         };
         add_mine(&store, t("Logs", "docker logs {pick:containers}")).unwrap();
         add_mine(&store, t("logs", "docker logs -f {pick:containers}")).unwrap();

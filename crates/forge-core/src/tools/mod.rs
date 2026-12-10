@@ -26,7 +26,6 @@ mod plan;
 mod scripts;
 pub use scripts::*;
 mod process;
-pub(crate) use process::kill_tree;
 pub use process::*;
 mod web;
 pub use web::*;

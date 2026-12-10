@@ -617,7 +617,13 @@ pub async fn run_task<H: RunHooks>(
     // Your saved commands for the project: the usual way to build, test
     // or run things there, so the model uses the same ones.
     if ws.is_some() && !specs.is_empty() {
-        let saved = crate::commands::load(store, &task.project).unwrap_or_default();
+        let root = store
+            .get_project(&task.project)
+            .ok()
+            .flatten()
+            .and_then(|p| p.root);
+        let saved = crate::commands::project_with_files(store, &task.project, root.as_deref())
+            .unwrap_or_default();
         if let Some(note) = crate::commands::note_for_model(&saved) {
             about.push_str("\n\n");
             about.push_str(&note);

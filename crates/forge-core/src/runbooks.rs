@@ -43,6 +43,10 @@ pub struct Step {
     /// Most minutes a command may run.
     #[serde(default = "ten")]
     pub minutes: u64,
+    /// Another PC a command runs on (a backend with `forge agent`), in its
+    /// home folder; empty for this PC.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pc: String,
 }
 
 fn ten() -> u64 {
@@ -62,6 +66,10 @@ pub struct Runbook {
     #[serde(default)]
     pub folder: String,
     pub steps: Vec<Step>,
+    /// When it starts by itself, as a cron time; empty for only when you
+    /// press Start. Saved from plain words ("on the 1st of every month at 9am").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub every: String,
 }
 
 /// How a step went in a run.
@@ -133,6 +141,7 @@ pub fn save(store: &Store, list: &[Runbook]) -> Result<Vec<Runbook>> {
                 text: s.text.trim().to_string(),
                 conda_env: s.conda_env.trim().to_string(),
                 minutes: s.minutes.clamp(1, crate::commands::MAX_MINUTES),
+                pc: s.pc.trim().to_string(),
             })
             .collect();
         if steps.is_empty() {
@@ -147,6 +156,12 @@ pub fn save(store: &Store, list: &[Runbook]) -> Result<Vec<Runbook>> {
             project: b.project.trim().to_string(),
             folder: b.folder.trim().to_string(),
             steps,
+            every: if b.every.trim().is_empty() {
+                String::new()
+            } else {
+                crate::schedule::from_words(&b.every)
+                    .map_err(|e| anyhow::anyhow!("{name}: when should it start by itself: {e:#}"))?
+            },
         });
     }
     store.set_setting(BOOKS, &json!(out))?;
@@ -336,12 +351,14 @@ mod tests {
             text: text.into(),
             conda_env: String::new(),
             minutes: 5,
+            pc: String::new(),
         };
         Runbook {
             name: "Update the image model".into(),
             note: String::new(),
             project: "default".into(),
             folder: String::new(),
+            every: String::new(),
             steps: vec![
                 s(Kind::Command, "docker pull invokeai"),
                 s(Kind::You, "Open InvokeAI and check a picture"),
@@ -359,6 +376,7 @@ mod tests {
             text: "  ".into(),
             conda_env: String::new(),
             minutes: 999,
+            pc: String::new(),
         });
         let kept = save(&store, &[b]).unwrap();
         assert_eq!(kept[0].steps.len(), 3);
