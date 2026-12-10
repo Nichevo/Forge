@@ -281,6 +281,10 @@ const HELP = {
   "Free up space": [
     "How much Docker's images, containers, volumes and build cache take, and how much could go. The buttons clear the build cache, images no tag points to, and stopped containers. Running containers, tagged images and volumes are never touched here.",
   ],
+  "Tools and runbooks on a timetable": [
+    "My tools, a project's saved commands and runbooks can run by themselves: set **Runs by itself** in plain words (\"every Sunday at 9am\", \"on the 1st of every month\"). A tool on a timetable can't stop to ask, so every value it needs must have a default ({ask:Lines|200}).",
+    "Forge looks twice a minute. A tool runs in the Terminal panel and lands in This PC › History; a runbook starts a run, unless the last one hasn't finished. You get a notification when one fails.",
+  ],
   "Runbooks": [
     "A job done in steps, saved to do again. **Command** steps run in the Terminal panel in the runbook's folder (or its project's), maybe in a conda environment. **You** steps wait until you press I've done it, for days if need be. **Model** steps become a task in the runbook's project and the run waits for its answer.",
     "Pause a run and Resume it later. When a step fails the run stops there: Retry it, Skip it and go on, or Stop. Forge keeps the last 40 runs and sends a notification when one needs you, fails or finishes.",

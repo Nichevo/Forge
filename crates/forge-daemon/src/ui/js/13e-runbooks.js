@@ -47,7 +47,8 @@ function bookRow(b, active) {
   return h("div", { class: "card" },
     h("div", { class: "row spread" },
       h("div", {}, h("strong", {}, b.name), b.project ? h("span", { class: "chip small", style: "margin-left:6px" }, b.project) : "",
-        b.note ? h("div", { class: "muted small" }, b.note) : ""),
+        b.note ? h("div", { class: "muted small" }, b.note) : "",
+        b.every_words ? h("div", { class: "muted small" }, "⏱ Starts by itself " + b.every_words.toLowerCase() + " (see Schedules)") : ""),
       h("div", { class: "row" },
         going ? h("span", { class: "muted small" }, "Running now")
           : h("button", { type: "button", class: "small primary", onclick: act(() => api("POST", "/api/runbooks/start", { name: b.name }), "Started " + b.name) }, "Start"),
@@ -55,7 +56,8 @@ function bookRow(b, active) {
     h("ol", { class: "rb-steps small" }, b.steps.map((s) => h("li", {},
       h("span", { class: "rb-kind rb-" + s.kind }, STEP_KINDS[s.kind]), " ",
       s.kind === "command" ? h("code", {}, s.text) : s.text,
-      s.conda_env ? h("span", { class: "muted" }, " · in " + s.conda_env) : ""))));
+      s.conda_env ? h("span", { class: "muted" }, " · in " + s.conda_env) : "",
+      s.pc ? h("span", { class: "muted" }, " · on " + s.pc) : ""))));
 }
 
 function bookForm() {
@@ -66,6 +68,8 @@ function bookForm() {
   const project = h("select", { onchange: (e) => { d.project = e.target.value; } }, h("option", { value: "" }, "None"),
     ...projects.map((p) => h("option", { value: p.name, selected: p.name === d.project }, p.name)));
   const folder = h("input", { type: "text", value: d.folder, placeholder: "else the project's folder, else Forge's data folder", oninput: (e) => { d.folder = e.target.value; } });
+  const every = h("input", { type: "text", value: d.every || "", placeholder: "Only when I press Start, or e.g. on the 1st of every month at 9am", oninput: (e) => { d.every = e.target.value; } });
+  const pcs = books.data.pcs || [];
   if (!condaCache.names) condaNames().then(() => render()).catch(() => {});
   const stepRow = (s, i) => {
     const kind = h("select", { onchange: (e) => { s.kind = e.target.value; render(); } },
@@ -76,10 +80,12 @@ function bookForm() {
     const env = h("select", { onchange: (e) => { s.conda_env = e.target.value; } }, h("option", { value: "" }, "No conda environment"),
       ...(condaCache.names || []).map((n) => h("option", { value: n, selected: n === s.conda_env }, n)));
     const minutes = h("input", { type: "number", min: 1, max: 120, value: s.minutes || 10, style: "width:70px", title: "Most minutes it may run", oninput: (e) => { s.minutes = Number(e.target.value) || 10; } });
+    const pc = pcs.length ? h("select", { title: "Where it runs", onchange: (e) => { s.pc = e.target.value; } }, h("option", { value: "" }, "This PC"),
+      ...pcs.map((n) => h("option", { value: n, selected: n === s.pc }, "On " + n))) : "";
     const move = (by) => () => { const j = i + by; if (j < 0 || j >= d.steps.length) return; [d.steps[i], d.steps[j]] = [d.steps[j], d.steps[i]]; render(); };
     return h("div", { class: "rb-edit-step" },
       h("span", { class: "muted small" }, String(i + 1)), kind, text,
-      s.kind === "command" ? h("div", { class: "row small" }, env, minutes, h("span", { class: "muted" }, "min")) : h("span", { class: "muted small" }, STEP_HELP[s.kind]),
+      s.kind === "command" ? h("div", { class: "row small" }, pc, env, minutes, h("span", { class: "muted" }, "min")) : h("span", { class: "muted small" }, STEP_HELP[s.kind]),
       h("div", { class: "row" },
         h("button", { type: "button", class: "small", title: "Move up", onclick: move(-1) }, "↑"),
         h("button", { type: "button", class: "small", title: "Move down", onclick: move(1) }, "↓"),
@@ -99,7 +105,7 @@ function bookForm() {
   }, "Runbook removed");
   return h("div", { class: "card" },
     h("h3", { style: "margin-top:0" }, books.editing ? "Edit " + books.editing : "New runbook"),
-    h("div", { class: "grid tool-values" }, field("Name", name), field("Project", project), field("Folder", folder)),
+    h("div", { class: "grid tool-values" }, field("Name", name), field("Project", project), field("Folder", folder), field("Starts by itself", every)),
     field("Note", note),
     h("label", { style: "margin-top:8px" }, "Steps"),
     ...d.steps.map(stepRow),

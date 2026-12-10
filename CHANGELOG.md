@@ -4,6 +4,14 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.73.0
+
+- **Tools and runbooks on a timetable.** Give one of My tools, a project's saved command or a runbook a **Runs by itself** time in plain words ("every Sunday at 9am"). It runs in the Terminal panel (or starts a runbook run) and lands in the history; a notification says when one fails. Schedules lists them with their next and last run.
+- **Tools kept as files.** A tool can be a `.toml` file in Forge's `tools` folder, or in a project's `.forge/tools` folder so it travels with the project's git repository. **Keep as a file** moves one of My tools there. Files that can't be read are listed in Library › Tools.
+- **Your tools in `forge mcp`.** Claude Code and other MCP clients get `forge_tools` (find a tool in plain words) and `forge_tool_run` (run it by name; it shows in the Terminal panel and history). A tool that changes things answers with its exact command first and runs only when asked again with `sure`.
+- **Commands on your other PC.** Start `forge agent serve --allow-commands` on the second PC, and tools, saved commands, runbook steps and timetabled tools can be set to run there. Their output comes back to this PC's Terminal panel. Without the switch, the agent still only reports its GPU.
+- **Room on the GPU before a container starts.** Containers that use the GPU show a GPU chip with the memory they need, measured two minutes after Forge starts one, or typed by you. Starting one that won't fit says so, with what Ollama holds, and offers **Unload the models and start** or **Start anyway**, instead of an out-of-memory crash.
+
 ## 0.72.0
 
 - **Every container on this PC, not only Forge's.** This PC › Containers now lists all your Docker containers (Open WebUI, InvokeAI, compose services and the rest) with their state, ports, CPU and memory, and how much of the PC Docker may use. Each has **Logs** (followed live in the Terminal panel), **Shell**, **Start**, **Stop** and **Restart**.

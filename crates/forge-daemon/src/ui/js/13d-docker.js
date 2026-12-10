@@ -4,7 +4,7 @@
 // a shell, start / stop / restart, why one stopped, updating its image,
 // watching it, and freeing Docker's disk space.
 
-const dock = { why: {}, sure: null, space: null, showForge: false };
+const dock = { why: {}, sure: null, space: null, showForge: false, fit: {}, vram: null };
 
 function dockerShare(e) {
   if (!e || !e.memory_bytes) return "";
@@ -50,13 +50,23 @@ function containerRow(c, d) {
   const running = c.state === "running";
   const watched = d.watched.includes(c.name);
   const updating = d.updating.includes(c.name);
-  const doIt = (what, done) => act(() => api("POST", "/api/docker/" + enc + "/do/" + what), done);
+  const doIt = (what, done, q) => act(async () => {
+    const r = await api("POST", "/api/docker/" + enc + "/do/" + what + (q || ""));
+    if (r.fits === false) { dock.fit[c.name] = r; return r; }
+    delete dock.fit[c.name];
+    return r;
+  }, (r) => (r.fits === false ? c.name + " may not fit on the GPU: see its row" : done));
+  const need = d.vram_needs && d.vram_needs[c.name];
+  const fit = dock.fit[c.name];
   const sure = dock.sure === c.name;
   const watch = h("input", { type: "checkbox", checked: watched ? "checked" : null, title: "Tell me when it stops, restarts or comes back",
     onchange: act((ev) => api("POST", "/api/docker/" + enc + "/watch", { on: !watched }), watched ? "No longer watching" : "Watching: you'll hear when it stops") });
   return [h("tr", {},
     h("td", {}, h("strong", {}, c.name), c.forge ? h("span", { class: "chip small", style: "margin-left:6px" }, "Forge") : "",
-      h("div", { class: "muted small", title: c.image }, c.image), c.project ? h("div", { class: "muted small" }, "compose " + c.project + " › " + c.service) : ""),
+      h("div", { class: "muted small", title: c.image }, c.image), c.project ? h("div", { class: "muted small" }, "compose " + c.project + " › " + c.service) : "",
+      c.gpu ? h("button", { type: "button", class: "chip small", title: "It uses the GPU. Forge checks there is room before starting it. Press to say how much it needs.",
+        onclick: () => { dock.vram = dock.vram === c.name ? null : c.name; render(); } },
+        "GPU" + (need ? " · needs ~" + (need.mb / 1024).toFixed(1) + " GB" + (need.typed ? "" : " (measured)") : "")) : ""),
     h("td", {}, pill(running ? "running" : c.state === "restarting" ? "waiting" : "stopped"), h("div", { class: "muted small" }, c.status)),
     h("td", { class: "small" }, c.ports || "–"),
     h("td", { class: "small nowrap" }, c.cpu || "–"),
@@ -75,10 +85,28 @@ function containerRow(c, d) {
       updating ? h("span", { class: "muted small" }, " Updating…")
         : sure ? h("button", { type: "button", class: "small danger", onclick: act(async () => { const r = await api("POST", "/api/docker/" + enc + "/update"); dock.sure = null; return r; }, "Updating " + c.name + ": you'll get a notification when it's done") }, "Yes, update")
           : h("button", { type: "button", class: "small", onclick: () => { dock.sure = c.name; render(); } }, "Update image…"))),
+    fit ? h("tr", {}, h("td", { colspan: 7 }, h("div", { class: "why-box" },
+      h("p", { style: "margin:0 0 4px" }, h("strong", {}, c.name + " needed about " + (fit.need_mb / 1024).toFixed(1) + " GB of GPU memory last time; " + (fit.free_mb / 1024).toFixed(1) + " GB is free now.")),
+      fit.models && fit.models.length ? h("p", { class: "small", style: "margin:0 0 6px" }, "Ollama holds " + fit.models.map((m) => m[0] + " (" + (m[1] / 1024).toFixed(1) + " GB)").join(", ") + ".") : h("p", { class: "small", style: "margin:0 0 6px" }, "Something else holds the GPU memory: see This PC › Live use."),
+      h("div", { class: "row" },
+        fit.models && fit.models.length ? h("button", { type: "button", class: "small primary", onclick: doIt("start", "Unloaded the models and started " + c.name, "?free=true") }, "Unload the models and start") : "",
+        h("button", { type: "button", class: "small", onclick: doIt("start", "Started " + c.name, "?force=true") }, "Start anyway"),
+        h("button", { type: "button", class: "small", onclick: () => { delete dock.fit[c.name]; render(); } }, "Not now"))))) : "",
+    dock.vram === c.name ? h("tr", {}, h("td", { colspan: 7 }, vramForm(c, need))) : "",
     sure ? h("tr", {}, h("td", { colspan: 7 }, h("p", { class: "warn small", style: "margin:0" },
       c.project ? "Forge pulls the newest " + c.image + " and starts " + c.service + " again with it, the compose way (its data in volumes stays)."
         : "Forge pulls the newest " + c.image + ". " + c.name + " was made with docker run, so it keeps the old image until you make it again with the same command."))) : "",
     dock.why[c.name] ? h("tr", {}, h("td", { colspan: 7 }, whyBox(c.name))) : ""];
+}
+
+// How much GPU memory a container needs, typed (Forge measures it after
+// starting it otherwise).
+function vramForm(c, need) {
+  const gb = h("input", { type: "number", min: 0, max: 256, step: 0.5, value: need ? (need.mb / 1024).toFixed(1) : "", style: "width:80px" });
+  return h("div", { class: "row small" },
+    h("span", {}, "GPU memory " + c.name + " needs:"), gb, h("span", { class: "muted" }, "GB"),
+    h("button", { type: "button", class: "small", onclick: act(async () => { await api("POST", "/api/docker/" + encodeURIComponent(c.name) + "/vram", { gb: Number(gb.value) || 0 }); dock.vram = null; }, "Saved") }, "Save"),
+    h("span", { class: "muted" }, need && !need.typed ? "Measured two minutes after Forge last started it." : "Leave empty, and Forge measures it the next time it starts it."));
 }
 
 function spaceCard() {

@@ -60,7 +60,10 @@ function toolsList() {
     h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "My tools"),
       h("button", { type: "button", class: "small", onclick: () => { tools.editing = { name: "", command: "", note: "", group: "", conda_env: "", minutes: 10 }; tools.open = null; refill(document.getElementById("tools-list"), ...toolsList()); } }, "+ Add a tool")),
     tools.editing && !tools.editing.from ? myToolForm(tools.editing) : "",
-    mine.length ? mine.map((t) => toolRow(t, true)) : h("p", { class: "muted small" }, tools.q ? "None of yours match." : "Commands you use anywhere on this PC. Add one here, or press Save as tool in History or on a built-in tool.")));
+    mine.length ? mine.map((t) => toolRow(t, true)) : h("p", { class: "muted small" }, tools.q ? "None of yours match." : "Commands you use anywhere on this PC. Add one here, or press Save as tool in History or on a built-in tool."),
+    h("p", { class: "muted small", style: "margin:8px 0 0" }, "Tools can also be .toml files in ", h("code", {}, d.tools_dir || "the tools folder"),
+      ", or in a project's .forge/tools folder (they travel with its git repository). Each file needs a command; name, note, group, conda_env, minutes, every and pc are optional."),
+    (d.file_problems || []).map((p) => h("p", { class: "warn small", style: "margin:4px 0 0" }, "Couldn't read " + p))));
   if (saved.length) {
     out.push(h("div", { class: "card" }, h("h3", { style: "margin-top:0" }, "Saved in your projects"),
       h("p", { class: "muted small" }, "Each project's saved commands run in its folder. Edit them on the project's page."),
@@ -90,6 +93,9 @@ function toolRow(t, mine) {
     h("span", { class: "tool-name" }, t.name),
     h("span", { class: "muted small tool-what" }, missing ? (t.needs + " isn't on this PC") : (t.what || t.command)),
     t.conda_env ? h("span", { class: "chip small" }, "conda: " + t.conda_env) : "",
+    t.pc ? h("span", { class: "chip small", title: "Runs on that PC through its forge agent" }, "on " + t.pc) : "",
+    t.every_words ? h("span", { class: "chip small", title: "Runs by itself; see Schedules" }, "⏱ " + t.every_words) : "",
+    t.file ? h("span", { class: "chip small", title: t.file }, "file") : "",
     riskBadge(t.risk));
   return h("div", { class: "tool" + (missing ? " missing" : "") }, head,
     open ? (tools.editing && tools.editing.from === key ? myToolForm(tools.editing) : toolForm(t, mine)) : "");
@@ -114,10 +120,10 @@ function toolForm(t, mine) {
     if (s.pick) return h("div", {}, h("label", {}, s.label), pickBox(s, vals, update));
     return field(s.label, h("input", { type: "text", value: vals[s.label] || "", placeholder: s.default || "", oninput: (e) => { vals[s.label] = e.target.value; update(); } }));
   });
-  const folder = h("input", { type: "text", "data-keep": "tool-folder", placeholder: t.project ? "The project's folder" : "Forge's data folder (or a folder on this PC)" });
+  const folder = h("input", { type: "text", "data-keep": "tool-folder", placeholder: t.pc ? "Its home folder on " + t.pc + " (or a folder there)" : t.project ? "The project's folder" : "Forge's data folder (or a folder on this PC)" });
   update();
   const run = async () => {
-    const r = await api("POST", "/api/tools/run", { command: t.command, values: vals, conda_env: t.conda_env || "", name: t.name, folder: folder.value, project: t.project || currentProject || null });
+    const r = await api("POST", "/api/tools/run", { command: t.command, values: vals, conda_env: t.conda_env || "", name: t.name, folder: folder.value, project: t.project || currentProject || null, pc: t.pc || "", minutes: t.minutes || null });
     openTerminal(r.id);
     tools.sure = null;
     return r;
@@ -129,9 +135,12 @@ function toolForm(t, mine) {
       : h("button", { type: "button", class: t.risk === "changes" ? "danger" : "primary", onclick: act(run, "Running in the Terminal panel") }, t.risk === "changes" ? "Yes, run it" : "Run in Terminal");
   const actions = [runBtn,
     h("button", { type: "button", onclick: () => copyText(pre.textContent) }, "Copy"),
-    mine ? h("button", { type: "button", onclick: () => { tools.editing = Object.assign({ from: key }, t); refill(document.getElementById("tools-list"), ...toolsList()); } }, "Edit")
+    mine && t.file ? h("span", { class: "muted small" }, "Kept in " + t.file + ": change it there.")
+      : mine ? h("button", { type: "button", onclick: () => { tools.editing = Object.assign({ from: key }, t); refill(document.getElementById("tools-list"), ...toolsList()); } }, "Edit")
       : h("button", { type: "button", onclick: () => { tools.editing = { from: key, name: t.name, command: t.command, note: t.what || "", group: t.group || "", conda_env: t.conda_env || "", minutes: 10, add: true }; refill(document.getElementById("tools-list"), ...toolsList()); } }, "Save to My tools…")];
-  if (mine) actions.push(h("button", { type: "button", class: "danger", onclick: act(async () => {
+  if (mine && !t.file) actions.push(h("button", { type: "button", title: "Move it to a .toml file in Forge's tools folder, to keep in git, share, or edit by hand",
+    onclick: act(async () => api("POST", "/api/tools/mine/to-file", { name: t.name }), (r) => "Now kept in " + r.file) }, "Keep as a file"));
+  if (mine && !t.file) actions.push(h("button", { type: "button", class: "danger", onclick: act(async () => {
     const left = tools.data.mine.filter((x) => x.name !== t.name);
     await api("POST", "/api/tools/mine", { tools: left });
     tools.open = null;
@@ -173,8 +182,11 @@ function myToolForm(e) {
   const env = h("select", {}, h("option", { value: "" }, "None"), ...(condaCache.names || []).map((n) => h("option", { value: n, selected: n === e.conda_env }, n)));
   if (!condaCache.names) condaNames().then((names) => refill(env, h("option", { value: "" }, "None"), ...names.map((n) => h("option", { value: n, selected: n === e.conda_env }, n))));
   const minutes = h("input", { type: "number", min: 1, max: 120, value: e.minutes || 10 });
+  const every = h("input", { type: "text", value: e.every || "", title: e.every_words || "", placeholder: "Only when I run it, or e.g. every sunday at 9am" });
+  const pcs = (tools.data && tools.data.pcs) || [];
+  const pc = h("select", {}, h("option", { value: "" }, "This PC"), ...pcs.map((n) => h("option", { value: n, selected: n === e.pc }, n)));
   const save = act(async () => {
-    const tool = { name: name.value, command: command.value, note: note.value, group: group.value, conda_env: env.value, minutes: Number(minutes.value) || 10 };
+    const tool = { name: name.value, command: command.value, note: note.value, group: group.value, conda_env: env.value, minutes: Number(minutes.value) || 10, every: every.value, pc: pc.value };
     if (e.add || !e.from) {
       await api("POST", "/api/tools/mine/add", tool);
     } else {
@@ -185,7 +197,8 @@ function myToolForm(e) {
     tools.open = "m:" + tool.name;
   }, "Saved to My tools");
   return h("div", { class: "tool-form" },
-    h("div", { class: "grid tool-values" }, field("Name", name), field("Group", group), field("Runs in conda environment", env), field("Time limit (minutes)", minutes)),
+    h("div", { class: "grid tool-values" }, field("Name", name), field("Group", group), field("Runs in conda environment", env), field("Time limit (minutes)", minutes),
+      field("Runs by itself", every), pcs.length ? field("Runs on", pc) : ""),
     field("Command", command),
     h("p", { class: "muted small", style: "margin:2px 0 8px" }, "Use {ask:Name} for a value to type each time ({ask:Lines|200} gives a default), or {pick:Name=list} to pick from ",
       (tools.data ? tools.data.picks : []).map((p) => p.kind).join(", "), "."),
