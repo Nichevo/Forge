@@ -241,6 +241,14 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tools/preview", post(crate::toolkit_api::preview))
         .route("/api/tools/run", post(crate::toolkit_api::run))
         .route(
+            "/api/tools/run-by-name",
+            post(crate::toolkit_api::run_by_name),
+        )
+        .route(
+            "/api/tools/mine/to-file",
+            post(crate::toolkit_api::mine_to_file),
+        )
+        .route(
             "/api/tools/mine",
             get(crate::toolkit_api::mine).post(crate::toolkit_api::save_mine),
         )
@@ -252,7 +260,9 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/docker/:name/why", get(crate::docker_api::why))
         .route("/api/docker/:name/update", post(crate::docker_api::update))
         .route("/api/docker/:name/watch", post(crate::docker_api::watch))
+        .route("/api/docker/:name/vram", post(crate::docker_api::set_vram))
         .route("/api/docker/:name/do/:what", post(crate::docker_api::act))
+        .route("/api/timetable", get(crate::timetable_api::list))
         .route(
             "/api/runbooks",
             get(crate::runbooks_api::list).post(crate::runbooks_api::save),

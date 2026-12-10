@@ -46,6 +46,7 @@ mod schedule_api;
 mod schedule_tools_api;
 mod scout_api;
 mod terminal_api;
+mod timetable_api;
 mod toolkit_api;
 #[cfg(windows)]
 pub mod tray;
@@ -70,7 +71,7 @@ use forge_core::{ForgeConfig, Store};
 use serde::Serialize;
 use tokio::sync::{oneshot, Notify};
 
-pub use agent::{agent_router, new_agent_token, serve_agent};
+pub use agent::{agent_router, agent_router_with, new_agent_token, serve_agent};
 pub use auth::{hash_token, new_token, read_local_token, LOCAL_TOKEN_FILE};
 
 /// Fire due schedules once (the scheduler does this every 30 seconds).
@@ -627,6 +628,7 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
         tokio::spawn(worker::keep_command_history(shared.clone())),
         tokio::spawn(docker_api::watch_containers(shared.clone())),
         tokio::spawn(runbooks_api::run_runbooks(shared.clone())),
+        tokio::spawn(timetable_api::run_timetable(shared.clone())),
         tokio::spawn(docs_api::embed_loop(shared.clone())),
         tokio::spawn(worker::run_queue(shared.clone())),
         tokio::spawn(worker::run_schedules(shared.clone())),

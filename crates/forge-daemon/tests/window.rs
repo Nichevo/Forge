@@ -821,6 +821,7 @@ async fn demo_window_for_screenshots() {
     println!("DEMO terminal task {live_task} handoff {handoff}");
     demo_tools(&shared, &paths.data_dir);
     demo_runbooks(&shared);
+    demo_timetable(&shared, &paths.data_dir);
     let token = read_local_token(&paths.data_dir).unwrap();
     println!("DEMO {base}/#token={token} task {id} brief {brief} code {code} epic {epic}");
     let secs: u64 = std::env::var("FORGE_DEMO_SECS")
@@ -2928,6 +2929,7 @@ fn demo_tools(shared: &Arc<Shared>, data: &std::path::Path) {
         note: note.into(),
         conda_env: env.into(),
         group: group.into(),
+        ..Default::default()
     };
     commands::save_mine(
         &store,
@@ -3104,6 +3106,7 @@ fn demo_runbooks(shared: &Arc<Shared>) {
         text: text.into(),
         conda_env: env.into(),
         minutes: 10,
+        pc: String::new(),
     };
     runbooks::save(
         &store,
@@ -3113,6 +3116,7 @@ fn demo_runbooks(shared: &Arc<Shared>) {
                 note: "Newest Open WebUI and InvokeAI, then a quick check".into(),
                 project: String::new(),
                 folder: String::new(),
+                every: String::new(),
                 steps: vec![
                     step(
                         Kind::Command,
@@ -3141,6 +3145,7 @@ fn demo_runbooks(shared: &Arc<Shared>) {
                 note: "uv project, tests, first commit".into(),
                 project: "default".into(),
                 folder: String::new(),
+                every: String::new(),
                 steps: vec![
                     step(Kind::Command, "uv init --app", "ml"),
                     step(Kind::Command, "uv add pytest", "ml"),
@@ -3187,4 +3192,47 @@ fn demo_runbooks(shared: &Arc<Shared>) {
         Ok(())
     })
     .unwrap();
+}
+
+/// Tools and runbooks on a timetable, a tool kept as a file and a GPU
+/// container's need, for screenshots.
+fn demo_timetable(shared: &Arc<Shared>, data: &std::path::Path) {
+    use forge_core::commands::{self, Saved};
+    let store = shared.store().unwrap();
+    commands::add_mine(
+        &store,
+        Saved {
+            name: "Clear Docker's build cache".into(),
+            command: "docker builder prune -f".into(),
+            note: "Weekly tidy-up".into(),
+            group: "Docker".into(),
+            every: "every sunday at 9am".into(),
+            minutes: 10,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let dir = commands::tools_dir(data);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("ollama-models.toml"),
+        "name = \"Ollama models\"\ncommand = \"ollama list\"\nnote = \"What's downloaded\"\ngroup = \"Ollama\"\n",
+    )
+    .unwrap();
+    let mut books = forge_core::runbooks::load(&store).unwrap();
+    if let Some(b) = books.iter_mut().find(|b| b.name == "Update my AI apps") {
+        b.every = "on the 1st of every month at 9am".into();
+    }
+    forge_core::runbooks::save(&store, &books).unwrap();
+    forge_core::containers::set_vram_need(&store, "invokeai", 22 * 1024, false).unwrap();
+    let now = chrono::Utc::now();
+    store
+        .set_setting(
+            "timetable_fired",
+            &serde_json::json!({
+                "tool::clear docker's build cache": {"at": now - chrono::Duration::days(4), "result": "done"},
+                "runbook:update my ai apps": {"at": now - chrono::Duration::days(9), "result": "started", "note": "run 2"},
+            }),
+        )
+        .unwrap();
 }

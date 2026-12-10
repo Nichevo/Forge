@@ -34,6 +34,9 @@ fn saved_json(s: &Saved, project: Option<&str>) -> Value {
     let mut v = serde_json::to_value(s).unwrap_or_default();
     v["slots"] = json!(commands::slots(&s.command));
     v["project"] = json!(project);
+    if !s.every.is_empty() {
+        v["every_words"] = json!(forge_core::schedule::describe(&s.every));
+    }
     v
 }
 
@@ -60,14 +63,21 @@ pub async fn list(State(shared): State<Arc<Shared>>, Query(s): Query<Search>) ->
             v
         })
         .collect();
-    let mine: Vec<Value> = commands::load_mine(&store)?
+    let data_dir = shared.paths.data_dir.clone();
+    let mine: Vec<Value> = commands::mine_with_files(&store, &data_dir)?
         .iter()
         .filter(|c| matches(q, c))
         .map(|c| saved_json(c, None))
         .collect();
     let mut saved: Vec<Value> = Vec::new();
+    let mut problems = commands::load_files(&commands::tools_dir(&data_dir)).1;
     for p in store.list_projects()? {
-        for c in commands::load(&store, &p.name)?
+        if let Some(root) = p.root.as_deref() {
+            problems.extend(
+                commands::load_files(&commands::project_tools_dir(std::path::Path::new(root))).1,
+            );
+        }
+        for c in commands::project_with_files(&store, &p.name, p.root.as_deref())?
             .iter()
             .filter(|c| matches(q, c))
         {
@@ -84,6 +94,9 @@ pub async fn list(State(shared): State<Arc<Shared>>, Query(s): Query<Search>) ->
         "saved": saved,
         "picks": picks,
         "windows": cfg!(windows),
+        "tools_dir": commands::tools_dir(&data_dir),
+        "file_problems": problems,
+        "pcs": other_pcs(&shared),
     })))
 }
 
@@ -143,6 +156,67 @@ pub struct RunTool {
     folder: Option<String>,
     #[serde(default)]
     project: Option<String>,
+    /// Another PC to run it on (a backend with `forge agent`); empty for
+    /// this one.
+    #[serde(default)]
+    pc: String,
+    #[serde(default)]
+    minutes: Option<u64>,
+}
+
+/// The other PCs commands can run on: backends with a `forge agent`.
+pub fn other_pcs(shared: &Shared) -> Vec<String> {
+    shared
+        .env
+        .config
+        .backends
+        .iter()
+        .filter(|b| b.agent_url.is_some())
+        .map(|b| b.name.clone())
+        .collect()
+}
+
+/// The backend of another PC by name.
+pub fn pc_named(shared: &Shared, pc: &str) -> anyhow::Result<forge_core::backend::BackendConfig> {
+    shared
+        .env
+        .config
+        .backends
+        .iter()
+        .find(|b| b.agent_url.is_some() && b.name.eq_ignore_ascii_case(pc.trim()))
+        .cloned()
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "there is no other PC called {pc}: add agent_url and agent_token to its backend in forge.toml"
+            )
+        })
+}
+
+/// Start a command on another PC, shown in the Terminal panel here; its
+/// session.
+pub async fn run_on_pc(
+    shared: &Shared,
+    pc: &str,
+    command: &str,
+    folder: &str,
+    minutes: u64,
+    source: &str,
+) -> anyhow::Result<(
+    u64,
+    tokio::task::JoinHandle<forge_core::agent::RemoteResult>,
+)> {
+    let cfg = pc_named(shared, pc)?;
+    forge_core::agent::start_remote_shown(
+        &cfg,
+        shared.env.secrets.clone(),
+        forge_core::agent::RemoteStart {
+            command: command.to_string(),
+            folder: folder.to_string(),
+            minutes,
+        },
+        source,
+    )
+    .await
 }
 
 /// The folder a tool runs in.
@@ -187,6 +261,26 @@ pub async fn run(
     Json(b): Json<RunTool>,
 ) -> ApiResult {
     require_local(&device)?;
+    if !b.pc.trim().is_empty() {
+        if !b.fill.conda_env.trim().is_empty() {
+            return Err(anyhow::anyhow!(
+                "conda environments are only known on this PC: put the activate step in the command to run it on {}",
+                b.pc
+            )
+            .into());
+        }
+        let line = commands::fill(&b.fill.command, &b.fill.values)?;
+        let (id, _) = run_on_pc(
+            &shared,
+            &b.pc,
+            &line,
+            b.folder.as_deref().unwrap_or(""),
+            b.minutes.unwrap_or(30),
+            b.name.trim(),
+        )
+        .await?;
+        return Ok(Json(json!({ "id": id, "line": line, "pc": b.pc })));
+    }
     let line = line_of(&b.fill)?;
     let folder = folder_of(&shared, b.folder.as_deref(), b.project.as_deref());
     let id = live::open_shell(
@@ -330,7 +424,7 @@ fn used_by(shared: &Shared) -> HashMap<String, Vec<String>> {
     let Ok(store) = shared.store() else {
         return out;
     };
-    for t in commands::load_mine(&store).unwrap_or_default() {
+    for t in commands::mine_with_files(&store, &shared.paths.data_dir).unwrap_or_default() {
         if !t.conda_env.is_empty() {
             out.entry(t.conda_env.clone())
                 .or_default()
@@ -338,7 +432,9 @@ fn used_by(shared: &Shared) -> HashMap<String, Vec<String>> {
         }
     }
     for p in store.list_projects().unwrap_or_default() {
-        for c in commands::load(&store, &p.name).unwrap_or_default() {
+        for c in
+            commands::project_with_files(&store, &p.name, p.root.as_deref()).unwrap_or_default()
+        {
             if !c.conda_env.is_empty() {
                 out.entry(c.conda_env.clone())
                     .or_default()
@@ -427,4 +523,169 @@ pub(crate) fn conda_first(env: &str, then: Option<&str>) -> anyhow::Result<Strin
         Some(t) => format!("{on} && {t}"),
         None => on,
     })
+}
+
+#[derive(Deserialize)]
+pub struct RunByName {
+    /// A built-in tool's id or name, one of My tools, or a project's saved
+    /// command.
+    name: String,
+    #[serde(default)]
+    values: HashMap<String, String>,
+    /// Look in this project's saved commands too.
+    #[serde(default)]
+    project: Option<String>,
+    /// A tool that changes things needs this, after you have seen its
+    /// command.
+    #[serde(default)]
+    sure: bool,
+    /// Wait up to this long for it to end (at most 600).
+    #[serde(default)]
+    wait_seconds: u64,
+}
+
+/// A tool found by name: its command, where it runs and how careful to be.
+struct Found {
+    name: String,
+    command: String,
+    conda_env: String,
+    minutes: u64,
+    pc: String,
+    folder: PathBuf,
+    changes: bool,
+}
+
+fn find_by_name(shared: &Shared, name: &str, project: Option<&str>) -> anyhow::Result<Found> {
+    let store = shared.store()?;
+    let want = name.trim();
+    let same = |s: &str| s.eq_ignore_ascii_case(want);
+    let from_saved = |s: Saved, folder: PathBuf| Found {
+        name: s.name,
+        command: s.command,
+        conda_env: s.conda_env,
+        minutes: s.minutes,
+        pc: s.pc,
+        folder,
+        changes: false,
+    };
+    let mut projects = store.list_projects()?;
+    // The named project first.
+    if let Some(p) = project {
+        projects.sort_by_key(|x| !x.name.eq_ignore_ascii_case(p));
+    }
+    for p in &projects {
+        if let Some(s) = commands::project_with_files(&store, &p.name, p.root.as_deref())?
+            .into_iter()
+            .find(|s| same(&s.name))
+        {
+            let folder = folder_of(shared, None, Some(&p.name));
+            return Ok(from_saved(s, folder));
+        }
+    }
+    if let Some(s) = commands::mine_with_files(&store, &shared.paths.data_dir)?
+        .into_iter()
+        .find(|s| same(&s.name))
+    {
+        return Ok(from_saved(s, shared.paths.data_dir.clone()));
+    }
+    if let Some(t) = toolkit::BUILT_IN
+        .iter()
+        .find(|t| same(t.id) || same(t.name))
+    {
+        return Ok(Found {
+            name: t.name.into(),
+            command: t.command.into(),
+            conda_env: String::new(),
+            minutes: 30,
+            pc: String::new(),
+            folder: shared.paths.data_dir.clone(),
+            changes: t.risk == toolkit::Risk::Changes,
+        });
+    }
+    anyhow::bail!("there is no tool called {want}: search with forge_tools first")
+}
+
+/// Run a tool by name to its end, on this PC only (`forge mcp` uses it): it
+/// shows in the Terminal panel and the history like any other.
+pub async fn run_by_name(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Json(b): Json<RunByName>,
+) -> ApiResult {
+    require_local(&device)?;
+    let f = find_by_name(&shared, &b.name, b.project.as_deref())?;
+    let line = commands::fill(&f.command, &b.values)?;
+    if f.changes && !b.sure {
+        return Ok(Json(json!({
+            "ran": false,
+            "line": line,
+            "said": format!("{} changes things on this PC. It would run: {line}\nCheck with the person, then run it again with sure: true.", f.name),
+        })));
+    }
+    let source = format!("{} (asked over MCP)", f.name);
+    let (id, done) = if f.pc.is_empty() {
+        let line = line_of(&Fill {
+            command: f.command.clone(),
+            values: b.values.clone(),
+            conda_env: f.conda_env.clone(),
+        })?;
+        let (folder, minutes, src) = (f.folder.clone(), f.minutes, source.clone());
+        let done = tokio::spawn(async move {
+            commands::run_shown(&folder, &line, minutes, &src)
+                .await
+                .unwrap_or_else(|e| (None, format!("{e:#}"), false))
+        });
+        // Its session shows as soon as it starts.
+        let mut id = None;
+        for _ in 0..30 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            id = live::list()
+                .into_iter()
+                .filter(|i| i.source == source)
+                .map(|i| i.id)
+                .max();
+            if id.is_some() || done.is_finished() {
+                break;
+            }
+        }
+        (id, done)
+    } else {
+        let (id, done) = run_on_pc(&shared, &f.pc, &line, "", f.minutes, &source).await?;
+        (Some(id), done)
+    };
+    let wait = std::time::Duration::from_secs(b.wait_seconds.min(600));
+    match tokio::time::timeout(wait, done).await {
+        Ok(Ok((code, out, timed_out))) => Ok(Json(json!({
+            "ran": true,
+            "line": line,
+            "session": id,
+            "done": true,
+            "exit_code": code,
+            "timed_out": timed_out,
+            "output": shared.env.secrets.redact(&out),
+        }))),
+        _ => Ok(Json(json!({
+            "ran": true,
+            "line": line,
+            "session": id,
+            "done": false,
+        }))),
+    }
+}
+
+/// Make one of My tools a file in Forge's tools folder, on this PC only.
+pub async fn mine_to_file(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Json(b): Json<SaveAsFile>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let path = commands::move_to_file(&store, &shared.paths.data_dir, &b.name)?;
+    Ok(Json(json!({ "file": path })))
+}
+
+#[derive(Deserialize)]
+pub struct SaveAsFile {
+    name: String,
 }

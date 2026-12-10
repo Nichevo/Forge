@@ -240,6 +240,74 @@ async fn the_agent_reports_only_to_its_token() {
 }
 
 #[tokio::test]
+async fn the_agent_runs_commands_only_when_allowed() {
+    let paths = temp_paths("agent-run");
+    let token = forge_daemon::new_agent_token(&paths.data_dir).unwrap();
+    let serve = |allow: bool| {
+        let data = paths.data_dir.clone();
+        async move {
+            let app = forge_daemon::agent_router_with(&data, allow).unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            url
+        }
+    };
+    let secrets = std::sync::Arc::new(forge_core::secrets::Secrets::fixed(&[(
+        "pc2-agent",
+        &token,
+    )]));
+    let cfg_for = |url: &str| {
+        ForgeConfig::parse(&format!(
+            "[[backends]]\nname='pc2'\nkind='ollama'\nurl='http://pc2:11434'\nagent_url='{url}'\nagent_token='secret:pc2-agent'\n"
+        ))
+        .unwrap()
+        .find("pc2")
+        .unwrap()
+        .clone()
+    };
+    let start = forge_core::agent::RemoteStart {
+        command: "echo from-the-other-pc".into(),
+        folder: String::new(),
+        minutes: 1,
+    };
+    // Reporting only: commands are refused, saying how to allow them.
+    let only = cfg_for(&serve(false).await);
+    let err = forge_core::agent::start_remote(&only, &secrets, &start)
+        .await
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("--allow-commands"), "{err:#}");
+    // Allowed: it runs there and shows here, in the Terminal panel.
+    let pc2 = cfg_for(&serve(true).await);
+    let (code, out, timed_out) =
+        forge_core::agent::run_remote_shown(&pc2, secrets.clone(), start, "Hello tool")
+            .await
+            .unwrap();
+    assert_eq!(code, Some(0));
+    assert!(!timed_out);
+    assert!(out.contains("from-the-other-pc"), "{out}");
+    let shown = forge_core::live::list()
+        .into_iter()
+        .find(|i| i.source == "Hello tool")
+        .unwrap();
+    assert!(shown.place.starts_with("pc2"), "{}", shown.place);
+    // The wrong token is refused.
+    let bad = forge_core::secrets::Secrets::fixed(&[("pc2-agent", "forge_wrong")]);
+    let err = forge_core::agent::start_remote(
+        &pc2,
+        &bad,
+        &forge_core::agent::RemoteStart {
+            command: "echo no".into(),
+            folder: String::new(),
+            minutes: 1,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("token"), "{err:#}");
+}
+
+#[tokio::test]
 async fn other_tools_and_pcs_reach_memory_with_their_own_keys() {
     // The main PC.
     let paths = temp_paths("mem-main");
@@ -485,6 +553,42 @@ async fn claude_code_hands_forge_a_job_over_mcp() {
     )
     .await;
     assert_eq!(bad["result"]["isError"], true);
+
+    // Its tools, found and run by name.
+    let (code, _) = c
+        .post(
+            "/api/tools/mine/add",
+            json!({"name": "Say hello", "command": "echo hello-{ask:Who|world}", "minutes": 1}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    let found = ask(
+        json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {
+        "name": "forge_tools", "arguments": {"query": "say hello"}}}),
+    )
+    .await;
+    let text = found["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("Say hello (My tools)") && text.contains("Needs: Who"),
+        "{text}"
+    );
+    let ran = ask(json!({"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {
+        "name": "forge_tool_run", "arguments": {"name": "say hello", "values": {"Who": "mcp"}, "wait_seconds": 20}}}))
+    .await;
+    let text = ran["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("hello-mcp") && text.contains("Exit code 0"),
+        "{text}"
+    );
+    // One that changes things shows its command first.
+    let careful = ask(json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {
+        "name": "forge_tool_run", "arguments": {"name": "docker-restart", "values": {"Container": "web"}}}}))
+    .await;
+    let text = careful["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("docker restart web") && text.contains("sure: true"),
+        "{text}"
+    );
 
     // The window lists Claude Code's session and what it would cost.
     let (_, s) = c.get("/api/sessions?days=7").await;

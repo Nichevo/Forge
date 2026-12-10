@@ -63,7 +63,7 @@ impl Daemon {
     }
 }
 
-const INSTRUCTIONS: &str = "Forge runs jobs on the person's own PCs with local models (free to run, private, slower and less capable than you). Hand it self-contained jobs that don't need you watching: drafting, summarising, boilerplate, tests, research, long batch work. Say everything the job needs in the task text; Forge's model can't see this conversation. A started task runs in the background: check it later with forge_task, or pass wait_seconds to wait for it.";
+const INSTRUCTIONS: &str = "Forge runs jobs on the person's own PCs with local models (free to run, private, slower and less capable than you). Hand it self-contained jobs that don't need you watching: drafting, summarising, boilerplate, tests, research, long batch work. Say everything the job needs in the task text; Forge's model can't see this conversation. A started task runs in the background: check it later with forge_task, or pass wait_seconds to wait for it. Forge also keeps the person's ready-made commands (Docker, Git, Ollama, conda, their own tools): find one with forge_tools and run it with forge_tool_run instead of guessing a command.";
 
 fn tools() -> Value {
     json!([
@@ -103,7 +103,20 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {}}},
         {"name": "forge_stop",
          "description": "Stop a running Forge task.",
-         "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}}
+         "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}},
+        {"name": "forge_tools",
+         "description": "Find ready-made commands on the person's PC: Forge's tools library (Docker, Git, Ollama, uv, WSL, GPU, conda), their own tools and their projects' saved commands. Search in plain words, e.g. \"container logs\" or \"free disk space\". Each shows its command, the values it needs and how careful to be.",
+         "inputSchema": {"type": "object", "properties": {
+            "query": {"type": "string", "description": "What you want to do."}}}},
+        {"name": "forge_tool_run",
+         "description": "Run one of those tools by name on the person's PC (or the other PC it is set to run on). It shows in their Forge Terminal panel and command history. A tool marked 'changes things' first answers with its exact command: check with the person, then call again with sure: true.",
+         "inputSchema": {"type": "object", "properties": {
+            "name": {"type": "string"},
+            "values": {"type": "object", "description": "The values it needs, by label, e.g. {\"Container\": \"open-webui\"}.", "additionalProperties": {"type": "string"}},
+            "project": {"type": "string", "description": "A project whose saved commands to look in first."},
+            "sure": {"type": "boolean"},
+            "wait_seconds": {"type": "integer", "description": "Wait up to this long (at most 600, default 60) for it to end."}},
+          "required": ["name"]}}
     ])
 }
 
@@ -267,6 +280,100 @@ fn describe(d: &Value) -> String {
     out
 }
 
+/// The tools found, as text for the model.
+fn describe_tools(v: &Value) -> String {
+    let mut out = Vec::new();
+    let needs = |slots: &Value| -> String {
+        let labels: Vec<String> = slots
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|x| match (x["label"].as_str(), x["pick"].as_str()) {
+                        (Some(l), Some(k)) => format!("{l} (one of the {k})"),
+                        (Some(l), None) => l.to_string(),
+                        _ => String::new(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if labels.is_empty() {
+            String::new()
+        } else {
+            format!(" Needs: {}.", labels.join(", "))
+        }
+    };
+    for t in v["mine"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(v["saved"].as_array().into_iter().flatten())
+    {
+        let place = t["project"]
+            .as_str()
+            .map_or("My tools".to_string(), |p| format!("project {p}"));
+        let pc = t["pc"]
+            .as_str()
+            .filter(|p| !p.is_empty())
+            .map(|p| format!(" Runs on {p}."))
+            .unwrap_or_default();
+        out.push(format!(
+            "- {} ({place}): `{}` {}{}{}",
+            t["name"].as_str().unwrap_or(""),
+            t["command"].as_str().unwrap_or(""),
+            t["note"].as_str().unwrap_or(""),
+            needs(&t["slots"]),
+            pc
+        ));
+    }
+    for t in v["tools"].as_array().into_iter().flatten().take(15) {
+        let risk = match t["risk"].as_str().unwrap_or("") {
+            "safe" => "only looks",
+            "changes" => "changes things",
+            _ => "starts or opens something",
+        };
+        out.push(format!(
+            "- {} [{}, {risk}]: {} `{}`{}{}",
+            t["name"].as_str().unwrap_or(""),
+            t["group"].as_str().unwrap_or(""),
+            t["what"].as_str().unwrap_or(""),
+            t["command"].as_str().unwrap_or(""),
+            needs(&t["slots"]),
+            if t["have"] == false {
+                " (its program isn't on this PC)"
+            } else {
+                ""
+            }
+        ));
+    }
+    if out.is_empty() {
+        return "No tools match. Try other words.".into();
+    }
+    format!(
+        "Run one with forge_tool_run by its name.\n{}",
+        out.join("\n")
+    )
+}
+
+/// How a tool run went, as text for the model.
+fn describe_tool_run(r: &Value) -> String {
+    if r["ran"] == false {
+        return r["said"].as_str().unwrap_or("It did not run.").to_string();
+    }
+    let line = r["line"].as_str().unwrap_or("");
+    if r["done"] != true {
+        return format!("Started `{line}`; it is still running in the person's Forge Terminal panel (session {}).", r["session"]);
+    }
+    let how = if r["timed_out"] == true {
+        "It ran out of time.".to_string()
+    } else {
+        format!("Exit code {}.", r["exit_code"])
+    };
+    format!(
+        "Ran `{line}`. {how}\n\n{}",
+        r["output"].as_str().unwrap_or("")
+    )
+}
+
 async fn call(d: &Daemon, cwd: &str, params: &Value) -> Result<String> {
     let args = &params["arguments"];
     let s = |k: &str| {
@@ -303,6 +410,23 @@ async fn call(d: &Daemon, cwd: &str, params: &Value) -> Result<String> {
             Ok(format!(
                 "Started Forge task #{n} \"{title}\" in project {project}. It runs in the background on the person's PC; check it with forge_task (id {n})."
             ))
+        }
+        "forge_tools" => {
+            let q = s("query").unwrap_or_default();
+            let v = d.get(&format!("/api/tools?q={}", urlencode(&q))).await?;
+            Ok(describe_tools(&v))
+        }
+        "forge_tool_run" => {
+            let name = s("name").context("say which tool: name")?;
+            let r = d
+                .post(
+                    "/api/tools/run-by-name",
+                    json!({"name": name, "values": args["values"], "project": s("project"),
+                           "sure": args["sure"].as_bool().unwrap_or(false),
+                           "wait_seconds": if wait == 0 { 60 } else { wait }}),
+                )
+                .await?;
+            Ok(describe_tool_run(&r))
         }
         "forge_task" => {
             let n = id()?;

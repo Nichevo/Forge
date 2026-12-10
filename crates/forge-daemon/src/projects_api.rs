@@ -458,7 +458,14 @@ fn folder_of(shared: &Shared, name: &str) -> anyhow::Result<std::path::PathBuf> 
 /// A project's saved commands and their latest runs.
 pub async fn commands(State(shared): State<Arc<Shared>>, Path(name): Path<String>) -> ApiResult {
     let store = shared.store()?;
+    let root = store.get_project(&name)?.and_then(|p| p.root);
     let list = forge_core::commands::load(&store, &name)?;
+    let (files, file_problems) = match root.as_deref() {
+        Some(r) => forge_core::commands::load_files(&forge_core::commands::project_tools_dir(
+            std::path::Path::new(r),
+        )),
+        None => (Vec::new(), Vec::new()),
+    };
     let asks: Vec<Vec<String>> = list
         .iter()
         .map(|c| forge_core::commands::asks(&c.command))
@@ -466,6 +473,8 @@ pub async fn commands(State(shared): State<Arc<Shared>>, Path(name): Path<String
     let folder = store.get_project(&name)?.and_then(|p| p.root);
     Ok(Json(json!({
         "commands": list,
+        "files": files,
+        "file_problems": file_problems,
         "asks": asks,
         "runs": forge_core::commands::runs(&store, &name)?,
         "folder": folder,
@@ -508,13 +517,14 @@ pub async fn run_command(
     let folder = folder_of(&shared, &name)?;
     let saved = {
         let store = shared.store()?;
-        forge_core::commands::load(&store, &name)?
+        let root = store.get_project(&name)?.and_then(|p| p.root);
+        forge_core::commands::project_with_files(&store, &name, root.as_deref())?
             .into_iter()
             .find(|c| c.name == b.name)
             .ok_or_else(|| anyhow::anyhow!("{name} has no saved command {}", b.name))?
     };
     let mut line = forge_core::commands::fill(&saved.command, &b.values)?;
-    if !saved.conda_env.is_empty() {
+    if !saved.conda_env.is_empty() && saved.pc.is_empty() {
         let c = forge_core::conda::find().ok_or_else(|| {
             anyhow::anyhow!(
                 "{} runs in the conda environment {}, but conda isn't on this PC",
@@ -539,7 +549,23 @@ pub async fn run_command(
     let project = name.clone();
     let id = run.id.clone();
     tokio::spawn(async move {
-        let r = forge_core::commands::run_shown(&folder, &line, saved.minutes, &saved.name).await;
+        let r = if saved.pc.is_empty() {
+            forge_core::commands::run_shown(&folder, &line, saved.minutes, &saved.name).await
+        } else {
+            match crate::toolkit_api::run_on_pc(
+                &sh,
+                &saved.pc,
+                &line,
+                "",
+                saved.minutes,
+                &saved.name,
+            )
+            .await
+            {
+                Ok((_, done)) => done.await.map_err(anyhow::Error::from),
+                Err(e) => Err(e),
+            }
+        };
         match r {
             Ok((code, output, timed_out)) => {
                 run.exit_code = code;
