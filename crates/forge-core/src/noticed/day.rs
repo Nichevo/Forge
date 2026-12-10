@@ -470,23 +470,10 @@ pub fn note_for_yesterday(
         .map(|(a, m)| format!("{} {}", a.trim_end_matches(".exe"), hours(*m)))
         .collect();
     let mut detail = format!("{} at the PC: {}.", hours(total), top.join(", "));
-    let lines: Vec<&str> = halves
-        .iter()
-        .map(|n| n.note.as_str())
-        .filter(|n| !n.is_empty())
-        .collect();
+    let lines = distinct_notes(halves.iter().map(|n| n.note.as_str()), 3);
     if !lines.is_empty() {
         detail.push('\n');
-        detail.push_str(
-            &lines
-                .iter()
-                .rev()
-                .take(4)
-                .rev()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
+        detail.push_str(&lines.join("\n"));
     }
     let out = vec![Candidate {
         key: format!("day:note:{yesterday}"),
@@ -507,6 +494,43 @@ pub fn note_for_yesterday(
     }];
     checked.found = 1;
     Ok((out, checked))
+}
+
+/// The latest few half-hour notes that say something different. A long
+/// stretch in one program gives near-identical notes ("a solid half hour
+/// focused in Claude" three times over), so a note that mostly repeats one
+/// already picked is left out. Oldest first.
+fn distinct_notes<'a>(
+    notes: impl DoubleEndedIterator<Item = &'a str>,
+    most: usize,
+) -> Vec<&'a str> {
+    fn words(s: &str) -> std::collections::HashSet<String> {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.len() > 3)
+            .map(str::to_lowercase)
+            .collect()
+    }
+    // Checked against every newer note, left out ones included, so a run
+    // of slowly drifting notes counts as one.
+    let mut seen: Vec<std::collections::HashSet<String>> = Vec::new();
+    let mut kept: Vec<&str> = Vec::new();
+    for n in notes.rev().map(str::trim).filter(|n| !n.is_empty()) {
+        if kept.len() >= most {
+            break;
+        }
+        let w = words(n);
+        let repeats = seen.iter().any(|k| {
+            let shared = w.intersection(k).count();
+            let smaller = w.len().min(k.len()).max(1);
+            shared * 2 >= smaller
+        });
+        if !repeats {
+            kept.push(n);
+        }
+        seen.push(w);
+    }
+    kept.reverse();
+    kept
 }
 
 fn hours(minutes: u32) -> String {
@@ -574,6 +598,21 @@ mod tests {
             app: app.into(),
             title: Some(title.into()),
         }
+    }
+
+    #[test]
+    fn day_summary_leaves_out_repeated_notes() {
+        let notes = [
+            "Mostly reading mail and sorting files in Explorer.",
+            "Spent a solid half hour focused in Claude \u{2014} looks like a good stretch of deep work or conversation.",
+            "You spent the whole half hour focused in Claude, no switching around \u{2014} looks like a solid stretch of work or conversation.",
+            "",
+            "Spent the whole half hour focused in Claude, likely working through a conversation or project \u{2014} nice steady focus.",
+        ];
+        let kept = distinct_notes(notes.iter().copied(), 3);
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert!(kept[0].starts_with("Mostly reading"));
+        assert!(kept[1].contains("nice steady focus"));
     }
 
     #[test]

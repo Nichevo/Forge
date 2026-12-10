@@ -12,6 +12,11 @@ file, so every pull request adds its lines under the version it will ship in.
 - **Tasks hand you the steps only you can do.** A new `hand_to_you` tool: when a command needs a password, a sign-in or a phone code (`docker login`, `gh auth login`), admin rights, or your hands, the task asks you to run it and waits, so its run slot is free. Its card shows the command with **Copy**, **Open a terminal here** (Windows Terminal in the task's folder, with the command run), **Run it in the Terminal panel**, a box for what it printed, and **I've done it, carry on** or **Skip this step**. The model then checks it worked. A command that asks for a password, or prints that it needs a terminal or admin rights, comes back to the model with a note to hand it to you instead of trying other ways around it.
 - **The last line on the card.** Home's Working now, a task's "Writing now" and an epic's new **Working now** box show each running command's last line; press it to see the command in the panel.
 
+## 0.66.3
+
+- **No stray "New output" button on Home.** A task's page shows a "New output ↓" button when more output arrives below where you are. Its style overrode the setting that hides it, so once it appeared it stayed on screen, even after you left the task, floating at the bottom of Home with nothing to scroll to. It now hides when you reach the end or leave the task, and only a task's page can show it.
+- **"Your day" doesn't repeat itself.** The day summary added the last four half-hour notes, and a long stretch in one program gives notes that say the same thing ("a solid half hour focused in Claude" three times). It now keeps up to three notes that say something different.
+
 ## 0.66.2
 
 - **Release builds stop failing on two test hiccups.** The v0.66.1 Windows build failed on a test that waited for a Noticed look: every Forge service in the test run shared one "a look is running" flag, so one service's slow look held up another's. Each service now has its own flag (on your PC there is only one service, so nothing changes there). A second test's fake model server could hand a scripted reply to a request that reached it late on a busy runner; it now waits for the request before answering.
