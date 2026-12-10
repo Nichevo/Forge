@@ -637,6 +637,8 @@ function keepPlace(main) {
   return { boxes, open, y: window.scrollY, bottom: pageAtBottom() && window.scrollY > 0, height: d.scrollHeight };
 }
 function putPlace(main, was) {
+  // Only a task's page gets the page-wide "New output" button.
+  if (view.name !== "task") hidePageNew();
   // A box that follows output starts at its newest line.
   for (const el of main.querySelectorAll(FOLLOW)) {
     if (!was || !was.boxes.has(placeKey(el, main))) el.scrollTop = el.scrollHeight;
@@ -684,7 +686,8 @@ function showPageNew() {
 window.addEventListener("scroll", () => {
   if (pageNew && pageAtBottom()) { pageNew = false; const b = document.getElementById("page-new"); if (b) b.hidden = true; }
 });
-window.addEventListener("hashchange", () => { pageNew = false; const b = document.getElementById("page-new"); if (b) b.hidden = true; });
+function hidePageNew() { pageNew = false; const b = document.getElementById("page-new"); if (b) b.hidden = true; }
+window.addEventListener("hashchange", hidePageNew);
 
 // While you are using the page (a list is open, you are typing, picking,
 // or selecting text), the 2-second redraw waits so nothing closes or moves

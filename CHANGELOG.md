@@ -4,6 +4,11 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.66.3
+
+- **No stray "New output" button on Home.** A task's page shows a "New output ↓" button when more output arrives below where you are. Its style overrode the setting that hides it, so once it appeared it stayed on screen, even after you left the task, floating at the bottom of Home with nothing to scroll to. It now hides when you reach the end or leave the task, and only a task's page can show it.
+- **"Your day" doesn't repeat itself.** The day summary added the last four half-hour notes, and a long stretch in one program gives notes that say the same thing ("a solid half hour focused in Claude" three times). It now keeps up to three notes that say something different.
+
 ## 0.66.2
 
 - **Release builds stop failing on two test hiccups.** The v0.66.1 Windows build failed on a test that waited for a Noticed look: every Forge service in the test run shared one "a look is running" flag, so one service's slow look held up another's. Each service now has its own flag (on your PC there is only one service, so nothing changes there). A second test's fake model server could hand a scripted reply to a request that reached it late on a busy runner; it now waits for the request before answering.
