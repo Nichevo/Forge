@@ -4,6 +4,14 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.70.0
+
+- **Reports: scheduled news you can read like news.** A schedule set to **Report** shows each run as a dated issue on the new **Reports** page: a one-line **In short**, what's new with its links as buttons, a small **No change** row, and what the model assumed. Flip through older issues down the side (**Hide "Nothing new"** skips the quiet days). Score, steps, checklist and tokens are folded under **How this issue was made**, and **Ask about this issue** opens the task. The **Reports** link appears in the sidebar once a schedule is set to Report, with a count of new issues.
+- **What sends a schedule to Reports is one switch.** Each schedule's page has **Show results as: Report or Task**, with why it is set that way, and your pick always wins. The starter news schedules (Local AI news, NZ tech news, Forge repo check, Power vs cloud, What I asked this week, Week wrap-up) start as Report; every other schedule stays a Task until you switch it. Forge marks a repeating schedule whose ask reads like news with **Task · report?** on the Schedules list and suggests it on Reports, with its reason, but never switches one by itself. One-off tasks, epics, a watch schedule's cheap checks and rounds schedules never go to Reports.
+- **Reports are written to be read.** A schedule set to Report is asked to write each answer as an issue: an In short line, then items marked NEW or NO CHANGE with their links. An answer in another shape still reads cleanly.
+- **Home and the task page point the way.** Home gets a **Today's reports** box with each report's newest headline (a dot means unread), and issues no longer fill **Results to read** unless you marked them important; a run that fails still shows there. A task that is an issue of a report says so at the top, with **Open in Reports** and **Show as task instead**.
+- **Links in answers work.** Every answer now shows `[name](address)` links and bare web addresses as links that open in your browser, instead of raw text, and numbered lists show as lists.
+
 ## 0.67.0
 
 - **A Terminal panel on every page.** Every command a task runs now shows as it prints, on this PC or in a container, waited for or in the background: no more waiting for a command to end to see what it did. The panel sits at the bottom of every page with a tab per command, and hides to a thin bar that still says what's running and whether anything waits for you. Simple pages start with it hidden, Deep pages with it open; each page remembers what you pick, and Ctrl+` shows or hides it. **Pop out** opens it in a window of its own, and **This PC › Terminal** lists every command of the last hour.

@@ -646,6 +646,7 @@ async function task(id, fresh) {
     t.backend === "you" && t.status !== "done" && h("button", { title: "Go ahead with the defaults written in this step", onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: "Go ahead with the defaults written in this step." }), "Going with the defaults") }, "Go with the defaults"),
     t.backend === "you" && t.status !== "done" && h("button", { title: "You did it yourself; what is in the reply box is kept as what you did", onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: message.value }), "Marked done") }, "Mark done"));
   return h("div", {},
+    reportStrip(t),
     h("div", { class: "row spread" },
       h("h1", {}, "#" + t.id + " " + t.title),
       h("span", { class: "row", style: "gap:6px" }, !t.epic_id && !t.parent_id && starButton(t.id, d.important), runsInBadge(t.sandbox, !!t.epic_id, d.containment), pill(t.status, d.closed))),

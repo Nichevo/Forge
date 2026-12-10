@@ -280,17 +280,22 @@ function markdownInner(text, runId, taskId) {
     }
     const heading = line.match(/^(#{1,4})\s+(.*)/);
     const img = line.match(/^!\[([^\]]*)\]\(([^)\s]+)\)\s*$/);
-    const item = line.match(/^\s*[-*]\s+(.*)/);
+    const item = line.match(/^\s*[-*•]\s+(.*)/);
+    const numbered = !item && line.match(/^\s*(\d{1,3})[.)]\s+(.*)/);
     if (heading) {
       flush(); list = null;
       // The page's own title repeats the task's name, shown above already.
       if (heading[1].length > 1) out.append(h("h3", {}, inline(heading[2], taskId)));
     }
     else if (img) { flush(); list = null; out.append(picture(runId, img[2], img[1])); }
-    else if (item) {
+    else if (item || numbered) {
       flush();
-      if (!list) { list = h("ul", {}); out.append(list); }
-      list.append(h("li", {}, inline(item[1], taskId)));
+      const tag = item ? "UL" : "OL";
+      if (!list || list.tagName !== tag) {
+        list = h(tag.toLowerCase(), numbered && numbered[1] !== "1" ? { start: numbered[1] } : {});
+        out.append(list);
+      }
+      list.append(h("li", {}, inline(item ? item[1] : numbered[2], taskId)));
     } else if (!line.trim()) { flush(); list = null; }
     else { list = null; para.push(line.trim()); }
   }
@@ -326,8 +331,14 @@ function inline(text, taskId) {
   const parts = [];
   // Bold, code, and maths: \( … \), or $ … $ with no space inside its
   // ends and no figure after it (so "$5 and $10" stays money).
-  const re = /(\*\*[^*]+\*\*|`[^`]+`|\\\(.+?\\\)|\$(?=[^\s\d$])[^$\n]*?[^\s$\\]\$(?!\d)|\$[a-zA-Z]\$)/g;
+  const re = /(\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)|\*\*[^*]+\*\*|`[^`]+`|\\\(.+?\\\)|\$(?=[^\s\d$])[^$\n]*?[^\s$\\]\$(?!\d)|\$[a-zA-Z]\$)/g;
   const plain = (t) => {
+    for (const c of urlPieces(t)) {
+      if (typeof c !== "string") { parts.push(webLink(c.url, linkName(c.url))); continue; }
+      cited(c);
+    }
+  };
+  const cited = (t) => {
     for (const c of citePieces(t, mdSources)) {
       if (typeof c !== "string") { parts.push(citeChip(c)); continue; }
       if (!taskId) { parts.push(c); continue; }
@@ -338,7 +349,12 @@ function inline(text, taskId) {
   while ((m = re.exec(text))) {
     if (m.index > last) plain(text.slice(last, m.index));
     const tok = m[0];
-    if (tok.startsWith("**")) parts.push(h("strong", {}, tok.slice(2, -2)));
+    if (tok.startsWith("[")) {
+      const close = tok.indexOf("](");
+      const url = tok.slice(close + 2, -1);
+      const label = tok.slice(1, close);
+      parts.push(webLink(url, /^https?:\/\//.test(label) ? linkName(url) : label));
+    } else if (tok.startsWith("**")) parts.push(...boldPieces(tok.slice(2, -2)));
     else if (tok.startsWith("\\(")) parts.push(maths(tok.slice(2, -2), false));
     else if (tok.startsWith("$")) parts.push(maths(tok.slice(1, -1), false));
     else {
@@ -350,6 +366,38 @@ function inline(text, taskId) {
   }
   if (last < text.length) plain(text.slice(last));
   return parts;
+}
+
+// A web link from an answer: opens outside Forge.
+function webLink(url, label) {
+  return h("a", { href: url, target: "_blank", rel: "noopener noreferrer", class: "web-link", title: url }, label);
+}
+// Bold text that holds a link: **[name](url)**.
+function boldPieces(text) {
+  const m = text.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/);
+  return [h("strong", {}, m ? webLink(m[2], m[1]) : text)];
+}
+// Bare web addresses in text, with the full stop or bracket after one
+// left as text.
+function urlPieces(text) {
+  const out = [];
+  const re = /https?:\/\/[^\s<>()"']+[^\s<>()"'.,;:!?]/g;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    out.push({ url: m[0] });
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+// A short name for a web address: "github.com · releases/tag/b13104".
+function linkName(url) {
+  const m = String(url).match(/^https?:\/\/([^/?#]+)([^?#]*)/);
+  if (!m) return url;
+  const host = m[1].replace(/^www\./, "");
+  const tail = m[2].split("/").filter(Boolean).slice(-2).join("/");
+  return tail ? host + " · " + tail : host;
 }
 
 // ---------- Citations ----------

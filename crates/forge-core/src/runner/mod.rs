@@ -599,6 +599,13 @@ pub async fn run_task<H: RunHooks>(
         about.push_str("\n\n");
         about.push_str(crate::schedule_plan::GUIDE);
     }
+    // A schedule shown as a Report: write the answer as one issue.
+    if let Some(name) = crate::reports::schedule_of(task.batch.as_deref()) {
+        if crate::reports::report_names(store).is_ok_and(|r| r.contains(name)) && !planning {
+            about.push_str("\n\n");
+            about.push_str(crate::reports::WRITE_GUIDE);
+        }
+    }
     if let Some(rules) = crate::rules::paragraph(store, &task.project) {
         about.push_str("\n\n");
         about.push_str(&rules);

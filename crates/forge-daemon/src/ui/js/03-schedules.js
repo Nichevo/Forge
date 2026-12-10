@@ -64,13 +64,24 @@ function schedActions(sc) {
   return h("div", { class: "row sched-actions" }, btns);
 }
 
+// Report or Task: a Report badge opens its issues; a schedule Forge
+// thinks reads like news gets a "report?" badge that opens the switch.
+function showAsBadge(sc) {
+  const c = sc.show_as;
+  if (!c) return "";
+  if (c.report) return h("a", { class: "pill show-report", href: "#/reports/" + encodeURIComponent(sc.name), title: c.why + " Open its issues." }, "Report");
+  if (c.suggest) return h("a", { class: "pill show-maybe", href: "#/schedules/" + encodeURIComponent(sc.name), title: "Shown as a task. " + c.suggest + " Open it to switch to Report." }, "Task · report?");
+  return "";
+}
+
 function schedRow(sc) {
   return h("div", { class: "card sched-row" + (sc.status.key === "needs-you" ? " attention" : "") + (sc.enabled || sc.status.key === "needs-you" ? "" : " off") },
     schedGlyph(sc.kind),
     h("div", { class: "grow sched-main" },
       h("div", { class: "row" },
         h("a", { class: "sched-title", href: "#/schedules/" + encodeURIComponent(sc.name) }, sc.template.title),
-        h("span", { class: "pill sched-" + sc.status.key }, sc.status.label)),
+        h("span", { class: "pill sched-" + sc.status.key }, sc.status.label),
+        showAsBadge(sc)),
       h("div", { class: "small" }, h("strong", {}, sc.kind_label), " · ", sc.summary),
       h("div", { class: "small muted" }, sc.now_line),
       sc.probe_line && h("div", { class: "tiny muted" }, "👁 " + sc.probe_line),
@@ -521,6 +532,10 @@ async function scheduleDetail(name) {
     h("div", { class: "card" }, h("div", {}, sc.summary), h("div", { class: "small muted", style: "margin-top:4px" }, sc.now_line), sc.quiet_note && h("div", { class: "small warn-text" }, sc.quiet_note),
       sc.probe_line && h("div", { class: "small", style: "margin-top:4px" }, "👁 " + sc.probe_line),
       p.why ? h("div", { class: "small", style: "margin-top:4px" }, "Why: " + p.why) : null),
+    sc.show_as && h("div", { class: "card show-as-card" },
+      h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "Show results as"),
+        sc.show_as.report && h("a", { class: "small", href: "#/reports/" + encodeURIComponent(name) }, "Read its issues ›")),
+      showAsSwitch(name, sc.show_as, () => render(true))),
     h("div", { class: "grid tiles", style: "margin-top:12px" },
       h("div", { class: "card tile" }, h("h3", { style: "margin-top:0" }, "Stop rules"), meters),
       h("div", { class: "card tile" }, h("h3", { style: "margin-top:0" }, "Next"), h("div", { class: "big" }, sc.next_local || (st.finished ? "Finished" : sc.runs.length && sc.runs[0].outcome === "running" ? "After this run" : sc.enabled ? "–" : "Paused")),
