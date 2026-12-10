@@ -285,13 +285,7 @@ pub(super) async fn set_up_tools(
     }
     // Your saved commands for the project, then My tools: run_saved runs
     // one by name, through the same checks as any command.
-    let mut saved = crate::commands::load(store, &task.project).unwrap_or_default();
-    for t in crate::commands::load_mine(store).unwrap_or_default() {
-        if !saved.iter().any(|s| s.name.eq_ignore_ascii_case(&t.name)) {
-            saved.push(t);
-        }
-    }
-    toolbox.saved_commands = saved;
+    toolbox.saved_commands = saved_for(store, env, &task.project);
     // Reference docs linked to this task, its role, its project or all work.
     // Your own files are not searched by cloud models.
     match crate::docs::Links::load(store) {
@@ -416,4 +410,22 @@ async fn check_container(
             .detail(c.failures()),
         );
     }
+}
+
+/// The project's saved commands (and its tool files), then My tools (and
+/// the tools folder): what run_saved can run by name.
+fn saved_for(store: &Store, env: &Env, project: &str) -> Vec<crate::commands::Saved> {
+    let root = store
+        .get_project(project)
+        .ok()
+        .flatten()
+        .and_then(|p| p.root);
+    let mut saved =
+        crate::commands::project_with_files(store, project, root.as_deref()).unwrap_or_default();
+    for t in crate::commands::mine_with_files(store, &env.data_dir).unwrap_or_default() {
+        if !saved.iter().any(|s| s.name.eq_ignore_ascii_case(&t.name)) {
+            saved.push(t);
+        }
+    }
+    saved
 }

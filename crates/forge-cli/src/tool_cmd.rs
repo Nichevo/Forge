@@ -42,11 +42,12 @@ fn find(store: &Store, q: &str) -> Result<Vec<Found>> {
             out.push((score + 1, from_saved(s, group)));
         }
     };
-    for s in commands::load_mine(store)? {
+    let data_dir = forge_core::config::data_dir()?;
+    for s in commands::mine_with_files(store, &data_dir)? {
         add(&s, "My tools".into());
     }
     for p in store.list_projects()? {
-        for s in commands::load(store, &p.name)? {
+        for s in commands::project_with_files(store, &p.name, p.root.as_deref())? {
             add(&s, p.name.clone());
         }
     }
@@ -197,6 +198,7 @@ mod tests {
                 note: String::new(),
                 conda_env: String::new(),
                 group: String::new(),
+                ..Default::default()
             },
         )
         .unwrap();

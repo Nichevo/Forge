@@ -47,7 +47,8 @@ function bookRow(b, active) {
   return h("div", { class: "card" },
     h("div", { class: "row spread" },
       h("div", {}, h("strong", {}, b.name), b.project ? h("span", { class: "chip small", style: "margin-left:6px" }, b.project) : "",
-        b.note ? h("div", { class: "muted small" }, b.note) : ""),
+        b.note ? h("div", { class: "muted small" }, b.note) : "",
+        b.every_words ? h("div", { class: "muted small" }, "⏱ Starts by itself " + b.every_words.toLowerCase() + " (see Schedules)") : ""),
       h("div", { class: "row" },
         going ? h("span", { class: "muted small" }, "Running now")
           : h("button", { type: "button", class: "small primary", onclick: act(() => api("POST", "/api/runbooks/start", { name: b.name }), "Started " + b.name) }, "Start"),
@@ -66,6 +67,7 @@ function bookForm() {
   const project = h("select", { onchange: (e) => { d.project = e.target.value; } }, h("option", { value: "" }, "None"),
     ...projects.map((p) => h("option", { value: p.name, selected: p.name === d.project }, p.name)));
   const folder = h("input", { type: "text", value: d.folder, placeholder: "else the project's folder, else Forge's data folder", oninput: (e) => { d.folder = e.target.value; } });
+  const every = h("input", { type: "text", value: d.every || "", placeholder: "Only when I press Start, or e.g. on the 1st of every month at 9am", oninput: (e) => { d.every = e.target.value; } });
   if (!condaCache.names) condaNames().then(() => render()).catch(() => {});
   const stepRow = (s, i) => {
     const kind = h("select", { onchange: (e) => { s.kind = e.target.value; render(); } },
@@ -99,7 +101,7 @@ function bookForm() {
   }, "Runbook removed");
   return h("div", { class: "card" },
     h("h3", { style: "margin-top:0" }, books.editing ? "Edit " + books.editing : "New runbook"),
-    h("div", { class: "grid tool-values" }, field("Name", name), field("Project", project), field("Folder", folder)),
+    h("div", { class: "grid tool-values" }, field("Name", name), field("Project", project), field("Folder", folder), field("Starts by itself", every)),
     field("Note", note),
     h("label", { style: "margin-top:8px" }, "Steps"),
     ...d.steps.map(stepRow),

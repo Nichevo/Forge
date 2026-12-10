@@ -421,6 +421,8 @@ async function schedules(arg) {
       h("span", { class: "small muted" }, "Last runs: ", h("span", { class: "dot ok" }), " worked ", h("span", { class: "dot warn" }), " not yet ", h("span", { class: "dot bad" }), " failed ", h("span", { class: "dot none" }), " skipped")),
     shown.length ? shown.map(schedRow) : empty(list.length ? "Nothing here with this filter." : "No schedules yet. Press New schedule, or ask: “every weekday at 7am, summarise …”."),
     ideas && ideasToTry(ideas),
+    h("h2", {}, "Tools and runbooks on a timetable"),
+    timetableCard(),
     h("h2", {}, "Started by events"),
     eventsCard(),
     h("h2", {}, "Quiet hours"),
@@ -429,6 +431,28 @@ async function schedules(arg) {
       h("div", { class: "row" }, quiet,
         h("button", { onclick: act(() => api("POST", "/api/quiet-hours", { hours: quiet.value }), (r) => r.quiet_hours ? "Quiet hours set" : "Quiet hours off") }, "Save"),
         status.quiet_hours && h("button", { class: "small", onclick: act(() => api("POST", "/api/quiet-hours", { hours: "" }), "Quiet hours off") }, "Turn off"))));
+}
+
+// My tools, saved commands and runbooks that run by themselves. Loaded on
+// its own so a slow list never holds the page.
+function timetableCard() {
+  const box = h("div", { class: "card" }, h("div", { class: "muted small" }, "Loading…"));
+  api("GET", "/api/timetable").then((r) => {
+    const list = r.entries.filter((e) => inProject(e.project));
+    const words = { done: "worked", failed: "failed", started: "started a run", skipped: "skipped: the last run hadn't finished", running: "running now", waiting: "not run yet" };
+    refill(box,
+      h("p", { class: "small muted", style: "margin-top:0" }, "Commands and runbooks that run by themselves: set Runs by itself on a tool in Library › Tools or on a runbook in Library › Runbooks. They show in the Terminal panel and This PC › History; you get a notification when one fails."),
+      list.length ? h("div", { class: "table-wrap" }, h("table", {},
+        h("tr", {}, h("th", {}, "What"), h("th", {}, "When"), h("th", {}, "Next"), h("th", {}, "Last time")),
+        list.map((e) => h("tr", {},
+          h("td", {}, h("a", { href: e.kind === "runbook" ? "#/runbooks" : "#/tools" }, e.name),
+            h("div", { class: "muted small" }, (e.kind === "runbook" ? "Runbook" : e.project ? "Saved in " + e.project : "My tools"))),
+          h("td", { class: "small" }, e.when),
+          h("td", { class: "small" }, e.next ? new Date(e.next).toLocaleString() : "–"),
+          h("td", { class: "small" }, e.last && e.last.at && e.last.result !== "waiting" ? [h("span", { class: "dot " + (e.last.result === "failed" ? "bad" : e.last.result === "skipped" ? "none" : "ok") }), " " + (words[e.last.result] || e.last.result) + " " + ago(e.last.at), e.last.note ? h("div", { class: "muted" }, shortText(e.last.note, 120)) : ""] : "Not yet")))))
+        : empty("Nothing yet."));
+  }).catch((e) => refill(box, h("p", { class: "muted small" }, e.message)));
+  return box;
 }
 
 // Event triggers: a webhook call, a forwarded email or a GitHub label

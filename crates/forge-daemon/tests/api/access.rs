@@ -486,6 +486,42 @@ async fn claude_code_hands_forge_a_job_over_mcp() {
     .await;
     assert_eq!(bad["result"]["isError"], true);
 
+    // Its tools, found and run by name.
+    let (code, _) = c
+        .post(
+            "/api/tools/mine/add",
+            json!({"name": "Say hello", "command": "echo hello-{ask:Who|world}", "minutes": 1}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    let found = ask(
+        json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {
+        "name": "forge_tools", "arguments": {"query": "say hello"}}}),
+    )
+    .await;
+    let text = found["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("Say hello (My tools)") && text.contains("Needs: Who"),
+        "{text}"
+    );
+    let ran = ask(json!({"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {
+        "name": "forge_tool_run", "arguments": {"name": "say hello", "values": {"Who": "mcp"}, "wait_seconds": 20}}}))
+    .await;
+    let text = ran["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("hello-mcp") && text.contains("Exit code 0"),
+        "{text}"
+    );
+    // One that changes things shows its command first.
+    let careful = ask(json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {
+        "name": "forge_tool_run", "arguments": {"name": "docker-restart", "values": {"Container": "web"}}}}))
+    .await;
+    let text = careful["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("docker restart web") && text.contains("sure: true"),
+        "{text}"
+    );
+
     // The window lists Claude Code's session and what it would cost.
     let (_, s) = c.get("/api/sessions?days=7").await;
     let mine = s["sessions"]

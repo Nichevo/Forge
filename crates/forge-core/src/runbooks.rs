@@ -62,6 +62,10 @@ pub struct Runbook {
     #[serde(default)]
     pub folder: String,
     pub steps: Vec<Step>,
+    /// When it starts by itself, as a cron time; empty for only when you
+    /// press Start. Saved from plain words ("on the 1st of every month at 9am").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub every: String,
 }
 
 /// How a step went in a run.
@@ -147,6 +151,12 @@ pub fn save(store: &Store, list: &[Runbook]) -> Result<Vec<Runbook>> {
             project: b.project.trim().to_string(),
             folder: b.folder.trim().to_string(),
             steps,
+            every: if b.every.trim().is_empty() {
+                String::new()
+            } else {
+                crate::schedule::from_words(&b.every)
+                    .map_err(|e| anyhow::anyhow!("{name}: when should it start by itself: {e:#}"))?
+            },
         });
     }
     store.set_setting(BOOKS, &json!(out))?;
@@ -342,6 +352,7 @@ mod tests {
             note: String::new(),
             project: "default".into(),
             folder: String::new(),
+            every: String::new(),
             steps: vec![
                 s(Kind::Command, "docker pull invokeai"),
                 s(Kind::You, "Open InvokeAI and check a picture"),

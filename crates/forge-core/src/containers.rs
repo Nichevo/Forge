@@ -37,6 +37,9 @@ pub struct Container {
     /// Use right now (running containers).
     pub cpu: Option<String>,
     pub memory: Option<String>,
+    /// It asks Docker for the GPU (`--gpus`, or the nvidia runtime).
+    #[serde(default)]
+    pub gpu: bool,
 }
 
 /// A name Docker would take as a container's: no flags, no shell.
@@ -96,6 +99,7 @@ pub fn from_ps(v: &Value) -> Container {
         forge: label("forge.sandbox") == "container",
         cpu: None,
         memory: None,
+        gpu: false,
     }
 }
 
@@ -112,6 +116,24 @@ pub async fn list(bin: &str) -> Result<Vec<Container>> {
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .map(|v| from_ps(&v))
         .collect();
+    // Which ask for the GPU, in one look.
+    if !list.is_empty() {
+        let mut args: Vec<&str> = vec!["inspect"];
+        args.extend(list.iter().map(|c| c.id.as_str()));
+        if let Ok(text) = run(bin, &args, 20).await {
+            if let Ok(Value::Array(all)) = serde_json::from_str::<Value>(&text) {
+                for v in &all {
+                    let id = v["Id"].as_str().unwrap_or("");
+                    if let Some(c) = list
+                        .iter_mut()
+                        .find(|c| !c.id.is_empty() && id.starts_with(&c.id))
+                    {
+                        c.gpu = uses_gpu(v);
+                    }
+                }
+            }
+        }
+    }
     if list.iter().any(|c| c.state == "running") {
         if let Ok(stats) = run(bin, &["stats", "--no-stream", "--format", "{{json .}}"], 20).await {
             for v in stats
@@ -132,6 +154,68 @@ pub async fn list(bin: &str) -> Result<Vec<Container>> {
             .then(a.name.cmp(&b.name))
     });
     Ok(list)
+}
+
+/// Whether `docker inspect` of a container shows it asking for the GPU.
+pub fn uses_gpu(v: &Value) -> bool {
+    let hc = &v["HostConfig"];
+    if hc["Runtime"].as_str() == Some("nvidia") {
+        return true;
+    }
+    hc["DeviceRequests"].as_array().is_some_and(|reqs| {
+        reqs.iter().any(|r| {
+            r["Driver"].as_str() == Some("nvidia")
+                || r["Capabilities"].as_array().is_some_and(|caps| {
+                    caps.iter()
+                        .flat_map(|c| c.as_array().into_iter().flatten())
+                        .any(|c| c == "gpu")
+                })
+        })
+    })
+}
+
+/// Whether a container asks for the GPU.
+pub async fn wants_gpu(bin: &str, name: &str) -> Result<bool> {
+    let name = known(bin, name).await?;
+    let text = run(bin, &["inspect", &name], 20).await?;
+    let v: Value = serde_json::from_str(&text).context("reading docker inspect")?;
+    Ok(uses_gpu(&v[0]))
+}
+
+/// The GPU memory a container needs, by name: measured after Forge
+/// started it, or typed by you.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct VramNeed {
+    pub mb: u64,
+    /// You typed it (Forge doesn't measure over it).
+    #[serde(default)]
+    pub typed: bool,
+}
+
+const VRAM_KEY: &str = "container_vram";
+
+pub fn vram_needs(store: &Store) -> Result<HashMap<String, VramNeed>> {
+    Ok(store
+        .get_setting(VRAM_KEY)?
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default())
+}
+
+/// Note what a container needs; a measure doesn't replace what you typed.
+/// `mb` 0 forgets it.
+pub fn set_vram_need(store: &Store, name: &str, mb: u64, typed: bool) -> Result<()> {
+    check_name(name)?;
+    let mut all = vram_needs(store)?;
+    if !typed && all.get(name).is_some_and(|n| n.typed) {
+        return Ok(());
+    }
+    if mb == 0 {
+        all.remove(name);
+    } else {
+        all.insert(name.to_string(), VramNeed { mb, typed });
+    }
+    store.set_setting(VRAM_KEY, &serde_json::json!(all))?;
+    Ok(())
 }
 
 /// Start, stop or restart a container.
@@ -459,6 +543,18 @@ pub fn change(before: &Container, now: &Container) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gpu_containers_are_spotted() {
+        let gpus = serde_json::json!({"HostConfig": {"DeviceRequests": [{"Driver": "", "Count": -1, "Capabilities": [["gpu"]]}]}});
+        assert!(uses_gpu(&gpus));
+        assert!(uses_gpu(
+            &serde_json::json!({"HostConfig": {"Runtime": "nvidia"}})
+        ));
+        assert!(!uses_gpu(
+            &serde_json::json!({"HostConfig": {"DeviceRequests": null}})
+        ));
+    }
 
     #[test]
     fn docker_ps_lines_are_read() {

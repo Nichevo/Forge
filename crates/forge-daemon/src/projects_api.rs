@@ -458,7 +458,14 @@ fn folder_of(shared: &Shared, name: &str) -> anyhow::Result<std::path::PathBuf> 
 /// A project's saved commands and their latest runs.
 pub async fn commands(State(shared): State<Arc<Shared>>, Path(name): Path<String>) -> ApiResult {
     let store = shared.store()?;
+    let root = store.get_project(&name)?.and_then(|p| p.root);
     let list = forge_core::commands::load(&store, &name)?;
+    let (files, file_problems) = match root.as_deref() {
+        Some(r) => forge_core::commands::load_files(&forge_core::commands::project_tools_dir(
+            std::path::Path::new(r),
+        )),
+        None => (Vec::new(), Vec::new()),
+    };
     let asks: Vec<Vec<String>> = list
         .iter()
         .map(|c| forge_core::commands::asks(&c.command))
@@ -466,6 +473,8 @@ pub async fn commands(State(shared): State<Arc<Shared>>, Path(name): Path<String
     let folder = store.get_project(&name)?.and_then(|p| p.root);
     Ok(Json(json!({
         "commands": list,
+        "files": files,
+        "file_problems": file_problems,
         "asks": asks,
         "runs": forge_core::commands::runs(&store, &name)?,
         "folder": folder,
@@ -508,7 +517,8 @@ pub async fn run_command(
     let folder = folder_of(&shared, &name)?;
     let saved = {
         let store = shared.store()?;
-        forge_core::commands::load(&store, &name)?
+        let root = store.get_project(&name)?.and_then(|p| p.root);
+        forge_core::commands::project_with_files(&store, &name, root.as_deref())?
             .into_iter()
             .find(|c| c.name == b.name)
             .ok_or_else(|| anyhow::anyhow!("{name} has no saved command {}", b.name))?

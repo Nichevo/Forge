@@ -25,7 +25,16 @@ use crate::Shared;
 pub async fn list(State(shared): State<Arc<Shared>>) -> ApiResult {
     let store = shared.store()?;
     Ok(Json(json!({
-        "books": runbooks::load(&store)?,
+        "books": runbooks::load(&store)?
+            .into_iter()
+            .map(|b| {
+                let mut v = json!(b);
+                if !b.every.is_empty() {
+                    v["every_words"] = json!(forge_core::schedule::describe(&b.every));
+                }
+                v
+            })
+            .collect::<Vec<_>>(),
         "runs": runbooks::runs(&store)?,
         // The Terminal panel session of each command running now.
         "live": RUNNING

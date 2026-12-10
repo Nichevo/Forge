@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::{Extension, Json};
 use forge_core::containers::{self, Container};
 use forge_core::store::Device;
@@ -53,6 +53,8 @@ pub async fn list(State(shared): State<Arc<Shared>>) -> ApiResult {
         "engine": engine,
         "watched": watched.names,
         "updating": updating,
+        "vram_needs": containers::vram_needs(&shared.store()?)?,
+        "free_vram_mb": free_vram_mb(&shared),
     })))
 }
 
@@ -62,15 +64,146 @@ pub async fn why(State(shared): State<Arc<Shared>>, Path(name): Path<String>) ->
     Ok(Json(json!(containers::why(&bin, &name).await?)))
 }
 
-/// Start, stop or restart a container, on this PC only.
+/// Free GPU memory now on this PC's biggest GPU, from the last reading.
+fn free_vram_mb(shared: &Shared) -> Option<u64> {
+    let r = shared.readings.locked();
+    let g = r
+        .back()?
+        .gpus
+        .iter()
+        .max_by_key(|g| g.vram_total_mb)?
+        .clone();
+    Some(g.vram_total_mb.saturating_sub(g.vram_used_mb))
+}
+
+fn used_vram_mb(shared: &Shared) -> Option<u64> {
+    let r = shared.readings.locked();
+    r.back()?
+        .gpus
+        .iter()
+        .max_by_key(|g| g.vram_total_mb)
+        .map(|g| g.vram_used_mb)
+}
+
+/// Forge's own models loaded on this PC's Ollama, with the GPU memory each
+/// holds.
+async fn forge_models(shared: &Shared) -> Vec<(String, u64)> {
+    let mut out = Vec::new();
+    for b in shared
+        .env
+        .config
+        .backends
+        .iter()
+        .filter(|b| b.is_local() && b.kind == forge_core::backend::BackendKind::Ollama)
+    {
+        if let Ok(backend) = forge_core::backend::Backend::connect(b) {
+            if let Ok(Some(list)) = backend.loaded_models().await {
+                out.extend(list.into_iter().map(|m| (m.name, m.size_vram / 1_048_576)));
+            }
+        }
+    }
+    out
+}
+
+#[derive(Deserialize, Default)]
+pub struct ActQuery {
+    /// Start it even if it doesn't seem to fit.
+    #[serde(default)]
+    force: bool,
+    /// Unload the models on this PC's Ollama first.
+    #[serde(default)]
+    free: bool,
+}
+
+/// Start, stop or restart a container, on this PC only. Before a container
+/// that uses the GPU starts, Forge checks the GPU memory it needed last
+/// time against what is free, and says so instead of starting it into an
+/// out-of-memory crash.
 pub async fn act(
     State(shared): State<Arc<Shared>>,
     Extension(device): Extension<Device>,
     Path((name, what)): Path<(String, String)>,
+    Query(q): Query<ActQuery>,
 ) -> ApiResult {
     require_local(&device)?;
     let bin = docker_bin(&shared)?;
+    let gpu = what == "start" && containers::wants_gpu(&bin, &name).await.unwrap_or(false);
+    if gpu {
+        let need = containers::vram_needs(&shared.store()?)?
+            .get(&name)
+            .map(|n| n.mb);
+        if q.free {
+            let mut gone = 0;
+            for b in shared
+                .env
+                .config
+                .backends
+                .iter()
+                .filter(|b| b.is_local() && b.kind == forge_core::backend::BackendKind::Ollama)
+            {
+                if let Ok(backend) = forge_core::backend::Backend::connect(b) {
+                    gone += backend.unload_all().await.unwrap_or(0);
+                }
+            }
+            if gone > 0 {
+                // Give the next reading time to see the room.
+                tokio::time::sleep(Duration::from_secs(4)).await;
+            }
+        }
+        if let (Some(need), Some(free), false) = (need, free_vram_mb(&shared), q.force) {
+            if free < need {
+                return Ok(Json(json!({
+                    "ok": false,
+                    "fits": false,
+                    "need_mb": need,
+                    "free_mb": free,
+                    "models": forge_models(&shared).await,
+                })));
+            }
+        }
+    }
+    let before = used_vram_mb(&shared);
     containers::act(&bin, &name, &what).await?;
+    if gpu {
+        measure_later(shared.clone(), name.clone(), before);
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
+/// Two minutes after a GPU container starts, note how much more GPU memory
+/// is in use, as what it needs next time.
+fn measure_later(shared: Arc<Shared>, name: String, before: Option<u64>) {
+    let Some(before) = before else { return };
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        let Some(after) = used_vram_mb(&shared) else {
+            return;
+        };
+        let grew = after.saturating_sub(before);
+        if grew >= 512 {
+            if let Ok(store) = shared.store() {
+                let _ = containers::set_vram_need(&store, &name, grew, false);
+            }
+        }
+    });
+}
+
+#[derive(Deserialize)]
+pub struct VramBody {
+    /// GB it needs; 0 forgets it.
+    gb: f64,
+}
+
+/// Say how much GPU memory a container needs, on this PC only.
+pub async fn set_vram(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(name): Path<String>,
+    Json(b): Json<VramBody>,
+) -> ApiResult {
+    require_local(&device)?;
+    let mb = (b.gb.clamp(0.0, 256.0) * 1024.0).round() as u64;
+    containers::set_vram_need(&shared.store()?, &name, mb, mb > 0)?;
     Ok(Json(json!({"ok": true})))
 }
 

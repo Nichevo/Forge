@@ -1183,6 +1183,7 @@ async fn saved_commands_run_by_name_with_their_values() {
         note: String::new(),
         conda_env: String::new(),
         group: String::new(),
+        ..Default::default()
     }];
     let spec = tb
         .specs()
