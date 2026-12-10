@@ -186,6 +186,7 @@ pub fn question(reason: &str, epic_id: Option<i64>) -> Asked {
             recommended: Some(0),
             recommended_why: "later steps can see what this one makes".to_string(),
         }],
+        handoff: None,
     }
 }
 

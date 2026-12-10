@@ -60,6 +60,9 @@ pub struct Asked {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub intro: String,
     pub questions: Vec<Item>,
+    /// A step only the person can do at a terminal (`hand_to_you`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<crate::handoff::Handoff>,
 }
 
 impl Asked {
@@ -74,6 +77,7 @@ impl Asked {
                 recommended: None,
                 recommended_why: String::new(),
             }],
+            handoff: None,
         }
     }
 
@@ -108,7 +112,11 @@ impl Asked {
             return Ok(plain);
         }
         questions.truncate(MAX_QUESTIONS);
-        Ok(Asked { intro, questions })
+        Ok(Asked {
+            intro,
+            questions,
+            handoff: None,
+        })
     }
 
     /// True if any question has answers to pick from.

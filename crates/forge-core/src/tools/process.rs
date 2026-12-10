@@ -111,9 +111,14 @@ pub(crate) async fn read_capped<R: tokio::io::AsyncRead + Unpin>(stream: Option<
     let mut kept = Vec::new();
     let mut buf = [0u8; 16 * 1024];
     let mut dropped = 0usize;
+    // The window's Terminal panel shows it as it comes (see `live.rs`).
+    let tee = crate::live::TEE.try_with(|id| *id).ok();
     while let Ok(n) = r.read(&mut buf).await {
         if n == 0 {
             break;
+        }
+        if let Some(id) = tee {
+            crate::live::append(id, &buf[..n]);
         }
         let room = MAX_COMMAND_OUTPUT.saturating_sub(kept.len());
         kept.extend_from_slice(&buf[..n.min(room)]);
@@ -218,6 +223,8 @@ impl Toolbox {
             sandbox: self.sandbox.clone().filter(|_| self.contained(command)),
             secrets: self.secrets.clone(),
             workspace: self.guard.workspace().to_path_buf(),
+            task_id: self.task_id,
+            epic_id: self.epic_id,
         }
     }
 
@@ -354,12 +361,80 @@ pub(super) struct CommandRunner {
     sandbox: Option<crate::sandbox::Plan>,
     secrets: Arc<Secrets>,
     workspace: PathBuf,
+    task_id: Option<i64>,
+    epic_id: Option<i64>,
+}
+
+/// Ends a live session when the command's future ends or is dropped (a
+/// background command you stopped).
+struct EndOnDrop(u64);
+
+impl Drop for EndOnDrop {
+    fn drop(&mut self) {
+        crate::live::end(self.0, None);
+    }
+}
+
+/// The exit code at the start of a command's result, when there is one.
+fn exit_code_of(text: &str) -> Option<i32> {
+    let rest = text
+        .strip_prefix("exit code ")
+        .or_else(|| text.strip_prefix("Exit code "))?;
+    rest.split(|c: char| !c.is_ascii_digit() && c != '-')
+        .next()?
+        .parse()
+        .ok()
 }
 
 impl CommandRunner {
-    /// Run a command and return what it printed. `job` is the background
-    /// command's number, so a container command can be stopped by it.
+    /// Run a command and return what it printed, shown live in the window's
+    /// Terminal panel as it runs. `job` is the background command's number,
+    /// so a container command can be stopped by it.
     pub(super) async fn run(
+        self,
+        command: String,
+        timeout: Duration,
+        job: Option<u64>,
+    ) -> Result<String> {
+        let place = match &self.sandbox {
+            Some(p) => p.container.clone(),
+            None => self.workspace.display().to_string(),
+        };
+        let id = crate::live::open(
+            crate::live::New {
+                kind: if job.is_some() {
+                    crate::live::Kind::Background
+                } else {
+                    crate::live::Kind::Task
+                },
+                task_id: self.task_id,
+                epic_id: self.epic_id,
+                background: job,
+                title: command.clone(),
+                place,
+                contained: self.sandbox.is_some(),
+            },
+            Some(self.secrets.clone()),
+        );
+        let _end = EndOnDrop(id);
+        let r = crate::live::TEE.scope(id, self.run_here(command, timeout, job)).await;
+        let mut text = r?;
+        crate::live::end(id, exit_code_of(&text).or(Some(0)));
+        // A step only the person can do: say so, so the model hands it on
+        // instead of trying ways around it.
+        let asked_secret = crate::live::get(id).is_some_and(|i| i.asked_secret);
+        let why = if asked_secret {
+            Some("it asked for a password or a code")
+        } else {
+            crate::live::needs_person(&text)
+        };
+        if let Some(why) = why {
+            text.push_str(&crate::live::hand_note(why));
+        }
+        Ok(text)
+    }
+
+    async fn run_here(
         self,
         command: String,
         timeout: Duration,
@@ -486,11 +561,21 @@ pub(super) async fn run_process_in(
     for (k, v) in env {
         cmd.env(k, v);
     }
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+    // Shown live in the window: you can answer it there. Nobody answering
+    // closes its input after a quiet spell, as if it had none.
+    let live = crate::live::TEE.try_with(|id| *id).ok();
+    cmd.stdin(if live.is_some() {
+        std::process::Stdio::piped()
+    } else {
+        std::process::Stdio::null()
+    })
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().context("starting the command")?;
     let mut tree = TreeKill(child.id());
+    if let (Some(id), Some(stdin)) = (live, child.stdin.take()) {
+        feed_input(id, stdin, child.id());
+    }
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     // Keep at most MAX_COMMAND_OUTPUT of what the command prints, so a
@@ -516,6 +601,39 @@ pub(super) async fn run_process_in(
     tree.disarm();
     // A command may print the key it was given; it never reaches the model.
     Ok(secrets.redact(&format_process_output(&out)))
+}
+
+/// Pass what you type in the window to a command on this PC, and close
+/// its input once it sits quiet with nobody typing. Stop in the window
+/// ends it with what it started.
+fn feed_input(id: u64, mut stdin: tokio::process::ChildStdin, pid: Option<u32>) {
+    use tokio::io::AsyncWriteExt;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    crate::live::set_pipe(id, tx);
+    if let Some(pid) = pid {
+        crate::live::set_stop(id, Box::new(move || kill_tree(pid)));
+    }
+    tokio::spawn(async move {
+        while let Some(bytes) = rx.recv().await {
+            if stdin.write_all(&bytes).await.is_err() || stdin.flush().await.is_err() {
+                break;
+            }
+        }
+        // Dropping it is the end of its input.
+    });
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            match crate::live::watch(id, crate::live::ANSWER_WAIT) {
+                crate::live::Watch::Wait => {}
+                crate::live::Watch::Close => {
+                    crate::live::close_input(id);
+                    break;
+                }
+                crate::live::Watch::Done => break,
+            }
+        }
+    });
 }
 
 /// Run the command of a schedule's own check (one you typed on the

@@ -494,6 +494,10 @@ impl Toolbox {
         }
         if self.may_ask_human {
             out.push(ask_human_spec());
+            // Only where the task may run commands itself.
+            if p.shell != Mode::Off {
+                out.push(crate::handoff::spec());
+            }
         }
         if self.may_ask_space {
             out.push(spec(
