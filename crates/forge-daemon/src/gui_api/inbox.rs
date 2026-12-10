@@ -7,11 +7,11 @@ use serde::Serialize;
 /// the time it was read. A task that finishes again after that shows again.
 pub(super) const INBOX_READ: &str = "inbox_read";
 /// How far back the Inbox looks for results to read.
-pub(super) const TO_READ_DAYS: i64 = 3;
+pub(crate) const TO_READ_DAYS: i64 = 3;
 /// At most this many results to read.
 pub(super) const TO_READ_MAX: usize = 15;
 
-pub(super) fn read_marks(
+pub(crate) fn read_marks(
     store: &forge_core::Store,
 ) -> anyhow::Result<std::collections::HashMap<i64, chrono::DateTime<chrono::Utc>>> {
     Ok(match store.get_setting(INBOX_READ)? {
@@ -153,6 +153,8 @@ pub fn to_read(
     let important = Important::read(store)?;
     let now = chrono::Utc::now();
     let since = now - chrono::Duration::days(TO_READ_DAYS);
+    // Issues of schedules shown as Reports are read in Reports.
+    let reports = forge_core::reports::report_names(store)?;
     let unread: Vec<(&forge_core::store::Task, bool)> = tasks
         .iter()
         .filter(|t| {
@@ -162,6 +164,7 @@ pub fn to_read(
             ) && t.parent_id.is_none()
                 && t.epic_id.is_none()
                 && !matches!(marks.get(&t.id), Some(read) if *read >= t.updated_at)
+                && (!crate::reports_api::is_issue(t, &reports) || important.is(t))
         })
         .filter(|t| t.updated_at > since || important.keeps(t, now))
         .map(|t| (t, important.is(t)))

@@ -73,6 +73,7 @@ pub mod reading;
 pub mod recall;
 pub mod repomap;
 pub mod report;
+pub mod reports;
 pub mod reputation;
 pub mod resources;
 pub mod review;

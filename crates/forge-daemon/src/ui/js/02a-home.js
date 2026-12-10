@@ -342,7 +342,7 @@ function statusPill(s) {
 }
 
 // The boxes on Home, in your order; Edit Home shows, hides and moves them.
-const HOME_BOXES = [["needs", "Needs you", 2], ["working", "Working now", 1], ["read", "Results to read", 2], ["coming", "Coming up", 1], ["noticed", "Forge noticed", 1], ["pc", "This PC", 1], ["projects", "Projects", 1]];
+const HOME_BOXES = [["needs", "Needs you", 2], ["working", "Working now", 1], ["read", "Results to read", 2], ["reports", "Today's reports", 1], ["coming", "Coming up", 1], ["noticed", "Forge noticed", 1], ["pc", "This PC", 1], ["projects", "Projects", 1]];
 let homeEdit = false;
 function homeLayout() {
   let saved;
@@ -418,6 +418,9 @@ async function home() {
   const r = s.reading;
   const bar = (pct) => h("div", { class: "bar" }, h("div", { style: "width:" + Math.max(0, Math.min(100, pct)) + "%" }));
   const link = (href, text) => h("a", { href, class: "small" }, text);
+  // Reports: only when a schedule is set to Report or one reads like news.
+  const hasReports = !currentProject && s.reports && s.reports.count > 0;
+  const reportList = hasReports ? await reportsList().catch(() => null) : null;
   const tag = (st) => h("span", { class: "ib-tag " + (st === "done" ? "ok" : "risky") }, st === "done" ? "Done" : st === "failed" ? "Failed" : "Check");
 
   const boxes = {
@@ -446,6 +449,8 @@ async function home() {
             h("button", { class: "link small", title: "Read it: take it off this list", onclick: act(() => markRead([t.id]), "Filed away") }, "File away"))))
           : h("div", { class: "muted small" }, toRead.length ? "Nothing here with this filter." : "Nothing new to read. Finished work shows here until you open it."),
         readList.length > 8 && h("div", { class: "muted small" }, "And " + (readList.length - 8) + " more in the Inbox."))],
+    reports: () => [h("h3", {}, "Today's reports"), s.reports && s.reports.unread ? h("span", { class: "count quiet" }, s.reports.unread) : "", link("#/reports", "All reports"),
+      reportsBoxBody(reportList)],
     coming: () => [h("h3", {}, "Coming up"), link("#/schedules", "Schedules"),
       h("div", { class: "hb-body" },
         coming.length ? coming.map((i) => h("div", { class: "row spread small" },
@@ -474,7 +479,7 @@ async function home() {
   const layout = homeLayout();
   const wide = Object.fromEntries(HOME_BOXES.map(([k, , w]) => [k, w]));
   const names = Object.fromEntries(HOME_BOXES.map(([k, n]) => [k, n]));
-  const shown = layout.order.filter((k) => !layout.hidden.includes(k) && !(k === "noticed" && currentProject) && !(k === "projects" && currentProject));
+  const shown = layout.order.filter((k) => !layout.hidden.includes(k) && !(k === "noticed" && currentProject) && !(k === "projects" && currentProject) && !(k === "reports" && !reportList));
   const boxEl = (k) => {
     const parts = boxes[k]();
     const head = parts.slice(0, -1), body = parts[parts.length - 1];

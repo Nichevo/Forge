@@ -4,7 +4,7 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
-## 0.68.0
+## 0.71.0
 
 - **A tools library, so you don't have to remember commands.** Library › Tools has 50 ready-made commands for the programs on this PC: Docker (a container's last lines, why did it stop, restart, update an image, free up space), Git, Ollama, uv, WSL, the GPU and conda. Type what you want to do in your own words ("why did my container stop"). Each tool says what it does and how careful to be: **Safe** only looks, **Asks first** starts or opens something, and **Changes things** shows the exact command and waits for your yes. Values come from lists Forge fills from this PC (your containers, images, conda environments, Ollama models, WSL distributions) or a box with a default. A tool runs in the Terminal panel in a shell that stays open, so you can answer it or type more. Tools whose program isn't on this PC say so.
 - **My tools.** Your own commands for anywhere on this PC, beside each project's saved commands, with the same `{ask:Name}` boxes plus `{pick:Name=list}` lists and `{ask:Lines|200}` defaults. Add them on the Tools page, from a built-in tool (**Save to My tools**), or from the history.
@@ -14,6 +14,14 @@ file, so every pull request adds its lines under the version it will ship in.
 - **Tasks run your saved commands by name.** A new `run_saved` tool runs a project's saved command or one of My tools by name, with its values, through your usual rules and approvals, so a model uses your way of building and testing instead of guessing.
 - **`forge tool`.** Find a tool or saved command from a terminal by plain words (`forge tool container logs`), fill in its values, and run it there; anything that isn't Safe asks first.
 - Saved project commands now show their output live in the Terminal panel while they run.
+
+## 0.70.0
+
+- **Reports: scheduled news you can read like news.** A schedule set to **Report** shows each run as a dated issue on the new **Reports** page: a one-line **In short**, what's new with its links as buttons, a small **No change** row, and what the model assumed. Flip through older issues down the side (**Hide "Nothing new"** skips the quiet days). Score, steps, checklist and tokens are folded under **How this issue was made**, and **Ask about this issue** opens the task. The **Reports** link appears in the sidebar once a schedule is set to Report, with a count of new issues.
+- **What sends a schedule to Reports is one switch.** Each schedule's page has **Show results as: Report or Task**, with why it is set that way, and your pick always wins. The starter news schedules (Local AI news, NZ tech news, Forge repo check, Power vs cloud, What I asked this week, Week wrap-up) start as Report; every other schedule stays a Task until you switch it. Forge marks a repeating schedule whose ask reads like news with **Task · report?** on the Schedules list and suggests it on Reports, with its reason, but never switches one by itself. One-off tasks, epics, a watch schedule's cheap checks and rounds schedules never go to Reports.
+- **Reports are written to be read.** A schedule set to Report is asked to write each answer as an issue: an In short line, then items marked NEW or NO CHANGE with their links. An answer in another shape still reads cleanly.
+- **Home and the task page point the way.** Home gets a **Today's reports** box with each report's newest headline (a dot means unread), and issues no longer fill **Results to read** unless you marked them important; a run that fails still shows there. A task that is an issue of a report says so at the top, with **Open in Reports** and **Show as task instead**.
+- **Links in answers work.** Every answer now shows `[name](address)` links and bare web addresses as links that open in your browser, instead of raw text, and numbered lists show as lists.
 
 ## 0.67.0
 

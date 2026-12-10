@@ -816,6 +816,8 @@ async fn demo_window_for_screenshots() {
     demo_app_log(&shared);
     demo_searches(&shared);
     let (live_task, handoff) = demo_terminal(&shared);
+    let report = demo_reports(&shared);
+    println!("DEMO report task {report}");
     println!("DEMO terminal task {live_task} handoff {handoff}");
     demo_tools(&shared, &paths.data_dir);
     let token = read_local_token(&paths.data_dir).unwrap();
@@ -825,6 +827,88 @@ async fn demo_window_for_screenshots() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(5);
     tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+}
+
+/// Schedules set to Report and their issues, for screenshots: Local AI
+/// news with a week of issues (one new, one quiet day), and a schedule
+/// Forge thinks reads like news. Returns the newest issue's task.
+fn demo_reports(shared: &Shared) -> i64 {
+    use chrono::{Duration, Utc};
+    use forge_core::store::{RunResult, RunStatus, TaskStatus, TaskTemplate};
+    let store = shared.store().unwrap();
+    let news = TaskTemplate {
+        project: "inbox".into(),
+        title: "Local AI news".into(),
+        spec: "Find what is new for running AI models at home since yesterday: new releases of Ollama, llama.cpp and Open WebUI, and notable new open models that fit a 32 GB graphics card. At most 5 short points, each with its link. Say \"Nothing new\" if nothing is.".into(),
+        profile: Some("research".into()),
+        ..Default::default()
+    };
+    store
+        .add_schedule("starter-local-ai-news", "0 7 * * *", &news)
+        .unwrap();
+    let market = TaskTemplate {
+        project: "inbox".into(),
+        title: "NZX watch".into(),
+        spec: "Summarise what's new for the shares on my watch list since yesterday's close."
+            .into(),
+        ..Default::default()
+    };
+    store
+        .add_schedule("nzx-watch", "0 17 * * 1-5", &market)
+        .unwrap();
+    let issues = [
+        (6, "In short: Ollama shipped a release candidate with faster model loading.\n\n- NEW: **Ollama v0.40.22-rc1** — loads models about 20% faster from NVMe and fixes a Windows crash on long prompts. [Release notes](https://github.com/ollama/ollama/releases/tag/v0.40.22-rc1)\n- NO CHANGE: **llama.cpp** — still b13050.\n- NO CHANGE: **Open WebUI** — still v0.13.4."),
+        (5, "In short: Ollama v0.40.22 is out, and one new open model fits a 32 GB card.\n\n- NEW: **Ollama v0.40.22** — the release from Thursday's candidate, now final. [Release](https://github.com/ollama/ollama/releases/tag/v0.40.22)\n- NEW: **Muse Ember 1.1 (24B)** — an open chat model that fits a 32 GB card at Q5, with a 128k window. [Model card](https://huggingface.co/muse/ember-1.1-24b)\n- NO CHANGE: **Open WebUI** — still v0.13.4."),
+        (3, "Nothing new. Checked the Ollama, llama.cpp and Open WebUI releases pages and BenchLM's model updates."),
+        (2, "In short: Open WebUI 0.14.0 adds background commands and a better reranker.\n\n- NEW: **Open WebUI v0.14.0** — background commands, wake on change, and meaning search with a reranker. [Release](https://github.com/open-webui/open-webui/releases/tag/v0.14.0)\n- NO CHANGE: **Ollama** — still v0.40.22.\n- NO CHANGE: **llama.cpp** — still b13077."),
+        (0, "**Local AI news — new since Dec 9 (run 7, 10 Dec 07:00 NZ):**\n\n1. **llama.cpp pre-releases b13089–b13104** (all Dec 9) — nine new builds since the last report's b13077, up to **b13104** (Dec 9, 17:48 UTC), which includes a Vulkan fix for misaligned tensors in rope/rope fusion (#33234). [https://github.com/ggml-org/llama.cpp/releases/tag/b13104](https://github.com/ggml-org/llama.cpp/releases/tag/b13104)\n2. **Ollama** — nothing new; still v0.40.22 (pre-release, Dec 5). [https://github.com/ollama/ollama/releases](https://github.com/ollama/ollama/releases)\n3. **Open WebUI** — nothing new; still v0.14.0 (Dec 7, already reported). [https://github.com/open-webui/open-webui/releases](https://github.com/open-webui/open-webui/releases)\n4. **New open models** — nothing new fitting a 32 GB GPU. BenchLM's latest confirmed releases are all dated Dec 8 and are API, audio or image models. [https://benchlm.ai/model-updates](https://benchlm.ai/model-updates)\n\n**Assumption:** pre-releases count as in-scope, matching the prior six reports."),
+    ];
+    let mut read = serde_json::Map::new();
+    let mut last = 0;
+    for (days, text) in issues {
+        let t = store
+            .add_task(&forge_core::store::NewTask {
+                project: "inbox".into(),
+                title: "Local AI news".into(),
+                spec: news.spec.clone(),
+                batch: Some("schedule:starter-local-ai-news".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let run = store
+            .start_run(t.id, "main-pc", "qwen3.6:27b", None)
+            .unwrap();
+        store
+            .finish_run(run, RunStatus::Succeeded, text, None, None)
+            .unwrap();
+        store
+            .set_run_result(
+                run,
+                &RunResult {
+                    outcome: "done".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        store.set_task_status(t.id, TaskStatus::Done).unwrap();
+        store
+            .set_task_created_at(
+                t.id,
+                Utc::now() - Duration::days(days) - Duration::minutes(2),
+            )
+            .unwrap();
+        if days > 0 {
+            read.insert(
+                t.id.to_string(),
+                json!((Utc::now() + Duration::minutes(1)).to_rfc3339()),
+            );
+        }
+        last = t.id;
+    }
+    store
+        .set_setting("inbox_read", &serde_json::Value::Object(read))
+        .unwrap();
+    last
 }
 
 /// The bench's answers, for screenshots: a usual round, models ahead,

@@ -24,10 +24,14 @@ pub async fn list(State(shared): State<Arc<Shared>>) -> ApiResult {
     let store = shared.store()?;
     let now = chrono::Utc::now();
     let quiet = crate::worker::quiet_hours(&store);
+    let picks = forge_core::reports::picks(&store)?;
     let mut out = Vec::new();
     for s in store.list_schedules()? {
         let runs = store.schedule_runs(s.id, 7)?;
-        out.push(schedule_json(&s, &runs, quiet, now));
+        let mut v = schedule_json(&s, &runs, quiet, now);
+        // Report or Task, why, and Forge's suggestion.
+        v["show_as"] = json!(forge_core::reports::choice(&picks, &s));
+        out.push(v);
     }
     Ok(Json(json!(out)))
 }
@@ -423,6 +427,10 @@ pub async fn runs(State(shared): State<Arc<Shared>>, Path(name): Path<String>) -
     let runs = store.schedule_runs(s.id, 200)?;
     let now = chrono::Utc::now();
     let mut v = schedule_json(&s, &runs[..runs.len().min(7)], quiet, now);
+    v["show_as"] = json!(forge_core::reports::choice(
+        &forge_core::reports::picks(&store)?,
+        &s
+    ));
     // The brief its next run gets, for drilling in.
     v["next_brief"] = json!(schedule_plan::brief(
         &s.name,
