@@ -438,6 +438,10 @@ pub(super) enum AgentCommand {
         /// This PC (127.0.0.1) or its Tailscale address
         #[arg(long, default_value = "127.0.0.1:7172")]
         listen: String,
+        /// Also run commands the main PC sends (tools, saved commands and
+        /// runbook steps set to run on this PC)
+        #[arg(long)]
+        allow_commands: bool,
     },
 }
 
