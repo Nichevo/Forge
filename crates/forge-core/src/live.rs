@@ -290,7 +290,12 @@ pub fn read(id: u64, from: u64) -> Option<Chunk> {
     with(id, |e| {
         let skipped = from < e.start;
         let from = from.max(e.start).min(e.info.size);
-        let bytes: Vec<u8> = e.buf.iter().skip((from - e.start) as usize).copied().collect();
+        let bytes: Vec<u8> = e
+            .buf
+            .iter()
+            .skip((from - e.start) as usize)
+            .copied()
+            .collect();
         // Stop before a character that is not all here yet.
         let good = match std::str::from_utf8(&bytes) {
             Ok(_) => bytes.len(),
@@ -332,7 +337,9 @@ pub fn line_for_task(task_id: i64) -> Option<(u64, String, Option<Waiting>)> {
         .list
         .iter()
         .rev()
-        .find(|e| e.info.task_id == Some(task_id) && e.info.ended.is_none() && e.info.kind != Kind::Shell)
+        .find(|e| {
+            e.info.task_id == Some(task_id) && e.info.ended.is_none() && e.info.kind != Kind::Shell
+        })
         .map(|e| {
             (
                 e.info.id,
@@ -412,9 +419,9 @@ pub fn input(id: u64, bytes: &[u8]) -> Result<()> {
             w.flush()?;
             Ok(())
         }
-        None => bail!(
-            "this command can't take typing: it runs in a container, or its input was closed"
-        ),
+        None => {
+            bail!("this command can't take typing: it runs in a container, or its input was closed")
+        }
     }
 }
 
@@ -554,7 +561,10 @@ pub fn needs_person(output: &str) -> Option<&'static str> {
         ("no tty present", "it wants a terminal"),
         ("a terminal is required", "it wants a terminal"),
         ("cannot prompt", "it wants to ask a question"),
-        ("cannot perform an interactive login", "it wants you to sign in"),
+        (
+            "cannot perform an interactive login",
+            "it wants you to sign in",
+        ),
         ("requires elevation", "it needs admin rights"),
         ("run as administrator", "it needs admin rights"),
         ("administrator privileges", "it needs admin rights"),
@@ -564,7 +574,10 @@ pub fn needs_person(output: &str) -> Option<&'static str> {
         ("please log in", "it wants you to sign in"),
         ("not logged in", "it wants you to sign in"),
         ("gh auth login", "it wants you to sign in to GitHub"),
-        ("unauthorized: authentication required", "it wants you to sign in"),
+        (
+            "unauthorized: authentication required",
+            "it wants you to sign in",
+        ),
     ];
     SIGNS
         .iter()
@@ -629,7 +642,9 @@ impl Shell {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
         match (self, first) {
             (Shell::PowerShell, None) => s(&["powershell.exe", "-NoLogo"]),
-            (Shell::PowerShell, Some(c)) => s(&["powershell.exe", "-NoLogo", "-NoExit", "-Command", c]),
+            (Shell::PowerShell, Some(c)) => {
+                s(&["powershell.exe", "-NoLogo", "-NoExit", "-Command", c])
+            }
             (Shell::Cmd, None) => s(&["cmd.exe"]),
             (Shell::Cmd, Some(c)) => s(&["cmd.exe", "/K", c]),
             (Shell::Wsl, None) => s(&["wsl.exe"]),
@@ -707,8 +722,14 @@ pub fn open_shell(ask: ShellAsk, secrets: Option<Arc<Secrets>>) -> Result<u64> {
         .spawn_command(cmd)
         .with_context(|| format!("starting {}", argv[0]))?;
     drop(pair.slave);
-    let mut reader = pair.master.try_clone_reader().context("reading the terminal")?;
-    let writer = pair.master.take_writer().context("writing to the terminal")?;
+    let mut reader = pair
+        .master
+        .try_clone_reader()
+        .context("reading the terminal")?;
+    let writer = pair
+        .master
+        .take_writer()
+        .context("writing to the terminal")?;
     let killer = Mutex::new(child.clone_killer());
     let master = Mutex::new(pair.master);
     let (place, contained) = match &ask.shell {
@@ -847,7 +868,9 @@ mod tests {
     #[test]
     fn questions_are_spotted_and_sorted() {
         assert_eq!(
-            prompt_in("Snapshot file changed. Update snapshots? [y/N] ").unwrap().0,
+            prompt_in("Snapshot file changed. Update snapshots? [y/N] ")
+                .unwrap()
+                .0,
             Wants::YesNo
         );
         assert_eq!(prompt_in("Password: ").unwrap().0, Wants::Secret);
@@ -856,7 +879,10 @@ mod tests {
             Wants::Secret
         );
         assert_eq!(prompt_in("Project name?").unwrap().0, Wants::Text);
-        assert!(prompt_in("Compiling foo v0.1\n").is_none(), "a finished line");
+        assert!(
+            prompt_in("Compiling foo v0.1\n").is_none(),
+            "a finished line"
+        );
         assert!(prompt_in("Downloading 40%").is_none());
         assert_eq!(
             prompt_in("\x1b[33mContinue? [y/N]\x1b[0m ").unwrap().1,
@@ -866,7 +892,10 @@ mod tests {
 
     #[test]
     fn signs_of_needing_a_person() {
-        assert!(needs_person("Error: Cannot perform an interactive login from a non TTY device").is_some());
+        assert!(
+            needs_person("Error: Cannot perform an interactive login from a non TTY device")
+                .is_some()
+        );
         assert!(needs_person("The requested operation requires elevation.").is_some());
         assert!(needs_person("all 12 tests passed").is_none());
     }

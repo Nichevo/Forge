@@ -267,8 +267,15 @@ const GROUPS: &[(&[&str], &[&str])] = &[
     (
         &["hand_to_you"],
         &[
-            "sign in", "log in", "login", "password", "admin", "sudo", "install driver",
-            "2fa", "auth",
+            "sign in",
+            "log in",
+            "login",
+            "password",
+            "admin",
+            "sudo",
+            "install driver",
+            "2fa",
+            "auth",
         ],
     ),
     (

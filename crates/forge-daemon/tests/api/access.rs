@@ -648,3 +648,78 @@ async fn a_task_waiting_for_an_approval_lets_the_next_one_run() {
     let t = wait_for_status(&c, first["id"].as_i64().unwrap(), "done").await;
     assert_eq!(t["runs"][0]["output"], "First done");
 }
+
+/// The Terminal panel: your shell opens and takes typing on this PC; a
+/// paired phone can read output but never type or open a shell.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_terminal_panel_is_this_pc_only_for_typing() {
+    let paths = temp_paths("terminal");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths, "").await;
+    let http = reqwest::Client::new();
+    let local = Client {
+        base: base.clone(),
+        token: read_local_token(&data).unwrap(),
+        http: http.clone(),
+    };
+    let (code, opened) = local
+        .post("/api/terminal/shell", json!({"shell": "sh", "folder": data.display().to_string(), "command": "echo panel-ready"}))
+        .await;
+    assert_eq!(code, 200, "{opened}");
+    let id = opened["id"].as_u64().unwrap();
+    let mut seen = String::new();
+    for _ in 0..100 {
+        let (_, c) = local.get(&format!("/api/terminal/{id}?from=0")).await;
+        seen = c["data"].as_str().unwrap_or("").to_string();
+        if seen.contains("panel-ready") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(seen.contains("panel-ready"), "{seen}");
+    let (code, _) = local
+        .post(
+            &format!("/api/terminal/{id}/input"),
+            json!({"text": "echo typed-$((2+2))\n"}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    for _ in 0..100 {
+        let (_, c) = local.get(&format!("/api/terminal/{id}?from=0")).await;
+        seen = c["data"].as_str().unwrap_or("").to_string();
+        if seen.contains("typed-4") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(seen.contains("typed-4"), "{seen}");
+    let (_, list) = local.get("/api/terminal").await;
+    assert_eq!(list["shells"], 1);
+
+    let (_, paired) = local.post("/api/devices", json!({"name": "phone"})).await;
+    let phone = Client {
+        base,
+        token: paired["token"].as_str().unwrap().into(),
+        http,
+    };
+    assert_eq!(
+        phone.get(&format!("/api/terminal/{id}?from=0")).await.0,
+        200
+    );
+    let (code, _) = phone
+        .post(
+            &format!("/api/terminal/{id}/input"),
+            json!({"text": "ls\n"}),
+        )
+        .await;
+    assert_eq!(code, 403);
+    let (code, _) = phone
+        .post("/api/terminal/shell", json!({"shell": "sh"}))
+        .await;
+    assert_eq!(code, 403);
+    let (code, _) = local
+        .post(&format!("/api/terminal/{id}/stop"), json!({}))
+        .await;
+    assert_eq!(code, 200);
+}

@@ -417,7 +417,9 @@ impl CommandRunner {
             Some(self.secrets.clone()),
         );
         let _end = EndOnDrop(id);
-        let r = crate::live::TEE.scope(id, self.run_here(command, timeout, job)).await;
+        let r = crate::live::TEE
+            .scope(id, self.run_here(command, timeout, job))
+            .await;
         let mut text = r?;
         crate::live::end(id, exit_code_of(&text).or(Some(0)));
         // A step only the person can do: say so, so the model hands it on

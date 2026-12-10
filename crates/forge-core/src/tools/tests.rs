@@ -724,7 +724,10 @@ async fn commands_show_live_and_say_when_they_need_you() {
         .expect("a live session for the command");
     assert!(s.ended.is_some());
     assert_eq!(s.exit_code, Some(0));
-    assert!(crate::live::read(s.id, 0).unwrap().data.contains("forge-live"));
+    assert!(crate::live::read(s.id, 0)
+        .unwrap()
+        .data
+        .contains("forge-live"));
 }
 
 #[cfg(unix)]

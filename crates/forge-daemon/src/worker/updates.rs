@@ -86,13 +86,14 @@ pub(crate) fn working(shared: &Shared) -> usize {
         .count()
 }
 
-/// "Update when quiet": once no task is working, start the update. Tasks
-/// waiting for your answer are queued again and ask again afterwards.
+/// "Update when quiet": once no task is working and none of your shells is
+/// open in the Terminal panel, start the update. Tasks waiting for your
+/// answer are queued again and ask again afterwards.
 pub(crate) async fn update_when_quiet(shared: Arc<Shared>) {
     loop {
         tokio::time::sleep(Duration::from_secs(10)).await;
         let asked = *shared.update_when_quiet.locked();
-        if asked.is_none() || working(&shared) > 0 {
+        if asked.is_none() || working(&shared) > 0 || forge_core::live::open_shells() > 0 {
             continue;
         }
         if let Err(e) = crate::gui_api::spawn_update(&shared, true) {
