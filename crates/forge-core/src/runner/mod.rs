@@ -1866,10 +1866,14 @@ pub async fn run_task<H: RunHooks>(
                                     })
                                     .unwrap_or_else(|e| format!("Error: {e:#}"))
                             }
-                            Ok(()) if call.name == "create_schedule" => {
-                                add_schedule_from_call(store, &task, &opts.model, &call)
-                                    .unwrap_or_else(|e| format!("Error: {e:#}"))
-                            }
+                            Ok(()) if call.name == "create_schedule" => add_schedule_from_call(
+                                store,
+                                &task,
+                                &opts.model,
+                                &call,
+                                env.config.default_profile.as_deref(),
+                            )
+                            .unwrap_or_else(|e| format!("Error: {e:#}")),
                             Ok(()) if call.name == "update_checklist" => {
                                 match checklist_from_call(&call) {
                                     Ok(items) => {

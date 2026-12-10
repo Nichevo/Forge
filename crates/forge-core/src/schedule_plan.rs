@@ -1069,4 +1069,47 @@ mod tests {
         assert!(!waits_in_command("sleep 2"));
         assert!(!waits_in_command("cargo test"));
     }
+
+    #[test]
+    fn a_news_schedule_with_no_profile_runs_with_the_web() {
+        let store = crate::store::Store::open_in_memory().unwrap();
+        let template = |spec: &str| crate::store::TaskTemplate {
+            project: "inbox".into(),
+            title: spec.chars().take(40).collect(),
+            spec: spec.into(),
+            ..Default::default()
+        };
+        let plan = Plan::default();
+        store
+            .add_schedule_with(
+                "brief",
+                "0 7 * * *",
+                &template("Generate a Morning Brief of the news from the last 24 hours."),
+                &plan,
+            )
+            .unwrap();
+        store
+            .add_schedule_with("haiku", "0 7 * * *", &template("Write a haiku."), &plan)
+            .unwrap();
+        let later = Utc::now() + Duration::days(2);
+        let profile = |name: &str, default: Option<&str>| {
+            let mut s = store.get_schedule(name).unwrap().unwrap();
+            let f = fire(&store, &mut s, later, Duration::zero(), default)
+                .unwrap()
+                .expect("due");
+            store
+                .set_task_status(f.task.id, crate::store::TaskStatus::Done)
+                .unwrap();
+            f.task.profile
+        };
+        assert_eq!(profile("brief", None).as_deref(), Some("research"));
+        assert_eq!(profile("haiku", None), None);
+        // Your default profile wins over the guess.
+        store.set_schedule_fired(1, Utc::now()).unwrap();
+        assert_eq!(profile("brief", Some("chat")), None);
+        // A profile you set on the schedule is kept.
+        store.set_schedule_profile("brief", Some("chat")).unwrap();
+        store.set_schedule_fired(1, Utc::now()).unwrap();
+        assert_eq!(profile("brief", None).as_deref(), Some("chat"));
+    }
 }

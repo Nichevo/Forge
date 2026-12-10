@@ -3,7 +3,7 @@ members = ["crates/forge-core", "crates/forge-files", "crates/forge-cli", "crate
 resolver = "2"
 
 [workspace.package]
-version = "0.73.0"
+version = "0.73.1"
 edition = "2021"
 rust-version = "1.94"
 publish = false

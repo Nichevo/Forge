@@ -625,8 +625,14 @@ pub async fn run_now(
     }
     store.set_schedule_plan(s.id, &s.plan)?;
     store.set_schedule_state(s.id, &s.state)?;
-    let fired = schedule_plan::fire(&store, &mut s, now, chrono::Duration::zero())?
-        .ok_or_else(|| anyhow::anyhow!("the schedule could not start; look at its history"))?;
+    let fired = schedule_plan::fire(
+        &store,
+        &mut s,
+        now,
+        chrono::Duration::zero(),
+        shared.env.config.default_profile.as_deref(),
+    )?
+    .ok_or_else(|| anyhow::anyhow!("the schedule could not start; look at its history"))?;
     // A timetable keeps its regular time: this run was extra.
     if s.plan.kind.uses_cron() {
         if let Some(f) = fired_before {

@@ -509,16 +509,15 @@ pub(super) async fn add_task(
     // what it may do would get the chat profile, which has no web: give it
     // the research one (read the web, write notes in its own folder).
     let mut web_why = None;
-    if b.profile.is_none()
-        && b.role.is_none()
-        && shared.env.config.default_profile.is_none()
-        && b.kind
-            .as_deref()
-            .is_none_or(|k| k == "task" || k.is_empty())
-    {
-        if let Some(why) = forge_core::permissions::web_reason(&format!("{}\n{}", b.title, b.spec))
-        {
-            b.profile = Some("research".into());
+    if b.profile.is_none() {
+        if let Some((p, why)) = forge_core::permissions::web_profile_for(
+            &b.title,
+            &b.spec,
+            b.role.as_deref(),
+            b.kind.as_deref(),
+            shared.env.config.default_profile.as_deref(),
+        ) {
+            b.profile = Some(p.into());
             web_why = Some(why);
         }
     }
@@ -641,6 +640,16 @@ pub(super) async fn allow_web(State(shared): State<Arc<Shared>>, Path(id): Path<
         now.name.clone()
     } else {
         store.set_task_profile(id, Some("research"))?;
+        // A schedule's run: its later runs get the web too.
+        if let Some(name) = task
+            .batch
+            .as_deref()
+            .and_then(|b| b.strip_prefix("schedule:"))
+        {
+            if store.get_schedule(name)?.is_some() {
+                store.set_schedule_profile(name, Some("research"))?;
+            }
+        }
         "research".to_string()
     };
     store.add_note(

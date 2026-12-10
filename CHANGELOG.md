@@ -4,6 +4,11 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.73.1
+
+- **News schedules get the web.** A schedule made from a chat (like "every weekday at 7am, give me a Morning Brief") copied the chat's permissions, which have no web, so its runs said they had no way to search. Asks for the news ("headlines", "morning brief", "the news from the last 24 hours") now count as needing the web, the same as "look up" or a link. A schedule with no permissions of its own runs with the research ones when its words need the web, including schedules you already have. Your default profile, if you set one, still wins.
+- **Allow web sticks for schedules.** "Allow web and run again" on a scheduled run also gives the schedule's later runs the web.
+
 ## 0.73.0
 
 - **Tools and runbooks on a timetable.** Give one of My tools, a project's saved command or a runbook a **Runs by itself** time in plain words ("every Sunday at 9am"). It runs in the Terminal panel (or starts a runbook run) and lands in the history; a notification says when one fails. Schedules lists them with their next and last run.
