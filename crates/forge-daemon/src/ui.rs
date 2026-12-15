@@ -43,6 +43,7 @@ const SCRIPT: &str = concat!(
     include_str!("ui/js/13c-tools.js"),
     include_str!("ui/js/13d-docker.js"),
     include_str!("ui/js/13e-runbooks.js"),
+    include_str!("ui/js/13f-editor.js"),
     include_str!("ui/js/14-start.js"),
 );
 const STYLE: &str = include_str!("ui/style.css");
@@ -54,6 +55,10 @@ const TERMINAL_CSS: &str = include_str!("ui/terminal-frame.css");
 const XTERM_JS: &str = include_str!("ui/vendor/xterm/xterm.js");
 const XTERM_CSS: &str = include_str!("ui/vendor/xterm/xterm.css");
 const XTERM_FIT: &str = include_str!("ui/vendor/xterm/addon-fit.js");
+/// CodeMirror 6 and its languages and language-server client (MIT, see
+/// ui/vendor/codemirror/LICENSES.txt), built by ui-vendor/codemirror, for
+/// the Code page. Loaded only when that page opens.
+const CODEMIRROR: &str = include_str!("ui/vendor/codemirror/codemirror.js");
 const ICON: &str = include_str!("ui/icon.svg");
 const MANIFEST: &str = include_str!("ui/manifest.webmanifest");
 /// Mermaid (MIT, see ui/vendor/mermaid.LICENSE) and the page that runs it
@@ -187,6 +192,38 @@ fn page(mime: &'static str, body: &'static str) -> Response {
         .into_response()
 }
 
+/// The main page, with a fresh nonce each time it is served. The Code
+/// page's editor (CodeMirror) adds its own `<style>` tags, which
+/// `style-src 'self'` would refuse; the nonce lets those in and nothing
+/// else, so a page script can't add styles of its own choosing.
+fn index_page() -> Response {
+    let mut bytes = [0u8; 16];
+    if getrandom::getrandom(&mut bytes).is_err() {
+        return page("text/html; charset=utf-8", INDEX);
+    }
+    let nonce: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let csp = CSP.replace(
+        "style-src 'self'",
+        &format!("style-src 'self' 'nonce-{nonce}'"),
+    );
+    let body = INDEX.replacen(
+        "<head>",
+        &format!("<head>\n<meta name=\"csp-nonce\" content=\"{nonce}\">"),
+        1,
+    );
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()),
+            (header::CONTENT_SECURITY_POLICY, csp),
+            (header::X_FRAME_OPTIONS, "DENY".to_string()),
+            (header::CACHE_CONTROL, "no-cache".to_string()),
+            (header::REFERRER_POLICY, "no-referrer".to_string()),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 fn diagram_page(mime: &'static str, body: &'static str) -> Response {
     (
         [
@@ -218,10 +255,7 @@ async fn katex_font(axum::extract::Path(name): axum::extract::Path<String>) -> R
 
 pub fn router() -> Router<Arc<Shared>> {
     Router::new()
-        .route(
-            "/",
-            get(|| async { page("text/html; charset=utf-8", INDEX) }),
-        )
+        .route("/", get(|| async { index_page() }))
         .route(
             "/app.js",
             get(|| async { page("text/javascript; charset=utf-8", SCRIPT) }),
@@ -252,6 +286,10 @@ pub fn router() -> Router<Arc<Shared>> {
             get(|| async { page("text/css; charset=utf-8", KATEX_CSS) }),
         )
         .route("/katex/fonts/:name", get(katex_font))
+        .route(
+            "/codemirror.js",
+            get(|| async { page("text/javascript; charset=utf-8", CODEMIRROR) }),
+        )
         .route(
             "/terminal-frame",
             get(|| async { terminal_page("text/html; charset=utf-8", TERMINAL) }),

@@ -443,11 +443,12 @@ function drawSidebar() {
 
 // ---------- pages and their tabs ----------
 
-// The sidebar has five places plus Settings. Pages that used to have their
+// The sidebar has six places plus Settings (Code is the sixth). Pages that used to have their
 // own sidebar link are tabs inside one of them; their old links still work.
 const PAGE_GROUPS = [
   { nav: "home", tabs: [["home", "#/", "Home"], ["inbox", "#/inbox", "Inbox"], ["noticed", "#/noticed", "Noticed"]] },
   { nav: "tasks", tabs: [["tasks", "#/tasks", "List"], ["board", "#/board", "Board"], ["epics", "#/epics", "Epics"], ["activity", "#/activity", "Activity"]] },
+  { nav: "editor", tabs: [] },
   { nav: "schedules", tabs: [] },
   // Shown in the sidebar only once a schedule is set to Report.
   { nav: "reports", tabs: [] },
@@ -475,6 +476,7 @@ function pageTabs(name) {
 const JUMP_PAGES = [
   ["Home", "#/", "Ask, what needs you, what's running, what to read"], ["Inbox", "#/inbox", "Every item in one list, with a reading pane and keys"], ["Noticed", "#/noticed", "Home"], ["New ask", "#/", "Press N"],
   ["Tasks", "#/tasks", "Tasks"], ["Board", "#/board", "Tasks: where work runs"], ["Epics", "#/epics", "Tasks"], ["Activity", "#/activity", "Tasks"],
+  ["Code", "#/editor", "Edit and run your own code: Python, Rust and more"],
   ["Schedules", "#/schedules", "Day, week and list"], ["Quiet hours", "#/schedules", "Schedules"], ["Reports", "#/reports", "Schedules set to Report, read like news"],
   ["Memory", "#/memory", "Library"], ["Docs", "#/docs", "Library"], ["Mockups", "#/mockups", "Library"], ["Playbooks", "#/playbooks", "Library"], ["Tools", "#/tools", "Library: ready-made commands for Docker, Git, Ollama, uv, WSL, the GPU and conda, and My tools"], ["Runbooks", "#/runbooks", "Library: jobs done in steps, saved to do again"], ["Why Forge does this", "#/research", "Library: the research behind Forge's choices"],
   ["This PC", "#/system", "Live use"], ["AI use", "#/ai-use", "This PC: every app's model use, driver resets and crashes"], ["Models", "#/models", "This PC"], ["Health", "#/health", "This PC: how Forge is doing, tool use"], ["Containers", "#/containers", "This PC"], ["Terminal", "#/terminal", "This PC: every command as it runs, and your own shells (Ctrl+`)"], ["Command history", "#/history", "This PC: every command run, 90 days: rerun or save as a tool"], ["Environments", "#/environments", "This PC: your conda environments"],
@@ -549,7 +551,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { research, home, inbox, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, reports: reportsPage, playbooks, models, memory, docs: docsPage, containers, terminal: terminalPage, tools: toolsPage, runbooks: runbooksPage, history: historyPage, environments: environmentsPage, health, system, "ai-use": aiUsePage, problems, settings, updates: updatesPage, schedules, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
+  const views = { research, home, inbox, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, reports: reportsPage, playbooks, models, memory, docs: docsPage, containers, terminal: terminalPage, tools: toolsPage, runbooks: runbooksPage, history: historyPage, environments: environmentsPage, health, system, "ai-use": aiUsePage, problems, settings, updates: updatesPage, schedules, editor: codePage, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
   const fn = views[view.name] || home;
   try {
     let node = await fn(view.arg, fresh);
