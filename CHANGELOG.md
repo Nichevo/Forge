@@ -4,6 +4,17 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.74.0
+
+- **A Code page for your own coding.** A new **Code** link in the sidebar opens a calm editor: a file list, tabs and the code, nothing else in Simple view. Open a project's folder, an epic's folder, any folder on this PC, or Forge's scratch folder. Files save by themselves a moment after you stop typing; a file changed on disk meanwhile (by a task, say) is never written over, and you pick whose text to keep.
+- **Earlier versions of every file.** Each save keeps the text it replaced for 30 days (up to 100 a file), in Forge's data folder. Deep view › Earlier versions › **Bring back**.
+- **Run it where it belongs.** **Run F5** runs the file in the place picked under **Runs in**: Python on this PC, the folder's .venv, a conda environment, an epic's container or a fresh container. Rust files run with cargo (the right binary or example). JavaScript, shell, PowerShell and Go files run with their usual program. Runs show in the Terminal panel.
+- **A Python prompt that keeps your variables.** After a Python file runs, its prompt stays open. **Run cell** (Ctrl+Enter) sends the `# %%` cell you're in, or what you selected, to that same prompt, so you can try things a piece at a time, like IDLE but with cells. Errors point at the cell's own lines.
+- **Python and Rust help.** Python gets ty (errors as you type, types on hover, go to definition) and ruff (tidy on Ctrl+S, lint in Problems). Rust gets rust-analyzer. **Tests** runs pytest or cargo test, **Check** runs the project's own check command (or ruff / cargo clippy). If a helper isn't installed, the side panel offers **Install** (uv, pip or rustup). Other languages get colouring.
+- **Open in Code** on each project and epic. Tasks in that project are told which file you have open and what you selected, so you can say "tidy the function I've selected". A banner shows when a task is working in the same folder.
+- The Code page works on this PC only; a paired phone can't read or write files through it.
+- Fixed: a command with quotes in it, opened in the Terminal panel on Windows (cmd.exe), could fail with a quoting error. It now runs from a small batch file.
+
 ## 0.73.2
 
 - **News schedules get the web.** A schedule made from a chat (like "every weekday at 7am, give me a Morning Brief") copied the chat's permissions, which have no web, so its runs said they had no way to search. Asks for the news ("headlines", "morning brief", "the news from the last 24 hours") now count as needing the web, the same as "look up" or a link. A schedule with no permissions of its own runs with the research ones when its words need the web, including schedules you already have. Your default profile, if you set one, still wins.
