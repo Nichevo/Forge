@@ -404,8 +404,13 @@ pub fn versions(data_dir: &Path, root: &Path, rel: &str) -> Result<Vec<Version>>
 /// The text of one earlier version.
 pub fn version(data_dir: &Path, root: &Path, rel: &str, id: i64) -> Result<String> {
     let p = inside(root, rel)?;
-    let f = versions_dir(data_dir, &p).join(format!("{id}.txt"));
-    std::fs::read_to_string(&f).context("that version is gone: Forge keeps 30 days of them")
+    // Picked from the folder's own list, never a path built from the id.
+    let f = version_files(&versions_dir(data_dir, &p))
+        .into_iter()
+        .find(|(ms, _)| *ms == id)
+        .map(|(_, f)| f)
+        .context("that version is gone: Forge keeps 30 days of them")?;
+    std::fs::read_to_string(&f).context("reading that version")
 }
 
 // ---------- what you have open ----------
