@@ -720,7 +720,21 @@ pub fn open_shell(ask: ShellAsk, secrets: Option<Arc<Secrets>>) -> Result<u64> {
     if !ask.folder.is_dir() {
         bail!("{} is not a folder on this PC", ask.folder.display());
     }
-    let argv = ask.shell.argv(ask.first.as_deref());
+    let argv = match (&ask.shell, ask.first.as_deref()) {
+        // cmd.exe reads `/K` with its own quoting rules, not the ones the
+        // terminal quotes arguments with, so a first command with quotes
+        // in it (a conda activate line, a quoted file) goes in a batch
+        // file instead.
+        (Shell::Cmd, Some(c)) if cfg!(windows) && c.contains('"') => {
+            let script = cmd_script(c)?;
+            vec![
+                "cmd.exe".to_string(),
+                "/K".to_string(),
+                script.display().to_string(),
+            ]
+        }
+        _ => ask.shell.argv(ask.first.as_deref()),
+    };
     let pair = native_pty_system()
         .openpty(PtySize {
             rows: 24,
@@ -820,6 +834,48 @@ pub fn open_shell(ask: ShellAsk, secrets: Option<Arc<Secrets>>) -> Result<u64> {
     Ok(id)
 }
 
+/// A batch file that runs `line` (echoing it first), for `cmd.exe /K`.
+/// Kept in the temp folder; ones over a day old are cleared.
+pub fn cmd_script(line: &str) -> Result<std::path::PathBuf> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = std::env::temp_dir().join("forge-shells");
+    std::fs::create_dir_all(&dir).context("making a folder for the command")?;
+    if let Ok(read) = std::fs::read_dir(&dir) {
+        for e in read.flatten() {
+            let old = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > Duration::from_secs(24 * 3600));
+            if old {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = dir.join(format!("run-{}-{n}.cmd", std::process::id()));
+    let shown = line.replace('%', "%%");
+    let body = format!(
+        "@echo off\r\necho ^> {}\r\n{line}\r\n@echo on\r\n",
+        escape_echo(&shown)
+    );
+    std::fs::write(&path, body).context("writing the command's batch file")?;
+    Ok(path)
+}
+
+/// Text safe to `echo` in a batch file: cmd's special characters escaped.
+fn escape_echo(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if "&|<>^()".contains(c) {
+            out.push('^');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Open a command in a Windows Terminal window of its own (or a console
 /// window where Windows Terminal is missing), in `folder`, and leave it
 /// open. Only on Windows.
@@ -854,6 +910,19 @@ pub fn open_outside(folder: &std::path::Path, command: Option<&str>) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_file_runs_the_line_as_typed() {
+        let line = r#"python -i -c "print('a & b')" > out.txt"#;
+        let path = cmd_script(line).unwrap();
+        let body = std::fs::read_to_string(&path).unwrap();
+        // The line itself is untouched, quotes and all; the echo of it is
+        // escaped so cmd shows it rather than running parts of it.
+        assert!(body.contains(&format!("\r\n{line}\r\n")));
+        assert!(body.contains("echo ^> python -i -c \"print^('a ^& b'^)\" ^> out.txt\r\n"));
+        assert!(body.starts_with("@echo off\r\n"));
+        std::fs::remove_file(path).ok();
+    }
 
     fn new(task: i64) -> New {
         New {

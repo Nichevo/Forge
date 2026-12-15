@@ -629,6 +629,14 @@ pub async fn run_task<H: RunHooks>(
             about.push_str(&note);
         }
     }
+    // The file the person has open on the Code page in this project, and
+    // what they selected, so "this function" means something.
+    if !planning {
+        if let Some(note) = crate::editor::focus_note(&task.project) {
+            about.push_str("\n\n");
+            about.push_str(&note);
+        }
+    }
     // The folder's check (the project's own, else the usual one for its
     // kind of folder): the model may run it with run_check, and when it
     // says it is done Forge runs it and hands any failures back to fix in
