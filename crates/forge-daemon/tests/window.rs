@@ -3235,3 +3235,127 @@ fn demo_timetable(shared: &Arc<Shared>, data: &std::path::Path) {
         )
         .unwrap();
 }
+
+#[tokio::test]
+async fn the_code_page_edits_files_keeps_versions_and_spots_changes_on_disk() {
+    let paths = temp_paths("editor");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths).await;
+    let http = reqwest::Client::new();
+    let local = Client {
+        base: base.clone(),
+        token: read_local_token(&data).unwrap(),
+        http: http.clone(),
+    };
+    let folder = data.join("tool");
+    std::fs::create_dir_all(folder.join("src")).unwrap();
+    std::fs::write(folder.join("main.py"), "print('one')\n").unwrap();
+    let folder_s = folder.display().to_string();
+    let get = |path: &'static str, q: Vec<(&'static str, String)>| {
+        let http = http.clone();
+        let url = format!("{base}{path}");
+        let token = local.token.clone();
+        async move {
+            let r = http
+                .get(url)
+                .bearer_auth(token)
+                .query(&q)
+                .send()
+                .await
+                .unwrap();
+            (
+                r.status().as_u16(),
+                r.json::<Value>().await.unwrap_or(Value::Null),
+            )
+        }
+    };
+
+    let (code, places) = local.get("/api/editor/places").await;
+    assert_eq!(code, 200, "{places}");
+    assert!(places["scratch"].as_str().is_some());
+
+    let (code, list) = get("/api/editor/list", vec![("folder", folder_s.clone())]).await;
+    assert_eq!(code, 200, "{list}");
+    let names: Vec<&str> = list["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["name"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"main.py") && names.contains(&"src"),
+        "{list}"
+    );
+
+    let at = vec![
+        ("folder", folder_s.clone()),
+        ("path", "main.py".to_string()),
+    ];
+    let (code, file) = get("/api/editor/file", at.clone()).await;
+    assert_eq!(code, 200, "{file}");
+    assert_eq!(file["language"], "python");
+    let first = file["hash"].as_str().unwrap().to_string();
+
+    // Saving keeps the text it replaced as an earlier version.
+    let (code, saved) = local
+        .post(
+            "/api/editor/file",
+            json!({"folder": folder_s, "path": "main.py", "text": "print('two')\n", "base": first}),
+        )
+        .await;
+    assert_eq!(code, 200, "{saved}");
+    assert_eq!(saved["result"], "saved");
+    let second = saved["hash"].as_str().unwrap().to_string();
+    let (_, versions) = get("/api/editor/versions", at.clone()).await;
+    let id = versions["versions"][0]["id"].as_i64().unwrap();
+    let mut q = at.clone();
+    q.push(("id", id.to_string()));
+    let (_, old) = get("/api/editor/version", q).await;
+    assert_eq!(old["text"], "print('one')\n");
+
+    // Something else (a task, another editor) changes the file: the next
+    // save is held back and the new text comes back instead.
+    std::fs::write(folder.join("main.py"), "print('a task wrote this')\n").unwrap();
+    let (_, held) = local
+        .post(
+            "/api/editor/file",
+            json!({"folder": folder_s, "path": "main.py", "text": "print('three')\n", "base": second}),
+        )
+        .await;
+    assert_eq!(held["result"], "changed", "{held}");
+    assert_eq!(held["text"], "print('a task wrote this')\n");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("main.py")).unwrap(),
+        "print('a task wrote this')\n"
+    );
+
+    // Nothing outside the folder.
+    let (code, _) = get(
+        "/api/editor/file",
+        vec![
+            ("folder", folder_s.clone()),
+            ("path", "../forge.toml".to_string()),
+        ],
+    )
+    .await;
+    assert_eq!(code, 400);
+
+    // A paired phone can't read or write files.
+    let (_, paired) = local.post("/api/devices", json!({"name": "phone"})).await;
+    let phone = Client {
+        base,
+        token: paired["token"].as_str().unwrap().into(),
+        http,
+    };
+    assert_eq!(phone.get("/api/editor/places").await.0, 403);
+    assert_eq!(
+        phone
+            .post(
+                "/api/editor/file",
+                json!({"folder": folder_s, "path": "main.py", "text": "x"}),
+            )
+            .await
+            .0,
+        403
+    );
+}

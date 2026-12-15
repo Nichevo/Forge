@@ -19,6 +19,7 @@ mod connections_api;
 pub mod desktop;
 mod docker_api;
 pub(crate) mod docs_api;
+mod editor_api;
 mod events_api;
 mod feedback_api;
 mod grading_api;
