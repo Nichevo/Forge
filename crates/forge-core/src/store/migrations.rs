@@ -723,9 +723,15 @@ CREATE TABLE code_asks (
 CREATE INDEX code_asks_at ON code_asks(folder, path, id);
 "#;
 
+/// The bin: a task put there is hidden from every list and deleted for
+/// good after 30 days, unless you take it back out (see `store/bin.rs`).
+pub(super) const MIGRATION_37: &str = r#"
+ALTER TABLE tasks ADD COLUMN binned_at TEXT;
+"#;
+
 /// Every migration in order; the schema version is how many have run.
 /// Add a new one at the end.
-pub(super) const MIGRATIONS: [&str; 36] = [
+pub(super) const MIGRATIONS: [&str; 37] = [
     MIGRATION_1,
     MIGRATION_2,
     MIGRATION_3,
@@ -762,4 +768,5 @@ pub(super) const MIGRATIONS: [&str; 36] = [
     MIGRATION_34,
     MIGRATION_35,
     MIGRATION_36,
+    MIGRATION_37,
 ];

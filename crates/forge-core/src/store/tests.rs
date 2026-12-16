@@ -577,3 +577,38 @@ fn the_command_history_keeps_and_finds_commands() {
         found[0]
     );
 }
+
+#[test]
+fn a_binned_task_leaves_the_lists_and_comes_back_or_goes_for_good() {
+    let store = Store::open_in_memory().unwrap();
+    let t = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: "old ask".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let run = store.start_run(t.id, "local", "m", None).unwrap();
+    store
+        .add_event(run, "text", &serde_json::json!({"t": "x"}))
+        .unwrap();
+    store.add_note(t.id, "you", "message", "hi").unwrap();
+    store.set_task_status(t.id, TaskStatus::Queued).unwrap();
+    assert!(store.bin_task(t.id).unwrap());
+    assert!(store.list_tasks(None).unwrap().is_empty());
+    assert!(store
+        .tasks_with_status(TaskStatus::Queued)
+        .unwrap()
+        .is_empty());
+    assert!(store.binned_at(t.id).unwrap().is_some());
+    assert_eq!(store.binned_tasks().unwrap()[0].task.id, t.id);
+    assert!(store.unbin_task(t.id).unwrap());
+    assert_eq!(store.list_tasks(None).unwrap().len(), 1);
+
+    store.bin_task(t.id).unwrap();
+    // Not old enough yet.
+    assert!(store.empty_bin_older_than(BIN_DAYS).unwrap().is_empty());
+    assert_eq!(store.empty_bin_older_than(-1).unwrap(), vec![t.id]);
+    assert!(store.get_task(t.id).unwrap().is_none());
+    assert!(store.binned_tasks().unwrap().is_empty());
+}
