@@ -4,6 +4,12 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.77.0
+
+- **A debugger for Python.** Click the margin beside a line (or press **F9**) for a breakpoint; breakpoints stay with their lines as you edit and are kept for next time. **Debug** runs the file on this PC (Python, a .venv or a conda env) and stops there: the line is highlighted, with its local variables and the call stack above the editor. **F8** continues, **F10** steps over, **F11** steps into, **Shift+F11** steps out, **Stop** ends it. An error nothing catches stops it at the line that failed, so you can see the values that caused it. Afterwards the Python prompt stays open with the file's variables.
+- **Run setups.** The **⚙** beside Run keeps arguments and environment variables for each file. Run (F5) and Debug use them; Rust arguments go after `cargo run --`.
+- **Packages.** Deep view lists the Python packages installed where the file runs (this PC, the .venv or the conda env) with a filter, and **Add** or **✕** installs or removes one with pip (or uv) in the Terminal panel, so you see it happen.
+
 ## 0.76.0
 
 - **See a task's change to your open file.** While a task works in the folder you have open on the Code page, Forge looks at the file every few seconds. A change it makes shows in place, highlighted, with what was there struck through: **Accept**, or **Reject** to put yours back. If you have unsaved edits of your own, Forge asks which copy to keep, as before.
