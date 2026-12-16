@@ -4,6 +4,14 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.76.0
+
+- **See a task's change to your open file.** While a task works in the folder you have open on the Code page, Forge looks at the file every few seconds. A change it makes shows in place, highlighted, with what was there struck through: **Accept**, or **Reject** to put yours back. If you have unsaved edits of your own, Forge asks which copy to keep, as before.
+- **Complete as I type.** Pick a small, fast model in Deep view › Complete as I type (off by default). After a short pause at the end of a line, its suggestion shows in grey: **Tab** takes it, **Esc** drops it. It runs on this PC.
+- **Charts in the side panel.** `plt.show()` in a Python prompt the Code page started saves the chart and shows it under Variables (the last four, click for a bigger view), instead of opening a window.
+- **Outline.** Deep view lists the file's functions and classes (Python, Rust, JavaScript); click one to go there. **Alt+Left** goes back to where you were before a jump, a click in the outline, or going to another file.
+- **Git panel.** Deep view shows the branch and what changed since the last commit. Click a file for its diff and history; tick files, write a message and **Commit** (with your own git name).
+
 ## 0.75.0
 
 - **Ask about this code (Ctrl+K).** Select some code on the Code page (or put the cursor on a line) and pick **Explain**, **Fix**, **Write tests** or **Tidy**, or type what to change and press Enter. A fix or change goes straight into the file, highlighted, with the old code struck through above it: **Keep** or **Undo**. **Try another model** asks again about the same code with a model you pick. Tests go into `tests/test_<name>.py` (Python) or the end of the file (Rust) when you say so.
