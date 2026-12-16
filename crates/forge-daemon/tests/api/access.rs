@@ -962,3 +962,70 @@ async fn a_runbook_runs_its_steps_and_waits_for_you() {
         .await;
     assert_eq!(code, 403);
 }
+
+#[tokio::test]
+async fn programs_to_bring_back_are_kept_and_checked() {
+    let paths = temp_paths("programs");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths, "").await;
+    let http = reqwest::Client::new();
+    let local = Client {
+        base: base.clone(),
+        token: read_local_token(&data).unwrap(),
+        http: http.clone(),
+    };
+    let (code, d) = local.get("/api/programs").await;
+    assert_eq!(code, 200, "{d}");
+    assert!(d["suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["name"] == "Ollama"));
+    // A program with no way to start it is refused, in words.
+    let (code, err) = local
+        .put(
+            "/api/programs",
+            json!({"programs": [{"name": "Helper", "watch": "python"}]}),
+        )
+        .await;
+    assert_eq!(code, 400, "{err}");
+    let (code, saved) = local
+        .put(
+            "/api/programs",
+            json!({"programs": [
+                {"name": "Ollama", "watch": "ollama", "start": "ollama serve", "on": false},
+                {"name": "Open WebUI", "kind": "container", "watch": "open-webui"},
+            ]}),
+        )
+        .await;
+    assert_eq!(code, 200, "{saved}");
+    let (_, d) = local.get("/api/programs").await;
+    assert_eq!(d["programs"].as_array().unwrap().len(), 2, "{d}");
+    assert_eq!(d["programs"][1]["program"]["after_crash"], true);
+    // The ready-made ones already on the list aren't offered again.
+    assert!(!d["suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["name"] == "Ollama"));
+    // Code page runs that kept going are listed by folder (none here).
+    let (code, r) = local.get("/api/editor/running?folder=nowhere").await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["runs"], json!([]));
+
+    let (_, paired) = local.post("/api/devices", json!({"name": "phone"})).await;
+    let phone = Client {
+        base,
+        token: paired["token"].as_str().unwrap().into(),
+        http,
+    };
+    assert_eq!(phone.get("/api/programs").await.0, 200);
+    assert_eq!(
+        phone.put("/api/programs", json!({"programs": []})).await.0,
+        403
+    );
+    assert_eq!(
+        phone.post("/api/programs/Ollama/start", json!({})).await.0,
+        403
+    );
+}
