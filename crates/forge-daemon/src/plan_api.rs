@@ -35,6 +35,10 @@ pub struct NewEpic {
     space: Option<String>,
     /// Container profile its steps share; `off` for none.
     python: Option<String>,
+    /// Set the guardrails kit (lint, type check, tests) up in its folder
+    /// before the first step.
+    #[serde(default)]
+    guardrails: bool,
 }
 
 fn inbox() -> String {
@@ -62,6 +66,13 @@ pub async fn add_epic(State(shared): State<Arc<Shared>>, Json(b): Json<NewEpic>)
     apply_space(&store, epic.id, b.space.as_deref(), b.python.as_deref())?;
     if let Some(e) = store.get_epic(epic.id)? {
         epic = e;
+    }
+    drop(store);
+    if b.guardrails {
+        if let Some(said) = crate::guardrails_api::on_new_epic(&shared, epic.id).await {
+            let store = shared.store()?;
+            store.add_note(task.id, "forge", "message", &said)?;
+        }
     }
     shared.wake.notify_one();
     Ok(Json(json!({"epic": epic, "task": task})))
