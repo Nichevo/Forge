@@ -935,6 +935,16 @@ pub fn prompt_line(
     Ok(line)
 }
 
+/// The command that debugs `rel` through the helper: it stops at the
+/// breakpoints in the prompt's `breaks.json`.
+pub fn debug_line(target: &Target, root: &Path, prompt: &Prompt, rel: &str) -> Result<String> {
+    let line = prompt_line(target, root, prompt, None, None)?;
+    Ok(format!(
+        "{line} --debug {}",
+        quoted(&rel.replace('\\', "/"))?
+    ))
+}
+
 /// The prompt's variables, as its helper last wrote them.
 pub fn prompt_vars(prompt_dir: &Path) -> serde_json::Value {
     std::fs::read_to_string(prompt_dir.join("vars.json"))
@@ -1005,6 +1015,147 @@ pub fn clean_completion(reply: &str, before: &str) -> String {
         .take(3)
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+// ---------- debugging ----------
+
+/// Write the breakpoints for a prompt's debugger: whole file path to
+/// line numbers. The debugger reads them again each time it stops.
+pub fn write_breaks(prompt_dir: &Path, file: &Path, lines: &[u32]) -> Result<()> {
+    let path = prompt_dir.join("breaks.json");
+    let mut all: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let mut lines: Vec<u32> = lines.iter().copied().filter(|l| *l > 0).collect();
+    lines.sort_unstable();
+    lines.dedup();
+    all.insert(file.display().to_string(), serde_json::json!(lines));
+    let tmp = prompt_dir.join("breaks.json.tmp");
+    std::fs::write(&tmp, serde_json::Value::Object(all).to_string())
+        .context("writing breakpoints")?;
+    std::fs::rename(&tmp, &path).context("writing breakpoints")
+}
+
+/// Where the debugger stopped (file, line, why, stack, local variables),
+/// or `{"running": true}` while it runs, or `{"done": true}` at the end.
+pub fn debug_state(prompt_dir: &Path) -> serde_json::Value {
+    std::fs::read_to_string(prompt_dir.join("stop.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| serde_json::json!({"running": true}))
+}
+
+/// Tell a stopped debugger what to do next.
+pub fn debug_command(prompt_dir: &Path, seq: u64, cmd: &str) -> Result<()> {
+    if !["continue", "next", "step", "out", "stop"].contains(&cmd) {
+        bail!("'{cmd}' isn't a debugger step");
+    }
+    std::fs::write(prompt_dir.join(format!("cmd-{seq}.txt")), cmd).context("telling the debugger")
+}
+
+// ---------- run setups and packages ----------
+
+/// Environment variables put before a run line, for cmd.exe (`set`) or a
+/// POSIX shell. Names are letters, digits and `_`; values can't hold
+/// quotes, `%`, `$`, backticks or line breaks.
+pub fn env_prefix(pairs: &[(String, String)], cmd_exe: bool) -> Result<String> {
+    let mut out = String::new();
+    for (k, v) in pairs {
+        let k = k.trim();
+        if k.is_empty() {
+            continue;
+        }
+        let ok_name = k
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !ok_name {
+            bail!("'{k}' isn't a name for an environment variable: use letters, digits and _");
+        }
+        if v.contains(['"', '\'', '%', '$', '`', '\n', '\r']) {
+            bail!("the value of {k} can't hold quotes, % $ ` or line breaks");
+        }
+        if cmd_exe {
+            out.push_str(&format!("set \"{k}={v}\" && "));
+        } else {
+            out.push_str(&format!("{k}='{v}' "));
+        }
+    }
+    Ok(out)
+}
+
+/// Arguments added to a run line, checked: one line, nothing else.
+pub fn run_args(args: &str) -> Result<String> {
+    if args.contains(['\n', '\r']) {
+        bail!("arguments go on one line");
+    }
+    Ok(args.trim().to_string())
+}
+
+/// The Python program for a place on this PC, as a path when Forge knows
+/// it (a .venv, a conda env) or `python` from PATH.
+pub fn python_exe(target: &Target, root: &Path) -> Option<PathBuf> {
+    match target {
+        Target::Venv => venv_python(root),
+        Target::Conda(env) => {
+            let p = if cfg!(windows) {
+                env.join("python.exe")
+            } else {
+                env.join("bin").join("python")
+            };
+            p.is_file().then_some(p)
+        }
+        Target::Pc => Some(PathBuf::from("python")),
+        _ => None,
+    }
+}
+
+/// A package name as pip takes it: name, extras and a version pin.
+pub fn package_name(name: &str) -> Result<String> {
+    let n = name.trim();
+    if n.is_empty()
+        || n.len() > 120
+        || n.starts_with('-')
+        || !n
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-[],=<>!~ ".contains(c))
+    {
+        bail!("'{n}' doesn't look like a package name (like requests, or pandas==2.2)");
+    }
+    Ok(n.to_string())
+}
+
+/// The command that adds or removes a package in the place picked: pip in
+/// that Python, or uv when the folder's .venv has no pip.
+pub fn pip_line(
+    target: &Target,
+    root: &Path,
+    name: &str,
+    remove: bool,
+    uv: bool,
+) -> Result<String> {
+    let name = package_name(name)?;
+    let py = python_for(target, root)?;
+    let venv_no_pip = *target == Target::Venv
+        && venv_python(root)
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .is_some_and(|dir| {
+                !dir.join(if cfg!(windows) { "pip.exe" } else { "pip" })
+                    .exists()
+            });
+    Ok(if venv_no_pip && uv {
+        if remove {
+            format!("uv pip uninstall --python {py} \"{name}\"")
+        } else {
+            format!("uv pip install --python {py} \"{name}\"")
+        }
+    } else if remove {
+        format!("{py} -m pip uninstall -y \"{name}\"")
+    } else {
+        format!("{py} -m pip install \"{name}\"")
+    })
 }
 
 // ---------- asking a model about selected code ----------
@@ -1453,6 +1604,45 @@ mod tests {
         assert!(user.ends_with("def f(<CURSOR>):\n"));
         assert!(is_plot_name("plot-0003.png"));
         assert!(!is_plot_name("../plot-0003.png") && !is_plot_name("plot-3.png"));
+    }
+
+    #[test]
+    fn run_setups_and_packages_are_checked() {
+        let env = vec![
+            ("DEBUG".to_string(), "1".to_string()),
+            ("CITY".to_string(), "Auckland".to_string()),
+        ];
+        assert_eq!(
+            env_prefix(&env, true).unwrap(),
+            "set \"DEBUG=1\" && set \"CITY=Auckland\" && "
+        );
+        assert_eq!(
+            env_prefix(&env, false).unwrap(),
+            "DEBUG='1' CITY='Auckland' "
+        );
+        assert!(env_prefix(&[("1X".into(), "a".into())], false).is_err());
+        assert!(env_prefix(&[("X".into(), "$(rm)".into())], false).is_err());
+        assert_eq!(run_args("  --days 3 ").unwrap(), "--days 3");
+        assert!(run_args("a\nb").is_err());
+        assert_eq!(package_name(" pandas==2.2 ").unwrap(), "pandas==2.2");
+        assert!(package_name("--index-url x").is_err());
+        assert!(package_name("a;b").is_err());
+        let line = pip_line(&Target::Pc, Path::new("/x"), "requests", false, false).unwrap();
+        assert_eq!(line, "python -m pip install \"requests\"");
+        assert_eq!(
+            pip_line(&Target::Pc, Path::new("/x"), "requests", true, false).unwrap(),
+            "python -m pip uninstall -y \"requests\""
+        );
+        let d = std::env::temp_dir().join(format!("forge-ed-dbg-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        write_breaks(&d, Path::new("/w/a.py"), &[7, 3, 7]).unwrap();
+        let b: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(d.join("breaks.json")).unwrap()).unwrap();
+        assert_eq!(b["/w/a.py"], serde_json::json!([3, 7]));
+        assert_eq!(debug_state(&d)["running"], true);
+        assert!(debug_command(&d, 1, "next").is_ok());
+        assert!(debug_command(&d, 1, "rm -rf").is_err());
+        std::fs::remove_dir_all(&d).ok();
     }
 
     #[test]
