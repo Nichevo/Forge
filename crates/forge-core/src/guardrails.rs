@@ -32,6 +32,17 @@ pub fn path_in(dir: &Path) -> PathBuf {
     dir.join(".forge").join("guardrails.py")
 }
 
+/// A folder the kit may look in or write to: a full path with no `..`
+/// steps (project and epic folders always are), so a bad setting can't send
+/// it somewhere else.
+pub fn usable(dir: &Path) -> Result<PathBuf> {
+    use std::path::Component;
+    if !dir.is_absolute() || dir.components().any(|c| matches!(c, Component::ParentDir)) {
+        anyhow::bail!("{} is not a full folder path", dir.display());
+    }
+    Ok(dir.components().collect())
+}
+
 /// The check command for `dir` when the kit is set up there.
 pub fn command_in(dir: &Path) -> Option<String> {
     path_in(dir).is_file().then(|| COMMAND.to_string())
@@ -272,6 +283,14 @@ async fn commit(dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usable_needs_a_full_path_without_parent_steps() {
+        assert!(usable(Path::new("relative/folder")).is_err());
+        let here = std::env::temp_dir();
+        assert!(usable(&here.join("a").join("..").join("b")).is_err());
+        assert_eq!(usable(&here.join("a")).unwrap(), here.join("a"));
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("forge-guard-{name}-{}", std::process::id()));

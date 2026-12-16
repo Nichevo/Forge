@@ -36,7 +36,7 @@ pub fn epic_folder(
         .get_epic(id)?
         .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no epic {id}")))?;
     Ok(
-        match forge_core::space::epic_space(data_dir, id, &e.space) {
+        match forge_core::space::epic_space(data_dir, e.id, &e.space) {
             Some(d) => Some(d),
             None => store
                 .get_project(&e.project)?
@@ -47,6 +47,13 @@ pub fn epic_folder(
 }
 
 fn folder(shared: &Shared, w: &Which) -> Result<(PathBuf, Option<String>), ApiError> {
+    let (dir, check) = configured_folder(shared, w)?;
+    let dir = guardrails::usable(&dir)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok((dir, check))
+}
+
+fn configured_folder(shared: &Shared, w: &Which) -> Result<(PathBuf, Option<String>), ApiError> {
     let store = shared.store()?;
     if let Some(id) = w.epic {
         let dir = epic_folder(&store, &shared.paths.data_dir, id)?.ok_or_else(|| {
@@ -123,6 +130,7 @@ pub async fn on_new_epic(shared: &Shared, epic_id: i64) -> Option<String> {
         let store = shared.store().ok()?;
         epic_folder(&store, &shared.paths.data_dir, epic_id).ok()??
     };
+    let dir = guardrails::usable(&dir).ok()?;
     if forge_core::workspace::is_git_repo(&dir).await {
         return Some("Guardrails: its folder is a git repository, so set them up from the epic's page (they are committed there).".into());
     }
