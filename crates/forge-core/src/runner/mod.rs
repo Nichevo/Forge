@@ -646,6 +646,7 @@ pub async fn run_task<H: RunHooks>(
             .get_project(&task.project)?
             .and_then(|p| p.check_cmd)
             .filter(|c| !c.trim().is_empty())
+            .or_else(|| crate::guardrails::command_in(&w.path))
             .or_else(|| {
                 fb.guess_check
                     .then(|| crate::feedback::guess_check(&w.path))

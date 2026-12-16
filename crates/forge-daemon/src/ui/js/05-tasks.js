@@ -338,6 +338,28 @@ function askOneLine(t, m) {
     finished && !t.epic_id ? editAndBranch(t, m.body) : null);
 }
 
+// Start over clean: throw this attempt away (its changes too) and run the
+// first ask again, fresh, with what you didn't like. No nursing a bad
+// attempt along; the binned one can come back from the bin for 30 days.
+function startOverClean(t) {
+  const btn = h("button", { class: "link small", title: "Throw this attempt and its changes away, put it in the bin, and run your first ask again from scratch" }, "Start over clean");
+  btn.onclick = () => {
+    const box = h("textarea", { rows: 2, spellcheck: "true", placeholder: "What didn't you like? (optional) e.g. too slow, wrong library, the layout feels cramped" });
+    const go = h("button", { class: "small danger", onclick: act(async () => {
+      const r = await api("POST", `/api/tasks/${t.id}/start-over`, { disliked: box.value });
+      location.hash = "#/tasks/" + r.task;
+      return r;
+    }, (r) => "Started over as #" + r.task + (r.thrown && r.thrown.length ? "; " + r.thrown.join(", ") : "")) }, "Throw it away and start over");
+    btn.replaceWith(h("div", { class: "branch-edit" }, box,
+      h("div", { class: "row small", style: "margin-top:6px;gap:8px;flex-wrap:wrap" }, go,
+        h("button", { class: "small", onclick: () => render() }, "Cancel"),
+        h("span", { class: "muted" }, t.branch ? "Its branch is deleted. " : "Files it changed are put back where Forge kept a copy. ",
+          "The fresh task gets your first ask, its pictures and clips, and what you write here. This one goes in the bin for 30 days."))));
+    box.focus();
+  };
+  return btn;
+}
+
 const AGAIN_NOTE = "Try again: answer my ask afresh. Don't lean on your last answer; check things again where it matters.";
 function againLinks(t, m) {
   const row = h("div", { class: "row small again" });
@@ -353,6 +375,7 @@ function againLinks(t, m) {
     other.replaceWith(h("span", { class: "row", style: "gap:6px" }, pick, go));
   };
   row.append(h("button", { class: "link small", title: "Run it again on " + ((m.run && m.run.model) || "the same model"), onclick: again(undefined) }, "Try again"), other,
+    !t.epic_id ? startOverClean(t) : "",
     m.who === "model" && m.body ? readAloud(m.body) : "");
   return row;
 }

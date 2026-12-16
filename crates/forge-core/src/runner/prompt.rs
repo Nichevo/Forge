@@ -294,6 +294,9 @@ pub(super) fn describe_attachment(body: &str, tools: bool) -> String {
     if p.is_dir() {
         return format!("folder {b} (you may read it)");
     }
+    if p.is_file() && crate::clips::is_clip(b) {
+        return format!("clip {b} (a recording the person made to show you something; its frames and what they said follow below)");
+    }
     if p.is_file() {
         let head: Vec<u8> = std::fs::read(p)
             .map(|v| v.into_iter().take(8000).collect())
@@ -336,6 +339,12 @@ pub(super) async fn attach_readings(
         if !p.is_file() {
             continue;
         }
+        if crate::clips::is_clip(n.body.trim()) {
+            if let Some(ev) = attach_clip(toolbox, p, user).await {
+                events.push(ev);
+            }
+            continue;
+        }
         let kind = crate::reading::Kind::from_name(n.body.trim());
         if toolbox.vision && kind == Some(crate::reading::Kind::Picture) {
             user.images.push(p.to_string_lossy().into_owned());
@@ -368,6 +377,68 @@ pub(super) async fn attach_readings(
         }
     }
     events
+}
+
+/// A clip you attached: its frames go to a model that can see (else the
+/// vision model on this PC says what they show), with what you said and
+/// when. Returns the reading event the task page shows.
+async fn attach_clip(
+    toolbox: &Toolbox,
+    p: &Path,
+    user: &mut ChatMessage,
+) -> Option<serde_json::Value> {
+    let file = p.to_string_lossy().to_string();
+    let started = std::time::Instant::now();
+    let Some(reader) = toolbox.reader.as_ref() else {
+        user.content.push_str(&format!(
+            "\n\n### Clip {file}\nForge could not take frames from it here (reading files is off for this task)."
+        ));
+        return None;
+    };
+    let mut clip = match crate::clips::prepare(reader, p).await {
+        Ok(c) => c,
+        Err(e) => {
+            user.content.push_str(&format!(
+                "\n\n### Clip {file}\nForge could not take frames from it: {e:#}. Ask the person to describe it in words if you need it."
+            ));
+            return Some(
+                json!({"file": file, "kind": "clip", "how": "Could not be read.",
+                    "method": "clip", "seconds": 0.0, "problems": [format!("{e:#}")]}),
+            );
+        }
+    };
+    let see = toolbox.vision;
+    if see {
+        user.images
+            .extend(clip.frames.iter().map(|f| f.path.clone()));
+    } else if let Err(e) = crate::clips::describe(reader, &mut clip).await {
+        clip.problems.push(format!("{e:#}"));
+    }
+    user.content.push_str("\n\n");
+    user.content.push_str(&clip.for_model(see));
+    let how = format!(
+        "{} frames{}{}",
+        clip.frames.len(),
+        if clip.transcript.trim().is_empty() {
+            ""
+        } else {
+            " and what you said (Whisper on this PC)"
+        },
+        if see {
+            ", shown to the model as pictures."
+        } else {
+            ", described by the vision model on this PC because this model can't see."
+        }
+    );
+    Some(json!({
+        "file": file,
+        "kind": format!("clip, {}", crate::transcribe::clock(clip.seconds)),
+        "how": how,
+        "method": "clip",
+        "seconds": (started.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+        "chars": clip.transcript.chars().count(),
+        "problems": clip.problems,
+    }))
 }
 
 /// Folders and files from attachments, which the task may read.

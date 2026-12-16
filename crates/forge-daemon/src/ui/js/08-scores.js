@@ -235,10 +235,12 @@ async function readingSettings() {
   const keep = h("input", { type: "checkbox", checked: s.keep });
   const chosen = r.speech.models.find((m) => m.name === s.whisper_model) || {};
   const speechReady = !!r.speech.program && chosen.ready;
+  const setupName = { ocr: "OCR", speech: "speech to text", clips: "frames from clips (ffmpeg)" }[st.what] || st.what;
   const progress = st.what && (st.running || st.error || st.step === "ready") && h("div", { class: "small", style: "margin-top:6px" },
-    st.running ? "Setting up " + (st.what === "ocr" ? "OCR" : "speech to text") + ": " + st.step + (st.total_mb ? " · " + st.done_mb + " of " + st.total_mb + " MB" : "") + "…"
-      : st.error ? h("span", { class: "bad-text" }, "Setting up " + (st.what === "ocr" ? "OCR" : "speech to text") + " failed: " + st.error)
-      : h("span", { class: "ok-text" }, (st.what === "ocr" ? "OCR" : "Speech to text") + " is ready."));
+    st.running ? "Setting up " + setupName + ": " + st.step + (st.total_mb ? " · " + st.done_mb + " of " + st.total_mb + " MB" : "") + "…"
+      : st.error ? h("span", { class: "bad-text" }, "Setting up " + setupName + " failed: " + st.error)
+      : h("span", { class: "ok-text" }, setupName.charAt(0).toUpperCase() + setupName.slice(1) + " is ready."));
+  const clips = r.clips || {};
   const setupBtn = (what, label) => h("button", { class: "small", disabled: !!st.running, onclick: act(() => api("POST", "/api/reading/setup", { what }), "Started") }, label);
   const row = (label, control, note, extra) => h("div", { class: "set-row" },
     h("div", { class: "grow" }, h("div", {}, h("strong", {}, label)), note && h("div", { class: "muted small" }, note), extra || null), control);
@@ -258,6 +260,10 @@ async function readingSettings() {
         : "Install whisper.cpp and put whisper-cli on the PATH, or give its path below.",
       h("div", { class: "row", style: "margin-top:6px; gap:8px; flex-wrap:wrap" }, wm,
         (!speechReady && (r.speech.windows || r.speech.program)) ? setupBtn("speech", "Set up speech to text") : null)),
+    row("Clips", h("span", { class: clips.ffmpeg ? "ok-text small" : "muted small" }, clips.ffmpeg ? "Ready" : "Not set up"),
+      clips.ffmpeg ? "Frames are taken from clips with ffmpeg: " + clips.ffmpeg
+        : "A clip you attach (a screen recording or phone video) is shown to the model as still frames with what you said. That needs ffmpeg" + (clips.windows ? ": Set up downloads it once (about 200 MB)." : ": install it with your system's package manager."),
+      !clips.ffmpeg && clips.windows && h("div", { style: "margin-top:4px" }, setupBtn("clips", "Set up frames from clips"))),
     h("details", { class: "small", style: "margin:8px 0" }, h("summary", {}, "whisper.cpp program"),
       h("div", { style: "margin-top:6px" }, prog)),
     row("Keep what was read", h("label", { class: "row small", style: "gap:8px" }, keep, "Keep"),
