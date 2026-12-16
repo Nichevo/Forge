@@ -121,6 +121,9 @@ pub struct Info {
     /// command's, or empty.
     #[serde(default)]
     pub source: String,
+    /// The shell's process id on this PC, to measure what the run uses.
+    #[serde(default)]
+    pub pid: Option<u32>,
 }
 
 /// What a new session is for.
@@ -203,6 +206,7 @@ pub fn open(n: New, secrets: Option<Arc<Secrets>>) -> u64 {
             asked_secret: false,
             size: 0,
             last_line: String::new(),
+            pid: None,
             command: if n.kind == Kind::Shell {
                 String::new()
             } else {
@@ -792,6 +796,7 @@ pub fn open_shell(ask: ShellAsk, secrets: Option<Arc<Secrets>>) -> Result<u64> {
     with(id, |e| {
         e.info.command = ask.first.clone().unwrap_or_default();
         e.info.source = ask.source.clone();
+        e.info.pid = pid;
         e.input = Some(Input::Pty(Arc::new(Mutex::new(writer))));
         e.info.terminal = true;
         e.info.accepts_input = true;
