@@ -44,7 +44,11 @@ fn bad(msg: &str) -> ApiError {
 /// The model for a quick answer: the one you picked, one already loaded
 /// (no wait to load), the router's pick for general work, or the
 /// backend's default.
-async fn choose(shared: &Shared, backend: &Backend, wanted: Option<&str>) -> Option<String> {
+pub(crate) async fn choose(
+    shared: &Shared,
+    backend: &Backend,
+    wanted: Option<&str>,
+) -> Option<String> {
     if let Some(m) = wanted.map(str::trim).filter(|m| !m.is_empty()) {
         return Some(m.to_string());
     }
