@@ -649,8 +649,10 @@ fn snip_and_wait() -> Option<Vec<u8>> {
     let before = unsafe { GetClipboardSequenceNumber() };
     // explorer.exe hands the address to the snipping overlay; it is a
     // window program, so no console window shows.
+    use forge_core::quiet::NoWindow;
     if std::process::Command::new("explorer.exe")
         .arg("ms-screenclip:")
+        .no_window()
         .spawn()
         .is_err()
     {
