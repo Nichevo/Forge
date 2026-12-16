@@ -238,9 +238,15 @@ const HELP = {
     "Your conda environments on this PC, outside Docker: each one's Python, packages, size and what of yours runs in it. Forge finds conda on PATH or in the usual install folders.",
     "Terminal opens a shell inside the environment. Export keeps its .yml in Forge's data folder (conda-exports), so you can make it again with conda env create -f. Remove keeps that .yml first, and Forge never removes base.",
   ],
+  "Programs": [
+    "Programs Forge starts again when they stop: one on this PC, found by its process name (as Task Manager's Details tab shows it) and started with the command you give, or a Docker container, found and started by its name.",
+    "Forge looks every 20 seconds. One that was running and stopped is started again (a crash, or you closed it: switch it off here first if you mean to). After a reboot, Forge starts with Windows and starts the ticked ones that aren't running. It never starts one while it steps aside for a game or a render.",
+    "If one stops 3 times in 10 minutes, Forge stops trying and keeps its last output: Ask a model why opens a task with it, and Try again starts it once more.",
+  ],
   "Terminal": [
     "Every command tasks run shows in the Terminal panel as it prints: on this PC or in a container, waited for or in the background. Your own shells open there too (New shell), in the task's or project's folder, or inside an epic's container.",
     "When a command on this PC stops on a question, the panel opens by itself (you can change that in its header) and you can answer it. If nobody answers, after about 20 quiet seconds it gets its default answer, as it always did. Forge never types a password: a command that asks for one is handed to you.",
+    "Your shells, the Code page's runs and its Python prompt keep running when Forge restarts (an update, or Quit and start again): each runs under a small keeper of its own, and Forge picks it up again with what it printed meanwhile. A task's own commands still stop; the task is told which. A kept shell nobody comes back to for a day is closed.",
     "Typing and shells work only on this PC, never from a paired phone. Ctrl+` shows or hides the panel; Simple pages start with it hidden, Deep pages with it open, and each page remembers what you pick.",
   ],
   "Code": [

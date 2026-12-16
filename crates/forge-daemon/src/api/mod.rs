@@ -259,6 +259,14 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tools/mine/add", post(crate::toolkit_api::add_mine))
         .route("/api/history", get(crate::toolkit_api::history))
         .route("/api/docker", get(crate::docker_api::list))
+        .route(
+            "/api/programs",
+            get(crate::programs_api::list).put(crate::programs_api::save),
+        )
+        .route(
+            "/api/programs/:name/start",
+            post(crate::programs_api::start_now),
+        )
         .route("/api/docker/space", get(crate::docker_api::space))
         .route("/api/docker/free", post(crate::docker_api::free))
         .route("/api/docker/:name/why", get(crate::docker_api::why))
@@ -303,6 +311,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/editor/info", get(crate::editor_api::info))
         .route("/api/editor/run", post(crate::editor_api::run))
         .route("/api/editor/vars", get(crate::editor_api::vars))
+        .route("/api/editor/running", get(crate::editor_api::running))
         .route("/api/editor/files", get(crate::editor_api::files))
         .route("/api/editor/search", get(crate::editor_api::search))
         .route("/api/editor/ask", post(crate::editor_api::ask))

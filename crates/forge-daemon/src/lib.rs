@@ -36,6 +36,7 @@ mod noticed_api;
 mod notices_api;
 mod pairing;
 mod plan_api;
+mod programs_api;
 mod projects_api;
 mod quick_api;
 mod reading_api;
@@ -631,6 +632,7 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
         tokio::spawn(worker::watch_ai_use(shared.clone())),
         tokio::spawn(worker::keep_command_history(shared.clone())),
         tokio::spawn(docker_api::watch_containers(shared.clone())),
+        tokio::spawn(programs_api::watch_programs(shared.clone())),
         tokio::spawn(runbooks_api::run_runbooks(shared.clone())),
         tokio::spawn(timetable_api::run_timetable(shared.clone())),
         tokio::spawn(docs_api::embed_loop(shared.clone())),
@@ -678,6 +680,10 @@ pub fn prepare(shared: &Shared) -> Result<()> {
         }
     }
     store.cancel_stale_runs()?;
+    // Background commands the restart stopped: each task is told which.
+    let saved_jobs = shared.paths.data_dir.join("keep").join("background.json");
+    let cut_off = forge_core::background::stopped_by_restart(&saved_jobs);
+    forge_core::background::set_save_path(saved_jobs);
     for t in store.tasks_with_status(forge_core::store::TaskStatus::Running)? {
         // Carry on from where it was, when its steps were kept; the run
         // is told its last calls may or may not have happened.
@@ -696,9 +702,35 @@ pub fn prepare(shared: &Shared) -> Result<()> {
                 "Forge restarted while this task was running; it will run again."
             },
         )?;
+        let mine: Vec<_> = cut_off
+            .iter()
+            .filter(|j| j.task_id == Some(t.id))
+            .cloned()
+            .collect();
+        if let Some(note) = forge_core::background::restart_note(&mine) {
+            store.add_note(t.id, "forge", "message", &note)?;
+        }
         store.set_task_status(t.id, forge_core::store::TaskStatus::Queued)?;
     }
     auth::write_local_token(&store, &shared.paths.data_dir)
+}
+
+/// Your shells, the Code page's runs and its Python prompt run under
+/// keepers from now on, and the ones that kept running while Forge was
+/// stopped are picked up again.
+fn keep_shells(shared: &Shared) {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    forge_core::live::set_keeping(
+        shared.paths.data_dir.join("keep"),
+        forge_core::keep::Launcher::Program(exe),
+    );
+    let kept = forge_core::live::reattach(Some(shared.env.secrets.clone()));
+    editor_api::restore_prompts();
+    if kept > 0 {
+        forge_core::log_out!("Picked up {kept} shell(s) that kept running while Forge was stopped");
+    }
 }
 
 /// Keep the service log from growing without end: past `max_mb`, the old
@@ -741,6 +773,7 @@ pub async fn serve(paths: Paths) -> Result<()> {
     let shared = Arc::new(Shared::new(paths, config));
 
     prepare(&shared)?;
+    keep_shells(&shared);
     // Windows restarting or shutting down is expected: noted in the log
     // only. A warning is kept when the service ended some other way.
     if unclean && restarted {
