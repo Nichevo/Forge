@@ -32,6 +32,7 @@ mod memory_api;
 mod metrics;
 mod mockups_api;
 mod models_api;
+mod notes_api;
 mod noticed_api;
 mod notices_api;
 mod pairing;
@@ -250,6 +251,8 @@ pub struct Shared {
     pub(crate) pulls: Mutex<HashMap<String, models_api::Pull>>,
     /// Runs whose answers are being scored now.
     pub(crate) scoring: Mutex<std::collections::HashSet<i64>>,
+    /// Projects whose summary is being rewritten on request now.
+    pub(crate) refreshing_note: Mutex<std::collections::HashSet<String>>,
     /// True while a Noticed look runs, so two never overlap. Kept per
     /// service, not for the whole program, so the tests' many services
     /// don't wait on each other's looks.
@@ -421,6 +424,7 @@ impl Shared {
             on_hold: Mutex::new(false),
             pulls: Mutex::new(HashMap::new()),
             scoring: Mutex::new(std::collections::HashSet::new()),
+            refreshing_note: Mutex::new(std::collections::HashSet::new()),
             http: reqwest::Client::new(),
         }
     }
@@ -639,6 +643,7 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
         tokio::spawn(worker::run_queue(shared.clone())),
         tokio::spawn(worker::run_schedules(shared.clone())),
         tokio::spawn(grading_api::run_scoring(shared.clone())),
+        tokio::spawn(notes_api::run_notes(shared.clone())),
         tokio::spawn(feedback_api::run_lookback(shared.clone())),
         tokio::spawn(variety_api::run_variety(shared.clone())),
         tokio::spawn(bench_api::run_bench(shared.clone())),

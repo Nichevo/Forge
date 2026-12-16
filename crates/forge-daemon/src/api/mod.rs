@@ -189,6 +189,20 @@ pub fn router(shared: Arc<Shared>) -> Router {
             "/api/projects/:name/commands/run",
             post(crate::projects_api::run_command),
         )
+        .route("/api/projects/guess", get(crate::notes_api::guess))
+        .route("/api/projects/unsorted", get(crate::notes_api::unsorted))
+        .route(
+            "/api/projects/:name/summary",
+            get(crate::notes_api::summary).put(crate::notes_api::edit),
+        )
+        .route(
+            "/api/projects/:name/summary/refresh",
+            post(crate::notes_api::refresh_now),
+        )
+        .route(
+            "/api/projects/:name/group",
+            post(crate::notes_api::set_group),
+        )
         .route(
             "/api/projects/:name/ignore",
             get(crate::projects_api::ignore).post(crate::projects_api::save_ignore),

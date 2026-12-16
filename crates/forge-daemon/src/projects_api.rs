@@ -34,6 +34,12 @@ pub async fn overview(State(shared): State<Arc<Shared>>) -> ApiResult {
     let approvals = store.list_approvals(Some(ApprovalStatus::Pending))?;
     let epics = store.list_epics()?;
     let schedules = store.list_schedules()?;
+    let notes: HashMap<String, chrono::DateTime<Utc>> = store
+        .project_notes()?
+        .into_iter()
+        .filter(|n| !n.body.trim().is_empty())
+        .map(|n| (n.project, n.updated_at))
+        .collect();
     let now = Utc::now();
     let month_start = chrono::Local
         .with_ymd_and_hms(
@@ -89,6 +95,8 @@ pub async fn overview(State(shared): State<Arc<Shared>>) -> ApiResult {
                 .min_by_key(|(at, _)| *at);
             json!({
                 "name": p.name,
+                "group": p.group,
+                "summary_at": notes.get(&p.name).copied(),
                 "root": p.root,
                 "check": p.check_cmd,
                 "color": p.color.clone().unwrap_or_else(|| PALETTE[i % PALETTE.len()].to_string()),
