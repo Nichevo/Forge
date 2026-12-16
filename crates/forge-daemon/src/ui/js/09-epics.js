@@ -557,7 +557,7 @@ async function epicSetup(c, byId, picks) {
   };
   const folder = s.folder
     ? [h("code", {}, s.folder), " ", s.git ? h("span", { class: "pill done" }, "git repo") : h("span", { class: "pill" }, KIND[s.kind] || "folder"),
-      " ", h("button", { class: "small", onclick: act(() => api("POST", "/api/epics/" + id + "/open", {}), (r) => "Opened " + r.folder) }, "Open folder"), " ", h("button", { class: "small", onclick: () => (location.hash = "#/codelog/" + id) }, "Commit log")]
+      " ", h("button", { class: "small", onclick: act(() => api("POST", "/api/epics/" + id + "/open", {}), (r) => "Opened " + r.folder) }, "Open folder"), " ", h("button", { class: "small", title: "Edit the epic's files on the Code page; its steps see what you have open", onclick: () => openInCode(s.folder) }, "Open in Code"), " ", h("button", { class: "small", onclick: () => (location.hash = "#/codelog/" + id) }, "Commit log")]
     : [h("button", { class: "small", style: "margin-right:8px", onclick: () => (location.hash = "#/codelog/" + id) }, "Commit log"), h("span", { class: "muted" }, "No folder: each step works in a scratch folder only it sees, so later steps can't open earlier files. Steps can ask you for space, or pick a folder below.")];
   const note = s.git ? "Each step works on its own branch, in its own copy of the repo." : s.folder ? "Steps change files in this folder directly; later steps see what earlier ones wrote." : "";
   // Turn a plain folder into a git repo: later steps then get a branch each.

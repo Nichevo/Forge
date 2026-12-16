@@ -243,6 +243,11 @@ const HELP = {
     "When a command on this PC stops on a question, the panel opens by itself (you can change that in its header) and you can answer it. If nobody answers, after about 20 quiet seconds it gets its default answer, as it always did. Forge never types a password: a command that asks for one is handed to you.",
     "Typing and shells work only on this PC, never from a paired phone. Ctrl+` shows or hides the panel; Simple pages start with it hidden, Deep pages with it open, and each page remembers what you pick.",
   ],
+  "Code": [
+    "A calm editor for your own code: open a project's folder, an epic's folder, any folder on this PC, or Forge's scratch folder. Files save by themselves a moment after you stop typing, and each save keeps the text it replaced for 30 days (Deep view › Earlier versions › Bring back).",
+    "**Run F5** runs the file in the place picked under **Runs in**: Python on this PC, the folder's .venv, a conda environment, an epic's container or a fresh container; Rust runs with cargo. Python files then stay open as a Python prompt, and **Run cell** (Ctrl+Enter) sends the `# %%` cell you're in, or what you selected, to that same prompt, so earlier variables are still there.",
+    "Python gets ty (errors, types on hover, go to definition) and ruff (tidy on Ctrl+S, lint); Rust gets rust-analyzer. If one isn't installed, the side panel offers **Install**. Tasks in the same project are told which file you have open and what you selected, and a banner shows when a task is working in the same folder.",
+  ],
   "Running commands": [
     "Builds, test runs and servers that tasks started in the background. The task keeps working meanwhile, and the output goes back to it at its next step when the command ends, so it never has to sit and wait.",
     "**Stop** ends the command and every program it started (on Windows, the whole tree under cmd.exe). A task's commands also stop when its run ends, and any command stops after an hour. Ended commands stay listed for a day.",

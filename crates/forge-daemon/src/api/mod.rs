@@ -290,6 +290,32 @@ pub fn router(shared: Arc<Shared>) -> Router {
             "/api/conda/:name/remove",
             post(crate::toolkit_api::conda_remove),
         )
+        .route("/api/editor/places", get(crate::editor_api::places))
+        .route("/api/editor/list", get(crate::editor_api::list))
+        .route(
+            "/api/editor/file",
+            get(crate::editor_api::read).post(crate::editor_api::save),
+        )
+        .route("/api/editor/new", post(crate::editor_api::create))
+        .route("/api/editor/rename", post(crate::editor_api::rename))
+        .route("/api/editor/versions", get(crate::editor_api::versions))
+        .route("/api/editor/version", get(crate::editor_api::version))
+        .route("/api/editor/info", get(crate::editor_api::info))
+        .route("/api/editor/run", post(crate::editor_api::run))
+        .route("/api/editor/focus", post(crate::editor_api::focus))
+        .route("/api/editor/ruff", post(crate::editor_api::ruff))
+        .route("/api/editor/install", post(crate::editor_api::install))
+        .route("/api/editor/folder", post(crate::editor_api::check_folder))
+        .route("/api/editor/lsp", post(crate::editor_api::lsp_start))
+        .route("/api/editor/lsp/:id", get(crate::editor_api::lsp_read))
+        .route(
+            "/api/editor/lsp/:id/send",
+            post(crate::editor_api::lsp_send),
+        )
+        .route(
+            "/api/editor/lsp/:id/stop",
+            post(crate::editor_api::lsp_stop),
+        )
         .route("/api/terminal", get(crate::terminal_api::list))
         .route("/api/terminal/shell", post(crate::terminal_api::open_shell))
         .route(

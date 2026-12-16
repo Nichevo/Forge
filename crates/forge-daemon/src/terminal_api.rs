@@ -240,7 +240,7 @@ pub async fn open_shell(
 }
 
 /// A shell inside an epic's container, started if it was stopped.
-async fn container_shell(shared: &Shared, epic: i64) -> anyhow::Result<Shell> {
+pub(crate) async fn container_shell(shared: &Shared, epic: i64) -> anyhow::Result<Shell> {
     let store = shared.store()?;
     let (cfg, _) = forge_core::sandbox::effective(&store, &shared.env.config.sandbox)?;
     let name = forge_core::sandbox::epic_name(epic);
