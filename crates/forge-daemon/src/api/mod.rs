@@ -242,6 +242,9 @@ pub fn router(shared: Arc<Shared>) -> Router {
             get(plan_api::get_split_mode).post(plan_api::set_split_mode),
         )
         .route("/api/tasks/:id/move", post(crate::projects_api::move_task))
+        .route("/api/tasks/bin", post(crate::bin_api::bin))
+        .route("/api/tasks/unbin", post(crate::bin_api::unbin))
+        .route("/api/bin", get(crate::bin_api::list))
         .route("/api/tasks/:id/bump", post(crate::projects_api::bump))
         .route("/api/resources", get(gui_api::resources))
         .route("/api/resources/history", get(gui_api::resources_history))

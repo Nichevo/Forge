@@ -1174,3 +1174,65 @@ fn urlencode(s: &str) -> String {
         })
         .collect()
 }
+
+#[tokio::test]
+async fn tasks_go_in_the_bin_and_come_back() {
+    let paths = temp_paths("bin");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    c.post("/api/hold", json!({"on_hold": true})).await;
+    let mut ids = Vec::new();
+    for title in ["old one", "older one"] {
+        let (_, t) = c
+            .post(
+                "/api/tasks",
+                json!({"project": "inbox", "title": title, "queue": false}),
+            )
+            .await;
+        ids.push(t["id"].as_i64().unwrap());
+    }
+    let (_, q) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "inbox", "title": "queued", "queue": true}),
+        )
+        .await;
+    let queued = q["id"].as_i64().unwrap();
+
+    let (code, r) = c
+        .post("/api/tasks/bin", json!({"ids": [ids[0], ids[1], queued]}))
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["binned"], json!(ids), "{r}");
+    assert_eq!(r["skipped"][0]["id"], queued);
+    assert!(r["skipped"][0]["why"]
+        .as_str()
+        .unwrap()
+        .contains("cancel or pause"));
+
+    let (_, list) = c.get("/api/tasks").await;
+    let shown: Vec<i64> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(shown, vec![queued]);
+    let (_, bin) = c.get("/api/bin").await;
+    assert_eq!(bin["tasks"].as_array().unwrap().len(), 2, "{bin}");
+    let (_, one) = c.get(&format!("/api/tasks/{}", ids[0])).await;
+    assert!(one["binned_at"].is_string(), "{one}");
+
+    let (_, back) = c.post("/api/tasks/unbin", json!({"ids": [ids[0]]})).await;
+    assert_eq!(back["restored"], json!([ids[0]]));
+    // Running one from the bin takes it out too.
+    c.post(&format!("/api/tasks/{}/queue", ids[1]), json!({}))
+        .await;
+    let (_, bin) = c.get("/api/bin").await;
+    assert!(bin["tasks"].as_array().unwrap().is_empty(), "{bin}");
+}
