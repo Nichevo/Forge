@@ -1513,3 +1513,20 @@ pre.code-diff .d-meta { color: var(--muted); }
 img.code-plot { width: 100%; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: zoom-in; }
 img.code-plot-big { max-width: 92vw; max-height: 84vh; background: #fff; border-radius: 8px; }
 .cm-ghost { color: var(--muted); opacity: .7; white-space: pre; }
+/* Code page: breakpoints, the debugger, run setups, packages (0.77) */
+.code-break-gutter { width: 14px; cursor: pointer; }
+.code-break-gutter .cm-gutterElement:hover::before { content: "●"; color: var(--muted); opacity: .4; font-size: 10px; position: absolute; padding-left: 2px; }
+.code-break-dot { color: var(--bad); font-size: 10px; padding-left: 2px; position: relative; z-index: 1; }
+.code-debug-line { background: color-mix(in srgb, var(--accent) 22%, transparent) !important; }
+.code-debug-buttons { gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.code-debug-detail { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; margin-top: 8px; max-height: 220px; overflow: auto; }
+.code-debug-detail h4 { margin: 0 0 4px; }
+.code-debug-top { font-weight: 600; }
+.code-head button.on { border-color: var(--accent); color: var(--accent); }
+.code-setup { margin: 6px 0; padding: 10px 14px; }
+.code-setup h4, .code-setup p { margin: 2px 0; }
+.code-setup-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.code-setup label { display: block; margin: 6px 0; }
+.code-setup input, .code-setup textarea { width: 100%; font-family: var(--mono, monospace); }
+.code-packages-list { max-height: 260px; overflow: auto; margin-top: 6px; }
+#code-packages input[type="search"] { width: 100%; margin-top: 6px; }
