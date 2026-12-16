@@ -399,7 +399,7 @@ impl Store {
     pub fn list_tasks(&self, project: Option<&str>) -> Result<Vec<Task>> {
         let sql = format!(
             "SELECT {} FROM tasks t JOIN projects p ON p.id = t.project_id
-             WHERE (?1 IS NULL OR p.name = ?1) ORDER BY t.id DESC",
+             WHERE t.binned_at IS NULL AND (?1 IS NULL OR p.name = ?1) ORDER BY t.id DESC",
             Self::TASK_COLUMNS
         );
         let mut stmt = self.conn.prepare(&sql)?;
@@ -412,7 +412,7 @@ impl Store {
     pub fn latest_in_batch(&self, batch: &str, limit: usize) -> Result<Vec<Task>> {
         let sql = format!(
             "SELECT {} FROM tasks t JOIN projects p ON p.id = t.project_id
-             WHERE t.batch = ?1 ORDER BY t.id DESC LIMIT ?2",
+             WHERE t.binned_at IS NULL AND t.batch = ?1 ORDER BY t.id DESC LIMIT ?2",
             Self::TASK_COLUMNS
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
@@ -764,7 +764,7 @@ impl Store {
     pub fn tasks_with_status(&self, status: TaskStatus) -> Result<Vec<Task>> {
         let sql = format!(
             "SELECT {} FROM tasks t JOIN projects p ON p.id = t.project_id
-             WHERE t.status = ?1 ORDER BY t.updated_at, t.id",
+             WHERE t.binned_at IS NULL AND t.status = ?1 ORDER BY t.updated_at, t.id",
             Self::TASK_COLUMNS
         );
         let mut stmt = self.conn.prepare(&sql)?;
@@ -776,7 +776,7 @@ impl Store {
     pub fn tasks_with_minds(&self, minds: i64) -> Result<Vec<Task>> {
         let sql = format!(
             "SELECT {} FROM tasks t JOIN projects p ON p.id = t.project_id
-             WHERE t.minds = ?1 ORDER BY t.id",
+             WHERE t.binned_at IS NULL AND t.minds = ?1 ORDER BY t.id",
             Self::TASK_COLUMNS
         );
         let mut stmt = self.conn.prepare(&sql)?;

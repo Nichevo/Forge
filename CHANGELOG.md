@@ -4,6 +4,13 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.85.0
+
+- **Pick several tasks.** On the Tasks list, tick tasks or Ctrl+click them (Shift+click picks a run). Then **Move to…** another project, or **Bin** (Del). Esc clears.
+- **A bin for tasks.** Any single task can now go: from the list, or **Bin** on its page. It leaves every list and the queue, **Ctrl+Z** brings back the last ones you binned, and Tasks › Tidy up › **Bin** keeps them 30 days with **Bring back**. After that a task is deleted for good (its files stay). Running tasks, an epic's steps and parts of a bigger task can't be binned.
+- **Comment on part of an answer.** Highlight words in an answer and press **Comment**. Send it as your reply (quoting that part), save it as a memory fact for the project, or add it to the project summary.
+- **Task toolbar.** **Export** saves the conversation as a Markdown file. **Add to project summary** puts one line under What's been learned. **Bin** is there too.
+
 ## 0.84.0
 
 - **Notes on your code.** On the Code page, select a line, press Ctrl+K, write a note and press **Note**. It shows under the line, moves with the line as you edit, and Forge finds its line again when a task or another program changes the file. **Edit** or **Done** on each note.

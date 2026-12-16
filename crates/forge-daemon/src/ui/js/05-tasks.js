@@ -25,8 +25,9 @@ async function tasks() {
   const setBy = (v) => { tasksBy = v; try { localStorage.setItem("forge-tasks-by", v); } catch (e) { /* kept for this window only */ } render(); };
   const projects = (await loadProjects()).projects;
   const sorting = currentProject === UNSORTED ? await unsortedCard() : null;
-  const rowOf = (t) => h("tr", { class: "clickable", onclick: () => (location.hash = "#/tasks/" + t.id) },
-    h("td", {}, t.id), h("td", {}, t.title, pairNowLine(t)), h("td", {}, pill(pairStatus(t))),
+  const order = shown.map((t) => t.id);
+  const rowOf = (t) => h("tr", { class: "clickable" + (tasksPick.ids.has(t.id) ? " picked" : ""), onclick: (e) => rowClick(e, t, order) },
+    h("td", { class: "nowrap" }, taskPickBox(t), " ", t.id), h("td", {}, t.title, pairNowLine(t)), h("td", {}, pill(pairStatus(t))),
     h("td", {}, sorting ? sorting.of(t) : projectTag(t.project)), h("td", {}, t.role || ""), h("td", { class: "muted" }, ago(t.updated_at)));
   const byProject = tasksBy === "project" && !currentProject;
   const page = h("div", { class: "tasks-main" },
@@ -49,6 +50,7 @@ async function tasks() {
         h("button", { class: "small", onclick: () => { tasksClosed.clear(); render(); } }, "Expand all"),
         h("button", { class: "small", onclick: () => { shown.forEach((t) => tasksClosed.add(t.id)); render(); } }, "Collapse all")) : null),
     sorting && sorting.card,
+    !expanded && list.length > 0 && pickBar(projects),
     !list.length ? empty(taskSearch.trim() ? "No task matches \u201c" + taskSearch.trim() + "\u201d." : "No tasks here yet.")
     : expanded ? h("div", { class: "task-list" }, shown.map(taskCard),
         list.length > shown.length && h("p", { class: "muted small" }, "Showing the newest " + shown.length + ". Switch to List to see all " + list.length + "."))
@@ -56,6 +58,10 @@ async function tasks() {
       h("tr", {}, h("th", {}, "#"), h("th", {}, "Task"), h("th", {}, "Status"), h("th", {}, sorting ? "Suggested home" : "Project"), h("th", {}, "Role"), h("th", {}, "Updated")),
       byProject ? groupedTaskRows(shown, rowOf, projects) : shown.map(rowOf)))
   );
+  if (tasksBin) {
+    return h("div", { class: "tasks-layout" }, projectTree(projects),
+      h("div", { class: "tasks-main" }, h("h1", {}, "Bin"), await binView()));
+  }
   return h("div", { class: "tasks-layout" }, projectTree(projects), page);
 }
 
@@ -657,7 +663,7 @@ async function task(id, fresh) {
       h("button", { class: "link small", title: "Put it back in Results to read on Home, so you come back to it", onclick: act(() => markUnread(t.id), "Back in Results to read") }, "Mark unread"),
     t.backend === "you" && t.status !== "done" && h("button", { title: "Go ahead with the defaults written in this step", onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: "Go ahead with the defaults written in this step." }), "Going with the defaults") }, "Go with the defaults"),
     t.backend === "you" && t.status !== "done" && h("button", { title: "You did it yourself; what is in the reply box is kept as what you did", onclick: act(() => api("POST", `/api/tasks/${id}/done`, { result: message.value }), "Marked done") }, "Mark done"));
-  return h("div", {},
+  return h("div", { "data-task-project": t.project },
     reportStrip(t),
     h("div", { class: "row spread" },
       h("h1", {}, "#" + t.id + " " + t.title),
@@ -667,6 +673,7 @@ async function task(id, fresh) {
       [t.project, d.skill && d.skill !== "general" && d.skill + " work", t.role && "role " + t.role, d.docs && d.docs.packs && d.docs.packs.length && "docs: " + d.docs.packs.map((p) => p.slug).join(", "), t.model && "model " + t.model, t.backend && "on " + t.backend, t.batch && "playbook " + t.batch, "Python: " + describeSandbox(t.sandbox, !!t.epic_id)]
         .filter(Boolean).join(" · ")),
     actions,
+    taskToolbar(t, d),
     // Where it runs, its project, Python and model: folded under Setup in
     // Simple, so the answer comes first; open by itself in Deep.
     h("details", { class: "task-setup", "data-deep-open": "" },

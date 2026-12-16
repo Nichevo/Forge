@@ -14,6 +14,7 @@ mod agent;
 mod api;
 mod auth;
 mod bench_api;
+mod bin_api;
 mod code_api;
 mod code_notes_api;
 mod connections_api;
@@ -645,6 +646,7 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
         tokio::spawn(worker::run_schedules(shared.clone())),
         tokio::spawn(grading_api::run_scoring(shared.clone())),
         tokio::spawn(notes_api::run_notes(shared.clone())),
+        tokio::spawn(bin_api::run_bin(shared.clone())),
         tokio::spawn(feedback_api::run_lookback(shared.clone())),
         tokio::spawn(variety_api::run_variety(shared.clone())),
         tokio::spawn(bench_api::run_bench(shared.clone())),

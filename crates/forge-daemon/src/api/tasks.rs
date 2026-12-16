@@ -744,6 +744,7 @@ pub(super) async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i
         "why_model": why_model,
         "web_offer": web_offer(&shared, &task, &notes),
         "closed": is_closed(&notes),
+        "binned_at": store.binned_at(id)?,
         // A plan this task wrote that waits on the epic's page for you.
         "epic_review": match task.epic_id {
             Some(e) if matches!(task.kind.as_str(), "plan" | "replan") => store
@@ -1205,6 +1206,8 @@ pub(super) async fn queue_task(
             "the task is already running".into(),
         ));
     }
+    // Running a task from the bin takes it back out.
+    store.unbin_task(id)?;
     store.set_task_status(id, TaskStatus::Queued)?;
     shared.wake.notify_one();
     Ok(Json(json!({"queued": id})))
