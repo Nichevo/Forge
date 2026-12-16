@@ -61,6 +61,7 @@ pub mod models;
 pub mod monitor;
 pub mod noticed;
 pub mod ocr;
+pub mod oldchats;
 pub mod ollama;
 pub mod openai;
 pub mod pair;

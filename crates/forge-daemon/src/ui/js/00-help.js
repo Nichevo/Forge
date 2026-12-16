@@ -15,6 +15,10 @@ const HELP = {
     "Tasks you put in the bin: from the Tasks list (tick or Ctrl+click several, then **Del** or **Bin**) or a task's own **Bin** button. They leave every list and the queue. **Ctrl+Z** on the Tasks list brings back the last ones you binned; **Bring back** works any time in the 30 days.",
     "After 30 days a task is deleted for good: its conversation, runs and notes. Files it made stay where they are. A running task, an epic's step or part of a bigger task can't be binned: cancel it, or bin the whole.",
   ],
+  "Old chats": [
+    "Chats from other chat apps, brought into Forge: Open WebUI running in Docker on this PC (Forge copies its chat database out, reads it and deletes the copy), or a file: ChatGPT's or Claude's export zip, an Open WebUI chat export or its webui.db. A chat brought in twice is kept once.",
+    "Each chat goes in the project it is about when Forge is sure, otherwise **Not sorted yet**; move it with its project list. Tasks in that project can read the two old chats closest to their ask (shown as **Old chat** in their sources). **Suggest facts** has a local model read one chat and suggest up to 5 facts, which wait in Memory for your OK. Nothing leaves this PC, and cloud models never see old chats.",
+  ],
   // Code page
   "Notes in this file": [
     "Notes you left on lines of this file. Select a line, press **Ctrl+K**, write the note and press **Note**: it shows under the line and moves with it as you edit, and Forge finds the line again if a task or another program changes the file.",

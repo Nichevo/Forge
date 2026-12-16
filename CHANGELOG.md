@@ -4,6 +4,13 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.86.0
+
+- **Bring in old chats.** Library › Old chats brings in what you asked other chat apps: Open WebUI running in Docker on this PC (one button, Forge reads a copy of its chat database and deletes the copy), ChatGPT's or Claude's export zip, an Open WebUI chat export or its webui.db. A chat brought in twice is kept once.
+- **Sorted into projects.** Each chat goes in the project it is about when Forge is sure, otherwise Not sorted yet. Move one with its project list, open it to read it, or remove it from Forge (your original is not touched).
+- **Tasks can read them.** A task gets the two old chats in its project closest to its ask, shown as **Old chat** in its sources. Old chats stay on this PC: cloud models never see them.
+- **Facts from a chat.** **Suggest facts** has a local model read one chat and suggest up to 5 facts for Memory, which wait for your OK.
+
 ## 0.85.0
 
 - **Pick several tasks.** On the Tasks list, tick tasks or Ctrl+click them (Shift+click picks a run). Then **Move to…** another project, or **Bin** (Del). Esc clears.

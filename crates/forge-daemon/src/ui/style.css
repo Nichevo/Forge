@@ -1618,3 +1618,7 @@ td.nowrap { white-space: nowrap; }
 .pick-bar { display: flex; flex-wrap: wrap; }
 .pick-bar select { width: auto; }
 .add-learned[hidden] { display: none; }
+/* Library › Old chats */
+.oldchat-group summary { cursor: pointer; }
+.oldchat-row { gap: 8px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line, #e5ded5); }
+.oldchat-row select { width: auto; }

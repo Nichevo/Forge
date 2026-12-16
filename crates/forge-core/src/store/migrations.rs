@@ -729,9 +729,28 @@ pub(super) const MIGRATION_37: &str = r#"
 ALTER TABLE tasks ADD COLUMN binned_at TEXT;
 "#;
 
+/// Old chats brought in from Open WebUI, ChatGPT and Claude (see
+/// `oldchats.rs`).
+pub(super) const MIGRATION_38: &str = r#"
+CREATE TABLE old_chats (
+    id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL,
+    ext_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    created_at TEXT,
+    project TEXT NOT NULL DEFAULT 'inbox',
+    body TEXT NOT NULL,
+    messages INTEGER NOT NULL DEFAULT 0,
+    facts_at TEXT,
+    imported_at TEXT NOT NULL,
+    UNIQUE (source, ext_id)
+);
+CREATE INDEX old_chats_project ON old_chats(project);
+"#;
+
 /// Every migration in order; the schema version is how many have run.
 /// Add a new one at the end.
-pub(super) const MIGRATIONS: [&str; 37] = [
+pub(super) const MIGRATIONS: [&str; 38] = [
     MIGRATION_1,
     MIGRATION_2,
     MIGRATION_3,
@@ -769,4 +788,5 @@ pub(super) const MIGRATIONS: [&str; 37] = [
     MIGRATION_35,
     MIGRATION_36,
     MIGRATION_37,
+    MIGRATION_38,
 ];
