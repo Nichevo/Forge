@@ -47,6 +47,7 @@ const SCRIPT: &str = concat!(
     include_str!("ui/js/13g-editor-tools.js"),
     include_str!("ui/js/13h-editor-more.js"),
     include_str!("ui/js/13i-editor-debug.js"),
+    include_str!("ui/js/13j-editor-look.js"),
     include_str!("ui/js/14-start.js"),
 );
 const STYLE: &str = include_str!("ui/style.css");
