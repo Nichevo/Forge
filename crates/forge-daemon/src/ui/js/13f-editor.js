@@ -283,6 +283,7 @@ function codeKeys(cm, rel) {
     { key: "Mod-Enter", preventDefault: true, run: () => { runCell(false); return true; } },
     { key: "Shift-Enter", run: () => { if (ed.files.get(rel).language !== "python") return false; runCell(true); return true; } },
     { key: "Mod-/", run: cm.toggleComment },
+    { key: "Mod-k", preventDefault: true, run: () => { openAsk(); return true; } },
   ]));
 }
 
@@ -309,6 +310,8 @@ async function openCodeFile(rel) {
     codeKeys(cm, rel),
     cm.keymap.of([...cm.closeBracketsKeymap, ...cm.defaultKeymap, ...cm.searchKeymap, ...cm.historyKeymap, ...cm.foldKeymap, ...cm.completionKeymap, ...cm.lintKeymap, cm.indentWithTab]),
     lang.ext, codeTheme(cm),
+    r.language === "python" ? cellGutter(cm) : [],
+    askField(cm).field,
     cm.EditorView.cspNonce.of(cspNonce()),
     cm.EditorView.updateListener.of((u) => {
       if (u.docChanged) codeChanged(rel);
@@ -336,6 +339,7 @@ function showCodeFile(rel) {
   writeStore("forge-code-file:" + ed.folder, rel);
   ed.versions = null;
   drawCodeEditor();
+  drawCodeAsk();
   loadCodeInfo().then(() => { drawCodeSide(); drawCodeHead(); }).catch(() => {});
   codeFocusSoon();
 }
@@ -465,38 +469,97 @@ async function runCode(mode) {
   try {
     const r = await api("POST", "/api/editor/run", { folder: ed.folder, path: f.rel, target: codeTarget(), mode, replace: ed.run });
     ed.run = r.session;
-    ed.repl = f.language === "python" && (mode === "file" || mode === "repl") ? { id: r.session, folder: ed.folder, target: codeTarget() } : null;
+    ed.repl = f.language === "python" && (mode === "file" || mode === "repl") ? { id: r.session, folder: ed.folder, target: codeTarget(), vars: !!r.vars } : null;
+    ed.vars = null;
     openTerminal(r.session);
+    watchVars();
   } catch (e) { toast(e.message, true); }
 }
 
 // Ctrl+Enter: the cell around the cursor (or what you selected) into the
 // Python prompt, opening one if there is none. Shift+Enter moves on to
 // the next cell.
-async function runCell(advance) {
+async function runCell(advance, atLine) {
   const f = ed.files.get(ed.active);
   if (!f) return;
   if (f.language !== "python") return runCode("file");
   const s = f.view.state;
   const sel = s.selection.main;
-  let code, name, next = null;
-  if (!sel.empty) { code = s.sliceDoc(sel.from, sel.to); name = "selection"; }
+  let code, name, line, next = null;
+  if (!sel.empty && !atLine) { code = s.sliceDoc(sel.from, sel.to); name = "selection"; line = s.doc.lineAt(sel.from).number; }
   else {
-    const c = cellAt(s.doc.toString().split("\n"), s.doc.lineAt(sel.head).number);
-    code = c.code; name = c.name || "cell"; next = c.next;
+    const c = cellAt(s.doc.toString().split("\n"), atLine || s.doc.lineAt(sel.head).number);
+    code = c.code; name = c.name || "cell"; next = c.next; line = c.from;
   }
   const same = ed.repl && ed.repl.folder === ed.folder && ed.repl.target === codeTarget();
   try {
-    const r = await api("POST", "/api/editor/run", { folder: ed.folder, path: f.rel, target: codeTarget(), mode: "cell", code, cell_name: name, session: same ? ed.repl.id : null, replace: same ? null : ed.run });
-    ed.repl = { id: r.session, folder: ed.folder, target: codeTarget() };
+    const r = await api("POST", "/api/editor/run", { folder: ed.folder, path: f.rel, target: codeTarget(), mode: "cell", code, cell_name: name, line, session: same ? ed.repl.id : null, replace: same ? null : ed.run });
+    if (!same || ed.repl.id !== r.session) ed.vars = null;
+    ed.repl = { id: r.session, folder: ed.folder, target: codeTarget(), vars: !!r.vars };
     ed.run = r.session;
     openTerminal(r.session);
+    watchVars();
   } catch (e) { toast(e.message, true); }
   if (advance && next) {
     const line = f.view.state.doc.line(Math.min(next + 1, f.view.state.doc.lines));
     f.view.dispatch({ selection: { anchor: line.from }, scrollIntoView: true });
   }
   f.view.focus();
+}
+
+// The Variables panel follows the Python prompt while the Code page is
+// open and the window is in front.
+function watchVars() {
+  if (ed.varsTimer) return;
+  ed.varsTimer = setInterval(async () => {
+    const r = ed.repl;
+    if (!r || !r.vars || !document.getElementById("code-vars")) {
+      if (!r || !r.vars) { clearInterval(ed.varsTimer); ed.varsTimer = null; }
+      return;
+    }
+    if (document.hidden) return;
+    try {
+      const v = await api("GET", "/api/editor/vars?session=" + r.id);
+      if (JSON.stringify(v) !== JSON.stringify(ed.vars)) { ed.vars = v; drawCodeVars(); }
+      if (v.ended || v.none) { clearInterval(ed.varsTimer); ed.varsTimer = null; }
+    } catch { /* tried again next time */ }
+  }, 1500);
+}
+
+function drawCodeVars() {
+  const el = document.getElementById("code-vars");
+  if (!el) return;
+  const v = ed.vars;
+  const rows = v && v.vars ? v.vars : [];
+  refill(el, h("h4", {}, "Variables", rows.length ? " (" + rows.length + ")" : ""),
+    !ed.repl || !ed.repl.vars ? h("p", { class: "muted small" }, "Run a Python file or cell on this PC and its variables show here.")
+      : v && v.ended ? h("p", { class: "muted small" }, "The Python prompt has ended. Run again to start a new one.")
+        : !rows.length ? h("p", { class: "muted small" }, "None yet.")
+          : h("table", { class: "code-vars small" },
+            h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", {}, "Type"), h("th", {}, "Size"), h("th", {}, "Value"))),
+            h("tbody", {}, rows.map((r) => h("tr", {},
+              h("td", {}, h("code", {}, r.name)), h("td", { class: "muted" }, r.kind), h("td", { class: "muted" }, r.size || ""),
+              h("td", { title: r.value }, h("code", {}, r.value)))))),
+    v && v.more && h("p", { class: "muted small" }, "Only the first 300 names show."));
+}
+
+// A ▶ beside each `# %%` line: runs that cell in the Python prompt.
+function cellGutter(cm) {
+  class RunMarker extends cm.GutterMarker {
+    toDOM() { return h("span", { class: "code-cell-run", title: "Run this cell (Ctrl+Enter)" }, "▶"); }
+  }
+  const marker = new RunMarker();
+  return cm.gutter({
+    class: "code-cell-gutter",
+    lineMarker(view, line) { return /^\s*#\s*%%/.test(view.state.doc.sliceString(line.from, line.to)) ? marker : null; },
+    domEventHandlers: {
+      mousedown(view, line) {
+        if (!/^\s*#\s*%%/.test(view.state.doc.sliceString(line.from, line.to))) return false;
+        runCell(false, view.state.doc.lineAt(line.from).number);
+        return true;
+      },
+    },
+  });
 }
 
 // ---------- drawing ----------
@@ -645,7 +708,9 @@ function drawCodeSide() {
   const problems = [];
   if (f) {
     const doc = f.view.state.doc;
-    if (ed.cm) ed.cm.forEachDiagnostic(f.view.state, (d) => problems.push(d));
+    const seen = new Set();
+    // The same finding can arrive twice while an edit is being checked again.
+    if (ed.cm) ed.cm.forEachDiagnostic(f.view.state, (d) => { const k = d.from + "|" + d.message; if (!seen.has(k)) { seen.add(k); problems.push(d); } });
     problems.sort((a, b) => a.from - b.from);
     problems.splice(40);
     problems.forEach((d, i) => { problems[i] = h("button", { type: "button", class: "code-problem " + d.severity, onclick: () => { f.view.dispatch({ selection: { anchor: d.from }, scrollIntoView: true }); f.view.focus(); } },
@@ -658,8 +723,10 @@ function drawCodeSide() {
       help, server,
       f.language === "python" && h("label", { class: "small row", style: "gap:6px" }, h("input", { type: "checkbox", checked: tidy, onchange: (e) => writeStore("forge-code-tidy", e.target.checked ? "" : "off") }), "Tidy with ruff on Ctrl+S")),
     f && h("section", {}, h("h4", {}, "Problems", problems.length ? " (" + problems.length + ")" : ""), problems.length ? problems : h("p", { class: "muted small" }, "None found.")),
+    f && f.language === "python" && h("section", { id: "code-vars" }),
     f && h("section", {}, h("h4", {}, "Earlier versions"), codeVersions(f)),
     ed.info.project && h("p", { class: "muted small" }, "Tasks in ", h("b", {}, ed.info.project), " are told which file you have open here and what you selected."));
+  drawCodeVars();
 }
 
 function codeVersions(f) {
@@ -723,9 +790,10 @@ async function codePage(arg) {
       h("div", { class: "code-main" },
         h("div", { id: "code-tabs", class: "code-tabs", role: "tablist" }),
         h("div", { id: "code-banner" }),
+        h("div", { id: "code-ask", class: "code-ask", hidden: true }),
         ed.host),
       h("aside", { id: "code-side", class: "code-side deep-only", "aria-label": "About this file" })));
-  setTimeout(() => { drawCodeHead(); drawCodeEditor(); drawCodeSide(); }, 0);
+  setTimeout(() => { drawCodeHead(); drawCodeEditor(); drawCodeSide(); drawCodeAsk(); }, 0);
   return page;
 }
 
