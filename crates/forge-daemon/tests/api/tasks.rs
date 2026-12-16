@@ -1050,3 +1050,127 @@ async fn projects_keep_a_summary_a_group_and_guess_where_asks_go() {
     assert_eq!(u["suggestions"][0]["task"], loose, "{u}");
     assert_eq!(u["suggestions"][0]["project"], "Recipes", "{u}");
 }
+
+#[tokio::test]
+async fn notes_on_code_follow_their_lines_and_asks_are_kept() {
+    let ollama = fake_ollama(vec![say(
+        "```python\ndef load(name):\n    return None\n```\nIt now returns None when the file is missing.",
+    )])
+    .await;
+    let paths = temp_paths("code-notes");
+    let data = paths.data_dir.clone();
+    let folder = data.join("app");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("a.py"),
+        "import json\n\ndef load(name):\n    return 1\n",
+    )
+    .unwrap();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    c.post("/api/hold", json!({"on_hold": true})).await;
+    let dir = folder.to_string_lossy().to_string();
+    c.post("/api/projects", json!({"name": "app", "root": dir}))
+        .await;
+
+    let (code, n) = c
+        .post(
+            "/api/editor/notes",
+            json!({"folder": dir, "path": "a.py", "line": 3, "body": "What if the file is missing?"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{n}");
+    assert_eq!(n["anchor"], "def load(name):");
+    // Lines added above it on disk: the note finds its line again.
+    std::fs::write(
+        folder.join("a.py"),
+        "import json\nimport os\n\n\ndef load(name):\n    return 1\n",
+    )
+    .unwrap();
+    let q = format!("/api/editor/notes?folder={}&path=a.py", urlencode(&dir));
+    let (_, list) = c.get(&q).await;
+    assert_eq!(list["notes"][0]["line"], 5, "{list}");
+    assert_eq!(list["project"], "app");
+
+    // Fix my notes: a task's words with each note, then the notes show it.
+    let (code, plan) = c
+        .get(&format!(
+            "/api/editor/notes/fix?folder={}&path=a.py",
+            urlencode(&dir)
+        ))
+        .await;
+    assert_eq!(code, 200, "{plan}");
+    assert_eq!(plan["project"], "app");
+    assert!(
+        plan["spec"].as_str().unwrap().contains("`a.py` line 5"),
+        "{plan}"
+    );
+    let (_, t) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "app", "title": plan["title"], "spec": plan["spec"], "queue": false}),
+        )
+        .await;
+    c.post(
+        "/api/editor/notes/hand",
+        json!({"ids": plan["ids"], "task": t["id"]}),
+    )
+    .await;
+    let (_, list) = c.get(&q).await;
+    assert_eq!(list["notes"][0]["task_id"], t["id"], "{list}");
+    // That note is taken, so there's nothing left to hand over.
+    let (code, _) = c
+        .get(&format!(
+            "/api/editor/notes/fix?folder={}&path=a.py",
+            urlencode(&dir)
+        ))
+        .await;
+    assert_eq!(code, 400);
+
+    // A Ctrl+K ask is kept with what became of it.
+    let (code, r) = c
+        .post(
+            "/api/editor/ask",
+            json!({"folder": dir, "path": "a.py", "text": "def load(name):\n    return 1\n",
+                   "selection": "def load(name):\n    return 1\n", "first_line": 5, "last_line": 6, "kind": "fix"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let id = r["ask_id"].as_i64().unwrap();
+    c.post(
+        &format!("/api/editor/asks/{id}"),
+        json!({"outcome": "kept"}),
+    )
+    .await;
+    let (_, asks) = c
+        .get(&format!(
+            "/api/editor/asks?folder={}&path=a.py",
+            urlencode(&dir)
+        ))
+        .await;
+    assert_eq!(asks["asks"][0]["outcome"], "kept", "{asks}");
+    assert_eq!(asks["asks"][0]["kind"], "fix");
+
+    let nid = list["notes"][0]["id"].as_i64().unwrap();
+    let (code, _) = c.delete(&format!("/api/editor/notes/{nid}")).await;
+    assert_eq!(code, 200);
+    let (_, list) = c.get(&q).await;
+    assert!(list["notes"].as_array().unwrap().is_empty());
+}
+
+fn urlencode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}

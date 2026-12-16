@@ -15,6 +15,7 @@ mod api;
 mod auth;
 mod bench_api;
 mod code_api;
+mod code_notes_api;
 mod connections_api;
 pub mod desktop;
 mod docker_api;

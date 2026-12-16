@@ -46,7 +46,7 @@ pub struct Source {
     /// Its number in the brief (0 for a source the run used later).
     #[serde(default)]
     pub n: usize,
-    /// `summary`, `memory`, `task`, `docs`, `git`, `file`, `web`, `search`, `step`,
+    /// `summary`, `notes`, `memory`, `task`, `docs`, `git`, `file`, `web`, `search`, `step`,
     /// `connection` or `tool`.
     pub kind: String,
     /// A short name for it: the fact, the task's title, a file's path.
@@ -110,6 +110,7 @@ pub fn gather(cfg: &BriefConfig, i: &Inputs) -> Vec<Source> {
     // facts. Built from past answers, so it stays on this PC like they do.
     if !i.cloud {
         out.extend(project_summary(i.store, &i.task.project));
+        out.extend(code_notes(i.store, i.task));
     }
     if let Some(m) = i.memory {
         let clashing: HashSet<String> =
@@ -167,6 +168,20 @@ fn project_summary(store: &Store, project: &str) -> Option<Source> {
     s.detail = crate::project_notes::cut(&text, 1_800);
     s.date = Some(note.updated_at.date_naive().to_string());
     s.link = Some(format!("#/projects/{project}/summary"));
+    Some(s)
+}
+
+/// The notes you left on lines of the project's code (Code page).
+fn code_notes(store: &Store, task: &Task) -> Option<Source> {
+    let root = store.get_project(&task.project).ok().flatten()?.root?;
+    let notes = crate::code_notes::under(std::path::Path::new(&root), store.all_code_notes().ok()?);
+    let text = crate::code_notes::brief_text(&notes, task.id);
+    if text.trim().is_empty() {
+        return None;
+    }
+    let mut s = Source::new("notes", "Your notes on the code");
+    s.detail = text;
+    s.link = Some("#/editor".into());
     Some(s)
 }
 
@@ -276,6 +291,7 @@ pub fn prompt_text(sources: &[Source]) -> String {
             "memory" => "Memory".to_string(),
             "task" => "Past task".to_string(),
             "summary" => "Project summary".to_string(),
+            "notes" => "Notes on the code".to_string(),
             "docs" => "Docs".to_string(),
             "git" => "Git history of".to_string(),
             k => k.to_string(),

@@ -17,6 +17,7 @@ pub mod chat;
 pub mod checks;
 pub mod clarify;
 pub mod cloud;
+pub mod code_notes;
 pub mod commands;
 pub mod conda;
 pub mod config;

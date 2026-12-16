@@ -689,9 +689,43 @@ CREATE TABLE project_notes (
 );
 "#;
 
+/// Notes you leave on lines of code, and the Ctrl+K asks about each file,
+/// on the Code page (see `code_notes.rs`).
+pub(super) const MIGRATION_36: &str = r#"
+CREATE TABLE code_notes (
+    id INTEGER PRIMARY KEY,
+    folder TEXT NOT NULL,
+    path TEXT NOT NULL,
+    line INTEGER NOT NULL,
+    anchor TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL,
+    task_id INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX code_notes_at ON code_notes(folder, path);
+CREATE TABLE code_asks (
+    id INTEGER PRIMARY KEY,
+    folder TEXT NOT NULL,
+    path TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    first_line INTEGER NOT NULL,
+    last_line INTEGER NOT NULL,
+    selection TEXT NOT NULL DEFAULT '',
+    answer TEXT NOT NULL DEFAULT '',
+    code TEXT,
+    outcome TEXT NOT NULL DEFAULT '',
+    task_id INTEGER,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX code_asks_at ON code_asks(folder, path, id);
+"#;
+
 /// Every migration in order; the schema version is how many have run.
 /// Add a new one at the end.
-pub(super) const MIGRATIONS: [&str; 35] = [
+pub(super) const MIGRATIONS: [&str; 36] = [
     MIGRATION_1,
     MIGRATION_2,
     MIGRATION_3,
@@ -727,4 +761,5 @@ pub(super) const MIGRATIONS: [&str; 35] = [
     MIGRATION_33,
     MIGRATION_34,
     MIGRATION_35,
+    MIGRATION_36,
 ];

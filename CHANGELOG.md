@@ -4,6 +4,13 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.84.0
+
+- **Notes on your code.** On the Code page, select a line, press Ctrl+K, write a note and press **Note**. It shows under the line, moves with the line as you edit, and Forge finds its line again when a task or another program changes the file. **Edit** or **Done** on each note.
+- **Models read your notes.** A Ctrl+K ask about lines near a note is given the note, and every task in the project gets the open notes in its brief (as "Notes on the code").
+- **Fix my notes.** One button starts a task in the folder's project that works through every note in the file that no task is on yet. Each note then shows its task and how it is going.
+- **Project notes beside the code.** In Deep view the Code page's side panel shows the project summary's Key facts, the notes in the file and **Asks about this file**: your Ctrl+K asks, newest first, with the answer and whether you kept or undid the change.
+
 ## 0.83.0
 
 - **Projects sit in groups.** The Tasks page has your projects down the side, in groups such as Coding or Research, with how many tasks each has and how many wait for you. Press one to see its tasks. **By project** lists every task under its project, in group order; **By time** is the newest-first list as before. Forge picks a group for a project when it first writes its summary; change it on the project's Home or in its settings.

@@ -1241,6 +1241,8 @@ pub struct Ask<'a> {
     pub last_line: usize,
     pub selection: &'a str,
     pub note: &'a str,
+    /// The person's notes on or near these lines (see `code_notes.rs`).
+    pub notes: &'a str,
 }
 
 /// The system and user messages for an ask.
@@ -1286,9 +1288,14 @@ Reply with ONE fenced code block holding the tests, then one short sentence on w
     } else {
         String::new()
     };
+    let notes = if a.notes.trim().is_empty() {
+        String::new()
+    } else {
+        format!("\n\n{}", a.notes.trim())
+    };
     let file = crate::tools::truncate_middle(a.file, 24_000);
     let user = format!(
-        "File: {} ({lang})\n\n```{lang}\n{file}\n```\n\nSelected: lines {}-{}\n\n```{lang}\n{}\n```\n\n{what}{note}",
+        "File: {} ({lang})\n\n```{lang}\n{file}\n```\n\nSelected: lines {}-{}\n\n```{lang}\n{}\n```\n\n{what}{note}{notes}",
         a.path, a.first_line, a.last_line, a.selection
     );
     (system.to_string(), user)
@@ -1623,9 +1630,11 @@ mod tests {
             last_line: 1,
             selection: "a = 1",
             note: "make it 2",
+            notes: "Notes the person left on these lines (take them into account):\n- line 1: keep it small",
         };
         let (_, user) = ask_messages(&a);
         assert!(user.contains("make it 2") && user.contains("lines 1-1"));
+        assert!(user.contains("line 1: keep it small"));
         assert!(AskKind::parse("tidy").unwrap().edits());
         assert!(!AskKind::parse("explain").unwrap().edits());
     }

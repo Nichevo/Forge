@@ -1589,3 +1589,16 @@ body.code-zen .code-body { border: none; background: transparent; width: 100%; m
 tr.group-row td { background: var(--panel-2); padding-top: 8px; padding-bottom: 6px; font-weight: 600; }
 .psum h2 { font-size: 15px; margin: 12px 0 4px; }
 .ask-project { margin-top: 6px; min-height: 18px; }
+
+/* Code page: notes beside your code (0.84) */
+.code-noted { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.code-note { margin: 2px 0 6px 0; padding: 5px 10px; font-family: system-ui, sans-serif; border-left: 3px solid var(--accent); background: var(--panel-2); border-radius: 0 6px 6px 0; font-size: 12.5px; white-space: normal; }
+.code-note.handed { border-left-color: var(--muted); }
+.code-note-body { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.code-note-body .grow { flex: 1; min-width: 160px; white-space: pre-wrap; }
+.code-note-tag { font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--accent); font-weight: 600; }
+.code-note textarea { width: 100%; font: inherit; }
+.code-facts ul { margin: 4px 0; padding-left: 18px; }
+.code-ask-past { margin: 4px 0; }
+.code-ask-past summary { cursor: pointer; }
+.code-ask-past .code-ask-answer { margin-top: 4px; }

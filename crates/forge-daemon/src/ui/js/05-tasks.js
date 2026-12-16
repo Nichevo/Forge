@@ -506,7 +506,7 @@ const READ_BY = { direct: "Read directly", ocr: "OCR", "ocr+vision": "OCR, check
 // What the model saw for an answer: how much of the task it read on its
 // last turn, earlier steps brought back, and the sources it was given or
 // used. Labels come from models and files, so they are only ever text.
-const SOURCE_KIND = { summary: "Project summary", memory: "Memory", task: "Past task", docs: "Docs", git: "Git", file: "File", web: "Web", search: "Search", step: "Earlier step", connection: "Connection", tool: "Tool" };
+const SOURCE_KIND = { summary: "Project summary", notes: "Notes on the code", memory: "Memory", task: "Past task", docs: "Docs", git: "Git", file: "File", web: "Web", search: "Search", step: "Earlier step", connection: "Connection", tool: "Tool" };
 function seenLine(r) {
   const s = r.seen, src = r.sources || [];
   if (!s && !src.length) return null;
