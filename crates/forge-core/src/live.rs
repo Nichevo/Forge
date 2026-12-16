@@ -1293,6 +1293,7 @@ mod tests {
         assert!(get(id).unwrap().ended.is_some());
     }
 
+    #[cfg(unix)]
     fn wait_for(what: impl Fn() -> bool) -> bool {
         let until = Instant::now() + Duration::from_secs(10);
         while !what() && Instant::now() < until {
