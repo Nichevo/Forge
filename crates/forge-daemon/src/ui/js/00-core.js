@@ -575,6 +575,9 @@ async function render(fresh) {
     // Keep what the person is typing when the page refreshes itself.
     const keep = [...main.querySelectorAll("[data-keep]")].map((el) => [el.dataset.keep, el.type === "checkbox" ? el.checked : el.value]);
     const focused = document.activeElement && document.activeElement.dataset.keep;
+    // Where the caret was in the box you are typing in, so the redraw puts it
+    // back there and not at the end of the text.
+    const caret = focused ? caretOf(document.activeElement) : null;
     addHelp(node);
     const before = keepPlace(main);
     refill(main, node);
@@ -589,10 +592,26 @@ async function render(fresh) {
     const deepKey = view.name + "/" + view.arg + "/" + deep;
     if (deep && deepKey !== lastDeepKey) for (const d of main.querySelectorAll("details[data-deep-open]")) d.open = true;
     lastDeepKey = deepKey;
-    if (focused) { const el = main.querySelector(`[data-keep="${focused}"]`); if (el) el.focus({ preventScroll: true }); }
+    if (focused) { const el = main.querySelector(`[data-keep="${focused}"]`); if (el) { el.focus({ preventScroll: true }); putCaret(el, caret); } }
   } catch (e) {
     handleError(e);
   }
+}
+
+// The caret, selection and scroll of a text box, kept across a redraw.
+function caretOf(el) {
+  try {
+    if (typeof el.selectionStart !== "number") return null;
+    return { start: el.selectionStart, end: el.selectionEnd, dir: el.selectionDirection || "none", top: el.scrollTop, left: el.scrollLeft };
+  } catch (_) { return null; }
+}
+function putCaret(el, c) {
+  if (!c) return;
+  try {
+    const n = el.value.length;
+    el.setSelectionRange(Math.min(c.start, n), Math.min(c.end, n), c.dir);
+    el.scrollTop = c.top; el.scrollLeft = c.left;
+  } catch (_) { /* a select or checkbox has no caret */ }
 }
 
 // ---------- Simple / Deep ----------
@@ -714,12 +733,36 @@ let pointerHeld = false;
 document.addEventListener("pointerdown", () => { pointerHeld = true; }, true);
 document.addEventListener("pointerup", () => { pointerHeld = false; }, true);
 document.addEventListener("pointercancel", () => { pointerHeld = false; }, true);
+// Typing: a box you typed in within the last few seconds, or one where an
+// input method (e.g. emoji or accented letters) is still composing, holds the
+// redraw, so Ctrl+Z keeps working while you write and nothing interrupts a
+// word half made. A box Forge doesn't keep (an inline editor opened with a
+// button, such as Edit and branch) holds it for as long as it has text you
+// typed and haven't sent, so clicking elsewhere doesn't wipe it.
+const TYPING_HOLD_MS = 8000;
+let lastTyped = 0;
+let composing = false;
+const NOT_TEXT = new Set(["checkbox", "radio", "file", "hidden", "range", "color", "button", "submit"]);
+const isTextBox = (el) => !!el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !NOT_TEXT.has(el.type)));
+document.addEventListener("input", (e) => {
+  if (!isTextBox(e.target)) return;
+  lastTyped = Date.now();
+  if (!e.target.dataset.keep) e.target.dataset.typed = "1";
+}, true);
+document.addEventListener("compositionstart", () => { composing = true; }, true);
+document.addEventListener("compositionend", () => { composing = false; lastTyped = Date.now(); }, true);
+function typingHolds(main, active, now, typed = lastTyped, comp = composing) {
+  if (active && main.contains(active) && isTextBox(active) && (comp || now - typed < TYPING_HOLD_MS)) return true;
+  for (const el of main.querySelectorAll("[data-typed]")) if (!el.dataset.keep && el.value.trim()) return true;
+  return false;
+}
 function busyOnPage() {
   const main = document.getElementById("main");
   if (!main) return false;
   if (pointerHeld || boardDrag) return true;
   const a = document.activeElement;
-  if (a && main.contains(a) && (a.tagName === "SELECT" || ((a.tagName === "INPUT" || a.tagName === "TEXTAREA") && !a.dataset.keep && a.type !== "checkbox" && a.type !== "radio"))) return true;
+  if (a && main.contains(a) && (a.tagName === "SELECT" || (isTextBox(a) && !a.dataset.keep))) return true;
+  if (typingHolds(main, a, Date.now())) return true;
   const sel = window.getSelection && window.getSelection();
   return !!(sel && !sel.isCollapsed && main.contains(sel.anchorNode));
 }
