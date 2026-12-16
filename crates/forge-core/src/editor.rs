@@ -141,6 +141,89 @@ pub fn list(root: &Path, rel: &str) -> Result<(Vec<Entry>, bool)> {
     Ok((out, more))
 }
 
+/// Every file under `root` (folders tools rebuild left out), as paths
+/// with `/`, for jumping to a file by name. At most `limit`; the bool says
+/// there were more.
+pub fn all_files(root: &Path, limit: usize) -> (Vec<String>, bool) {
+    let mut out = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), String::new())];
+    while let Some((dir, base)) = stack.pop() {
+        let Ok(read) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut entries: Vec<_> = read.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Ok(kind) = e.file_type() else { continue };
+            let path = if base.is_empty() {
+                name.clone()
+            } else {
+                format!("{base}/{name}")
+            };
+            // Links to folders are not followed: they can loop.
+            if kind.is_dir() {
+                if !HIDDEN_DIRS.contains(&name.as_str()) {
+                    stack.push((e.path(), path));
+                }
+            } else if kind.is_file() {
+                if out.len() >= limit {
+                    return (out, true);
+                }
+                out.push(path);
+            }
+        }
+    }
+    (out, false)
+}
+
+/// One line that matched a search.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Hit {
+    pub path: String,
+    pub line: usize,
+    pub text: String,
+}
+
+/// Lines in the folder's text files that hold `query` (any case). At most
+/// `limit` hits; the bool says there were more. Files over 1 MB and files
+/// that aren't text are skipped.
+pub fn search(root: &Path, query: &str, limit: usize) -> Result<(Vec<Hit>, bool)> {
+    let q = query.trim().to_lowercase();
+    if q.chars().count() < 2 {
+        bail!("type at least 2 letters to search");
+    }
+    let (files, _) = all_files(root, 20_000);
+    let mut hits = Vec::new();
+    for rel in files {
+        let p = root.join(&rel);
+        if p.metadata().map(|m| m.len()).unwrap_or(u64::MAX) > 1_000_000 {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&p) else {
+            continue;
+        };
+        if bytes.contains(&0) {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        for (i, line) in text.lines().enumerate() {
+            if line.to_lowercase().contains(&q) {
+                if hits.len() >= limit {
+                    return Ok((hits, true));
+                }
+                let shown: String = line.trim().chars().take(200).collect();
+                hits.push(Hit {
+                    path: rel.clone(),
+                    line: i + 1,
+                    text: shown,
+                });
+            }
+        }
+    }
+    Ok((hits, false))
+}
+
 /// A short fingerprint of a file's text, to notice a change on disk.
 pub fn fingerprint(text: &str) -> String {
     let h = Sha256::digest(text.as_bytes());
@@ -756,6 +839,254 @@ pub fn cell_start(target: &Target, root: &Path, code: &str, name: &str) -> Resul
     Ok(format!("{py} -i -c \"{line}\""))
 }
 
+// ---------- Forge's Python prompt ----------
+
+/// The helper a Python prompt on this PC starts with: it runs the file
+/// or first cell in `__main__`, defines `_cell(n)`, and keeps the
+/// Variables list fresh.
+pub const PROMPT_HELPER: &str = include_str!("editor/forge_prompt.py");
+
+/// A Python prompt's own folder: its cells and its variables.
+#[derive(Debug, Clone)]
+pub struct Prompt {
+    pub dir: PathBuf,
+    pub helper: PathBuf,
+}
+
+/// Make a folder for a new Python prompt, writing the helper next to it.
+/// Folders over a day old are cleared.
+pub fn new_prompt(data_dir: &Path) -> Result<Prompt> {
+    let base = data_dir.join("editor").join("prompt");
+    std::fs::create_dir_all(&base).context("making the Python prompt's folder")?;
+    if let Ok(read) = std::fs::read_dir(&base) {
+        for e in read.flatten() {
+            let old = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age.as_secs() > 24 * 3600);
+            if old && e.path().is_dir() {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+    let helper = base.join("forge_prompt.py");
+    if std::fs::read_to_string(&helper).ok().as_deref() != Some(PROMPT_HELPER) {
+        std::fs::write(&helper, PROMPT_HELPER).context("writing the Python prompt helper")?;
+    }
+    let mut bytes = [0u8; 8];
+    getrandom::getrandom(&mut bytes).map_err(|e| anyhow::anyhow!("random bytes: {e}"))?;
+    let key: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let dir = base.join(key);
+    std::fs::create_dir_all(&dir).context("making the Python prompt's folder")?;
+    Ok(Prompt { dir, helper })
+}
+
+/// Write cell `n` for the prompt to run: `line` is where it starts in
+/// `file`, so its errors point at the file's own lines.
+pub fn write_cell(prompt: &Prompt, n: u32, code: &str, line: u32, file: &Path) -> Result<()> {
+    let file = file.display().to_string().replace(['\n', '\r'], " ");
+    let body = format!("# forge-cell {} {file}\n{code}", line.max(1));
+    std::fs::write(prompt.dir.join(format!("cell-{n}.py")), body).context("writing the cell")
+}
+
+/// The line typed into an open prompt to run cell `n`.
+pub fn cell_call(n: u32, name: &str) -> String {
+    let name: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || " -_.".contains(*c))
+        .take(60)
+        .collect();
+    if name.trim().is_empty() {
+        format!("_cell({n})")
+    } else {
+        format!("_cell({n})  # {}", name.trim())
+    }
+}
+
+/// The command that starts a Python prompt on this PC (this PC's Python,
+/// the folder's .venv or a conda env) through the helper: running `rel`,
+/// or cell `cell`, or nothing.
+pub fn prompt_line(
+    target: &Target,
+    root: &Path,
+    prompt: &Prompt,
+    rel: Option<&str>,
+    cell: Option<u32>,
+) -> Result<String> {
+    if target.contained() {
+        bail!("the Python prompt helper runs on this PC only");
+    }
+    let py = python_for(target, root)?;
+    let mut line = format!(
+        "{py} -i {} --dir {}",
+        quoted(&prompt.helper.display().to_string())?,
+        quoted(&prompt.dir.display().to_string())?
+    );
+    if let Some(n) = cell {
+        line.push_str(&format!(" --cell {n}"));
+    }
+    if let Some(rel) = rel {
+        line.push(' ');
+        line.push_str(&quoted(&rel.replace('\\', "/"))?);
+    }
+    Ok(line)
+}
+
+/// The prompt's variables, as its helper last wrote them.
+pub fn prompt_vars(prompt_dir: &Path) -> serde_json::Value {
+    std::fs::read_to_string(prompt_dir.join("vars.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| serde_json::json!({"vars": [], "more": false}))
+}
+
+// ---------- asking a model about selected code ----------
+
+/// What you can ask about selected code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskKind {
+    Explain,
+    Fix,
+    Test,
+    Tidy,
+    /// Your own words: a change to the selection.
+    Change,
+}
+
+impl AskKind {
+    pub fn parse(word: &str) -> Result<AskKind> {
+        Ok(match word {
+            "explain" => AskKind::Explain,
+            "fix" => AskKind::Fix,
+            "test" => AskKind::Test,
+            "tidy" => AskKind::Tidy,
+            "change" => AskKind::Change,
+            other => bail!("'{other}' isn't something to ask"),
+        })
+    }
+
+    /// Whether the answer is new code for the selection.
+    pub fn edits(self) -> bool {
+        matches!(self, AskKind::Fix | AskKind::Tidy | AskKind::Change)
+    }
+}
+
+/// The question about some code.
+pub struct Ask<'a> {
+    pub kind: AskKind,
+    pub path: &'a str,
+    pub language: &'a str,
+    /// The whole file, for context.
+    pub file: &'a str,
+    pub first_line: usize,
+    pub last_line: usize,
+    pub selection: &'a str,
+    pub note: &'a str,
+}
+
+/// The system and user messages for an ask.
+pub fn ask_messages(a: &Ask) -> (String, String) {
+    let system = "You help someone with their own code in Forge's Code page. Be exact and brief. \
+Keep their style, names and comments; change only what the request needs. \
+If something is unclear, state the assumption you made in one line.";
+    let lang = if a.language.is_empty() || a.language == "plaintext" {
+        "code"
+    } else {
+        a.language
+    };
+    let what = match a.kind {
+        AskKind::Explain => "Explain what the selected code does, in plain words: a short paragraph, then any \
+bugs or surprises as a short list. No rewritten code unless a line is wrong."
+            .to_string(),
+        AskKind::Fix => "Fix the bugs in the selected code. Reply with ONE fenced code block holding the \
+replacement for the selected lines only (same indentation), then at most two short sentences on what was wrong."
+            .to_string(),
+        AskKind::Tidy => "Tidy the selected code: clearer names only where they're local, simpler logic, \
+no change in behaviour. Reply with ONE fenced code block holding the replacement for the selected lines only \
+(same indentation), then at most two short sentences on what changed."
+            .to_string(),
+        AskKind::Change => format!(
+            "Change the selected code as asked: {}\nReply with ONE fenced code block holding the replacement for \
+the selected lines only (same indentation), then at most two short sentences on what changed.",
+            a.note.trim()
+        ),
+        AskKind::Test => {
+            let how = if lang == "rust" {
+                "a `#[cfg(test)] mod tests` block that can go at the end of the file"
+            } else if lang == "python" {
+                "a pytest test file that imports what it tests from the file's module"
+            } else {
+                "tests in the usual style for this language"
+            };
+            format!("Write tests for the selected code: {how}. Cover the normal case and the edge cases. \
+Reply with ONE fenced code block holding the tests, then one short sentence on what they check.")
+        }
+    };
+    let note = if a.kind != AskKind::Change && !a.note.trim().is_empty() {
+        format!("\n\nTheir note: {}", a.note.trim())
+    } else {
+        String::new()
+    };
+    let file = crate::tools::truncate_middle(a.file, 24_000);
+    let user = format!(
+        "File: {} ({lang})\n\n```{lang}\n{file}\n```\n\nSelected: lines {}-{}\n\n```{lang}\n{}\n```\n\n{what}{note}",
+        a.path, a.first_line, a.last_line, a.selection
+    );
+    (system.to_string(), user)
+}
+
+/// A model's answer split into its first fenced code block (if any) and
+/// the words around it.
+pub fn split_answer(reply: &str) -> (Option<String>, String) {
+    let Some(start) = reply.find("```") else {
+        return (None, reply.trim().to_string());
+    };
+    let after = &reply[start + 3..];
+    let Some(nl) = after.find('\n') else {
+        return (None, reply.trim().to_string());
+    };
+    let body = &after[nl + 1..];
+    let Some(end) = body.find("```") else {
+        return (None, reply.trim().to_string());
+    };
+    let code = body[..end]
+        .strip_suffix('\n')
+        .unwrap_or(&body[..end])
+        .to_string();
+    let words = format!("{} {}", reply[..start].trim(), body[end + 3..].trim());
+    (Some(code), words.trim().to_string())
+}
+
+/// A selection's indentation put back on code a model sent without it.
+pub fn keep_indent(selection: &str, code: &str) -> String {
+    let lead = |l: &str| l.len() - l.trim_start().len();
+    let want = selection
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .map(|l| l[..lead(l)].to_string())
+        .unwrap_or_default();
+    let has = code
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .map(lead)
+        .unwrap_or(0);
+    if want.is_empty() || has > 0 {
+        return code.to_string();
+    }
+    code.lines()
+        .map(|l| {
+            if l.trim().is_empty() {
+                l.to_string()
+            } else {
+                format!("{want}{l}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 // ---------- helper programs ----------
 
 /// The helper programs a language uses.
@@ -970,6 +1301,76 @@ mod tests {
         assert!(wrapper.contains("'<Daily highs>'"));
         let start = cell_start(&Target::Pc, Path::new("/x"), "print(1)", "c").unwrap();
         assert!(start.starts_with("python -i -c \"exec("));
+    }
+
+    #[test]
+    fn finds_files_and_lines() {
+        let d = std::env::temp_dir().join(format!("forge-ed-find-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        std::fs::create_dir_all(d.join("node_modules/x")).unwrap();
+        std::fs::write(d.join("src/app.py"), "import os\nTOTAL = 3\n").unwrap();
+        std::fs::write(d.join("node_modules/x/a.js"), "total").unwrap();
+        std::fs::write(d.join("pic.bin"), [0u8, 1, 2]).unwrap();
+        let (files, more) = all_files(&d, 100);
+        assert_eq!(files, vec!["pic.bin".to_string(), "src/app.py".to_string()]);
+        assert!(!more);
+        let (hits, _) = search(&d, "total", 10).unwrap();
+        assert_eq!(
+            hits,
+            vec![Hit {
+                path: "src/app.py".into(),
+                line: 2,
+                text: "TOTAL = 3".into()
+            }]
+        );
+        assert!(search(&d, "t", 10).is_err());
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn prompt_lines_go_through_the_helper() {
+        let d = std::env::temp_dir().join(format!("forge-ed-prompt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let p = new_prompt(&d).unwrap();
+        assert_eq!(std::fs::read_to_string(&p.helper).unwrap(), PROMPT_HELPER);
+        let line = prompt_line(&Target::Pc, &d, &p, Some("src/a.py"), None).unwrap();
+        assert!(line.starts_with("python -i \""), "{line}");
+        assert!(line.ends_with(" \"src/a.py\""), "{line}");
+        assert!(line.contains("--dir \""));
+        write_cell(&p, 2, "x = 1\n", 7, &d.join("a.py")).unwrap();
+        let cell = std::fs::read_to_string(p.dir.join("cell-2.py")).unwrap();
+        assert!(cell.starts_with("# forge-cell 7 "));
+        assert_eq!(cell_call(2, "Daily highs!"), "_cell(2)  # Daily highs");
+        assert!(prompt_line(&Target::Container, &d, &p, None, None).is_err());
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn answers_split_into_code_and_words() {
+        let (code, words) = split_answer("Here:\n```python\nx = 1\ny = 2\n```\nRenamed a.");
+        assert_eq!(code.as_deref(), Some("x = 1\ny = 2"));
+        assert_eq!(words, "Here: Renamed a.");
+        assert_eq!(split_answer("Just words").0, None);
+        assert_eq!(
+            keep_indent("    a = 1\n", "b = 2\n\nc = 3"),
+            "    b = 2\n\n    c = 3"
+        );
+        assert_eq!(keep_indent("    a = 1", "    b = 2"), "    b = 2");
+        let a = Ask {
+            kind: AskKind::Change,
+            path: "a.py",
+            language: "python",
+            file: "a = 1\n",
+            first_line: 1,
+            last_line: 1,
+            selection: "a = 1",
+            note: "make it 2",
+        };
+        let (_, user) = ask_messages(&a);
+        assert!(user.contains("make it 2") && user.contains("lines 1-1"));
+        assert!(AskKind::parse("tidy").unwrap().edits());
+        assert!(!AskKind::parse("explain").unwrap().edits());
     }
 
     #[test]

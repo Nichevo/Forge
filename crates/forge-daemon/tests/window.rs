@@ -3329,6 +3329,23 @@ async fn the_code_page_edits_files_keeps_versions_and_spots_changes_on_disk() {
         "print('a task wrote this')\n"
     );
 
+    // Ctrl+P lists files; Ctrl+Shift+F finds lines.
+    let (_, found) = get("/api/editor/files", vec![("folder", folder_s.clone())]).await;
+    assert_eq!(found["files"], json!(["main.py"]), "{found}");
+    let (_, hits) = get(
+        "/api/editor/search",
+        vec![
+            ("folder", folder_s.clone()),
+            ("q", "TASK WROTE".to_string()),
+        ],
+    )
+    .await;
+    assert_eq!(hits["hits"][0]["line"], 1, "{hits}");
+    // A prompt the page didn't start has no variables to show.
+    let (code, vars) = get("/api/editor/vars", vec![("session", "999999".to_string())]).await;
+    assert_eq!(code, 200);
+    assert_eq!(vars["none"], true);
+
     // Nothing outside the folder.
     let (code, _) = get(
         "/api/editor/file",

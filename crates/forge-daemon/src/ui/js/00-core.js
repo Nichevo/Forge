@@ -518,6 +518,8 @@ function openJump() {
   if (!jumpTasks) api("GET", "/api/tasks").then((l) => { jumpTasks = l.sort((a, b) => b.id - a.id); draw(); }).catch(() => {});
 }
 document.addEventListener("keydown", (e) => {
+  // The Code page's editor uses Ctrl+K for "Ask about this code".
+  if (e.defaultPrevented) return;
   if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "k" || e.key === "K")) {
     e.preventDefault();
     const open = document.getElementById("jump-box");

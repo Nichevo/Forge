@@ -1,6 +1,6 @@
 // What the Code page uses from CodeMirror 6, as one global `ForgeCM`.
 // Built into src/ui/vendor/codemirror/codemirror.js by build.mjs.
-import { EditorState, Compartment, Prec } from "@codemirror/state";
+import { EditorState, Compartment, Prec, StateField, StateEffect } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, dropCursor,
   rectangularSelection, crosshairCursor, highlightSpecialChars, Decoration, ViewPlugin, WidgetType, GutterMarker, gutter } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab, toggleComment, undo, redo } from "@codemirror/commands";
@@ -56,7 +56,7 @@ function languageFor(name) {
 }
 
 window.ForgeCM = {
-  EditorState, Compartment, Prec, EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, dropCursor,
+  EditorState, Compartment, Prec, StateField, StateEffect, EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, dropCursor,
   rectangularSelection, crosshairCursor, highlightSpecialChars, Decoration, ViewPlugin, WidgetType, GutterMarker, gutter,
   defaultKeymap, history, historyKeymap, indentWithTab, toggleComment, undo, redo,
   syntaxHighlighting, HighlightStyle, indentOnInput, bracketMatching, foldGutter, foldKeymap, indentUnit,

@@ -434,6 +434,39 @@ pub struct RunBody {
     /// The page's earlier run, stopped before this one starts.
     #[serde(default)]
     replace: Option<u64>,
+    /// Where a cell starts in its file (1-based), so errors point there.
+    #[serde(default)]
+    line: u32,
+}
+
+/// Python prompts started through Forge's helper, by Terminal session:
+/// their folder and the next cell number.
+static PROMPTS: std::sync::Mutex<Vec<(u64, editor::Prompt, u32)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn prompt_of(session: u64) -> Option<editor::Prompt> {
+    PROMPTS
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(id, _, _)| *id == session)
+        .map(|(_, p, _)| p.clone())
+}
+
+/// The next cell number for a prompt.
+fn next_cell(session: u64) -> u32 {
+    let Ok(mut all) = PROMPTS.lock() else {
+        return 1;
+    };
+    // Prompts that ended are forgotten.
+    all.retain(|(id, _, _)| live::get(*id).is_some_and(|i| i.ended.is_none()));
+    match all.iter_mut().find(|(id, _, _)| *id == session) {
+        Some((_, _, n)) => {
+            *n += 1;
+            *n
+        }
+        None => 1,
+    }
 }
 
 /// The default shell a run line goes in.
@@ -465,9 +498,19 @@ pub async fn run(
         if let Some(id) = b.session {
             let open = live::get(id).is_some_and(|i| i.ended.is_none() && i.accepts_input);
             if open {
-                let line = editor::cell_line(&b.code, &b.cell_name);
+                let line = match prompt_of(id) {
+                    Some(prompt) => {
+                        let n = next_cell(id);
+                        let file = root.join(&rel);
+                        editor::write_cell(&prompt, n, &b.code, b.line, &file).map_err(bad)?;
+                        editor::cell_call(n, &b.cell_name)
+                    }
+                    None => editor::cell_line(&b.code, &b.cell_name),
+                };
                 live::input(id, format!("{line}\r").as_bytes()).map_err(bad)?;
-                return Ok(Json(json!({"session": id, "reused": true})));
+                return Ok(Json(
+                    json!({"session": id, "reused": true, "vars": prompt_of(id).is_some()}),
+                ));
             }
         }
     }
@@ -476,7 +519,27 @@ pub async fn run(
             live::stop(old);
         }
     }
-    let command = if b.mode == "cell" {
+    // Python prompts on this PC go through Forge's helper (variables,
+    // short cell lines, errors at the file's own lines).
+    let helped = editor::language_of(&rel) == "python"
+        && !target.contained()
+        && target != Target::Cargo
+        && matches!(b.mode.as_str(), "file" | "repl" | "cell");
+    let mut prompt = None;
+    let command = if helped {
+        let p = editor::new_prompt(&shared.paths.data_dir).map_err(bad)?;
+        let line = match b.mode.as_str() {
+            "cell" => {
+                editor::write_cell(&p, 1, &b.code, b.line, &root.join(&rel)).map_err(bad)?;
+                editor::prompt_line(&target, &root, &p, None, Some(1))
+            }
+            "file" => editor::prompt_line(&target, &root, &p, Some(&rel), None),
+            _ => editor::prompt_line(&target, &root, &p, None, None),
+        }
+        .map_err(bad)?;
+        prompt = Some(p);
+        line
+    } else if b.mode == "cell" {
         editor::cell_start(&target, &root, &b.code, &b.cell_name).map_err(bad)?
     } else {
         let mode = match b.mode.as_str() {
@@ -553,7 +616,30 @@ pub async fn run(
         Some(shared.env.secrets.clone()),
     )
     .map_err(bad)?;
-    Ok(Json(json!({"session": id, "command": command})))
+    let vars = prompt.is_some();
+    if let (Some(p), Ok(mut all)) = (prompt, PROMPTS.lock()) {
+        all.push((id, p, 1));
+    }
+    Ok(Json(
+        json!({"session": id, "command": command, "vars": vars}),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct VarsQuery {
+    session: u64,
+}
+
+/// The variables in a Python prompt the Code page started.
+pub async fn vars(Extension(device): Extension<Device>, Query(q): Query<VarsQuery>) -> ApiResult {
+    require_local(&device)?;
+    let Some(p) = prompt_of(q.session) else {
+        return Ok(Json(json!({"none": true})));
+    };
+    let ended = live::get(q.session).is_none_or(|i| i.ended.is_some());
+    let mut v = editor::prompt_vars(&p.dir);
+    v["ended"] = json!(ended);
+    Ok(Json(v))
 }
 
 #[derive(Deserialize)]
@@ -843,4 +929,137 @@ pub async fn check_folder(
     let p = PathBuf::from(typed);
     let root = editor::folder(&p.display().to_string()).map_err(bad)?;
     Ok(Json(json!({"folder": root.display().to_string()})))
+}
+
+#[derive(Deserialize)]
+pub struct FindQuery {
+    folder: String,
+    #[serde(default)]
+    q: String,
+}
+
+/// Every file in the folder, for Ctrl+P.
+pub async fn files(Extension(device): Extension<Device>, Query(q): Query<FindQuery>) -> ApiResult {
+    require_local(&device)?;
+    let root = editor::folder(&q.folder).map_err(bad)?;
+    let (files, more) = tokio::task::spawn_blocking(move || editor::all_files(&root, 20_000))
+        .await
+        .map_err(anyhow::Error::from)?;
+    Ok(Json(json!({"files": files, "more": more})))
+}
+
+/// Lines in the folder that hold some text, for Ctrl+Shift+F.
+pub async fn search(Extension(device): Extension<Device>, Query(q): Query<FindQuery>) -> ApiResult {
+    require_local(&device)?;
+    let root = editor::folder(&q.folder).map_err(bad)?;
+    let (hits, more) = tokio::task::spawn_blocking(move || editor::search(&root, &q.q, 500))
+        .await
+        .map_err(anyhow::Error::from)?
+        .map_err(bad)?;
+    Ok(Json(json!({"hits": hits, "more": more})))
+}
+
+#[derive(Deserialize)]
+pub struct AskBody {
+    path: String,
+    /// The whole file as it is in the editor.
+    text: String,
+    selection: String,
+    first_line: usize,
+    last_line: usize,
+    /// explain, fix, test, tidy or change.
+    kind: String,
+    #[serde(default)]
+    note: String,
+    /// A model to ask; empty for Forge's pick.
+    #[serde(default)]
+    model: String,
+}
+
+/// Ask a model about selected code: an explanation, or new code for the
+/// selection (or tests) that the page shows as a change to keep or undo.
+pub async fn ask(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Json(b): Json<AskBody>,
+) -> ApiResult {
+    require_local(&device)?;
+    use forge_core::backend::Backend;
+    use forge_core::chat::{ChatMessage, ChatOptions};
+    let kind = editor::AskKind::parse(&b.kind).map_err(bad)?;
+    if b.selection.trim().is_empty() {
+        return Err(bad(anyhow::anyhow!("select some code first")));
+    }
+    if kind == editor::AskKind::Change && b.note.trim().is_empty() {
+        return Err(bad(anyhow::anyhow!("say what to change")));
+    }
+    let cfg = shared.env.config.pick(None).map_err(bad)?;
+    let backend = Backend::connect_with(cfg, Some(&shared.env.secrets)).map_err(bad)?;
+    let wanted = Some(b.model.trim()).filter(|m| !m.is_empty());
+    let model = crate::quick_api::choose(&shared, &backend, wanted)
+        .await
+        .ok_or_else(|| {
+            bad(anyhow::anyhow!(
+                "no model to ask: install one on the Models page"
+            ))
+        })?;
+    let language = editor::language_of(&b.path);
+    let (system, user) = editor::ask_messages(&editor::Ask {
+        kind,
+        path: &b.path,
+        language,
+        file: &b.text,
+        first_line: b.first_line,
+        last_line: b.last_line,
+        selection: &b.selection,
+        note: &b.note,
+    });
+    let messages = vec![ChatMessage::system(&system), ChatMessage::user(&user)];
+    let options = ChatOptions {
+        num_ctx: Some(16_384),
+        ..Default::default()
+    };
+    let started = std::time::Instant::now();
+    let reply = tokio::time::timeout(
+        Duration::from_secs(300),
+        backend.chat(&model, &messages, &[], &options, |_| {}),
+    )
+    .await
+    .map_err(|_| bad(anyhow::anyhow!("{model} took more than 5 minutes")))?
+    .map_err(|e| bad(anyhow::anyhow!("{model}: {e:#}")))?;
+    let answer = forge_core::variety::strip_thinking(&reply.content)
+        .trim()
+        .to_string();
+    let (code, words) = editor::split_answer(&answer);
+    let code = code.map(|c| {
+        if kind.edits() {
+            editor::keep_indent(&b.selection, &c)
+        } else {
+            c
+        }
+    });
+    if kind.edits() && code.is_none() {
+        return Ok(Json(json!({
+            "model": model,
+            "answer": answer,
+            "note": "The model answered in words only, with no new code.",
+            "ms": started.elapsed().as_millis() as u64,
+        })));
+    }
+    let models: Vec<String> = backend
+        .list_models()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| m.name)
+        .filter(|n| !n.contains("embed"))
+        .collect();
+    Ok(Json(json!({
+        "model": model,
+        "answer": if kind.edits() || kind == editor::AskKind::Test { words } else { answer },
+        "code": code,
+        "edits": kind.edits(),
+        "models": models,
+        "ms": started.elapsed().as_millis() as u64,
+    })))
 }
