@@ -3381,6 +3381,36 @@ async fn the_code_page_edits_files_keeps_versions_and_spots_changes_on_disk() {
         assert_eq!(f["history"][0]["subject"], "Start", "{f}");
     }
 
+    // The debugger, run setups and packages: checked before anything runs.
+    let (_, d) = get("/api/editor/debug", vec![("session", "999999".to_string())]).await;
+    assert_eq!(d["none"], true, "{d}");
+    let (code, _) = local
+        .post(
+            "/api/editor/debug",
+            json!({"session": 999999, "seq": 1, "cmd": "next"}),
+        )
+        .await;
+    assert_eq!(code, 400);
+    let (_, p) = get(
+        "/api/editor/packages",
+        vec![
+            ("folder", folder_s.clone()),
+            ("target", "container".to_string()),
+        ],
+    )
+    .await;
+    assert!(p["unsupported"].is_string(), "{p}");
+    for bad in [
+        json!({"folder": folder_s, "path": "main.py", "mode": "pip-add", "package": "--index-url x"}),
+        json!({"folder": folder_s, "path": "main.py", "mode": "file", "env": [["1BAD", "x"]]}),
+        json!({"folder": folder_s, "path": "main.py", "mode": "file", "env": [["CITY", "$(rm)"]]}),
+        json!({"folder": folder_s, "path": "main.py", "mode": "file", "args": "a\nb"}),
+        json!({"folder": folder_s, "path": "main.py", "mode": "debug", "target": "container"}),
+    ] {
+        let (code, r) = local.post("/api/editor/run", bad.clone()).await;
+        assert_eq!(code, 400, "{bad} -> {r}");
+    }
+
     // Nothing outside the folder.
     let (code, _) = get(
         "/api/editor/file",
@@ -3400,6 +3430,7 @@ async fn the_code_page_edits_files_keeps_versions_and_spots_changes_on_disk() {
         http,
     };
     assert_eq!(phone.get("/api/editor/places").await.0, 403);
+    assert_eq!(phone.get("/api/editor/packages?folder=x").await.0, 403);
     assert_eq!(
         phone
             .post(
