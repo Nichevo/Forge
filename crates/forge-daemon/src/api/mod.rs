@@ -325,6 +325,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
             post(crate::editor_api::debug_breaks),
         )
         .route("/api/editor/packages", get(crate::editor_api::packages))
+        .route("/api/editor/usage", get(crate::editor_api::usage))
         .route("/api/editor/focus", post(crate::editor_api::focus))
         .route("/api/editor/ruff", post(crate::editor_api::ruff))
         .route("/api/editor/install", post(crate::editor_api::install))
