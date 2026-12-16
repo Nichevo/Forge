@@ -306,6 +306,16 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/editor/files", get(crate::editor_api::files))
         .route("/api/editor/search", get(crate::editor_api::search))
         .route("/api/editor/ask", post(crate::editor_api::ask))
+        .route("/api/editor/plot", get(crate::editor_api::plot))
+        .route("/api/editor/stat", get(crate::editor_api::stat))
+        .route("/api/editor/git", get(crate::editor_api::git_status))
+        .route("/api/editor/git/file", get(crate::editor_api::git_file))
+        .route(
+            "/api/editor/git/commit",
+            post(crate::editor_api::git_commit),
+        )
+        .route("/api/editor/complete", post(crate::editor_api::complete))
+        .route("/api/editor/models", get(crate::editor_api::models))
         .route("/api/editor/focus", post(crate::editor_api::focus))
         .route("/api/editor/ruff", post(crate::editor_api::ruff))
         .route("/api/editor/install", post(crate::editor_api::install))

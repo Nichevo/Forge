@@ -3346,6 +3346,41 @@ async fn the_code_page_edits_files_keeps_versions_and_spots_changes_on_disk() {
     assert_eq!(code, 200);
     assert_eq!(vars["none"], true);
 
+    // A file's fingerprint, to notice a task changing it.
+    let (_, stat) = get("/api/editor/stat", at.clone()).await;
+    assert_eq!(stat["hash"], held["hash"], "{stat}");
+
+    // The git panel: not a repository yet, then one with a change to commit.
+    let (_, g) = get("/api/editor/git", vec![("folder", folder_s.clone())]).await;
+    assert_eq!(g["repo"], false, "{g}");
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&folder)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    };
+    if git(&["init", "-q"]) {
+        git(&["config", "user.name", "Tester"]);
+        git(&["config", "user.email", "tester@example.invalid"]);
+        let (_, g) = get("/api/editor/git", vec![("folder", folder_s.clone())]).await;
+        assert_eq!(g["repo"], true, "{g}");
+        assert_eq!(g["changed"][0]["path"], "main.py", "{g}");
+        assert_eq!(g["changed"][0]["kind"], "new");
+        let (code, c) = local
+            .post(
+                "/api/editor/git/commit",
+                json!({"folder": folder_s, "paths": ["main.py"], "message": "Start"}),
+            )
+            .await;
+        assert_eq!(code, 200, "{c}");
+        let (_, g) = get("/api/editor/git", vec![("folder", folder_s.clone())]).await;
+        assert_eq!(g["changed"], json!([]), "{g}");
+        let (_, f) = get("/api/editor/git/file", at.clone()).await;
+        assert_eq!(f["history"][0]["subject"], "Start", "{f}");
+    }
+
     // Nothing outside the folder.
     let (code, _) = get(
         "/api/editor/file",
