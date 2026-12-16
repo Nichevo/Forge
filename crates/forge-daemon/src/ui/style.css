@@ -1674,3 +1674,11 @@ td.nowrap { white-space: nowrap; }
 .trail-out { font-family: var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); margin-top: 4px; }
 .snip-box { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 10px; }
 .snip-img { max-width: 260px; max-height: 160px; border-radius: 6px; border: 1px solid var(--line); object-fit: contain; background: var(--nav); }
+
+/* Sharpen my ask, Teach me the terms, clips (0.88) */
+.sharpen-panel .sharpen-card { margin: 8px 0 0; padding: 10px 12px; }
+.sharpened { white-space: pre-wrap; border-left: 3px solid var(--accent, #2f6fb0); padding: 4px 10px; margin: 6px 0; }
+.term-list { margin: 4px 0 0 18px; padding: 0; }
+.term-list li { margin: 2px 0; }
+.clip-chip { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+.ask-teach { margin-top: 4px; }

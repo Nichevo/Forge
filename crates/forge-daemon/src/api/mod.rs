@@ -94,6 +94,20 @@ pub fn router(shared: Arc<Shared>) -> Router {
                 crate::snips_api::MAX_BYTES,
             )),
         )
+        .route(
+            "/api/clips",
+            post(crate::clips_api::upload).layer(axum::extract::DefaultBodyLimit::max(
+                crate::clips_api::MAX_BYTES,
+            )),
+        )
+        .route("/api/ask/sharpen", post(crate::vocab_api::sharpen))
+        .route("/api/ask/terms", post(crate::vocab_api::terms))
+        .route("/api/ask/words", get(crate::vocab_api::words))
+        .route(
+            "/api/guardrails",
+            get(crate::guardrails_api::status).post(crate::guardrails_api::apply),
+        )
+        .route("/api/tasks/:id/start-over", post(review_api::start_over))
         .route("/api/snips/:name", get(crate::snips_api::picture))
         .route("/api/snips/:name/path", get(crate::snips_api::path_of))
         .route(

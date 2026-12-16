@@ -87,6 +87,7 @@ async function projectSettings(name) {
           return r;
         }, isNew ? "Project added" : "Saved") }, isNew ? "Add project" : "Save"),
         h("a", { href: "#/", class: "small" }, "Cancel"))),
+    !isNew && p.root && await guardrailsCard({ project: p.name }),
     h("p", { class: "muted small" }, "Priority: when a GPU frees up, the next task comes from the highest-priority project with work waiting. Projects at the same level take turns, and a task that has waited two hours moves up a level, so nothing waits forever. Use Do this next on a task to start it ahead of the queue."),
     !isNew && h("h2", {}, "Rules"),
     !isNew && h("p", { class: "muted small" }, "Every task in this project is told to follow these."),
