@@ -68,6 +68,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/model", post(set_task_model))
         .route("/api/tasks/:id/place", post(set_task_place))
         .route("/api/tasks/:id/minds", post(set_task_minds))
+        .route("/api/tasks/:id/think", post(tasks::set_task_think))
         .route("/api/minds", get(minds_settings).post(save_minds_settings))
         .route("/api/pair", get(pair_settings).post(save_pair_settings))
         .route("/api/tasks/:id/pair-style", post(save_pair_style))
@@ -87,6 +88,14 @@ pub fn router(shared: Arc<Shared>) -> Router {
             "/api/home",
             get(crate::home_api::get).post(crate::home_api::save),
         )
+        .route(
+            "/api/snips",
+            post(crate::snips_api::upload).layer(axum::extract::DefaultBodyLimit::max(
+                crate::snips_api::MAX_BYTES,
+            )),
+        )
+        .route("/api/snips/:name", get(crate::snips_api::picture))
+        .route("/api/snips/:name/path", get(crate::snips_api::path_of))
         .route(
             "/api/voice",
             get(crate::voice_api::ready)
@@ -596,6 +605,14 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route(
             "/api/noticed/day/forget",
             post(crate::noticed_api::forget_today),
+        )
+        .route(
+            "/api/noticed/openwebui/off",
+            post(crate::noticed_api::openwebui_off),
+        )
+        .route(
+            "/api/noticed/openwebui/undo",
+            post(crate::noticed_api::openwebui_undo),
         )
         .route("/api/noticed/:id", post(crate::noticed_api::act))
         .route("/api/problems", get(plan_api::problems))

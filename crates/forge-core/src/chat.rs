@@ -116,6 +116,10 @@ pub struct ChatOptions {
     /// for models that can think: others refuse it.
     #[serde(skip)]
     pub think: Option<bool>,
+    /// With `think` on: how hard to think (`low`, `medium`, `high`), for
+    /// models that take a level (see `think.rs`). Others just think.
+    #[serde(skip)]
+    pub think_level: Option<String>,
     /// A side call (a review, a score, a second opinion): if the model is
     /// already loaded with a bigger window, use that, so a running task's
     /// model is not reloaded.
