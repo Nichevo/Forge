@@ -856,7 +856,7 @@ pub struct Prompt {
 }
 
 /// Make a folder for a new Python prompt, writing the helper next to it.
-/// Folders over a day old are cleared.
+/// Folders over a week old are cleared (a prompt can outlive a restart).
 pub fn new_prompt(data_dir: &Path) -> Result<Prompt> {
     let base = data_dir.join("editor").join("prompt");
     std::fs::create_dir_all(&base).context("making the Python prompt's folder")?;
@@ -867,7 +867,7 @@ pub fn new_prompt(data_dir: &Path) -> Result<Prompt> {
                 .and_then(|m| m.modified())
                 .ok()
                 .and_then(|t| t.elapsed().ok())
-                .is_some_and(|age| age.as_secs() > 24 * 3600);
+                .is_some_and(|age| age.as_secs() > 7 * 24 * 3600);
             if old && e.path().is_dir() {
                 let _ = std::fs::remove_dir_all(e.path());
             }
@@ -891,6 +891,25 @@ pub fn write_cell(prompt: &Prompt, n: u32, code: &str, line: u32, file: &Path) -
     let file = file.display().to_string().replace(['\n', '\r'], " ");
     let body = format!("# forge-cell {} {file}\n{code}", line.max(1));
     std::fs::write(prompt.dir.join(format!("cell-{n}.py")), body).context("writing the cell")
+}
+
+/// The highest cell number already written in a prompt's folder (0 for
+/// none), so a prompt picked up after a restart goes on from there.
+pub fn last_cell(dir: &Path) -> u32 {
+    std::fs::read_dir(dir)
+        .map(|read| {
+            read.flatten()
+                .filter_map(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    name.strip_prefix("cell-")?
+                        .strip_suffix(".py")?
+                        .parse()
+                        .ok()
+                })
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0)
 }
 
 /// The line typed into an open prompt to run cell `n`.

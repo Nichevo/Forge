@@ -227,7 +227,7 @@ function drawTerminal() {
   const tabs = shownTabs.map((s) => h("button", { type: "button", role: "tab", "aria-selected": s.id === term.tab ? "true" : "false",
     class: "term-tab" + (s.id === term.tab ? " on" : "") + (s.waiting ? " ask" : "") + (s.ended ? " ended" : ""),
     title: s.title + " · " + s.place, onclick: () => { termSelect(s.id); drawTerminal(); } },
-    termTitle(s), h("span", { class: "term-state" }, " · " + termState(s))));
+    termTitle(s), h("span", { class: "term-state" }, " · " + termState(s) + (s.reconnected && !s.ended ? " · kept" : ""))));
   refill(term.head,
     h("b", {}, "Terminal"),
     h("div", { class: "term-tabs", role: "tablist" }, tabs.length ? tabs : h("span", { class: "muted small" }, view.name === "epic" ? "This epic has run no commands in the last hour." : "No commands in the last hour.")),
@@ -268,11 +268,12 @@ function termFoot(s) {
   const where = h("span", { class: "muted small term-where", title: s.place }, s.contained ? "In its container " + s.place : s.place);
   const stop = !s.ended && h("button", { type: "button", class: "small danger", onclick: act(() => api("POST", "/api/terminal/" + s.id + "/stop"), s.kind === "shell" ? "Closed" : "Stopped") }, s.kind === "shell" ? "Close" : "Stop");
   if (s.ended) {
-    return h("div", { class: "row" }, where, h("span", { class: "muted small" }, "Ended " + ago(s.ended) + (s.exit_code !== null && s.exit_code !== undefined ? " · exit code " + s.exit_code : "")),
+    const away = s.reconnected && new Date(s.ended) <= new Date(s.reconnected);
+    return h("div", { class: "row" }, where, h("span", { class: "muted small" }, (away ? "Ended while Forge was stopped, " : "Ended ") + ago(s.ended) + (s.exit_code !== null && s.exit_code !== undefined ? " · exit code " + s.exit_code : "") + (away ? " · its last output is above" : "")),
       s.command ? h("button", { type: "button", class: "small", title: "Run it again in a shell, where it ran", onclick: act(() => rerun({ command: s.command, source: s.source, contained: s.contained, place: s.place }), "Running again") }, "Run again") : "",
       s.command ? h("a", { href: "#/history", class: "small" }, "History") : "");
   }
-  if (s.terminal) return h("div", { class: "row" }, where, h("span", { class: "muted small" }, "Keys go straight to it. Forge doesn't keep what you type."), stop);
+  if (s.terminal) return h("div", { class: "row" }, where, termKeptNote(s), h("span", { class: "muted small" }, "Keys go straight to it. Forge doesn't keep what you type."), stop);
   if (!s.accepts_input) return h("div", { class: "row" }, where, h("span", { class: "muted small" }, s.contained ? "Shown live; commands in a container take no typing." : "Its input is closed: it gets no more answers."), stop);
   const send = (text) => act(() => api("POST", "/api/terminal/" + s.id + "/input", { text }), "Sent");
   const line = h("input", { type: "text", class: "term-input", "data-keep": "term-input-" + s.id, placeholder: "Type into it: goes to the command, not the model", "aria-label": "Type into the command",
@@ -290,6 +291,14 @@ function termFoot(s) {
         h("button", { type: "button", class: "small", title: "Close its input now: it takes its default", onclick: act(() => api("POST", "/api/terminal/" + s.id + "/close-input"), "It gets its default") }, "Use its default"))),
     h("div", { class: "row" }, where, line,
       h("button", { type: "button", class: "small", onclick: () => { send(line.value + "\n")(); line.value = ""; } }, "Send"), stop));
+}
+
+// A shell under a keeper carries on when Forge restarts: say so, and say
+// when it was picked up again.
+function termKeptNote(s) {
+  if (!s.kept) return "";
+  if (s.reconnected) return h("span", { class: "term-kept back", title: "It kept running while Forge was stopped; what it printed meanwhile is above." }, "Kept running while Forge restarted · picked up " + ago(s.reconnected));
+  return h("span", { class: "term-kept", title: "It runs under a keeper of its own, so an update or a restart of Forge doesn't stop it." }, "Keeps running if Forge restarts");
 }
 
 // This PC › Terminal: every session, with the panel open full height.

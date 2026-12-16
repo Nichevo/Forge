@@ -4,6 +4,13 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.79.0
+
+- **Shells keep running when Forge restarts.** Your shells in the Terminal panel, the Code page's runs and its Python prompt now each run under a small keeper of their own. An update, a crash or Quit and start again no longer stops them: Forge picks them up when it starts, with what they printed meanwhile, and the panel says "Kept running while Forge restarted". A run that ended while Forge was stopped still shows, with its last output and exit code.
+- **The Python prompt keeps its variables.** After a restart the Code page finds the prompt it started, so cells go to the same prompt and Variables shows what it holds.
+- **Tasks hear what a restart stopped.** A task's own commands still end when Forge restarts; the task is now told which of its background commands were stopped, so it can start them again.
+- **Programs that come back.** This PC › Programs: tick Ollama, Open WebUI, a helper script or any container, and Forge starts it again when it stops, or when Forge starts after a reboot and it isn't running. One that stops 3 times in 10 minutes is left alone with its last output kept, with **Ask a model why** and **Try again**. Never while Forge steps aside for a game or a render.
+
 ## 0.78.0
 
 - **Themes and text size.** Deep view › Look on the Code page: Forge's own colours (light or dark, as the window is), Paper, Night or High contrast, and the text size from 12 to 20 px. Kept in this window.

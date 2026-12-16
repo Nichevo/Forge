@@ -239,7 +239,25 @@ async function openCodeFolder(folder) {
   await loadCodeInfo();
   const last = readStore("forge-code-file:" + folder);
   if (last) await openCodeFile(last).catch(() => {});
+  await pickUpRuns().catch(() => {});
   render(true);
+}
+
+// Runs and Python prompts this page started keep going when Forge
+// restarts (or the window opens again): pick the newest one back up, so
+// cells go to the same prompt and Variables shows what it holds.
+async function pickUpRuns() {
+  if (ed.run || codeReadOnly()) return;
+  const r = await api("GET", "/api/editor/running?folder=" + encodeURIComponent(ed.folder));
+  const live = (r.runs || []).filter((x) => !x.ended && x.mode !== "pip-add" && x.mode !== "pip-remove");
+  const run = live.sort((a, b) => b.session - a.session)[0];
+  if (!run) return;
+  ed.run = run.session;
+  if (run.vars) {
+    ed.repl = { id: run.session, folder: ed.folder, target: run.target || codeTarget(), vars: true };
+    watchVars();
+  }
+  if (run.reconnected) toast((run.vars ? "Your Python prompt" : "Your run of " + run.path) + " kept running while Forge restarted");
 }
 
 async function loadCodeDir(rel) {
