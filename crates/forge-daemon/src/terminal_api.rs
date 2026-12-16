@@ -232,6 +232,7 @@ pub async fn open_shell(
             task_id: b.task,
             epic_id: b.epic,
             source: b.source.trim().to_string(),
+            tag: String::new(),
         },
         Some(shared.env.secrets.clone()),
     )

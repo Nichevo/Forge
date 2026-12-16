@@ -748,6 +748,17 @@ pub async fn run(
             } else {
                 "Code page".into()
             },
+            tag: json!({
+                "editor": {
+                    "folder": b.folder,
+                    "path": rel,
+                    "mode": b.mode,
+                    "target": b.target,
+                    "prompt": prompt.as_ref().map(|p| p.dir.display().to_string()),
+                    "helper": prompt.as_ref().map(|p| p.helper.display().to_string()),
+                }
+            })
+            .to_string(),
         },
         Some(shared.env.secrets.clone()),
     )
@@ -770,6 +781,75 @@ pub async fn run(
     Ok(Json(
         json!({"session": id, "command": command, "vars": vars}),
     ))
+}
+
+/// What the Code page noted on a run it started (see `run`).
+fn editor_tag(info: &live::Info) -> Option<serde_json::Value> {
+    if info.tag.is_empty() {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(&info.tag).ok()?;
+    v.get("editor")
+        .cloned()
+        .filter(serde_json::Value::is_object)
+}
+
+/// After a restart: the Python prompts that kept running get their
+/// folders back, so cells and Variables carry on where they were.
+pub fn restore_prompts() {
+    let Ok(mut all) = PROMPTS.lock() else {
+        return;
+    };
+    for info in live::list() {
+        if info.ended.is_some() || all.iter().any(|(id, _, _)| *id == info.id) {
+            continue;
+        }
+        let Some(tag) = editor_tag(&info) else {
+            continue;
+        };
+        let (Some(dir), Some(helper)) = (tag["prompt"].as_str(), tag["helper"].as_str()) else {
+            continue;
+        };
+        let p = editor::Prompt {
+            dir: PathBuf::from(dir),
+            helper: PathBuf::from(helper),
+        };
+        let n = editor::last_cell(&p.dir);
+        all.push((info.id, p, n));
+    }
+}
+
+#[derive(Deserialize)]
+pub struct RunningQuery {
+    folder: String,
+}
+
+/// The Code page's runs in a folder that are still going (or ended while
+/// Forge was restarting), so the page can pick them up again.
+pub async fn running(
+    Extension(device): Extension<Device>,
+    Query(q): Query<RunningQuery>,
+) -> ApiResult {
+    require_local(&device)?;
+    let list: Vec<serde_json::Value> = live::list()
+        .into_iter()
+        .filter_map(|i| {
+            let tag = editor_tag(&i)?;
+            (tag["folder"].as_str() == Some(q.folder.as_str())).then(|| {
+                json!({
+                    "session": i.id,
+                    "path": tag["path"],
+                    "mode": tag["mode"],
+                    "target": tag["target"],
+                    "vars": prompt_of(i.id).is_some(),
+                    "ended": i.ended.is_some(),
+                    "exit_code": i.exit_code,
+                    "reconnected": i.reconnected,
+                })
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "runs": list })))
 }
 
 #[derive(Deserialize)]
@@ -1054,6 +1134,7 @@ pub async fn install(
             task_id: None,
             epic_id: None,
             source: format!("Install {}", b.program),
+            tag: String::new(),
         },
         Some(shared.env.secrets.clone()),
     )

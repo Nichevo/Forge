@@ -24,6 +24,13 @@ use show::*;
 
 #[tokio::main]
 async fn main() {
+    // `forge --keep <folder>`: hold one of your shells while `forge serve`
+    // runs the service (see keep.rs in forge-core).
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|a| a == forge_core::keep::ARG) {
+        let dir = std::path::PathBuf::from(args.get(2).cloned().unwrap_or_default());
+        std::process::exit(i32::from(forge_core::keep::run(&dir).is_err()));
+    }
     if let Err(e) = real_main().await {
         eprintln!("error: {e:#}");
         std::process::exit(1);

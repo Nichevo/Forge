@@ -7,7 +7,9 @@
 //! with a Stop button. A task's commands are stopped when its run ends.
 //!
 //! The list lives in the service's memory: a command is a child of the
-//! service, so a restart ends it anyway.
+//! service, so a restart ends it. The running ones are also written to a
+//! file ([`set_save_path`]), so after a restart each task can be told
+//! which of its commands the restart stopped ([`stopped_by_restart`]).
 
 use std::future::Future;
 use std::sync::{LazyLock, Mutex};
@@ -115,6 +117,79 @@ struct Jobs {
 
 static JOBS: LazyLock<Mutex<Jobs>> = LazyLock::new(Mutex::default);
 
+/// Where the running commands are written down, once set.
+static SAVE_TO: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+/// A running command as written down: enough to tell its task later.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+pub struct Saved {
+    pub id: u64,
+    pub task_id: Option<i64>,
+    pub command: String,
+}
+
+/// Write the running commands to `path` from now on.
+pub fn set_save_path(path: std::path::PathBuf) {
+    *SAVE_TO.locked() = Some(path);
+}
+
+fn save(j: &Jobs) {
+    let Some(path) = SAVE_TO.locked().clone() else {
+        return;
+    };
+    let running: Vec<Saved> = j
+        .list
+        .iter()
+        .filter(|e| e.job.state == State::Running)
+        .map(|e| Saved {
+            id: e.job.id,
+            task_id: e.job.task_id,
+            command: e.job.command.clone(),
+        })
+        .collect();
+    if let Ok(text) = serde_json::to_string(&running) {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&path, text);
+    }
+}
+
+/// The commands that were running when the service last stopped (read
+/// once: the file is cleared).
+pub fn stopped_by_restart(path: &std::path::Path) -> Vec<Saved> {
+    let list = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let _ = std::fs::remove_file(path);
+    list
+}
+
+/// The note a task gets about its commands a restart stopped.
+pub fn restart_note(stopped: &[Saved]) -> Option<String> {
+    if stopped.is_empty() {
+        return None;
+    }
+    let list: Vec<String> = stopped
+        .iter()
+        .map(|s| {
+            format!(
+                "#{} (`{}`)",
+                s.id,
+                crate::tools::truncate_middle(&s.command, 200)
+            )
+        })
+        .collect();
+    Some(format!(
+        "Forge restarted, which stopped this task's background command{} {}. Start {} again if the task still needs {}.",
+        if stopped.len() == 1 { "" } else { "s" },
+        list.join(", "),
+        if stopped.len() == 1 { "it" } else { "them" },
+        if stopped.len() == 1 { "it" } else { "them" },
+    ))
+}
+
 fn prune(j: &mut Jobs) {
     let cutoff = Utc::now() - chrono::Duration::hours(KEEP_ENDED_HOURS);
     j.list
@@ -190,12 +265,14 @@ pub fn start<F>(
             e.abort = None;
             e.on_stop = None;
         }
+        save(&j);
     });
     j.list.push(Entry {
         job,
         abort: Some(handle.abort_handle()),
         on_stop,
     });
+    save(&j);
 }
 
 pub fn get(id: u64) -> Option<Job> {
@@ -239,7 +316,9 @@ pub fn stop(id: u64, why: &str) -> bool {
         e.job.state = State::Stopped;
         e.job.ended = Some(Utc::now());
         e.job.stopped_why = Some(why.to_string());
-        (e.abort.take(), e.on_stop.take())
+        let out = (e.abort.take(), e.on_stop.take());
+        save(&j);
+        out
     };
     // Dropping the command's future ends the program and the programs it
     // started (see `tools::process`); the hook ends a container's.
@@ -303,6 +382,23 @@ pub async fn wait(id: u64, wait: Duration) -> Option<Job> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_notes_name_each_stopped_command() {
+        assert_eq!(restart_note(&[]), None);
+        let one = restart_note(&[Saved {
+            id: 4,
+            task_id: Some(1),
+            command: "npm run dev".into(),
+        }])
+        .unwrap();
+        assert!(one.contains("command #4 (`npm run dev`)") && one.contains("Start it again"));
+        let path = std::env::temp_dir().join(format!("forge-bg-{}.json", std::process::id()));
+        std::fs::write(&path, r#"[{"id":2,"task_id":7,"command":"pytest"}]"#).unwrap();
+        let read = stopped_by_restart(&path);
+        assert_eq!(read[0].task_id, Some(7));
+        assert!(!path.exists(), "read once");
+    }
 
     #[tokio::test]
     async fn a_command_ends_and_is_told_once() {

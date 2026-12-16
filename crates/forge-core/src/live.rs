@@ -15,7 +15,11 @@
 //! asked for a password is told nothing, and the model is told to hand it
 //! to you with `hand_to_you`.
 //!
-//! Sessions live in the service's memory: a restart ends them anyway.
+//! A task's commands live in the service's memory: a restart ends them.
+//! Your shells (and the Code page's runs and Python prompt, which are
+//! shells too) run under a keeper of their own ([`crate::keep`]) once the
+//! service has called [`set_keeping`], so they carry on through a restart
+//! and [`reattach`] picks them up again.
 
 use std::collections::VecDeque;
 use std::io::Write;
@@ -124,6 +128,17 @@ pub struct Info {
     /// The shell's process id on this PC, to measure what the run uses.
     #[serde(default)]
     pub pid: Option<u32>,
+    /// The window's own note on what it is for (the Code page's file and
+    /// prompt), kept through a restart.
+    #[serde(default)]
+    pub tag: String,
+    /// It runs under a keeper: it carries on when Forge restarts.
+    #[serde(default)]
+    pub kept: bool,
+    /// When Forge picked it up again after a restart (it kept running
+    /// meanwhile).
+    #[serde(default)]
+    pub reconnected: Option<DateTime<Utc>>,
 }
 
 /// What a new session is for.
@@ -146,6 +161,8 @@ enum Input {
     Pipe(tokio::sync::mpsc::UnboundedSender<Vec<u8>>),
     /// A real terminal.
     Pty(Arc<Mutex<Box<dyn Write + Send>>>),
+    /// A real terminal held by a keeper.
+    Keeper(crate::keep::Sender),
 }
 
 struct Entry {
@@ -171,8 +188,13 @@ static SESSIONS: LazyLock<Mutex<Sessions>> = LazyLock::new(Mutex::default);
 
 fn prune(s: &mut Sessions) {
     let cutoff = Utc::now() - chrono::Duration::minutes(KEEP_ENDED_MINUTES);
-    s.list
-        .retain(|e| e.info.ended.is_none() || e.info.ended.is_some_and(|t| t > cutoff));
+    // One that ended while Forge was stopped counts from when Forge saw it.
+    let seen = |e: &Entry| {
+        e.info
+            .ended
+            .map(|t| e.info.reconnected.map_or(t, |r| r.max(t)))
+    };
+    s.list.retain(|e| seen(e).is_none_or(|t| t > cutoff));
     while s.list.iter().filter(|e| e.info.ended.is_some()).count() > KEEP_ENDED {
         let Some(i) = s.list.iter().position(|e| e.info.ended.is_some()) else {
             break;
@@ -207,6 +229,9 @@ pub fn open(n: New, secrets: Option<Arc<Secrets>>) -> u64 {
             size: 0,
             last_line: String::new(),
             pid: None,
+            tag: String::new(),
+            kept: false,
+            reconnected: None,
             command: if n.kind == Kind::Shell {
                 String::new()
             } else {
@@ -428,6 +453,7 @@ pub fn input(id: u64, bytes: &[u8]) -> Result<()> {
         match &e.input {
             Some(Input::Pipe(tx)) => Ok(Some(Input::Pipe(tx.clone()))),
             Some(Input::Pty(w)) => Ok(Some(Input::Pty(w.clone()))),
+            Some(Input::Keeper(k)) => Ok(Some(Input::Keeper(k.clone()))),
             None => Ok(None),
         }
     })
@@ -442,6 +468,7 @@ pub fn input(id: u64, bytes: &[u8]) -> Result<()> {
             w.flush()?;
             Ok(())
         }
+        Some(Input::Keeper(k)) => k.input(bytes),
         None => {
             bail!("this command can't take typing: it runs in a container, or its input was closed")
         }
@@ -713,10 +740,20 @@ pub struct ShellAsk {
     /// What it was opened for, for the history: a tool's or saved
     /// command's name, or empty.
     pub source: String,
+    /// The window's own note on what it is for, kept through a restart.
+    pub tag: String,
 }
 
 /// Open one of your shells in a real terminal; its session.
 pub fn open_shell(ask: ShellAsk, secrets: Option<Arc<Secrets>>) -> Result<u64> {
+    open_shell_with(ask, secrets, keeping())
+}
+
+fn open_shell_with(
+    ask: ShellAsk,
+    secrets: Option<Arc<Secrets>>,
+    keeping: Option<(std::path::PathBuf, crate::keep::Launcher)>,
+) -> Result<u64> {
     use portable_pty::{native_pty_system, CommandBuilder, PtySize};
     if open_shells() >= MAX_SHELLS {
         bail!("{MAX_SHELLS} shells are open already: close one first");
@@ -739,6 +776,9 @@ pub fn open_shell(ask: ShellAsk, secrets: Option<Arc<Secrets>>) -> Result<u64> {
         }
         _ => ask.shell.argv(ask.first.as_deref()),
     };
+    if let Some((root, how)) = keeping {
+        return open_kept(&root, &how, &ask, argv, secrets);
+    }
     let pair = native_pty_system()
         .openpty(PtySize {
             rows: 24,
@@ -751,10 +791,8 @@ pub fn open_shell(ask: ShellAsk, secrets: Option<Arc<Secrets>>) -> Result<u64> {
     cmd.args(&argv[1..]);
     cmd.cwd(&ask.folder);
     // Your shells don't get Forge's own keys either.
-    for (k, _) in std::env::vars() {
-        if k.starts_with("FORGE_SECRET_") || k == "BW_SESSION" || k == "BWS_ACCESS_TOKEN" {
-            cmd.env_remove(k);
-        }
+    for k in keys_in_env() {
+        cmd.env_remove(k);
     }
     cmd.env("TERM", "xterm-256color");
     let mut child = pair
@@ -796,6 +834,7 @@ pub fn open_shell(ask: ShellAsk, secrets: Option<Arc<Secrets>>) -> Result<u64> {
     with(id, |e| {
         e.info.command = ask.first.clone().unwrap_or_default();
         e.info.source = ask.source.clone();
+        e.info.tag = ask.tag.clone();
         e.info.pid = pid;
         e.input = Some(Input::Pty(Arc::new(Mutex::new(writer))));
         e.info.terminal = true;
@@ -837,6 +876,178 @@ pub fn open_shell(ask: ShellAsk, secrets: Option<Arc<Secrets>>) -> Result<u64> {
         end(id, code);
     });
     Ok(id)
+}
+
+/// Where kept shells' folders go, and how their keepers start.
+static KEEPING: Mutex<Option<(std::path::PathBuf, crate::keep::Launcher)>> = Mutex::new(None);
+
+/// From now on, run your shells under keepers with their folders in
+/// `root`, so they carry on through a restart.
+pub fn set_keeping(root: std::path::PathBuf, how: crate::keep::Launcher) {
+    *KEEPING.locked() = Some((root, how));
+}
+
+fn keeping() -> Option<(std::path::PathBuf, crate::keep::Launcher)> {
+    KEEPING.locked().clone()
+}
+
+/// Environment variables your shells never get: Forge's own keys.
+fn keys_in_env() -> Vec<String> {
+    std::env::vars()
+        .map(|(k, _)| k)
+        .filter(|k| k.starts_with("FORGE_SECRET_") || k == "BW_SESSION" || k == "BWS_ACCESS_TOKEN")
+        .collect()
+}
+
+fn open_kept(
+    root: &std::path::Path,
+    how: &crate::keep::Launcher,
+    ask: &ShellAsk,
+    argv: Vec<String>,
+    secrets: Option<Arc<Secrets>>,
+) -> Result<u64> {
+    use crate::keep;
+    let (place, contained) = match &ask.shell {
+        Shell::Container(_, name) => (name.clone(), true),
+        _ => (ask.folder.display().to_string(), false),
+    };
+    let title = match &ask.first {
+        Some(c) => format!("{} · {c}", ask.shell.name()),
+        None => ask.shell.name(),
+    };
+    let (dir, key) = keep::new_folder(root)?;
+    let spec = keep::Spec {
+        argv,
+        cwd: ask.folder.clone(),
+        env_remove: keys_in_env(),
+        key,
+        title,
+        place,
+        contained,
+        task_id: ask.task_id,
+        epic_id: ask.epic_id,
+        command: ask.first.clone().unwrap_or_default(),
+        source: ask.source.clone(),
+        tag: ask.tag.clone(),
+        started: Utc::now(),
+    };
+    let started = keep::write_spec(&dir, &spec)
+        .and_then(|()| keep::launch(how, &dir))
+        .and_then(|()| keep::wait_for_port(&dir, Duration::from_secs(10)))
+        .and_then(|_| keep::Link::connect(&dir, &spec.key, 0));
+    let link = match started {
+        Ok(l) => l,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+    };
+    Ok(attach(spec, dir, link, secrets, None))
+}
+
+/// A session for a keeper we are connected to, fed by a thread that reads
+/// it until the shell ends.
+fn attach(
+    spec: crate::keep::Spec,
+    dir: std::path::PathBuf,
+    link: crate::keep::Link,
+    secrets: Option<Arc<Secrets>>,
+    reconnected: Option<DateTime<Utc>>,
+) -> u64 {
+    let id = open(
+        New {
+            kind: Kind::Shell,
+            task_id: spec.task_id,
+            epic_id: spec.epic_id,
+            background: None,
+            title: spec.title.clone(),
+            place: spec.place.clone(),
+            contained: spec.contained,
+        },
+        secrets,
+    );
+    let tx = link.sender();
+    with(id, |e| {
+        e.info.command = spec.command.clone();
+        e.info.source = spec.source.clone();
+        e.info.tag = spec.tag.clone();
+        e.info.pid = link.pid;
+        e.info.started = spec.started;
+        e.info.kept = true;
+        e.info.reconnected = reconnected;
+        e.info.terminal = true;
+        e.info.accepts_input = true;
+        e.input = Some(Input::Keeper(tx.clone()));
+        let r = tx.clone();
+        e.resize = Some(Box::new(move |cols, rows| r.resize(cols, rows)));
+        let k = tx.clone();
+        e.stop = Some(Box::new(move || k.kill()));
+    });
+    std::thread::spawn(move || {
+        let code = match link.pump(|b| append(id, b)) {
+            Ok(code) => code,
+            // The keeper went without saying: what it wrote down, if
+            // anything.
+            Err(_) => crate::keep::read_end(&dir).and_then(|(e, _)| e.exit_code),
+        };
+        end(id, code);
+        let _ = std::fs::remove_dir_all(&dir);
+    });
+    id
+}
+
+/// Pick up the shells that kept running while Forge was stopped, and show
+/// the ones that ended meanwhile with their last output. Returns how many
+/// still run.
+pub fn reattach(secrets: Option<Arc<Secrets>>) -> usize {
+    match keeping() {
+        Some((root, _)) => reattach_in(&root, secrets),
+        None => 0,
+    }
+}
+
+fn reattach_in(root: &std::path::Path, secrets: Option<Arc<Secrets>>) -> usize {
+    use crate::keep;
+    let now = Utc::now();
+    let mut running = 0;
+    for dir in keep::folders(root) {
+        let Ok(spec) = keep::read_spec(&dir) else {
+            let _ = std::fs::remove_dir_all(&dir);
+            continue;
+        };
+        if let Ok(link) = keep::Link::connect(&dir, &spec.key, 0) {
+            attach(spec, dir, link, secrets.clone(), Some(now));
+            running += 1;
+            continue;
+        }
+        if let Some((ended, tail)) = keep::read_end(&dir) {
+            let id = open(
+                New {
+                    kind: Kind::Shell,
+                    task_id: spec.task_id,
+                    epic_id: spec.epic_id,
+                    background: None,
+                    title: spec.title.clone(),
+                    place: spec.place.clone(),
+                    contained: spec.contained,
+                },
+                secrets.clone(),
+            );
+            append(id, &tail);
+            with(id, |e| {
+                e.info.command = spec.command.clone();
+                e.info.source = spec.source.clone();
+                e.info.tag = spec.tag.clone();
+                e.info.started = spec.started;
+                e.info.kept = true;
+                e.info.reconnected = Some(now);
+                e.info.ended = Some(ended.ended);
+                e.info.exit_code = ended.exit_code;
+            });
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    running
 }
 
 /// A batch file that runs `line` (echoing it first), for `cmd.exe /K`.
@@ -1057,6 +1268,7 @@ mod tests {
                 task_id: None,
                 epic_id: None,
                 source: String::new(),
+                tag: String::new(),
             },
             None,
         )
@@ -1079,5 +1291,57 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(get(id).unwrap().ended.is_some());
+    }
+
+    fn wait_for(what: impl Fn() -> bool) -> bool {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !what() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        what()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_shell_is_picked_up_after_a_restart() {
+        let root = std::env::temp_dir().join(format!("forge-live-keep-{}", std::process::id()));
+        let keeping = Some((root.clone(), crate::keep::Launcher::Thread));
+        let id = open_shell_with(
+            ShellAsk {
+                shell: Shell::Sh,
+                folder: std::env::temp_dir(),
+                first: Some("echo kept-one; read x; echo kept-$x".into()),
+                task_id: None,
+                epic_id: None,
+                source: "Code page".into(),
+                tag: r#"{"editor":{"path":"a.py"}}"#.into(),
+            },
+            None,
+            keeping,
+        )
+        .unwrap();
+        let first = get(id).unwrap();
+        assert!(first.kept && first.reconnected.is_none());
+        assert!(wait_for(|| read(id, 0).unwrap().data.contains("kept-one")));
+        // Forge restarts: the keeper is found again, with what it printed.
+        assert_eq!(reattach_in(&root, None), 1);
+        let again = list()
+            .into_iter()
+            .find(|i| i.id != id && i.tag.contains("a.py"))
+            .unwrap();
+        assert!(again.reconnected.is_some());
+        assert_eq!(again.source, "Code page");
+        assert!(wait_for(|| read(again.id, 0)
+            .unwrap()
+            .data
+            .contains("kept-one")));
+        input(again.id, b"two\n").unwrap();
+        assert!(wait_for(|| read(again.id, 0)
+            .unwrap()
+            .data
+            .contains("kept-two")));
+        assert!(stop(again.id));
+        assert!(wait_for(|| get(again.id).unwrap().ended.is_some()));
+        std::fs::remove_dir_all(&root).ok();
     }
 }

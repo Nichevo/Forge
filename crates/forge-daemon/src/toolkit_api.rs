@@ -209,6 +209,7 @@ pub async fn run(
             task_id: None,
             epic_id: None,
             source: b.name.trim().to_string(),
+            tag: String::new(),
         },
         Some(shared.env.secrets.clone()),
     )?;
