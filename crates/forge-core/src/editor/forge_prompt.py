@@ -10,6 +10,29 @@ Forge writes this file again each time a prompt starts: don't edit it.
 """
 
 
+_FORGE_MPL = """# Written by Forge: matplotlib charts saved for the Code page.
+import os
+import matplotlib.pyplot as _plt
+from matplotlib.backends.backend_agg import FigureCanvasAgg as FigureCanvas
+from matplotlib.backend_bases import FigureManagerBase as FigureManager
+
+_PLOTS = @PLOTS@
+_count = [len(os.listdir(_PLOTS)) if os.path.isdir(_PLOTS) else 0]
+
+
+def draw_if_interactive(*args, **kwargs):
+    pass
+
+
+def show(*args, **kwargs):
+    os.makedirs(_PLOTS, exist_ok=True)
+    for num in _plt.get_fignums():
+        _count[0] += 1
+        _plt.figure(num).savefig(os.path.join(_PLOTS, "plot-%04d.png" % _count[0]), dpi=110, bbox_inches="tight")
+    _plt.close("all")
+"""
+
+
 def _forge_setup():
     import builtins
     import json
@@ -127,6 +150,16 @@ def _forge_setup():
 
     if folder:
         threading.Thread(target=watch, name="forge-vars", daemon=True).start()
+        # matplotlib charts go to DIR/plots for the Code page to show,
+        # instead of a window (unless you picked a backend yourself).
+        if "MPLBACKEND" not in os.environ:
+            plots = os.path.join(folder, "plots")
+            lib = os.path.join(folder, "mpl")
+            os.makedirs(lib, exist_ok=True)
+            with open(os.path.join(lib, "forge_mpl.py"), "w", encoding="utf-8") as f:
+                f.write(_FORGE_MPL.replace("@PLOTS@", repr(plots)))
+            sys.path.append(lib)
+            os.environ["MPLBACKEND"] = "module://forge_mpl"
     if target:
         path = os.path.abspath(target)
         sys.argv = [target] + rest
@@ -143,4 +176,4 @@ def _forge_setup():
 
 
 _forge_setup()
-del _forge_setup
+del _forge_setup, _FORGE_MPL
