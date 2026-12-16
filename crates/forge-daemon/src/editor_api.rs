@@ -59,6 +59,54 @@ fn under(inner: &Path, outer: &Path) -> bool {
     i == o || i.starts_with(&format!("{o}/"))
 }
 
+/// The folders a paired phone may read: projects', epics' and the
+/// scratch folder (never any other folder on this PC).
+fn phone_places(shared: &Shared) -> Vec<PathBuf> {
+    let mut out = vec![editor::scratch_dir(&shared.paths.data_dir)];
+    if let Ok(store) = shared.store() {
+        out.extend(
+            store
+                .list_projects()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|p| p.root.map(PathBuf::from)),
+        );
+        out.extend(
+            store
+                .list_epics()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|e| {
+                    forge_core::space::epic_space(&shared.paths.data_dir, e.id, &e.space)
+                }),
+        );
+    }
+    out.into_iter().filter(|p| p.is_dir()).collect()
+}
+
+/// The folder a read asks for: any folder on this PC from the PC itself,
+/// only a project's, an epic's or the scratch folder from a paired phone.
+fn readable(shared: &Shared, device: &Device, folder: &str) -> Result<PathBuf, ApiError> {
+    let root = editor::folder(folder).map_err(bad)?;
+    if device.role == "local" || phone_places(shared).iter().any(|p| under(&root, p)) {
+        Ok(root)
+    } else {
+        Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "a phone can read only projects', epics' and scratch files".into(),
+        ))
+    }
+}
+
+/// A link inside the folder that leads out of it isn't followed from a
+/// phone.
+fn no_links_out(device: &Device, root: &Path, rel: &str) -> Result<(), ApiError> {
+    if device.role != "local" && !under(&editor::inside(root, rel).map_err(bad)?, root) {
+        return Err(bad(anyhow::anyhow!("that file is outside the folder")));
+    }
+    Ok(())
+}
+
 fn remember(shared: &Shared, folder: &Path) {
     let Ok(store) = shared.store() else { return };
     let mut list: Vec<String> = store
@@ -80,7 +128,7 @@ pub async fn places(
     State(shared): State<Arc<Shared>>,
     Extension(device): Extension<Device>,
 ) -> ApiResult {
-    require_local(&device)?;
+    let phone = device.role != "local";
     let store = shared.store()?;
     let projects: Vec<Value> = store
         .list_projects()?
@@ -106,7 +154,7 @@ pub async fn places(
         .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
         .unwrap_or_default()
         .into_iter()
-        .filter(|f| Path::new(f).is_dir())
+        .filter(|f| !phone && Path::new(f).is_dir())
         .collect();
     let scratch = editor::scratch_dir(&shared.paths.data_dir);
     std::fs::create_dir_all(&scratch).map_err(anyhow::Error::from)?;
@@ -116,6 +164,7 @@ pub async fn places(
         "recent": recent,
         "scratch": scratch.display().to_string(),
         "windows": cfg!(windows),
+        "read_only": phone,
     })))
 }
 
@@ -132,21 +181,28 @@ pub async fn list(
     Extension(device): Extension<Device>,
     Query(q): Query<At>,
 ) -> ApiResult {
-    require_local(&device)?;
-    let root = editor::folder(&q.folder).map_err(bad)?;
+    let root = readable(&shared, &device, &q.folder)?;
     let (entries, more) = editor::list(&root, &q.path).map_err(bad)?;
-    if q.path.trim().is_empty() {
+    if q.path.trim().is_empty() && device.role == "local" {
         remember(&shared, &root);
     }
     Ok(Json(json!({"entries": entries, "more": more})))
 }
 
 /// A file to edit.
-pub async fn read(Extension(device): Extension<Device>, Query(q): Query<At>) -> ApiResult {
-    require_local(&device)?;
-    let root = editor::folder(&q.folder).map_err(bad)?;
+pub async fn read(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Query(q): Query<At>,
+) -> ApiResult {
+    let root = readable(&shared, &device, &q.folder)?;
+    no_links_out(&device, &root, &q.path)?;
     let f = editor::open(&root, &q.path).map_err(bad)?;
-    Ok(Json(serde_json::to_value(f).map_err(anyhow::Error::from)?))
+    let mut v = serde_json::to_value(f).map_err(anyhow::Error::from)?;
+    if device.role != "local" {
+        v["read_only"] = json!(true);
+    }
+    Ok(Json(v))
 }
 
 #[derive(Deserialize)]
@@ -697,6 +753,17 @@ pub async fn run(
     )
     .map_err(bad)?;
     let vars = prompt.is_some();
+    if !b.mode.starts_with("pip") {
+        let (vram, _) = gpu_now(&shared);
+        let peak = forge_core::editor::usage::Peak {
+            vram_start_mb: vram,
+            ..Default::default()
+        };
+        if let Ok(mut all) = RUN_USE.lock() {
+            all.retain(|(id, _)| live::get(*id).is_some());
+            all.push((id, peak));
+        }
+    }
     if let (Some(p), Ok(mut all)) = (prompt, PROMPTS.lock()) {
         all.push((id, p, 1));
     }
@@ -1020,9 +1087,12 @@ pub struct FindQuery {
 }
 
 /// Every file in the folder, for Ctrl+P.
-pub async fn files(Extension(device): Extension<Device>, Query(q): Query<FindQuery>) -> ApiResult {
-    require_local(&device)?;
-    let root = editor::folder(&q.folder).map_err(bad)?;
+pub async fn files(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Query(q): Query<FindQuery>,
+) -> ApiResult {
+    let root = readable(&shared, &device, &q.folder)?;
     let (files, more) = tokio::task::spawn_blocking(move || editor::all_files(&root, 20_000))
         .await
         .map_err(anyhow::Error::from)?;
@@ -1030,9 +1100,12 @@ pub async fn files(Extension(device): Extension<Device>, Query(q): Query<FindQue
 }
 
 /// Lines in the folder that hold some text, for Ctrl+Shift+F.
-pub async fn search(Extension(device): Extension<Device>, Query(q): Query<FindQuery>) -> ApiResult {
-    require_local(&device)?;
-    let root = editor::folder(&q.folder).map_err(bad)?;
+pub async fn search(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Query(q): Query<FindQuery>,
+) -> ApiResult {
+    let root = readable(&shared, &device, &q.folder)?;
     let (hits, more) = tokio::task::spawn_blocking(move || editor::search(&root, &q.q, 500))
         .await
         .map_err(anyhow::Error::from)?
@@ -1180,9 +1253,13 @@ pub async fn plot(
 }
 
 /// A file's fingerprint on disk now, to notice a task changing it.
-pub async fn stat(Extension(device): Extension<Device>, Query(q): Query<At>) -> ApiResult {
-    require_local(&device)?;
-    let root = editor::folder(&q.folder).map_err(bad)?;
+pub async fn stat(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Query(q): Query<At>,
+) -> ApiResult {
+    let root = readable(&shared, &device, &q.folder)?;
+    no_links_out(&device, &root, &q.path)?;
     match editor::open(&root, &q.path) {
         Ok(f) => Ok(Json(json!({"hash": f.hash}))),
         Err(_) => Ok(Json(json!({"gone": true}))),
@@ -1198,22 +1275,22 @@ pub struct FolderQuery {
 
 /// The folder's git state: branch and changed files.
 pub async fn git_status(
+    State(shared): State<Arc<Shared>>,
     Extension(device): Extension<Device>,
     Query(q): Query<FolderQuery>,
 ) -> ApiResult {
-    require_local(&device)?;
-    let root = editor::folder(&q.folder).map_err(bad)?;
+    let root = readable(&shared, &device, &q.folder)?;
     let s = editor::git::status(&root).await.map_err(bad)?;
     Ok(Json(serde_json::to_value(s).map_err(anyhow::Error::from)?))
 }
 
 /// One file's diff since the last commit, and its history.
 pub async fn git_file(
+    State(shared): State<Arc<Shared>>,
     Extension(device): Extension<Device>,
     Query(q): Query<FolderQuery>,
 ) -> ApiResult {
-    require_local(&device)?;
-    let root = editor::folder(&q.folder).map_err(bad)?;
+    let root = readable(&shared, &device, &q.folder)?;
     let diff = editor::git::diff(&root, &q.path).await.map_err(bad)?;
     let history = editor::git::history(&root, &q.path).await.map_err(bad)?;
     Ok(Json(
@@ -1453,4 +1530,75 @@ pub async fn packages(
     Ok(Json(
         json!({"packages": rows, "via": via, "python": py.display().to_string()}),
     ))
+}
+
+// ---------- what a run uses ----------
+
+/// The most each Code page run used so far, by Terminal session.
+static RUN_USE: std::sync::Mutex<Vec<(u64, forge_core::editor::usage::Peak)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// GPU memory in use (all GPUs, all programs) and the busiest GPU's load,
+/// from the service's latest reading.
+fn gpu_now(shared: &Shared) -> (Option<u64>, Option<u32>) {
+    let Some(r) = shared.reading().filter(|r| !r.gpus.is_empty()) else {
+        return (None, None);
+    };
+    let vram = r.gpus.iter().map(|g| g.vram_used_mb).sum();
+    let util = r.gpus.iter().filter_map(|g| g.util_percent).max();
+    (Some(vram), util)
+}
+
+#[derive(Deserialize)]
+pub struct UsageQuery {
+    session: u64,
+}
+
+/// What a run uses now and the most it used: RAM and CPU of its programs
+/// on this PC, and GPU memory and load while it runs.
+pub async fn usage(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Query(q): Query<UsageQuery>,
+) -> ApiResult {
+    require_local(&device)?;
+    let Some(info) = live::get(q.session) else {
+        return Ok(Json(json!({"none": true})));
+    };
+    // A Python file run through the helper is done when its file is,
+    // though its prompt stays open.
+    let finished = prompt_of(q.session).and_then(|p| editor::prompt_ran(&p.dir));
+    let ended = info.ended.is_some();
+    let now = match (ended || finished.is_some(), info.pid) {
+        (false, Some(pid)) => {
+            tokio::task::spawn_blocking(move || forge_core::editor::usage::tree_now(pid))
+                .await
+                .ok()
+        }
+        _ => None,
+    };
+    let (vram, util) = gpu_now(&shared);
+    let peak = {
+        let mut all = RUN_USE
+            .lock()
+            .map_err(|_| bad(anyhow::anyhow!("busy, try again")))?;
+        let Some((_, peak)) = all.iter_mut().find(|(id, _)| *id == q.session) else {
+            return Ok(Json(json!({"none": true})));
+        };
+        if let Some(n) = &now {
+            peak.add(n, vram, util);
+        }
+
+        peak.clone()
+    };
+    let seconds = (info.ended.unwrap_or_else(chrono::Utc::now) - info.started).num_seconds();
+    Ok(Json(json!({
+        "now": now,
+        "peak": peak,
+        "gpu_util_now": if ended { None } else { util },
+        "seconds": seconds,
+        "ended": ended || finished.is_some(),
+        "finished_seconds": finished,
+        "contained": info.contained || info.title.contains(" run --rm "),
+    })))
 }

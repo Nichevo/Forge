@@ -14,6 +14,7 @@
 
 pub mod git;
 pub mod lsp;
+pub mod usage;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -943,6 +944,13 @@ pub fn debug_line(target: &Target, root: &Path, prompt: &Prompt, rel: &str) -> R
         "{line} --debug {}",
         quoted(&rel.replace('\\', "/"))?
     ))
+}
+
+/// How long the file a prompt started with took, once it has finished
+/// (the prompt itself stays open).
+pub fn prompt_ran(prompt_dir: &Path) -> Option<f64> {
+    let text = std::fs::read_to_string(prompt_dir.join("ran.json")).ok()?;
+    serde_json::from_str::<serde_json::Value>(&text).ok()?["seconds"].as_f64()
 }
 
 /// The prompt's variables, as its helper last wrote them.

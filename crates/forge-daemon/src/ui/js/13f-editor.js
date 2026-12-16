@@ -250,6 +250,8 @@ async function loadCodeDir(rel) {
 
 async function loadCodeInfo() {
   if (!ed.folder) return;
+  // A phone reads only: no places to run, no helpers.
+  if (codeReadOnly()) { ed.info = { targets: [], helpers: [], busy: [], read_only: true }; return; }
   const path = ed.active || "";
   ed.info = await api("GET", "/api/editor/info?folder=" + encodeURIComponent(ed.folder) + "&path=" + encodeURIComponent(path) + "&target=" + encodeURIComponent(codeTarget()));
   if (ed.info.targets && !ed.info.targets.some((t) => t.id === codeTarget())) writeStore("forge-code-target:" + ed.folder, "");
@@ -270,7 +272,7 @@ function codeTheme(cm) {
     { tag: [cm.tags.invalid], class: "cm-bad" },
   ]);
   return [cm.syntaxHighlighting(hl), cm.EditorView.theme({
-    "&": { height: "100%", fontSize: "14px" },
+    "&": { height: "100%", fontSize: "var(--code-font, 14px)" },
     ".cm-scroller": { fontFamily: "var(--mono)", lineHeight: "1.55" },
     ".cm-gutters": { border: "none" },
   })];
@@ -328,8 +330,8 @@ async function openCodeFile(rel) {
     }),
     ghostField(cm),
   ];
-  if (r.read_only) exts.push(cm.EditorState.readOnly.of(true));
-  const entry = await lspClient(r.language);
+  if (r.read_only || codeReadOnly()) exts.push(cm.EditorState.readOnly.of(true));
+  const entry = codeReadOnly() ? null : await lspClient(r.language);
   if (entry && entry.client) { exts.push(entry.client.plugin(uri, lang.id)); f.lsp = entry; }
   f.view = new cm.EditorView({ doc: r.text, extensions: exts });
   ed.files.set(rel, f);
@@ -341,7 +343,7 @@ async function openCodeFile(rel) {
     closeCodeFile(old, true);
   }
   showCodeFile(rel);
-  if (r.language === "python") lintCode(rel);
+  if (r.language === "python" && !codeReadOnly()) lintCode(rel);
 }
 
 function showCodeFile(rel) {
@@ -354,6 +356,7 @@ function showCodeFile(rel) {
   drawCodeAsk();
   ed.git = null;
   loadCodeInfo().then(() => { drawCodeSide(); drawCodeHead(); }).catch(() => {});
+  drawCodeUsage();
   codeFocusSoon();
 }
 
@@ -458,6 +461,7 @@ function showOwnDiagnostics(f) {
 // What you have open, for tasks in the same project.
 function codeFocusSoon() {
   clearTimeout(ed.focusTimer);
+  if (codeReadOnly()) return;
   ed.focusTimer = setTimeout(() => {
     const f = ed.files.get(ed.active);
     if (!f) return;
@@ -487,6 +491,7 @@ async function runCode(mode) {
     ed.vars = null;
     openTerminal(r.session);
     watchVars();
+    watchUsage();
   } catch (e) { toast(e.message, true); }
 }
 
@@ -513,6 +518,7 @@ async function runCell(advance, atLine) {
     ed.run = r.session;
     openTerminal(r.session);
     watchVars();
+    watchUsage();
   } catch (e) { toast(e.message, true); }
   if (advance && next) {
     const line = f.view.state.doc.line(Math.min(next + 1, f.view.state.doc.lines));
@@ -619,8 +625,8 @@ function drawCodeTree() {
     h("div", { class: "code-tree-head" },
       h("b", { title: ed.folder }, baseName(ed.folder)),
       h("span", { class: "row", style: "gap:4px" },
-        h("button", { type: "button", class: "small", title: "New file", onclick: newThing(false) }, "+ File"),
-        h("button", { type: "button", class: "small", title: "New folder", onclick: newThing(true) }, "+ Folder"),
+        !codeReadOnly() && h("button", { type: "button", class: "small", title: "New file", onclick: newThing(false) }, "+ File"),
+        !codeReadOnly() && h("button", { type: "button", class: "small", title: "New folder", onclick: newThing(true) }, "+ Folder"),
         h("button", { type: "button", class: "small", title: "Read the folder again", "aria-label": "Refresh the file list",
           onclick: act(async () => { for (const k of [...ed.tree.keys()]) await loadCodeDir(k).catch(() => ed.tree.delete(k)); drawCodeTree(); }) }, "↻"))),
     h("div", { class: "code-nodes" }, codeTreeRows("", 0)),
@@ -694,17 +700,23 @@ function drawCodeHead() {
   const f = ed.files.get(ed.active);
   const lang = f ? f.language : "";
   const check = ed.info && ed.info.check;
+  if (codeReadOnly()) {
+    refill(el, h("div", { class: "code-where" }, h("span", { class: "muted", title: ed.folder }, baseName(ed.folder)), f ? [" / ", h("b", {}, f.rel)] : ""),
+      h("span", { style: "flex:1" }), h("span", { class: "chip small" }, "Read only on this device"));
+    return;
+  }
   refill(el,
     h("div", { class: "code-where" }, ed.info && ed.info.project ? projectTag(ed.info.project) : "", " ", h("span", { class: "muted", title: ed.folder }, baseName(ed.folder)), f ? [" / ", h("b", {}, f.rel)] : ""),
     h("span", { style: "flex:1" }),
     codeTargetPicker(),
-    h("button", { type: "button", class: "primary small", disabled: !f, title: lang === "python" ? "Run the file, then a Python prompt with its variables (F5)" : "Run it (F5)", onclick: () => runCode("file") }, "▶ Run F5"),
+    h("button", { type: "button", class: "primary small code-zen-keep", disabled: !f, title: lang === "python" ? "Run the file, then a Python prompt with its variables (F5)" : "Run it (F5)", onclick: () => runCode("file") }, "▶ Run F5"),
     f && h("button", { type: "button", class: "small" + (hasSetup(f.rel) ? " on" : ""), title: hasSetup(f.rel) ? "This file's run setup: " + [runSetup(f.rel).args, ...runSetup(f.rel).env.map((e) => e[0] + "=" + e[1])].filter(Boolean).join(" ") : "Arguments and environment variables for Run", onclick: () => { ed.setupOpen = !ed.setupOpen; setupPanel(); } }, "⚙"),
     lang === "python" && h("button", { type: "button", class: "small", title: "Run under the debugger: stops at the breakpoints you set in the margin (F9 on a line)", onclick: () => debugCode() }, "Debug"),
     lang === "python" && h("button", { type: "button", class: "small", title: "Run the # %% cell you're in, or what you selected, in the Python prompt (Ctrl+Enter)", onclick: () => runCell(false) }, "Run cell"),
     (lang === "python" || lang === "rust") && h("button", { type: "button", class: "small", title: lang === "rust" ? "cargo test" : "pytest", onclick: () => runCode("test") }, "Tests"),
     (check || lang === "python" || lang === "rust") && h("button", { type: "button", class: "small", title: check ? "The project's check: " + check : lang === "rust" ? "cargo clippy" : "ruff check", onclick: () => runCode("check") }, "Check"),
-    lang === "python" && h("button", { type: "button", class: "small deep-only", title: "A Python prompt in the place picked", onclick: () => runCode("repl") }, "Python prompt"));
+    lang === "python" && h("button", { type: "button", class: "small deep-only", title: "A Python prompt in the place picked", onclick: () => runCode("repl") }, "Python prompt"),
+    h("button", { type: "button", class: "small code-zen-keep", title: "Only the code, nothing else (Ctrl+Shift+Enter; Esc leaves)", onclick: () => codeFocusMode() }, document.body.classList.contains("code-zen") ? "Leave focus" : "Focus"));
 }
 
 // The side panel (Deep): language help, problems, earlier versions.
@@ -744,7 +756,8 @@ function drawCodeSide() {
     f && f.language === "python" && h("section", { id: "code-vars" }),
     f && f.language === "python" && h("section", { id: "code-packages" }),
     h("section", { id: "code-git" }),
-    f && h("section", {}, h("h4", {}, "Complete as I type"), completeSetting()),
+    f && !codeReadOnly() && h("section", {}, h("h4", {}, "Complete as I type"), completeSetting()),
+    lookSection(),
     f && h("section", {}, h("h4", {}, "Earlier versions"), codeVersions(f)),
     ed.info.project && h("p", { class: "muted small" }, "Tasks in ", h("b", {}, ed.info.project), " are told which file you have open here and what you selected."));
   drawCodeVars();
@@ -789,13 +802,15 @@ async function codeChooser() {
       p.projects.length > 0 && [h("h4", {}, "Projects"), list(p.projects.map((x) => h("button", { type: "button", class: "code-place", onclick: pick(x.folder) }, projectTag(x.name), h("span", { class: "muted small" }, x.folder))))],
       p.epics.length > 0 && [h("h4", {}, "Epics' folders"), list(p.epics.map((x) => h("button", { type: "button", class: "code-place", onclick: pick(x.folder) }, h("b", {}, "#" + x.id + " " + x.goal.split("\n")[0].slice(0, 60)), h("span", { class: "muted small" }, x.folder))))],
       p.recent.length > 0 && [h("h4", {}, "Opened lately"), list(p.recent.map((f) => h("button", { type: "button", class: "code-place", onclick: pick(f) }, h("b", {}, baseName(f)), h("span", { class: "muted small" }, f))))],
-      h("h4", {}, "Somewhere else"),
-      h("div", { class: "row", style: "gap:8px" }, typed, h("button", { type: "button", onclick: go }, "Open folder")),
+      !p.read_only && [h("h4", {}, "Somewhere else"),
+        h("div", { class: "row", style: "gap:8px" }, typed, h("button", { type: "button", onclick: go }, "Open folder"))],
+      p.read_only && h("p", { class: "muted small" }, "On this device you can read projects', epics' and scratch files. Editing and running stay on the main PC."),
       h("p", {}, h("button", { type: "button", class: "link", onclick: pick(p.scratch) }, "Scratch files"), h("span", { class: "muted small" }, " · a folder Forge keeps for quick tries"))));
 }
 
 async function codePage(arg) {
   await loadCodeMirror().catch((e) => toast(e.message, true));
+  if (!ed.places) ed.places = await api("GET", "/api/editor/places").catch(() => null);
   if (!ed.folder) return codeChooser();
   if (!ed.tree.has("")) {
     try { await loadCodeDir(""); await loadCodeInfo(); } catch (e) {
@@ -817,9 +832,11 @@ async function codePage(arg) {
         h("div", { id: "code-tabs", class: "code-tabs", role: "tablist" }),
         h("div", { id: "code-banner" }),
         h("div", { id: "code-ask", class: "code-ask", hidden: true }),
-        ed.host),
+        ed.host,
+        h("div", { id: "code-usage", class: "code-usage small muted", hidden: true })),
       h("aside", { id: "code-side", class: "code-side deep-only", "aria-label": "About this file" })));
-  setTimeout(() => { drawCodeHead(); setupPanel(); drawCodeEditor(); drawCodeSide(); drawCodeAsk(); }, 0);
+  applyCodeLook(page);
+  setTimeout(() => { drawCodeHead(); setupPanel(); drawCodeEditor(); drawCodeSide(); drawCodeAsk(); drawCodeUsage(); }, 0);
   return page;
 }
 

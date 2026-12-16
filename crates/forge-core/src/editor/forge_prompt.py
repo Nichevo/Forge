@@ -277,10 +277,16 @@ def _forge_setup():
         main["__file__"] = path
         with open(path, "rb") as f:
             source = f.read()
+        started = time.time()
         if debug and folder:
             debug_code(source, path)
         else:
             run_code(source, path)
+        if folder:
+            # The file is done; the prompt stays. The Code page says how
+            # long the file took.
+            with open(os.path.join(folder, "ran.json"), "w", encoding="utf-8") as f:
+                json.dump({"seconds": round(time.time() - started, 2)}, f)
     elif first_cell is not None:
         sys.argv = [""]
         cell(first_cell)

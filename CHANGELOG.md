@@ -4,6 +4,13 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.78.0
+
+- **Themes and text size.** Deep view › Look on the Code page: Forge's own colours (light or dark, as the window is), Paper, Night or High contrast, and the text size from 12 to 20 px. Kept in this window.
+- **Focus.** Ctrl+Shift+Enter (or the **Focus** button) hides everything but the code and Run: no sidebar, file list, tabs, side panel or Terminal panel. Esc leaves it.
+- **What each run uses.** Under the code, a line shows how long the last run took, the RAM and CPU its programs used (now and at most) and how far GPU memory rose while it ran. A Python file counts as done when the file is, though its prompt stays open. Each file remembers its last run's line. Runs in a container show the GPU only.
+- **Read code on a paired phone.** A phone can open projects', epics' and scratch folders on the Code page, read only: files, Ctrl+P, search and the git panel. Edits, runs, helpers and every other folder stay on the main PC.
+
 ## 0.77.0
 
 - **A debugger for Python.** Click the margin beside a line (or press **F9**) for a breakpoint; breakpoints stay with their lines as you edit and are kept for next time. **Debug** runs the file on this PC (Python, a .venv or a conda env) and stops there: the line is highlighted, with its local variables and the call stack above the editor. **F8** continues, **F10** steps over, **F11** steps into, **Shift+F11** steps out, **Stop** ends it. An error nothing catches stops it at the line that failed, so you can see the values that caused it. Afterwards the Python prompt stays open with the file's variables.

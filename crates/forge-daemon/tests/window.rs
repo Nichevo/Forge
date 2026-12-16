@@ -3429,7 +3429,27 @@ async fn the_code_page_edits_files_keeps_versions_and_spots_changes_on_disk() {
         token: paired["token"].as_str().unwrap().into(),
         http,
     };
-    assert_eq!(phone.get("/api/editor/places").await.0, 403);
+    // A phone reads projects', epics' and scratch files only.
+    let (code, places) = phone.get("/api/editor/places").await;
+    assert_eq!(code, 200, "{places}");
+    assert_eq!(places["read_only"], true);
+    assert_eq!(places["recent"], json!([]));
+    let scratch = places["scratch"].as_str().unwrap().to_string();
+    let (code, _) = phone
+        .get(&format!(
+            "/api/editor/list?folder={}",
+            urlencoding(&scratch)
+        ))
+        .await;
+    assert_eq!(code, 200);
+    let (code, _) = phone
+        .get(&format!(
+            "/api/editor/list?folder={}",
+            urlencoding(&folder_s)
+        ))
+        .await;
+    assert_eq!(code, 403);
+    assert_eq!(phone.get("/api/editor/usage?session=1").await.0, 403);
     assert_eq!(phone.get("/api/editor/packages?folder=x").await.0, 403);
     assert_eq!(
         phone
@@ -3441,4 +3461,16 @@ async fn the_code_page_edits_files_keeps_versions_and_spots_changes_on_disk() {
             .0,
         403
     );
+}
+
+/// A query value, percent-encoded.
+fn urlencoding(v: &str) -> String {
+    v.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
