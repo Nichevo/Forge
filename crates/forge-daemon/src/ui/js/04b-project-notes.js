@@ -64,19 +64,21 @@ function projectTree(projects) {
   const order = [...byGroup.keys()].sort((a, b) => (a === "Other projects") - (b === "Other projects") || a.localeCompare(b));
   const inbox = projects.find((p) => p.name === UNSORTED);
   const item = (p, label, extra) => h("button", { type: "button", class: "ptree-item" + (currentProject === p.name ? " on" : ""), "aria-pressed": currentProject === p.name ? "true" : "false",
-    title: p.name + ": " + p.tasks + " tasks", onclick: () => { setProject(currentProject === p.name ? "" : p.name); render(); } },
+    title: p.name + ": " + p.tasks + " tasks", onclick: () => { tasksBin = false; setProject(currentProject === p.name ? "" : p.name); render(); } },
     h("span", { class: "ptree-dot", style: "--pc:" + p.color }), h("span", { class: "grow" }, label || p.name),
     p.waiting ? h("span", { class: "pill q", title: "Waiting for you" }, p.waiting) : "",
     h("span", { class: "muted small" }, extra != null ? extra : p.tasks));
   return h("nav", { class: "ptree", "aria-label": "Projects by group" },
-    h("button", { type: "button", class: "ptree-item" + (!currentProject ? " on" : ""), onclick: () => { setProject(""); render(); } },
+    h("button", { type: "button", class: "ptree-item" + (!currentProject && !tasksBin ? " on" : ""), onclick: () => { tasksBin = false; setProject(""); render(); } },
       h("span", { class: "grow" }, h("b", {}, "All projects")), h("span", { class: "muted small" }, projects.reduce((a, p) => a + p.tasks, 0))),
     order.map((g) => h("div", { class: "ptree-group" },
       h("div", { class: "ptree-head" }, g),
       byGroup.get(g).sort((a, b) => a.name.localeCompare(b.name)).map((p) => item(p)))),
     h("div", { class: "ptree-group" },
       h("div", { class: "ptree-head" }, "Tidy up"),
-      inbox ? item(inbox, "Not sorted yet") : h("div", { class: "muted small" }, "Nothing to sort.")),
+      inbox ? item(inbox, "Not sorted yet") : h("div", { class: "muted small" }, "Nothing to sort."),
+      h("button", { type: "button", class: "ptree-item" + (tasksBin ? " on" : ""), title: "Tasks you threw away, kept 30 days", onclick: () => { tasksBin = true; setProject(""); render(); } },
+        h("span", { class: "grow" }, "Bin"))),
     h("p", { class: "muted small" }, "Forge puts each project in a group when it first writes its summary. Change the group on the project's Home."));
 }
 

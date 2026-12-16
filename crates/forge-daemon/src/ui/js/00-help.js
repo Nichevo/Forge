@@ -11,6 +11,10 @@ const HELP = {
     "A short living page for this project: **Key facts** (how it runs, where things are, what it is for), **What's been learned** and **Open questions**. A local model rewrites it after work in the project finishes, when the folder's git history or its docs packs change, and only while the PC is quiet. Every task in the project reads it first, before memory facts and past tasks.",
     "**Edit** to write it yourself: tasks read your version straight away, and Forge keeps your lines when it next updates it. **Update now** rewrites it at once. **Group** is where the project sits on the Tasks page; Forge picks one when it first writes the summary if you haven't. Turn summaries off in the project's settings.",
   ],
+  "Bin": [
+    "Tasks you put in the bin: from the Tasks list (tick or Ctrl+click several, then **Del** or **Bin**) or a task's own **Bin** button. They leave every list and the queue. **Ctrl+Z** on the Tasks list brings back the last ones you binned; **Bring back** works any time in the 30 days.",
+    "After 30 days a task is deleted for good: its conversation, runs and notes. Files it made stay where they are. A running task, an epic's step or part of a bigger task can't be binned: cancel it, or bin the whole.",
+  ],
   // Code page
   "Notes in this file": [
     "Notes you left on lines of this file. Select a line, press **Ctrl+K**, write the note and press **Note**: it shows under the line and moves with it as you edit, and Forge finds the line again if a task or another program changes the file.",
