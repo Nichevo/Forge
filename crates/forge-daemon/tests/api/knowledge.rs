@@ -247,3 +247,66 @@ async fn forge_noticed_finds_repeat_failures_and_news_and_learns() {
     let (code, _) = c.post("/api/noticed/day/forget", json!({})).await;
     assert_eq!(code, 200);
 }
+
+#[tokio::test]
+async fn old_chats_come_in_once_and_move_between_projects() {
+    let paths = temp_paths("oldchats");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let export = json!([
+        {"uuid": "a1", "name": "Pandas groupby", "created_at": "2025-03-01T10:00:00Z",
+         "chat_messages": [
+            {"sender": "human", "text": "How do I group rows by month in pandas?"},
+            {"sender": "assistant", "text": "Use df.groupby(df.date.dt.to_period('M'))."}
+         ]},
+        {"uuid": "a2", "name": "Empty", "chat_messages": []}
+    ]);
+    let upload = |body: Vec<u8>| {
+        c.http
+            .post(format!("{}/api/oldchats/upload", c.base))
+            .bearer_auth(&c.token)
+            .body(body)
+            .send()
+    };
+    let bytes = serde_json::to_vec(&export).unwrap();
+    let r: Value = upload(bytes.clone()).await.unwrap().json().await.unwrap();
+    assert_eq!(r["found"], 1, "{r}");
+    assert_eq!(r["added"], 1, "{r}");
+    let r: Value = upload(bytes).await.unwrap().json().await.unwrap();
+    assert_eq!(r["already"], 1, "a chat brought in twice is kept once: {r}");
+    let bad = upload(b"not a chat".to_vec()).await.unwrap();
+    assert_eq!(bad.status().as_u16(), 400);
+
+    let (_, list) = c.get("/api/oldchats").await;
+    let chats = list["chats"].as_array().unwrap();
+    assert_eq!(chats.len(), 1);
+    assert_eq!(chats[0]["project"], "inbox");
+    assert_eq!(chats[0]["source"], "claude");
+    let id = chats[0]["id"].as_i64().unwrap();
+
+    let (_, one) = c.get(&format!("/api/oldchats/{id}")).await;
+    assert!(one["body"].as_str().unwrap().contains("to_period"), "{one}");
+
+    c.post("/api/projects", json!({"name": "data"})).await;
+    let (code, m) = c
+        .post(
+            &format!("/api/oldchats/{id}/project"),
+            json!({"project": "data"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{m}");
+    let (_, inbox) = c.get("/api/oldchats?project=inbox").await;
+    assert_eq!(inbox["chats"].as_array().unwrap().len(), 0);
+    let (_, moved) = c.get("/api/oldchats?project=data").await;
+    assert_eq!(moved["chats"].as_array().unwrap().len(), 1);
+
+    let (_, gone) = c.delete(&format!("/api/oldchats/{id}")).await;
+    assert_eq!(gone["removed"], true);
+    let (code, _) = c.get(&format!("/api/oldchats/{id}")).await;
+    assert_eq!(code, 404);
+}
