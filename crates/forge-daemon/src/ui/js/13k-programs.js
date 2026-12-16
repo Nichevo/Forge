@@ -72,7 +72,7 @@ async function programsPage() {
     const p = r.program;
     const w = r.watch || {};
     return [h("tr", {},
-      h("td", {}, h("label", { class: "row", style: "gap:6px" },
+      h("td", { class: "nowrap" }, h("label", { class: "row", style: "gap:6px;flex-wrap:nowrap" },
         h("input", { type: "checkbox", checked: p.on || null, "aria-label": "Bring back " + p.name, onchange: change(i, (x) => { x.on = !x.on; }) }),
         h("strong", {}, p.name))),
       h("td", { class: "small" }, p.kind === "container"
@@ -82,7 +82,7 @@ async function programsPage() {
       h("td", {}, progState(r)),
       h("td", { class: "small muted" }, w.note ? w.note + (w.at ? " · " + ago(w.at) : "") : ""),
       h("td", { class: "nowrap" },
-        (w.gave_up || r.running === false) && p.on ? h("button", { type: "button", class: "small primary", onclick: act(() => api("POST", "/api/programs/" + encodeURIComponent(p.name) + "/start"), "Starting " + p.name) }, w.gave_up ? "Try again" : "Start now") : "",
+        (w.gave_up || (r.running === false && !w.pending)) && p.on ? h("button", { type: "button", class: "small primary", onclick: act(() => api("POST", "/api/programs/" + encodeURIComponent(p.name) + "/start"), "Starting " + p.name) }, w.gave_up ? "Try again" : "Start now") : "",
         h("button", { type: "button", class: "small", onclick: () => { progs.editing = i; progs.draft = progDraft(p); render(); } }, "Change"),
         h("button", { type: "button", class: "small danger", onclick: act(async () => { await saveProgs(list.filter((_, j) => j !== i).map((x) => x.program)); }, "Removed " + p.name) }, "Remove"))),
     w.gave_up ? h("tr", {}, h("td", { colspan: 6 }, h("div", { class: "card", style: "margin:0;border-color:var(--warn)" },
