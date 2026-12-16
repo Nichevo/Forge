@@ -1047,11 +1047,25 @@ pub fn debug_state(prompt_dir: &Path) -> serde_json::Value {
 }
 
 /// Tell a stopped debugger what to do next.
+/// Only the stop the debugger is waiting at takes a command: the file
+/// name comes from its own `stop.json`, never from the request.
 pub fn debug_command(prompt_dir: &Path, seq: u64, cmd: &str) -> Result<()> {
-    if !["continue", "next", "step", "out", "stop"].contains(&cmd) {
-        bail!("'{cmd}' isn't a debugger step");
-    }
-    std::fs::write(prompt_dir.join(format!("cmd-{seq}.txt")), cmd).context("telling the debugger")
+    let step: &'static str = match cmd {
+        "continue" => "continue",
+        "next" => "next",
+        "step" => "step",
+        "out" => "out",
+        "stop" => "stop",
+        _ => bail!("'{cmd}' isn't a debugger step"),
+    };
+    let state = debug_state(prompt_dir);
+    let waiting = state["seq"]
+        .as_u64()
+        .filter(|_| state["file"].is_string() && state["running"] != true);
+    let Some(at) = waiting.filter(|at| *at == seq) else {
+        bail!("the debugger isn't stopped there any more");
+    };
+    std::fs::write(prompt_dir.join(format!("cmd-{at}.txt")), step).context("telling the debugger")
 }
 
 // ---------- run setups and packages ----------
@@ -1640,8 +1654,19 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(d.join("breaks.json")).unwrap()).unwrap();
         assert_eq!(b["/w/a.py"], serde_json::json!([3, 7]));
         assert_eq!(debug_state(&d)["running"], true);
-        assert!(debug_command(&d, 1, "next").is_ok());
-        assert!(debug_command(&d, 1, "rm -rf").is_err());
+        assert!(debug_command(&d, 1, "next").is_err(), "not stopped yet");
+        std::fs::write(
+            d.join("stop.json"),
+            r#"{"seq": 2, "file": "/w/a.py", "line": 3}"#,
+        )
+        .unwrap();
+        assert!(debug_command(&d, 1, "next").is_err(), "an old stop");
+        assert!(debug_command(&d, 2, "rm -rf").is_err());
+        debug_command(&d, 2, "next").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(d.join("cmd-2.txt")).unwrap(),
+            "next"
+        );
         std::fs::remove_dir_all(&d).ok();
     }
 
