@@ -7,6 +7,8 @@ file, so every pull request adds its lines under the version it will ship in.
 ## 0.88.1
 
 - **The caret stays where you type.** The page refreshes itself every couple of seconds, and each refresh threw the caret in the ask box (and any other box that keeps its text) to the end, so an edit in the middle of your words jumped away. Forge now puts the caret, any selected text and the box's scroll back where they were.
+- **Typing isn't interrupted.** While you type (and for 8 seconds after), and while Windows is still composing a character such as an emoji, the page waits to refresh, so Ctrl+Z keeps working and nothing breaks a word half made.
+- **Half-written edits aren't wiped.** Boxes opened with a button, such as Edit and branch, Start over clean, a comment on a diff line, Teach me the terms, an epic's "What should be different?" and its read-only drives, vanished with your text at the next refresh once you clicked elsewhere. The page now waits while one of them holds text you haven't sent.
 
 ## 0.88.0
 

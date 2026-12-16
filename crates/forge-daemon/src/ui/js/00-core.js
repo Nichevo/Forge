@@ -733,12 +733,36 @@ let pointerHeld = false;
 document.addEventListener("pointerdown", () => { pointerHeld = true; }, true);
 document.addEventListener("pointerup", () => { pointerHeld = false; }, true);
 document.addEventListener("pointercancel", () => { pointerHeld = false; }, true);
+// Typing: a box you typed in within the last few seconds, or one where an
+// input method (e.g. emoji or accented letters) is still composing, holds the
+// redraw, so Ctrl+Z keeps working while you write and nothing interrupts a
+// word half made. A box Forge doesn't keep (an inline editor opened with a
+// button, such as Edit and branch) holds it for as long as it has text you
+// typed and haven't sent, so clicking elsewhere doesn't wipe it.
+const TYPING_HOLD_MS = 8000;
+let lastTyped = 0;
+let composing = false;
+const NOT_TEXT = new Set(["checkbox", "radio", "file", "hidden", "range", "color", "button", "submit"]);
+const isTextBox = (el) => !!el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !NOT_TEXT.has(el.type)));
+document.addEventListener("input", (e) => {
+  if (!isTextBox(e.target)) return;
+  lastTyped = Date.now();
+  if (!e.target.dataset.keep) e.target.dataset.typed = "1";
+}, true);
+document.addEventListener("compositionstart", () => { composing = true; }, true);
+document.addEventListener("compositionend", () => { composing = false; lastTyped = Date.now(); }, true);
+function typingHolds(main, active, now, typed = lastTyped, comp = composing) {
+  if (active && main.contains(active) && isTextBox(active) && (comp || now - typed < TYPING_HOLD_MS)) return true;
+  for (const el of main.querySelectorAll("[data-typed]")) if (!el.dataset.keep && el.value.trim()) return true;
+  return false;
+}
 function busyOnPage() {
   const main = document.getElementById("main");
   if (!main) return false;
   if (pointerHeld || boardDrag) return true;
   const a = document.activeElement;
-  if (a && main.contains(a) && (a.tagName === "SELECT" || ((a.tagName === "INPUT" || a.tagName === "TEXTAREA") && !a.dataset.keep && a.type !== "checkbox" && a.type !== "radio"))) return true;
+  if (a && main.contains(a) && (a.tagName === "SELECT" || (isTextBox(a) && !a.dataset.keep))) return true;
+  if (typingHolds(main, a, Date.now())) return true;
   const sel = window.getSelection && window.getSelection();
   return !!(sel && !sel.isCollapsed && main.contains(sel.anchorNode));
 }

@@ -38,3 +38,23 @@ test("a box with no caret is left alone", () => {
   assert.equal(caretOf({ value: "x" }), null);
   putCaret({ value: "x" }, null);
 });
+
+test("typing holds the redraw for a few seconds, and while a word is being composed", () => {
+  const { typingHolds } = load(["typingHolds"]);
+  const ask = { tagName: "TEXTAREA", type: "textarea", dataset: { keep: "home-ask" }, value: "hi" };
+  const main = { contains: () => true, querySelectorAll: () => [] };
+  assert.equal(typingHolds(main, ask, 10000, 9000, false), true);
+  assert.equal(typingHolds(main, ask, 20000, 9000, false), false);
+  assert.equal(typingHolds(main, ask, 20000, 9000, true), true);
+  const check = { tagName: "INPUT", type: "checkbox", dataset: {} };
+  assert.equal(typingHolds(main, check, 10000, 9000, false), false);
+});
+
+test("an unkept box with unsent text holds the redraw until it is empty or gone", () => {
+  const { typingHolds } = load(["typingHolds"]);
+  const edit = { tagName: "TEXTAREA", dataset: { typed: "1" }, value: "make it blue" };
+  const main = { contains: () => true, querySelectorAll: () => [edit] };
+  assert.equal(typingHolds(main, null, 99999, 0, false), true);
+  edit.value = "  ";
+  assert.equal(typingHolds(main, null, 99999, 0, false), false);
+});
