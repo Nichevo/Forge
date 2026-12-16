@@ -51,6 +51,7 @@ mod sandbox_api;
 mod schedule_api;
 mod schedule_tools_api;
 mod scout_api;
+mod snips_api;
 mod terminal_api;
 mod timetable_api;
 mod toolkit_api;

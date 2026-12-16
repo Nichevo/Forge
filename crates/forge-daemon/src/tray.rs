@@ -3,7 +3,9 @@
 //! It shows whether tasks are running, pops up a Windows notification when
 //! a task finishes, fails or needs you (clicking it opens that task), and
 //! has a menu to open the window or hold new tasks. Ctrl+Alt+F anywhere
-//! opens a small box to jot down a new task (quick capture). It asks the background
+//! opens a small box to jot down a new task (quick capture); Ctrl+Alt+S
+//! snips part of the screen and opens that box with the picture (snip and
+//! ask). It asks the background
 //! service for news every few seconds; only one copy runs at a time.
 
 use forge_core::Locked;
@@ -19,7 +21,12 @@ use tokio::sync::mpsc;
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
+    OpenClipboard, RegisterClipboardFormatW,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
@@ -51,12 +58,18 @@ const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
 /// The quick capture hotkey's id, and its key: Ctrl+Alt+F.
 const HOTKEY_CAPTURE: i32 = 1;
 const HOTKEY_KEY: u32 = b'F' as u32;
+/// Snip and ask: Ctrl+Alt+S.
+const HOTKEY_SNIP: i32 = 2;
+const HOTKEY_SNIP_KEY: u32 = b'S' as u32;
+/// The clipboard's plain bitmap format.
+const CF_DIB: u32 = 8;
 
 const MENU_OPEN: usize = 1;
 const MENU_HOLD: usize = 2;
 const MENU_QUIT: usize = 3;
 const MENU_STOP_BENCH: usize = 4;
 const MENU_SKIP_BENCH: usize = 5;
+const MENU_SNIP: usize = 6;
 
 /// What the icon asks the poller to do.
 enum Command {
@@ -66,6 +79,8 @@ enum Command {
     StopBench(String),
     /// No bench round or model trial tonight.
     SkipBench,
+    /// Snip part of the screen and ask about it.
+    Snip,
     Quit,
 }
 
@@ -160,6 +175,12 @@ pub fn run(paths: Paths, cfg: ForgeConfig) -> Result<()> {
             HOTKEY_CAPTURE,
             MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
             HOTKEY_KEY,
+        );
+        RegisterHotKey(
+            hwnd,
+            HOTKEY_SNIP,
+            MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+            HOTKEY_SNIP_KEY,
         );
     }
 
@@ -358,11 +379,13 @@ fn show_menu(hwnd: HWND) {
     let chosen = unsafe {
         let menu = CreatePopupMenu();
         let open = wide("Open Forge");
+        let snip = wide("Snip and ask\tCtrl+Alt+S");
         let hold = wide("Hold new tasks");
         let quit = wide("Close this icon");
         let stop_bench = wide("Stop the bench round");
         let skip_bench = wide("Skip tonight's bench");
         AppendMenuW(menu, MF_STRING, MENU_OPEN, open.as_ptr());
+        AppendMenuW(menu, MF_STRING, MENU_SNIP, snip.as_ptr());
         AppendMenuW(
             menu,
             MF_STRING | if on_hold { MF_CHECKED } else { 0 },
@@ -393,6 +416,7 @@ fn show_menu(hwnd: HWND) {
     };
     match chosen {
         MENU_OPEN => send(Command::Open("/".into())),
+        MENU_SNIP => send(Command::Snip),
         MENU_HOLD => send(Command::Hold(!on_hold)),
         MENU_STOP_BENCH => {
             if let Some(b) = bench {
@@ -446,6 +470,10 @@ unsafe extern "system" fn window_proc(
         }
         WM_HOTKEY if wparam as i32 == HOTKEY_CAPTURE => {
             send(Command::Open("/capture".into()));
+            0
+        }
+        WM_HOTKEY if wparam as i32 == HOTKEY_SNIP => {
+            send(Command::Snip);
             0
         }
         WM_DESTROY => {
@@ -558,6 +586,35 @@ async fn poll(paths: Paths, cfg: ForgeConfig, mut rx: mpsc::UnboundedReceiver<Co
                         .await;
                     tick.reset_immediately();
                 }
+                Some(Command::Snip) => {
+                    // Windows' own snipping dims the screen for a drag and
+                    // puts the picture on the clipboard; wait for it there.
+                    let picture = tokio::task::spawn_blocking(snip_and_wait).await.ok().flatten();
+                    let Some(bytes) = picture else { continue };
+                    let token = crate::read_local_token(&paths.data_dir).unwrap_or_default();
+                    let sent: Option<Value> = async {
+                        http.post(format!("{base}/api/snips"))
+                            .bearer_auth(&token)
+                            .body(bytes)
+                            .timeout(Duration::from_secs(20))
+                            .send()
+                            .await
+                            .ok()?
+                            .error_for_status()
+                            .ok()?
+                            .json()
+                            .await
+                            .ok()
+                    }
+                    .await;
+                    let page = match sent.as_ref().and_then(|v| v["name"].as_str()) {
+                        Some(name) => format!("/capture/{name}"),
+                        None => "/capture".into(),
+                    };
+                    if let Err(e) = desktop::open_window_at(&paths, &cfg, &page).await {
+                        eprintln!("opening the window: {e:#}");
+                    }
+                }
                 Some(Command::SkipBench) => {
                     let token = crate::read_local_token(&paths.data_dir).unwrap_or_default();
                     let _ = http
@@ -581,5 +638,79 @@ async fn poll(paths: Paths, cfg: ForgeConfig, mut rx: mpsc::UnboundedReceiver<Co
                 }
             }
         }
+    }
+}
+
+/// Start Windows' snipping (a drag over the dimmed screen) and wait up to
+/// 90 seconds for a new picture on the clipboard. Esc in the snip, or no
+/// picture in time, gives nothing.
+fn snip_and_wait() -> Option<Vec<u8>> {
+    // SAFETY: reads a counter Windows keeps for the clipboard.
+    let before = unsafe { GetClipboardSequenceNumber() };
+    // explorer.exe hands the address to the snipping overlay; it is a
+    // window program, so no console window shows.
+    if std::process::Command::new("explorer.exe")
+        .arg("ms-screenclip:")
+        .spawn()
+        .is_err()
+    {
+        return None;
+    }
+    let until = std::time::Instant::now() + Duration::from_secs(90);
+    while std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(300));
+        // SAFETY: as above.
+        if unsafe { GetClipboardSequenceNumber() } == before {
+            continue;
+        }
+        if let Some(p) = clipboard_picture() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// The picture on the clipboard: its PNG when there is one, else its
+/// bitmap as a BMP file.
+fn clipboard_picture() -> Option<Vec<u8>> {
+    let png_name = wide("PNG");
+    // SAFETY: the clipboard is opened and closed on this thread; the data
+    // handles stay valid while it is open and are only read.
+    unsafe {
+        let png = RegisterClipboardFormatW(png_name.as_ptr());
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let mut out = None;
+        if png != 0 && IsClipboardFormatAvailable(png) != 0 {
+            out = global_bytes(GetClipboardData(png));
+        }
+        if out.is_none() && IsClipboardFormatAvailable(CF_DIB) != 0 {
+            out = global_bytes(GetClipboardData(CF_DIB))
+                .and_then(|d| crate::snips_api::bmp_from_dib(&d));
+        }
+        CloseClipboard();
+        out
+    }
+}
+
+/// A copy of the bytes behind a clipboard handle.
+///
+/// # Safety
+/// `h` must be a handle from `GetClipboardData` while the clipboard is open.
+unsafe fn global_bytes(h: windows_sys::Win32::Foundation::HANDLE) -> Option<Vec<u8>> {
+    if h.is_null() {
+        return None;
+    }
+    // SAFETY: as the caller promises; unlocked before returning.
+    unsafe {
+        let p = GlobalLock(h);
+        if p.is_null() {
+            return None;
+        }
+        let n = GlobalSize(h);
+        let bytes = std::slice::from_raw_parts(p as *const u8, n).to_vec();
+        GlobalUnlock(h);
+        Some(bytes)
     }
 }
