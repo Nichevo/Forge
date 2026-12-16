@@ -6,6 +6,14 @@
 // do and when to use them.
 
 const HELP = {
+  // Projects
+  "Project summary": [
+    "A short living page for this project: **Key facts** (how it runs, where things are, what it is for), **What's been learned** and **Open questions**. A local model rewrites it after work in the project finishes, when the folder's git history or its docs packs change, and only while the PC is quiet. Every task in the project reads it first, before memory facts and past tasks.",
+    "**Edit** to write it yourself: tasks read your version straight away, and Forge keeps your lines when it next updates it. **Update now** rewrites it at once. **Group** is where the project sits on the Tasks page; Forge picks one when it first writes the summary if you haven't. Turn summaries off in the project's settings.",
+  ],
+  "Not sorted yet": [
+    "Asks Forge couldn't place in a project when you asked them. Beside each is where Forge would put it now; **Move the N Forge is sure of** moves the clear ones in one go. Each task you move teaches the guess under the ask box.",
+  ],
   "Web search": [
     "**Search with** picks where every task's web searches go. **Brave** uses your key and finds the most; past the daily paid limit (This PC › Health › Web searches) Forge searches free instead. **Browser on this PC** searches DuckDuckGo in Forge's own signed-out browser: free, no key. **DuckDuckGo** asks DuckDuckGo directly: free, quickest, finds the least.",
     "This only chooses the search engine. Whether a task may use the web at all comes from its permissions: research can, chat can't. Asks that need the web (a link, \"look up\", the news) get research by themselves.",

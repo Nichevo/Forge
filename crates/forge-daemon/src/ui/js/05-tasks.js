@@ -12,6 +12,8 @@ function matchesSearch(t, q) {
 }
 let tasksView = (() => { try { return localStorage.getItem("forge-tasks-view") || "list"; } catch (e) { return "list"; } })();
 let tasksClosed = new Set();
+// By time: newest first. By project: under each project, in group order.
+let tasksBy = (() => { try { return localStorage.getItem("forge-tasks-by") || "time"; } catch (e) { return "time"; } })();
 async function tasks() {
   const expanded = tasksView === "expanded";
   const q = [taskFilter && "status=" + taskFilter, currentProject && "project=" + encodeURIComponent(currentProject), expanded && "expand=true"].filter(Boolean).join("&");
@@ -20,12 +22,22 @@ async function tasks() {
   const filters = [["", "All"], ["running", "Running"], ["queued", "Queued"], ["waiting", "Waiting for you"], ["done", "Done"], ["failed", "Failed"], ["handed-back", "Handed back"]];
   const setView = (v) => { tasksView = v; try { localStorage.setItem("forge-tasks-view", v); } catch (e) { /* kept for this window only */ } render(); };
   const shown = list.slice(0, expanded ? 40 : 300);
-  return h("div", {},
+  const setBy = (v) => { tasksBy = v; try { localStorage.setItem("forge-tasks-by", v); } catch (e) { /* kept for this window only */ } render(); };
+  const projects = (await loadProjects()).projects;
+  const sorting = currentProject === UNSORTED ? await unsortedCard() : null;
+  const rowOf = (t) => h("tr", { class: "clickable", onclick: () => (location.hash = "#/tasks/" + t.id) },
+    h("td", {}, t.id), h("td", {}, t.title, pairNowLine(t)), h("td", {}, pill(pairStatus(t))),
+    h("td", {}, sorting ? sorting.of(t) : projectTag(t.project)), h("td", {}, t.role || ""), h("td", { class: "muted" }, ago(t.updated_at)));
+  const byProject = tasksBy === "project" && !currentProject;
+  const page = h("div", { class: "tasks-main" },
     h("div", { class: "row spread" }, h("h1", {}, currentProject ? "Tasks in " + currentProject : "Tasks"),
       h("div", { class: "row" },
         h("div", { class: "seg", role: "group", "aria-label": "View" },
           h("button", { class: expanded ? "" : "on", onclick: () => setView("list") }, "List"),
           h("button", { class: expanded ? "on" : "", title: "Each task as a conversation you can reply to", onclick: () => setView("expanded") }, "Expanded")),
+        !expanded && !currentProject && h("div", { class: "seg", role: "group", "aria-label": "Order" },
+          h("button", { class: byProject ? "" : "on", onclick: () => setBy("time") }, "By time"),
+          h("button", { class: byProject ? "on" : "", title: "Under each project, in its group", onclick: () => setBy("project") }, "By project")),
         h("button", { class: "primary", onclick: goNewAsk }, "New task"))),
     h("div", { class: "row spread" },
       h("div", { class: "row", style: "gap:10px;flex-wrap:wrap" },
@@ -36,15 +48,15 @@ async function tasks() {
       expanded && list.length ? h("div", { class: "row", style: "margin-bottom:14px" },
         h("button", { class: "small", onclick: () => { tasksClosed.clear(); render(); } }, "Expand all"),
         h("button", { class: "small", onclick: () => { shown.forEach((t) => tasksClosed.add(t.id)); render(); } }, "Collapse all")) : null),
+    sorting && sorting.card,
     !list.length ? empty(taskSearch.trim() ? "No task matches \u201c" + taskSearch.trim() + "\u201d." : "No tasks here yet.")
     : expanded ? h("div", { class: "task-list" }, shown.map(taskCard),
         list.length > shown.length && h("p", { class: "muted small" }, "Showing the newest " + shown.length + ". Switch to List to see all " + list.length + "."))
     : h("div", { class: "table-wrap" }, h("table", {},
-      h("tr", {}, h("th", {}, "#"), h("th", {}, "Task"), h("th", {}, "Status"), h("th", {}, "Project"), h("th", {}, "Role"), h("th", {}, "Updated")),
-      shown.map((t) => h("tr", { class: "clickable", onclick: () => (location.hash = "#/tasks/" + t.id) },
-        h("td", {}, t.id), h("td", {}, t.title, pairNowLine(t)), h("td", {}, pill(pairStatus(t))),
-        h("td", {}, projectTag(t.project)), h("td", {}, t.role || ""), h("td", { class: "muted" }, ago(t.updated_at))))))
+      h("tr", {}, h("th", {}, "#"), h("th", {}, "Task"), h("th", {}, "Status"), h("th", {}, sorting ? "Suggested home" : "Project"), h("th", {}, "Role"), h("th", {}, "Updated")),
+      byProject ? groupedTaskRows(shown, rowOf, projects) : shown.map(rowOf)))
   );
+  return h("div", { class: "tasks-layout" }, projectTree(projects), page);
 }
 
 // A research pair in the list: one row, with the turn it is on. Its
@@ -494,7 +506,7 @@ const READ_BY = { direct: "Read directly", ocr: "OCR", "ocr+vision": "OCR, check
 // What the model saw for an answer: how much of the task it read on its
 // last turn, earlier steps brought back, and the sources it was given or
 // used. Labels come from models and files, so they are only ever text.
-const SOURCE_KIND = { memory: "Memory", task: "Past task", docs: "Docs", git: "Git", file: "File", web: "Web", search: "Search", step: "Earlier step", connection: "Connection", tool: "Tool" };
+const SOURCE_KIND = { summary: "Project summary", memory: "Memory", task: "Past task", docs: "Docs", git: "Git", file: "File", web: "Web", search: "Search", step: "Earlier step", connection: "Connection", tool: "Tool" };
 function seenLine(r) {
   const s = r.seen, src = r.sources || [];
   if (!s && !src.length) return null;

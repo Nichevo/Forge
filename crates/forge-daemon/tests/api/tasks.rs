@@ -967,3 +967,86 @@ async fn mockups_are_kept_commented_on_and_approved() {
         .iter()
         .any(|n| n["kind"] == "attachment"));
 }
+
+#[tokio::test]
+async fn projects_keep_a_summary_a_group_and_guess_where_asks_go() {
+    let ollama = fake_ollama(vec![say(
+        "GROUP: Cooking\n## Key facts\n- Recipes live in recipes/\n\n## What's been learned\n- Search needs an index\n\n## Open questions\n- none yet",
+    )])
+    .await;
+    let paths = temp_paths("project-summary");
+    let data = paths.data_dir.clone();
+    let config =
+        format!("default_model='m'\n[[backends]]\nname='main-pc'\nkind='ollama'\nurl='{ollama}'\n");
+    let (base, _shared) = start(paths, &config).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    c.post("/api/hold", json!({"on_hold": true})).await;
+    c.post("/api/projects", json!({"name": "Recipes"})).await;
+    for title in ["Add recipe search", "Recipe photos in the recipe list"] {
+        c.post(
+            "/api/tasks",
+            json!({"project": "Recipes", "title": title, "queue": false}),
+        )
+        .await;
+    }
+    let (_, t) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "inbox", "title": "recipe search is slow", "queue": false}),
+        )
+        .await;
+    let loose = t["id"].as_i64().unwrap();
+
+    // No summary yet; the model writes one and puts the project in a group.
+    let (code, s) = c.get("/api/projects/Recipes/summary").await;
+    assert_eq!(code, 200, "{s}");
+    assert!(s["note"].is_null(), "{s}");
+    let (code, r) = c
+        .post("/api/projects/Recipes/summary/refresh", json!({}))
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let (_, s) = c.get("/api/projects/Recipes/summary").await;
+    assert!(
+        s["note"]["body"]
+            .as_str()
+            .unwrap()
+            .contains("Search needs an index"),
+        "{s}"
+    );
+    assert_eq!(s["group"], "Cooking", "{s}");
+
+    // Your own edit is kept, and the group can be changed.
+    let (code, _) = c
+        .put(
+            "/api/projects/Recipes/summary",
+            json!({"body": "## Key facts\n- Run with make serve"}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    let (_, s) = c.get("/api/projects/Recipes/summary").await;
+    assert!(s["note"]["edited_at"].is_string(), "{s}");
+    c.post("/api/projects/Recipes/group", json!({"group": "Home"}))
+        .await;
+    let (_, o) = c.get("/api/projects").await;
+    let p = o["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "Recipes")
+        .unwrap()
+        .clone();
+    assert_eq!(p["group"], "Home", "{p}");
+
+    // Asks about recipes are guessed into Recipes, and the loose one is
+    // suggested a home.
+    let (_, g) = c.get("/api/projects/guess?text=recipe%20search").await;
+    assert_eq!(g["guesses"][0]["project"], "Recipes", "{g}");
+    let (_, u) = c.get("/api/projects/unsorted").await;
+    assert_eq!(u["unsorted"], 1, "{u}");
+    assert_eq!(u["suggestions"][0]["task"], loose, "{u}");
+    assert_eq!(u["suggestions"][0]["project"], "Recipes", "{u}");
+}

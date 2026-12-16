@@ -167,6 +167,7 @@ async function homeAskCard(here) {
   const review = h("input", { type: "checkbox", checked: "checked", "data-keep": "epic-review", style: "width:auto" });
   const where = await spaceChooser("own");
   const webNote = webHint(box, task.role);
+  const askProject = askProjectLine(box);
   const panels = {
     quick: h("div", { class: "row small", style: "gap:10px" }, quickModel),
     task: task.el,
@@ -217,13 +218,13 @@ async function homeAskCard(here) {
       return sendQuick(text);
     } else if (k === "epic") {
       const g = splitGoal(text);
-      r = await api("POST", "/api/epics", Object.assign({ goal: g.goal, spec: g.notes, project: currentProject || "inbox", review: review.checked }, where.value()));
-      box.value = ""; homeKind = "";
+      r = await api("POST", "/api/epics", Object.assign({ goal: g.goal, spec: g.notes, project: askProject.project(), review: review.checked }, where.value()));
+      box.value = ""; homeKind = ""; askProject.reset();
       location.hash = "#/epics/" + r.epic.id;
       return { said: "Planning" };
     } else {
-      r = await api("POST", "/api/tasks", Object.assign({ project: currentProject || "inbox", title, spec: text, queue, important: askImportant }, k === "task" || k === "pair" ? task.values() : {}));
-      box.value = ""; homeKind = ""; task.reset(); askImportant = false;
+      r = await api("POST", "/api/tasks", Object.assign({ project: askProject.project(), title, spec: text, queue, important: askImportant }, k === "task" || k === "pair" ? task.values() : {}));
+      box.value = ""; homeKind = ""; task.reset(); askImportant = false; askProject.reset();
       if (queue) location.hash = "#/tasks/" + r.id;
       else render();
       return Object.assign(r, { said: !queue ? "Saved #" + r.id + " for later" : (r.away ? "Starts when you're away from the PC" : r.not_before ? "Starts " + localTime(r.not_before) : "Started") + (r.web_why ? "; it may read the web because " + r.web_why : "") });
@@ -249,6 +250,7 @@ async function homeAskCard(here) {
     h("div", { class: "row spread ask-kinds" },
       h("div", { class: "row", style: "gap:6px;flex-wrap:wrap" }, h("span", { class: "muted small" }, "Forge will:"), chips, why),
       h("span", { class: "row", style: "gap:8px" }, star, micButton(box), laterBtn, startBtn)),
+    askProject.el,
     Object.values(panels),
     await usualsRow(box, update, saveUsual));
   update();
@@ -500,6 +502,7 @@ async function home() {
     await homeAskCard(here),
     quickChat(),
     here && projectExtras(here),
+    here && await projectSummaryCard(here.name),
     here && here.root && await savedCommandsCard(here.name, false),
     h("div", { class: "home-grid" }, shown.map(boxEl)),
     homeEdit && layout.hidden.length ? h("div", { class: "row small", style: "gap:8px;flex-wrap:wrap" }, h("span", { class: "muted" }, "Hidden:"),

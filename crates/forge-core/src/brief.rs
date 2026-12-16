@@ -46,7 +46,7 @@ pub struct Source {
     /// Its number in the brief (0 for a source the run used later).
     #[serde(default)]
     pub n: usize,
-    /// `memory`, `task`, `docs`, `git`, `file`, `web`, `search`, `step`,
+    /// `summary`, `memory`, `task`, `docs`, `git`, `file`, `web`, `search`, `step`,
     /// `connection` or `tool`.
     pub kind: String,
     /// A short name for it: the fact, the task's title, a file's path.
@@ -106,6 +106,11 @@ pub fn gather(cfg: &BriefConfig, i: &Inputs) -> Vec<Source> {
         i.task.spec.chars().take(2_000).collect::<String>()
     );
     let mut out = Vec::new();
+    // The project's own summary comes first: the big picture before single
+    // facts. Built from past answers, so it stays on this PC like they do.
+    if !i.cloud {
+        out.extend(project_summary(i.store, &i.task.project));
+    }
     if let Some(m) = i.memory {
         let clashing: HashSet<String> =
             m.conflicts().into_iter().flat_map(|(c, _)| c.ids).collect();
@@ -149,6 +154,20 @@ pub fn gather(cfg: &BriefConfig, i: &Inputs) -> Vec<Source> {
         s.n = k + 1;
     }
     out
+}
+
+/// The project's living summary (see `project_notes.rs`), if it has one.
+fn project_summary(store: &Store, project: &str) -> Option<Source> {
+    let note = store.project_note(project).ok().flatten()?;
+    let text = crate::project_notes::brief_text(&note.body);
+    if text.trim().is_empty() {
+        return None;
+    }
+    let mut s = Source::new("summary", format!("{project} summary"));
+    s.detail = crate::project_notes::cut(&text, 1_800);
+    s.date = Some(note.updated_at.date_naive().to_string());
+    s.link = Some(format!("#/projects/{project}/summary"));
+    Some(s)
 }
 
 /// Done tasks in the same project that are most like this one.
@@ -256,6 +275,7 @@ pub fn prompt_text(sources: &[Source]) -> String {
         let what = match s.kind.as_str() {
             "memory" => "Memory".to_string(),
             "task" => "Past task".to_string(),
+            "summary" => "Project summary".to_string(),
             "docs" => "Docs".to_string(),
             "git" => "Git history of".to_string(),
             k => k.to_string(),
