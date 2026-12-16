@@ -535,6 +535,12 @@ document.addEventListener("click", (e) => {
 function route() {
   const parts = location.hash.replace(/^#\/?/, "").split("/");
   const name = parts[0] || "home";
+  // A project's summary lives on its Home.
+  if (name === "projects" && parts[1] && parts[2] === "summary") {
+    setProject(decodeURIComponent(parts[1]));
+    location.hash = "#/";
+    return;
+  }
   const detail = { research: "research", tasks: "task", epics: "epic", projects: "projectSettings", mockups: "studio", code: "codeView", compare: "compareView", codelog: "codeLog" };
   view = { name: parts[1] && detail[name] ? detail[name] : name, arg: parts[1] || null };
   if (view.arg) view.arg = decodeURIComponent(view.arg);

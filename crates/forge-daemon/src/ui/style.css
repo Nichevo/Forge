@@ -1573,3 +1573,19 @@ body.code-zen .code-body { border: none; background: transparent; width: 100%; m
   .prog-state.off { color: #fed7aa; background: #7c2d12; }
   .prog-state.bad { color: #fecaca; background: #7f1d1d; }
 }
+
+/* Tasks page: projects in groups on the side (0.83) */
+.tasks-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 18px; align-items: start; }
+@media (max-width: 900px) { .tasks-layout { grid-template-columns: 1fr; } }
+.ptree { position: sticky; top: 8px; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.ptree-group { margin-top: 10px; display: flex; flex-direction: column; gap: 2px; }
+.ptree-head { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); padding: 0 8px 2px; }
+.ptree-item { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; border: 0; background: none; padding: 5px 8px; border-radius: 6px; cursor: pointer; color: inherit; }
+.ptree-item:hover { background: var(--panel-2); }
+.ptree-item.on { background: var(--panel-2); font-weight: 600; }
+.ptree-item .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ptree-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--pc, var(--muted)); flex: none; }
+.ptree > .muted.small { margin-top: 12px; padding: 0 8px; }
+tr.group-row td { background: var(--panel-2); padding-top: 8px; padding-bottom: 6px; font-weight: 600; }
+.psum h2 { font-size: 15px; margin: 12px 0 4px; }
+.ask-project { margin-top: 6px; min-height: 18px; }

@@ -48,6 +48,9 @@ async function projectSettings(name) {
   const backend = select([["", "Wherever there is room"], ...(status.backends || []).map((b) => [b.name, b.name + (b.cloud ? " (cloud)" : "")])], p.defaults.backend || "");
   const python = select(await pythonOptions(), p.defaults.python || "");
   const ownFacts = h("input", { type: "checkbox", style: "width:auto", checked: p.defaults.memory_only_own ? "checked" : null });
+  const keepSummary = h("input", { type: "checkbox", style: "width:auto", checked: p.defaults.summary_off ? null : "checked" });
+  const group = h("input", { list: "project-groups-set", value: p.group || "", placeholder: "e.g. Coding (optional: Forge picks one)" });
+  const groupList = h("datalist", { id: "project-groups-set" }, [...new Set(data.projects.map((x) => x.group).filter(Boolean))].map((g) => h("option", { value: g })));
   return h("div", {},
     h("h1", {}, isNew ? "New project" : "Project settings"),
     h("div", { class: "card form" },
@@ -56,7 +59,8 @@ async function projectSettings(name) {
       field("Check command, run when a task finishes", check),
       h("div", { class: "row", style: "gap:16px;flex-wrap:wrap" },
         field("Colour", color),
-        h("div", { class: "grow" }, field("Priority", prio))),
+        h("div", { class: "grow" }, field("Priority", prio)),
+        h("div", { class: "grow" }, field("Group on the Tasks page", group), groupList)),
       h("h3", {}, "Defaults for new tasks"),
       !isNew && h("label", { class: "row small", style: "gap:6px;margin:0 0 8px" },
         h("input", { type: "checkbox", style: "width:auto", checked: (await importantNames()).projects.includes(p.name) || null,
@@ -68,12 +72,15 @@ async function projectSettings(name) {
         h("div", { class: "grow" }, field("Python", python))),
       h("label", { class: "row small", style: "gap:6px;margin:8px 0 0" }, ownFacts,
         "Memory: give its tasks only facts kept to this project, not the facts for every task"),
+      h("label", { class: "row small", style: "gap:6px;margin:8px 0 0" }, keepSummary,
+        "Keep its summary up to date: a local model rewrites it after work finishes, when the PC is quiet"),
       h("div", { class: "row", style: "margin-top:12px" },
         h("button", { class: "primary", onclick: act(async () => {
           const r = await api("POST", "/api/projects", {
             name: nameIn.value, root: root.value, check: check.value, color: color.value, priority: prio.value,
-            defaults: { role: role.value || null, backend: backend.value || null, python: python.value || null, profile: p.defaults.profile || null, memory_only_own: ownFacts.checked },
+            defaults: { role: role.value || null, backend: backend.value || null, python: python.value || null, profile: p.defaults.profile || null, memory_only_own: ownFacts.checked, summary_off: !keepSummary.checked },
           });
+          if (group.value.trim() !== (p.group || "")) await api("POST", "/api/projects/" + encodeURIComponent(r.name) + "/group", { group: group.value });
           await loadProjects(true);
           setProject(r.name);
           location.hash = "#/";
