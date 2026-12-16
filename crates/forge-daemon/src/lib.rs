@@ -37,6 +37,7 @@ mod models_api;
 mod notes_api;
 mod noticed_api;
 mod notices_api;
+mod oldchats_api;
 mod pairing;
 mod plan_api;
 mod programs_api;

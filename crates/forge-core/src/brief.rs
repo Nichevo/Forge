@@ -46,7 +46,7 @@ pub struct Source {
     /// Its number in the brief (0 for a source the run used later).
     #[serde(default)]
     pub n: usize,
-    /// `summary`, `notes`, `memory`, `task`, `docs`, `git`, `file`, `web`, `search`, `step`,
+    /// `summary`, `notes`, `chat`, `memory`, `task`, `docs`, `git`, `file`, `web`, `search`, `step`,
     /// `connection` or `tool`.
     pub kind: String,
     /// A short name for it: the fact, the task's title, a file's path.
@@ -127,6 +127,7 @@ pub fn gather(cfg: &BriefConfig, i: &Inputs) -> Vec<Source> {
     }
     if !i.cloud && cfg.past_tasks > 0 {
         out.extend(past_tasks(i.store, i.task, &query, cfg.past_tasks));
+        out.extend(old_chats(i.store, i.task, &query, 2));
     }
     if let Some(d) = i.docs.filter(|_| cfg.docs > 0) {
         if let Ok(hits) = d.library.search(&d.slugs(), &query, cfg.docs) {
@@ -183,6 +184,48 @@ fn code_notes(store: &Store, task: &Task) -> Option<Source> {
     s.detail = text;
     s.link = Some("#/editor".into());
     Some(s)
+}
+
+/// Chats from other apps (Open WebUI, ChatGPT, Claude) sorted into this
+/// project that are most like this task.
+fn old_chats(store: &Store, task: &Task, query: &str, k: usize) -> Vec<Source> {
+    let Ok(chats) = store.old_chat_texts(&task.project) else {
+        return Vec::new();
+    };
+    if chats.is_empty() {
+        return Vec::new();
+    }
+    let mut index = crate::recall::WordIndex::new();
+    for c in &chats {
+        index.add(
+            "chat",
+            &format!(
+                "{} {}",
+                c.title,
+                c.body.chars().take(3_000).collect::<String>()
+            ),
+        );
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for h in index.search(query, k * 3, &HashSet::new()) {
+        if h.score < 0.25 {
+            break;
+        }
+        let c = &chats[index.piece(h.piece).item - 1];
+        if !seen.insert(c.id) {
+            continue;
+        }
+        let mut s = Source::new("chat", format!("Old chat: {}", c.title));
+        s.detail = crate::tools::truncate_middle(c.body.trim(), 600);
+        s.date = c.created_at.map(|d| d.date_naive().to_string());
+        s.link = Some(format!("#/oldchats/{}", c.id));
+        out.push(s);
+        if out.len() >= k {
+            break;
+        }
+    }
+    out
 }
 
 /// Done tasks in the same project that are most like this one.
@@ -292,6 +335,7 @@ pub fn prompt_text(sources: &[Source]) -> String {
             "task" => "Past task".to_string(),
             "summary" => "Project summary".to_string(),
             "notes" => "Notes on the code".to_string(),
+            "chat" => "Old chat".to_string(),
             "docs" => "Docs".to_string(),
             "git" => "Git history of".to_string(),
             k => k.to_string(),

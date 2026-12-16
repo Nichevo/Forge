@@ -244,6 +244,16 @@ pub async fn known(bin: &str, name: &str) -> Result<String> {
         .ok_or_else(|| anyhow!("there is no container called {name}"))
 }
 
+/// Copy one file out of a container (`docker cp`), e.g. Open WebUI's
+/// database to read its chats.
+pub async fn copy_out(bin: &str, name: &str, inside: &str, to: &std::path::Path) -> Result<()> {
+    let name = known(bin, name).await?;
+    let from = format!("{name}:{inside}");
+    let to = to.to_string_lossy().into_owned();
+    run(bin, &["cp", &from, &to], 300).await?;
+    Ok(())
+}
+
 /// Why a container stopped (or keeps restarting), in plain words.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Why {

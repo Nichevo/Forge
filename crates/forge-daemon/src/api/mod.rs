@@ -245,6 +245,27 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/bin", post(crate::bin_api::bin))
         .route("/api/tasks/unbin", post(crate::bin_api::unbin))
         .route("/api/bin", get(crate::bin_api::list))
+        .route("/api/oldchats", get(crate::oldchats_api::list))
+        .route("/api/oldchats/find", get(crate::oldchats_api::find))
+        .route(
+            "/api/oldchats/openwebui",
+            post(crate::oldchats_api::from_openwebui),
+        )
+        .route(
+            "/api/oldchats/upload",
+            post(crate::oldchats_api::upload).layer(axum::extract::DefaultBodyLimit::max(
+                crate::oldchats_api::MAX_BYTES,
+            )),
+        )
+        .route(
+            "/api/oldchats/:id",
+            get(crate::oldchats_api::get).delete(crate::oldchats_api::remove),
+        )
+        .route(
+            "/api/oldchats/:id/project",
+            post(crate::oldchats_api::set_project),
+        )
+        .route("/api/oldchats/:id/facts", post(crate::oldchats_api::facts))
         .route("/api/tasks/:id/bump", post(crate::projects_api::bump))
         .route("/api/resources", get(gui_api::resources))
         .route("/api/resources/history", get(gui_api::resources_history))

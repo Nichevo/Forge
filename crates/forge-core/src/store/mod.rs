@@ -42,8 +42,10 @@ pub use ai_use::AI_KEEP_DAYS;
 pub use code_notes::*;
 mod bin;
 pub use bin::*;
+mod oldchats;
 pub use command_history::*;
 pub use health::*;
+pub use oldchats::*;
 mod migrations;
 use migrations::*;
 #[cfg(test)]
