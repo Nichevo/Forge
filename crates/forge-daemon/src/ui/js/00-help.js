@@ -362,6 +362,9 @@ const HELP = {
     "The task as a chat: your ask, Forge's notes as the work goes, and the answer. A long ask (an epic step's requirements, say) shows as one line, with the rest a click away.",
     "**Progress, Found, Decided, Stuck** are Forge's notes, made from the model's checklist and the one-line note it may add. **Correct me** on a decision puts it in the reply box for you to change. The tool calls behind each note are folded under it; Deep opens them.",
     "On a finished task: **Try again** asks the same model afresh, **Try another model…** picks another, and **Edit and branch** runs your edited ask as a new task, so both answers stay to compare.",
+    "Under each answer, one line says what it did in plain words (\"Searched the web, read 4 pages, ran 2 commands\"). Open it for a row per step: what it did and what it did it to, with links. While it works, the line under the reply says what it is doing now (\"Reading 3 pages…\").",
+    "**Read** opens an answer as a clean page, with your question at the top, a **Summarise** button and a choice of page colour and type (Aa). Esc closes it. Select words in an answer for **Reply with quote** (they go in the reply box) or **Comment**.",
+    "Above the conversation: **Thinking** sets how hard a thinking model thinks on this task (Off, Low, Medium, High), from its next run, and the ring shows how full the model's memory is: amber from 60%, red from 75%, where Forge folds older steps.",
   ],
   // Settings
   "Research pair": [
@@ -445,6 +448,7 @@ const HELP = {
   ],
   "Quick answers": [
     "Questions answered straight away by a model with no tools: it can't read files, run anything or look at the web. Ask a follow-up in the box above while **Answer now** is picked. **Make it a task** carries the chat over when work is needed.",
+    "The ring shows how full the model's memory was after its last answer (16k tokens here). Pick **Thinking: Off** beside the model for the fastest answers from a thinking model.",
   ],
 };
 

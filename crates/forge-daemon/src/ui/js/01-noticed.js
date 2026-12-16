@@ -4,7 +4,8 @@
 // where it may look. Nothing runs until you press Do it.
 let noticedLooking = false;
 const noticedEditing = new Set();
-const NOTICED_FROM = { connections: "connections", forge: "Forge's own history", projects: "project folder", pc: "This PC", apps: "apps on this PC", folders: "watched folder", memory: "memory", news: "news for you", day: "your day" };
+const NOTICED_FROM = { connections: "connections", forge: "Forge's own history", projects: "project folder", pc: "This PC", apps: "apps on this PC", folders: "watched folder", memory: "memory", news: "news for you", day: "your day", openwebui: "Open WebUI" };
+const OWUI_KIND = "openwebui-authoring";
 
 // What the main button on a finding does, for when the look did not say.
 function noticedOutcome(f) {
@@ -49,7 +50,7 @@ function noticedCard(f, opts) {
     f.detail && h("div", { class: "small noticed-detail" }, f.detail),
     noticedEvidence(f.evidence, !opts.compact),
     h("div", { class: "noticed-outcome small" },
-      h("b", {}, f.fix ? (f.kind === "habit" ? "If you press Make the schedule: " : "If you press Do it: ") : "What to do: "),
+      h("b", {}, f.kind === OWUI_KIND ? "If you press Turn off: " : f.fix ? (f.kind === "habit" ? "If you press Make the schedule: " : "If you press Do it: ") : "What to do: "),
       noticedOutcome(f),
       f.estimate ? h("span", { class: "muted" }, " (" + f.estimate + ")") : ""),
     h("div", { class: "muted small" }, noticedSeen(f)),
@@ -62,10 +63,28 @@ function noticedCard(f, opts) {
       }, (r) => "Started task #" + r.task_id) }, editing ? "Start" : (f.kind === "habit" ? "Make the schedule" : "Do it")),
       f.fix && !editing && !opts.compact && h("button", { onclick: () => { noticedEditing.add(f.id); render(); } }, "Edit first"),
       editing && h("button", { onclick: () => { noticedEditing.delete(f.id); render(); } }, "Cancel"),
+      f.kind === OWUI_KIND && h("button", { class: "primary", title: "Saves a copy of every model's settings under Forge's data folder first",
+        onclick: act(() => api("POST", "/api/noticed/openwebui/off"), (r) => "Turned off on " + r.models + " model" + (r.models === 1 ? "" : "s") + ". Undo is on the Noticed page.") }, "Turn off"),
       f.link && h("a", Object.assign({ href: f.link, class: "button" }, web ? { target: "_blank", rel: "noopener" } : {}), web ? "Open" : "Show me"),
-      !f.fix && h("button", { onclick: act(() => go("done"), "Marked as seen") }, "Got it"),
+      !f.fix && f.kind !== OWUI_KIND && h("button", { onclick: act(() => go("done"), "Marked as seen") }, "Got it"),
+      f.kind === OWUI_KIND && h("button", { onclick: act(() => go("done"), "Left as they are") }, "Keep them on"),
       h("button", { onclick: act(() => go("later"), "Back in a few days") }, "Later"),
       h("button", { class: "link", title: "Hide it and show fewer like it", onclick: act(() => go("drop"), "Noted: fewer like this") }, "Not interested")));
+}
+
+// Where Open WebUI answers, and Undo for the last Turn off.
+function openWebuiCard(s, save) {
+  const url = h("input", { type: "url", "data-keep": "noticed-owui-url", "aria-label": "Open WebUI address", placeholder: "http://localhost:3000" });
+  url.value = s.openwebui_url || "";
+  return h("div", { class: "card" },
+    h("div", { class: "label-caps" }, "Open WebUI"),
+    h("div", { class: "muted small" }, "Checks each night whether models may write tools that run on the server. Needs an admin's API key from Open WebUI (Settings › Account), saved with ",
+      h("code", {}, "forge secrets set openwebui"), "."),
+    h("label", { class: "small" }, "Address"), url,
+    h("div", { class: "row", style: "gap:6px;flex-wrap:wrap;margin-top:6px" },
+      h("button", { class: "small", onclick: save((x) => { x.openwebui_url = url.value.trim(); }) }, "Save address"),
+      h("button", { class: "small", title: "Turns back on what Forge's last Turn off turned off",
+        onclick: act(() => api("POST", "/api/noticed/openwebui/undo"), (r) => "Turned back on for " + r.models + " model" + (r.models === 1 ? "" : "s")) }, "Undo the last Turn off")));
 }
 
 async function noticedPage() {
@@ -103,6 +122,7 @@ async function noticedPage() {
       h("div", { class: "label-caps" }, "What it may look at"),
       n.sources.map(([key, label]) => check(label, s.sources[key], (x) => { x.sources[key] = !s.sources[key]; },
         key === "news" ? "the only one that uses the internet" : key === "day" ? (n.windows ? "off until you turn it on" : "Windows only") : ""))),
+    s.sources.openwebui && openWebuiCard(s, save),
     s.sources.folders && h("div", { class: "card" },
       h("div", { class: "label-caps" }, "Watched folders"),
       folders,
@@ -364,19 +384,58 @@ async function connectionsPage() {
 
 // A box to jot a task down fast: Ctrl+Alt+F anywhere on the PC (with the
 // tray icon running), or N in this window. Enter starts it, Shift+Enter
-// adds a line, Esc goes back.
+// adds a line, Esc goes back. Ctrl+Alt+S snips part of the screen and
+// opens it here with the picture; pasting a picture adds it too.
 let captured = [];
+// The picture waiting to go with the next task: { name, path }.
+let captureSnip = null;
+
+async function snipPreview(name) {
+  const img = h("img", { alt: "The picture that goes with the task", class: "snip-img" });
+  fetch("/api/snips/" + encodeURIComponent(name), { headers: { Authorization: "Bearer " + token } })
+    .then((r) => (r.ok ? r.blob() : null))
+    .then((b) => { if (b) img.src = URL.createObjectURL(b); });
+  return img;
+}
+
+// A picture pasted into the box: kept as a snip.
+async function pasteSnip(e) {
+  const item = [...((e.clipboardData && e.clipboardData.items) || [])].find((i) => i.kind === "file" && /^image\//.test(i.type));
+  if (!item) return;
+  e.preventDefault();
+  const file = item.getAsFile();
+  const res = await fetch("/api/snips", { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": file.type }, body: file });
+  const r = await res.json().catch(() => ({}));
+  if (!res.ok) return toast(r.error || "Could not keep the picture", true);
+  captureSnip = { name: r.name, path: r.path };
+  toast("Picture added");
+  render();
+}
+
 async function capture() {
+  // Opened by the tray after a snip: #/capture/snip-…
+  if (view.arg && view.arg !== (captureSnip && captureSnip.name)) {
+    try { captureSnip = await api("GET", "/api/snips/" + encodeURIComponent(view.arg) + "/path"); } catch (e) { toast(e.message, true); }
+  }
   const projects = (await loadProjects()).projects;
   const project = select([["inbox", "Inbox"], ...projects.filter((p) => p.name !== "inbox").map((p) => [p.name, p.name])],
     currentProject || "inbox", { "data-keep": "cap-project", "aria-label": "Project" });
-  const text = h("textarea", { "data-keep": "cap-text", rows: 3, placeholder: "What needs doing? Enter starts it; Shift+Enter for a new line." });
+  const text = h("textarea", { "data-keep": "cap-text", rows: 3, placeholder: captureSnip ? "What do you want to know about the picture? e.g. Why does this fail, and what's the fix?" : "What needs doing? Enter starts it; Shift+Enter for a new line. Paste a picture to add it." });
+  const think = thinkSelect(askThink, { class: "chip-select" });
+  think.addEventListener("change", () => { askThink = think.value; });
   const add = async (queue) => {
-    const spec = text.value.trim();
+    const spec = text.value.trim() || (captureSnip ? "What does this picture show, and is anything wrong in it? If something failed, say why and how to fix it." : "");
     if (!spec) return;
-    const t = await api("POST", "/api/tasks", { project: project.value, title: spec.split("\n")[0].slice(0, 80), spec, queue });
-    captured.unshift({ id: t.id, title: t.title, queued: queue });
-    text.value = "";
+    const snip = captureSnip;
+    // With a picture: add it before the task starts, so its first run sees it.
+    const t = await api("POST", "/api/tasks", { project: project.value, title: spec.split("\n")[0].slice(0, 80), spec, queue: queue && !snip, think: askThink || null });
+    if (snip) {
+      await api("POST", `/api/tasks/${t.id}/notes`, { kind: "attachment", body: snip.path });
+      if (queue) await api("POST", `/api/tasks/${t.id}/queue`);
+    }
+    captured.unshift({ id: t.id, title: t.title, queued: queue, snip: !!snip });
+    text.value = ""; captureSnip = null; askThink = "";
+    if (view.arg) { location.hash = "#/capture"; }
     toast(queue ? "Started #" + t.id : "Saved #" + t.id + " for later");
     render();
   };
@@ -384,18 +443,24 @@ async function capture() {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); add(true).catch(handleError); }
     if (e.key === "Escape") history.length > 1 ? history.back() : (location.hash = "#/");
   });
+  text.addEventListener("paste", (e) => { pasteSnip(e).catch(handleError); });
   setTimeout(() => text.focus(), 0);
   return h("div", { class: "capture" },
-    h("h1", {}, "Quick capture"),
-    h("div", { class: "card" }, text,
+    h("h1", {}, captureSnip ? "Snip and ask" : "Quick capture"),
+    h("div", { class: "card" },
+      captureSnip && h("div", { class: "snip-box" }, await snipPreview(captureSnip.name),
+        h("div", { class: "muted small" }, "Goes with the task as a picture. A model that can see reads it; for others Forge reads the text in it first.",
+          " ", h("button", { type: "button", class: "link small", onclick: () => { captureSnip = null; if (view.arg) location.hash = "#/capture"; else render(); } }, "Remove picture"))),
+      text,
       h("div", { class: "row", style: "margin-top:8px" },
         h("div", { class: "grow" }, project),
+        think,
         h("button", { onclick: () => add(false).catch(handleError), title: "Keep it in the project without starting it" }, "Save for later"),
-        h("button", { class: "primary", onclick: () => add(true).catch(handleError) }, "Start"))),
+        h("button", { class: "primary", onclick: () => add(true).catch(handleError) }, captureSnip ? "Ask" : "Start"))),
     captured.length ? h("div", {}, h("h2", {}, "Just added"),
       captured.slice(0, 8).map((c) => h("div", { class: "card clickable", onclick: () => (location.hash = "#/tasks/" + c.id) },
-        h("span", {}, "#" + c.id + " " + c.title), h("span", { class: "muted small" }, c.queued ? "  started" : "  saved for later"))))
-      : h("p", { class: "muted small" }, "Ctrl+Alt+F opens this box from anywhere on the PC while the Forge tray icon is running. In this window, press N."));
+        h("span", {}, "#" + c.id + " " + c.title), h("span", { class: "muted small" }, (c.queued ? "  started" : "  saved for later") + (c.snip ? ", with its picture" : "")))))
+      : h("p", { class: "muted small" }, "Ctrl+Alt+F opens this box from anywhere on the PC while the Forge tray icon is running, and Ctrl+Alt+S snips part of the screen to ask about it. In this window, press N."));
 }
 
 // N opens quick capture, unless you are typing somewhere.

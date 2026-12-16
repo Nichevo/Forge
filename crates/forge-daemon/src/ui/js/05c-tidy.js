@@ -208,7 +208,24 @@ function openMarkup(taskId, project, quote, rect) {
   box.focus();
 }
 
-// A small Comment button by text you highlight in an answer.
+// Quote the highlighted part in the task's reply box, under anything
+// already typed there, and put the cursor after it.
+function replyWithQuote(taskId, quote) {
+  const box = document.querySelector('[data-keep="reply-' + taskId + '"]');
+  if (!box) return toast("This task has no reply box right now", true);
+  box.value = quoteReplyInto(box.value, quote);
+  box.focus();
+  box.setSelectionRange(box.value.length, box.value.length);
+  box.scrollIntoView({ block: "center" });
+}
+
+// What the reply box holds after quoting: what was typed, then the quote.
+function quoteReplyInto(typed, quote) {
+  const before = String(typed || "").replace(/\s+$/, "");
+  return (before ? before + "\n\n" : "") + quoteReply(quote, "").replace(/\s+$/, "") + "\n\n";
+}
+
+// Reply with quote and Comment, by text you highlight in an answer.
 document.addEventListener("mouseup", (e) => {
   const m = location.hash.match(/^#\/tasks\/(\d+)/);
   if (!m || e.target.closest?.("#markup-pop, #markup-btn")) return;
@@ -221,10 +238,12 @@ document.addEventListener("mouseup", (e) => {
     if (!node || !node.closest(".msg.model .bubble")) return;
     const rect = sel.getRangeAt(0).getBoundingClientRect();
     const project = (document.querySelector("[data-task-project]") || {}).dataset?.taskProject || "";
-    const btn = h("button", { id: "markup-btn", type: "button", class: "small primary markup-btn",
-      onclick: () => { btn.remove(); openMarkup(m[1], project, text, rect); } }, "Comment");
+    const btn = h("span", { id: "markup-btn", class: "markup-btn row", style: "gap:4px" },
+      h("button", { type: "button", class: "small", title: "Put this part in the reply box as a quote, to answer it",
+        onclick: () => { btn.remove(); replyWithQuote(m[1], text); } }, "Reply with quote"),
+      h("button", { type: "button", class: "small primary", onclick: () => { btn.remove(); openMarkup(m[1], project, text, rect); } }, "Comment"));
     btn.style.top = Math.max(8, rect.top - 34) + "px";
-    btn.style.left = Math.max(8, rect.right - 80) + "px";
+    btn.style.left = Math.max(8, rect.right - 220) + "px";
     document.body.append(btn);
   }, 0);
 });

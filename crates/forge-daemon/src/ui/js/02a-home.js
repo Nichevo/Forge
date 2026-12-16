@@ -153,6 +153,8 @@ async function taskOptions(here, prompt) {
   };
 }
 let askOptionsOpen = false;
+// The thinking level picked on the ask box for the next task.
+let askThink = "";
 
 // The ask box: one box for every kind of ask. Ctrl+Enter starts it.
 async function homeAskCard(here) {
@@ -164,13 +166,17 @@ async function homeAskCard(here) {
   const task = await taskOptions(here, box);
   const quickModel = select(await modelOptions("Forge picks (a model already loaded if there is one)"), quick.model, { title: "Which model answers", "aria-label": "Which model answers" });
   quickModel.addEventListener("change", () => { quick.model = quickModel.value; });
+  const quickThink = thinkSelect(quick.think, { class: "chip-select" });
+  quickThink.addEventListener("change", () => { quick.think = quickThink.value; });
+  const taskThink = thinkSelect(askThink, { class: "chip-select" });
+  taskThink.addEventListener("change", () => { askThink = taskThink.value; });
   const review = h("input", { type: "checkbox", checked: "checked", "data-keep": "epic-review", style: "width:auto" });
   const where = await spaceChooser("own");
   const webNote = webHint(box, task.role);
   const askProject = askProjectLine(box);
   const panels = {
-    quick: h("div", { class: "row small", style: "gap:10px" }, quickModel),
-    task: task.el,
+    quick: h("div", { class: "row small", style: "gap:10px" }, quickModel, quickThink),
+    task: h("div", {}, task.el, h("div", { class: "row small", style: "gap:10px;margin-top:6px" }, taskThink)),
     pair: null,
     epic: h("div", {},
       h("label", { class: "row small", style: "gap:6px;margin:0" }, review, "Let me review the plan first"),
@@ -223,8 +229,8 @@ async function homeAskCard(here) {
       location.hash = "#/epics/" + r.epic.id;
       return { said: "Planning" };
     } else {
-      r = await api("POST", "/api/tasks", Object.assign({ project: askProject.project(), title, spec: text, queue, important: askImportant }, k === "task" || k === "pair" ? task.values() : {}));
-      box.value = ""; homeKind = ""; task.reset(); askImportant = false; askProject.reset();
+      r = await api("POST", "/api/tasks", Object.assign({ project: askProject.project(), title, spec: text, queue, important: askImportant, think: askThink || null }, k === "task" || k === "pair" ? task.values() : {}));
+      box.value = ""; homeKind = ""; task.reset(); askImportant = false; askThink = ""; askProject.reset();
       if (queue) location.hash = "#/tasks/" + r.id;
       else render();
       return Object.assign(r, { said: !queue ? "Saved #" + r.id + " for later" : (r.away ? "Starts when you're away from the PC" : r.not_before ? "Starts " + localTime(r.not_before) : "Started") + (r.web_why ? "; it may read the web because " + r.web_why : "") });
@@ -278,15 +284,20 @@ async function usualsRow(box, update, saveUsual) {
 // Quick chat: a question answered now by a model, with no tools, no
 // queue and no task. The conversation stays in this window until you
 // start a new one; "Make it a task" carries it over when work is needed.
-const quick = { turns: JSON.parse(sessionStorage.getItem("forge-quick") || "[]"), busy: false, model: "" };
+const quick = { turns: JSON.parse(sessionStorage.getItem("forge-quick") || "[]"), busy: false, model: "", think: "" };
+// How full the last quick answer's window got.
+function quickRing() {
+  const last = [...quick.turns].reverse().find((t) => t.role === "assistant" && t.window);
+  return last ? contextRing(last.used, last.window, "the quick chat's") : null;
+}
 function keepQuick() { sessionStorage.setItem("forge-quick", JSON.stringify(quick.turns.slice(-40))); }
 async function sendQuick(text) {
   if (quick.busy) throw new Error("Still answering the last one.");
   quick.turns.push({ role: "user", content: text });
   quick.busy = true; keepQuick(); render();
   try {
-    const r = await api("POST", "/api/quick", { messages: quick.turns.map(({ role, content }) => ({ role, content })), model: quick.model || null });
-    quick.turns.push({ role: "assistant", content: r.answer, model: r.model, ms: r.ms });
+    const r = await api("POST", "/api/quick", { messages: quick.turns.filter((t) => t.role !== "error").map(({ role, content }) => ({ role, content })), model: quick.model || null, think: quick.think || null });
+    quick.turns.push({ role: "assistant", content: r.answer, model: r.model, ms: r.ms, used: r.used, window: r.window });
     return { said: "Answered by " + r.model };
   } catch (e) {
     quick.turns.push({ role: "error", content: e.message || String(e) });
@@ -306,6 +317,7 @@ function quickChat() {
   return h("div", { class: "card quick-card" },
     h("div", { class: "row spread" }, h("h3", {}, "Quick answers"),
       h("span", { class: "row small", style: "gap:10px" },
+        quickRing(),
         quick.turns.some((t) => t.role === "assistant") && h("button", { class: "link small", title: "Start a task with this conversation, so a model can use tools to do the work", onclick: asTask }, "Make it a task"),
         h("button", { class: "link small", title: "Clear this conversation", onclick: () => { quick.turns = []; keepQuick(); render(); } }, "New chat"))),
     h("div", { class: "chat quick-chat" }, quick.turns.map((t) => t.role === "user"
