@@ -50,6 +50,7 @@ pub use pc::*;
 pub use projects::*;
 
 pub mod day;
+pub mod openwebui;
 
 /// Store setting with your choices.
 pub const SETTING: &str = "noticed";
@@ -83,6 +84,9 @@ pub struct Sources {
     /// Connections you let Noticed use (Connections page): their feeds
     /// join News for you, and a link that stopped working is shown.
     pub connections: bool,
+    /// Open WebUI's built-in tools that let a model change the server
+    /// (needs an Open WebUI key saved as the secret `openwebui`).
+    pub openwebui: bool,
 }
 
 impl Default for Sources {
@@ -97,6 +101,7 @@ impl Default for Sources {
             news: false,
             day: false,
             connections: true,
+            openwebui: true,
         }
     }
 }
@@ -155,6 +160,8 @@ pub struct Settings {
     pub watched_folders: Vec<String>,
     pub news: NewsSettings,
     pub day: day::DaySettings,
+    /// Where Open WebUI answers, for its check.
+    pub openwebui_url: String,
 }
 
 impl Default for Settings {
@@ -169,6 +176,7 @@ impl Default for Settings {
             watched_folders: Vec::new(),
             news: NewsSettings::default(),
             day: day::DaySettings::default(),
+            openwebui_url: openwebui::DEFAULT_URL.into(),
         }
     }
 }
@@ -795,6 +803,10 @@ pub fn source_names() -> Value {
         [
             "connections",
             "Connections you let it use (Connections page)"
+        ],
+        [
+            "openwebui",
+            "Open WebUI's built-in tools (needs its key: forge secrets set openwebui)"
         ],
     ])
 }
