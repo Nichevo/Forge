@@ -25,7 +25,12 @@ pub(super) async fn final_check<H: RunHooks>(
     let set_cmd = if *outcome == Outcome::Done
         && !matches!(task.kind.as_str(), "plan" | "replan" | "verify")
     {
-        store.get_project(&task.project)?.and_then(|p| p.check_cmd)
+        store
+            .get_project(&task.project)?
+            .and_then(|p| p.check_cmd)
+            .filter(|c| !c.trim().is_empty())
+            // The guardrails kit set up in its folder counts as set by you.
+            .or_else(|| ws.and_then(|w| crate::guardrails::command_in(&w.path)))
     } else {
         None
     };

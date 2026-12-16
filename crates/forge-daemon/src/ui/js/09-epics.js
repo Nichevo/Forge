@@ -196,6 +196,7 @@ async function epic(id) {
       h("h3", {}, "Decided for this epic"),
       h("ul", { class: "small" }, e.assumptions.map((q) => h("li", {}, q.q + " ", h("strong", {}, q.answer || q.assume), q.answer ? "" : h("span", { class: "muted" }, " (assumed)"))))),
     c.setup && !(e.proposal && e.proposal.kind !== "replan") && (c.total > 0 || c.status === "planning") && await epicSetup(c, byId, picks),
+    c.setup && !(e.proposal && e.proposal.kind !== "replan") && (c.total > 0 || c.status === "planning") && await guardrailsCard({ epic: e.id }),
     !e.proposal && h("h2", {}, "Requirements"),
     !e.proposal && (c.requirements.length ? h("div", { class: "table-wrap" }, h("table", {},
       h("tr", {}, h("th", {}, ""), h("th", {}, "Requirement"), h("th", {}, "Covered by")),

@@ -171,6 +171,7 @@ async function homeAskCard(here) {
   const taskThink = thinkSelect(askThink, { class: "chip-select" });
   taskThink.addEventListener("change", () => { askThink = taskThink.value; });
   const review = h("input", { type: "checkbox", checked: "checked", "data-keep": "epic-review", style: "width:auto" });
+  const guard = h("input", { type: "checkbox", checked: "checked", "data-keep": "epic-guardrails", style: "width:auto" });
   const where = await spaceChooser("own");
   const webNote = webHint(box, task.role);
   const askProject = askProjectLine(box);
@@ -180,6 +181,8 @@ async function homeAskCard(here) {
     pair: null,
     epic: h("div", {},
       h("label", { class: "row small", style: "gap:6px;margin:0" }, review, "Let me review the plan first"),
+      h("label", { class: "row small", style: "gap:6px;margin:4px 0 0", title: "Writes .forge/guardrails.py into its folder: each step is then checked with a linter, a type check and tests for whatever code is there, and is only done when they pass. A folder that is a git repository is left alone: set them up from the epic's page." },
+        guard, "Set up guardrails for code: lint, type check and tests on every step"),
       h("details", { class: "ask-options" }, h("summary", { class: "small" }, h("span", { class: "muted" }, "Where it works: "), "its own folder and container (change)"), where.el)),
     schedule: h("div", { class: "muted small" }, "Say when in your own words, e.g. every weekday at 7am. Forge drafts the schedule and you confirm it before it is added. Or use the ",
       h("a", { href: "#/schedules" }, "schedule form"), "."),
@@ -194,7 +197,15 @@ async function homeAskCard(here) {
     askImportant ? "★ Important" : "☆ Important");
   if (askImportant) star.classList.add("on");
   const laterBtn = h("button", { class: "ask-later", title: "Keep it in the project without starting it; start it from Tasks when you are ready" }, "Save for later");
-  const kindNow = () => homeKind || guessKind(box.value).kind;
+  // A clip goes with a task, so an ask with one is never a quick answer.
+  const kindNow = () => {
+    const k = homeKind || guessKind(box.value).kind;
+    return askClip && k === "quick" ? "task" : k;
+  };
+  const sharpen = sharpenTools(box, () => askProject.project(), () => update());
+  const clipBox = h("div", {});
+  const clip = clipTools(() => { refill(clipBox, clip.chip() || ""); update(); });
+  refill(clipBox, clip.chip() || "");
   function update() {
     const k = kindNow();
     for (const c of chips) { const on = c.dataset.kind === k; c.classList.toggle("on", on); c.setAttribute("aria-pressed", on ? "true" : "false"); }
@@ -204,6 +215,8 @@ async function homeAskCard(here) {
     task.setPair(k === "pair");
     webNote.style.display = shown === "task" || k === "schedule" ? "" : "none";
     laterBtn.style.display = shown === "task" ? "" : "none";
+    clip.btn.style.display = shown === "task" ? "" : "none";
+    clipBox.style.display = shown === "task" ? "" : "none";
     star.style.display = shown === "task" || k === "schedule" ? "" : "none";
     startBtn.textContent = { quick: "Ask", task: "Start", pair: "Start the pair", epic: "Start planning", schedule: "Set it up" }[k];
     const g = guessKind(box.value);
@@ -224,12 +237,16 @@ async function homeAskCard(here) {
       return sendQuick(text);
     } else if (k === "epic") {
       const g = splitGoal(text);
-      r = await api("POST", "/api/epics", Object.assign({ goal: g.goal, spec: g.notes, project: askProject.project(), review: review.checked }, where.value()));
+      r = await api("POST", "/api/epics", Object.assign({ goal: g.goal, spec: g.notes, project: askProject.project(), review: review.checked, guardrails: guard.checked }, where.value()));
       box.value = ""; homeKind = ""; askProject.reset();
       location.hash = "#/epics/" + r.epic.id;
       return { said: "Planning" };
     } else {
-      r = await api("POST", "/api/tasks", Object.assign({ project: askProject.project(), title, spec: text, queue, important: askImportant, think: askThink || null }, k === "task" || k === "pair" ? task.values() : {}));
+      // With a clip: add it before the task starts, so its first run sees it.
+      const withClip = !!askClip;
+      r = await api("POST", "/api/tasks", Object.assign({ project: askProject.project(), title, spec: text, queue: queue && !withClip, important: askImportant, think: askThink || null }, k === "task" || k === "pair" ? task.values() : {}));
+      if (withClip) await attachAskClip(r.id, queue);
+      sharpenShown = null; termsShown = null;
       box.value = ""; homeKind = ""; task.reset(); askImportant = false; askThink = ""; askProject.reset();
       if (queue) location.hash = "#/tasks/" + r.id;
       else render();
@@ -255,7 +272,9 @@ async function homeAskCard(here) {
     box, webNote,
     h("div", { class: "row spread ask-kinds" },
       h("div", { class: "row", style: "gap:6px;flex-wrap:wrap" }, h("span", { class: "muted small" }, "Forge will:"), chips, why),
-      h("span", { class: "row", style: "gap:8px" }, star, micButton(box), laterBtn, startBtn)),
+      h("span", { class: "row", style: "gap:8px" }, star, sharpen.btn, micButton(box), clip.btn, clip.input, laterBtn, startBtn)),
+    sharpen.panel, clipBox,
+    h("div", { class: "row small ask-teach" }, sharpen.teachBtn),
     askProject.el,
     Object.values(panels),
     await usualsRow(box, update, saveUsual));

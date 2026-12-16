@@ -208,7 +208,7 @@ async fn install_whisper(
     bail!("whisper.cpp was downloaded but does not start on this PC")
 }
 
-fn unpack(zip: &Path, to: &Path) -> Result<()> {
+pub(crate) fn unpack(zip: &Path, to: &Path) -> Result<()> {
     let f = std::fs::File::open(zip)?;
     let mut z = zip::ZipArchive::new(f).context("the whisper.cpp download is damaged")?;
     std::fs::create_dir_all(to)?;

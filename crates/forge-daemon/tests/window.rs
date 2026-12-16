@@ -3596,3 +3596,334 @@ async fn demo_answers_for_screenshots() {
         .unwrap_or(5);
     tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
 }
+
+/// A model server that answers Sharpen and Teach me the terms, and notes
+/// every prompt it was sent.
+async fn fake_word_model(seen: Arc<std::sync::Mutex<Vec<String>>>) -> String {
+    use axum::routing::{get, post};
+    let router = axum::Router::new()
+        .route(
+            "/api/tags",
+            get(|| async { axum::Json(json!({"models": [{"name": "qwen3:32b"}]})) }),
+        )
+        .route("/api/ps", get(|| async { axum::Json(json!({"models": []})) }))
+        .route(
+            "/api/chat",
+            post(move |axum::Json(b): axum::Json<Value>| {
+                let seen = seen.clone();
+                async move {
+                    let prompt = b["messages"][0]["content"].as_str().unwrap_or("").to_string();
+                    seen.lock().unwrap().push(prompt.clone());
+                    let content = if prompt.contains("Rewrite their ask") {
+                        json!({"ask": "Give the snowboarder a dodge roll with i-frames and a short recovery window.",
+                               "subject": "game feel", "unchanged": false,
+                               "terms": [{"term": "i-frames", "meaning": "moments when the player can't be hit", "replaces": "can't get hurt"},
+                                         {"term": "recovery window", "meaning": "the time after a move before you can act again", "replaces": "bit after"}]})
+                    } else {
+                        json!({"subject": "game feel", "terms": [
+                            {"term": "hit stop", "meaning": "a tiny pause on impact so a hit feels heavy"},
+                            {"term": "coyote time", "meaning": "a short grace period to jump after leaving a ledge"}]})
+                    };
+                    format!(
+                        "{}\n{}\n",
+                        json!({"message": {"role": "assistant", "content": content.to_string()}, "done": false}),
+                        json!({"message": {"role": "assistant", "content": ""}, "done": true, "eval_count": 1, "eval_duration": 1000000})
+                    )
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn sharpen_swaps_in_trade_words_and_kept_words_come_back() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let ollama = fake_word_model(seen.clone()).await;
+    let paths = temp_paths("sharpen");
+    let (base, _shared) = start_with(
+        paths.clone(),
+        &format!("default_model = \"qwen3:32b\"\n[[backends]]\nname = \"local\"\nkind = \"ollama\"\nurl = \"{ollama}\"\n"),
+    )
+    .await;
+    let c = local_client(base, &paths).await;
+    let (code, r) = c.post("/api/ask/sharpen", json!({"ask": "   "})).await;
+    assert_eq!(code, 400, "{r}");
+    let ask = "make the roll so you can't get hurt and the bit after feels fair";
+    let (code, r) = c
+        .post("/api/ask/sharpen", json!({"ask": ask, "project": "game"}))
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert!(r["ask"].as_str().unwrap().contains("i-frames"), "{r}");
+    assert_eq!(r["terms"].as_array().unwrap().len(), 2);
+    assert_eq!(r["subject"], "game feel");
+    assert_eq!(r["unchanged"], false);
+
+    // Teach me the terms, then keep them for the project.
+    let (code, r) = c
+        .post(
+            "/api/ask/terms",
+            json!({"subject": "game feel", "ask": ask, "project": "game"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["terms"][0]["term"], "hit stop");
+    assert!(r["saved"].is_null());
+    let terms = r["terms"].clone();
+    let (code, r) = c
+        .post(
+            "/api/ask/terms",
+            json!({"subject": "game feel", "terms": terms, "project": "game", "save": true}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert!(r["saved"]["id"].is_string(), "{r}");
+    let (_, w) = c.get("/api/ask/words?project=game").await;
+    let lists = w["lists"].as_array().unwrap();
+    assert_eq!(lists.len(), 1, "{w}");
+    assert_eq!(lists[0]["subject"], "game feel");
+    // Keeping the same subject again replaces the list.
+    c.post(
+        "/api/ask/terms",
+        json!({"subject": "game feel", "terms": [{"term": "juice", "meaning": "feedback that makes actions feel good"}], "project": "game", "save": true}),
+    )
+    .await;
+    let (_, w) = c.get("/api/ask/words?project=game").await;
+    assert_eq!(w["lists"].as_array().unwrap().len(), 1, "{w}");
+    assert!(w["lists"][0]["terms"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("juice"));
+    // Another project doesn't see them.
+    let (_, w) = c.get("/api/ask/words?project=other").await;
+    assert!(w["lists"].as_array().unwrap().is_empty(), "{w}");
+
+    // The next Sharpen in the project is told the words you kept.
+    c.post("/api/ask/sharpen", json!({"ask": ask, "project": "game"}))
+        .await;
+    let last = seen.lock().unwrap().last().cloned().unwrap();
+    assert!(last.contains("juice: feedback"), "{last}");
+}
+
+#[tokio::test]
+async fn start_over_bins_the_attempt_and_runs_the_first_ask_fresh() {
+    use forge_core::store::{NewTask, TaskStatus};
+    let paths = temp_paths("start-over");
+    let (base, shared) = start(paths.clone()).await;
+    let c = local_client(base, &paths).await;
+    let store = shared.store().unwrap();
+    let t = store
+        .add_task(&NewTask {
+            project: "inbox".into(),
+            title: "Make a snowboarding level".into(),
+            spec: "Make a snowboarding level\nwith three jumps".into(),
+            kind: Some("code".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    store
+        .add_note(t.id, "you", "attachment", "C:\\clips\\roll.mp4")
+        .unwrap();
+    store.set_task_status(t.id, TaskStatus::Done).unwrap();
+    drop(store);
+    let (code, r) = c
+        .post(
+            &format!("/api/tasks/{}/start-over", t.id),
+            json!({"disliked": "the jumps feel floaty"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let new = r["task"].as_i64().unwrap();
+    let store = shared.store().unwrap();
+    let fresh = store.get_task(new).unwrap().unwrap();
+    assert_eq!(fresh.status, TaskStatus::Queued);
+    assert!(fresh
+        .spec
+        .starts_with("Make a snowboarding level\nwith three jumps"));
+    assert!(
+        fresh.spec.contains("the jumps feel floaty"),
+        "{}",
+        fresh.spec
+    );
+    assert!(fresh.spec.contains("Begin from scratch"));
+    let notes = store.list_notes(new).unwrap();
+    assert!(notes
+        .iter()
+        .any(|n| n.kind == "attachment" && n.body.ends_with("roll.mp4")));
+    assert!(
+        store.binned_at(t.id).unwrap().is_some(),
+        "the old attempt is in the bin"
+    );
+    // An epic's step goes back on the epic's page instead.
+    let (_, plan) = forge_core::planner::start(
+        &store,
+        &shared.env.config.roles,
+        "inbox",
+        "a goal",
+        "",
+        None,
+        None,
+        true,
+        true,
+    )
+    .unwrap();
+    drop(store);
+    let (code, r) = c
+        .post(&format!("/api/tasks/{}/start-over", plan.id), json!({}))
+        .await;
+    assert_eq!(code, 400, "{r}");
+}
+
+#[tokio::test]
+async fn guardrails_go_in_a_project_folder_and_become_its_check() {
+    let paths = temp_paths("guardrails");
+    let (base, shared) = start(paths.clone()).await;
+    let c = local_client(base, &paths).await;
+    let folder = paths.data_dir.join("app");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("main.py"), "print('hi')\n").unwrap();
+    shared
+        .store()
+        .unwrap()
+        .set_project("app", Some(&folder.to_string_lossy()), None)
+        .unwrap();
+    let (code, r) = c.get("/api/guardrails?project=app").await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["status"]["installed"], false);
+    assert_eq!(r["status"]["languages"][0], "python");
+    let (code, r) = c.post("/api/guardrails", json!({"project": "app"})).await;
+    assert_eq!(code, 200, "{r}");
+    assert!(folder.join(".forge/guardrails.py").is_file());
+    let (_, r) = c.get("/api/guardrails?project=app").await;
+    assert_eq!(r["status"]["installed"], true);
+    assert_eq!(
+        r["used"], true,
+        "with no check of its own, the kit is its check"
+    );
+    // A project with its own check keeps it until you switch.
+    shared
+        .store()
+        .unwrap()
+        .set_project("app", None, Some("pytest -q"))
+        .unwrap();
+    let (_, r) = c.get("/api/guardrails?project=app").await;
+    assert_eq!(r["used"], false);
+    let (_, r) = c
+        .post(
+            "/api/guardrails",
+            json!({"project": "app", "use_as_check": true}),
+        )
+        .await;
+    assert!(r["applied"]["written"].is_string(), "{r}");
+    let p = shared.store().unwrap().get_project("app").unwrap().unwrap();
+    assert_eq!(
+        p.check_cmd.as_deref(),
+        Some(forge_core::guardrails::COMMAND)
+    );
+    // No folder, no kit.
+    shared
+        .store()
+        .unwrap()
+        .set_project("bare", None, None)
+        .unwrap();
+    let (code, _) = c.get("/api/guardrails?project=bare").await;
+    assert_eq!(code, 400);
+}
+
+#[tokio::test]
+async fn a_clip_is_kept_and_anything_else_is_refused() {
+    let paths = temp_paths("clips");
+    let (base, _shared) = start(paths.clone()).await;
+    let c = local_client(base, &paths).await;
+    let mut mp4 = vec![0, 0, 0, 0x20];
+    mp4.extend_from_slice(b"ftypisom\0\0\0\0rest of the video");
+    let r = c
+        .http
+        .post(format!("{}/api/clips", c.base))
+        .bearer_auth(&c.token)
+        .header("content-type", "video/mp4")
+        .body(mp4)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    let v: Value = r.json().await.unwrap();
+    let path = v["path"].as_str().unwrap();
+    assert!(
+        path.ends_with(".mp4") && std::path::Path::new(path).is_file(),
+        "{v}"
+    );
+    let r = c
+        .http
+        .post(format!("{}/api/clips", c.base))
+        .bearer_auth(&c.token)
+        .body(b"just text".to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 400);
+}
+
+/// Lessons from the video (0.88): Sharpen on the ask box, a finished task
+/// to start over, and a project with guardrails. Run with
+/// `FORGE_DEMO_SECS=600 cargo test --test window demo_video_lessons -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore]
+async fn demo_video_lessons_for_screenshots() {
+    use forge_core::store::{NewTask, RunStatus, TaskStatus};
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let ollama = fake_word_model(seen).await;
+    let paths = temp_paths("demo-lessons");
+    let (base, shared) = start_with(
+        paths.clone(),
+        &format!("default_model = \"qwen3:32b\"\n[[backends]]\nname = \"local\"\nkind = \"ollama\"\nurl = \"{ollama}\"\n"),
+    )
+    .await;
+    let folder = paths.data_dir.join("snowboard-game");
+    std::fs::create_dir_all(folder.join("tests")).unwrap();
+    std::fs::write(
+        folder.join("game.py"),
+        "def roll(speed: float) -> float:\n    return speed * 0.8\n",
+    )
+    .unwrap();
+    std::fs::write(
+        folder.join("tests/test_game.py"),
+        "from game import roll\n\ndef test_roll():\n    assert roll(10) == 8\n",
+    )
+    .unwrap();
+    let store = shared.store().unwrap();
+    store
+        .set_project("snowboard-game", Some(&folder.to_string_lossy()), None)
+        .unwrap();
+    forge_core::guardrails::apply(&folder).await.unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "snowboard-game".into(),
+            title: "Add a dodge roll to the snowboarder".into(),
+            kind: Some("code".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let run = store
+        .start_run(task.id, "local", "qwen3:32b", None)
+        .unwrap();
+    store
+        .finish_run(
+            run,
+            RunStatus::Succeeded,
+            "Added `roll()` in game.py: the rider tucks and slides for 0.4 s at 80% speed. The test in tests/test_game.py passes.",
+            None,
+            None,
+        )
+        .unwrap();
+    store.set_task_status(task.id, TaskStatus::Done).unwrap();
+    let token = read_local_token(&paths.data_dir).unwrap();
+    println!("DEMO {base}/#token={token} task {}", task.id);
+    let secs: u64 = std::env::var("FORGE_DEMO_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
+    tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+}
