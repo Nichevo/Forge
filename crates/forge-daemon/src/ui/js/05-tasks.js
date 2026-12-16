@@ -120,9 +120,9 @@ function liveReply(live) {
   const used = [];
   for (const n of tools) if (used[used.length - 1] !== n) used.push(n);
   return h("div", {},
-    used.length > 0 && h("div", { class: "live-tools muted small" }, "Used: " + used.slice(-8).join(", ") + (used.length > 8 ? " and " + (used.length - 8) + " more" : "")),
+    used.length > 0 && h("div", { class: "live-tools muted small" }, trailSummary(tools)),
     now ? h("div", { class: "live-text" }, markdown(now))
-      : h("div", { class: "muted" }, thinking ? "Thinking…" : tools.length ? "Working with " + tools[tools.length - 1] + "…" : "On it…"));
+      : h("div", { class: "muted live-now" }, thinking ? "Thinking…" : tools.length ? livePresent(tools) : "On it…"));
 }
 
 // A planning step answers in JSON so Forge can read the plan. In the
@@ -197,15 +197,16 @@ function chatView(t, conv, clamp, live) {
     const long = clamp && m.who === "model" && m.body.length > 420;
     const folded = long && !shownInFull.has(fullKey);
     const asPlan = m.who === "model" && ["plan", "replan"].includes(t.kind) ? planFromText(m.body) : null;
-    const bubble = h("div", { class: "bubble" }, asPlan ? planView(asPlan, t.epic_id) : m.who === "model" ? markdown(m.body, null, t.workspace ? t.id : null, m.run && m.run.sources) : m.body);
+    const bubble = h("div", { class: "bubble" }, asPlan ? planView(asPlan, t.epic_id) : m.who === "model" ? markdown(withoutThought(m.body), null, t.workspace ? t.id : null, m.run && m.run.sources) : m.body);
     const el = h("div", { class: "event msg " + m.who + (folded ? " clamp" : "") },
       h("div", { class: "who" }, who + (m.at ? " · " + ago(m.at) : "")),
       m.who === "ask" && !clamp ? askContext(t, m.asked) : null,
       m.run && m.run.read && m.run.read.length ? h("div", { class: "deep-only" }, readStep(m.run.read)) : null, bubble,
       m.who === "model" && m.run ? h("div", { class: "deep-only" }, seenLine(m.run)) : null,
-      m.tools && toolsFolded(m.tools),
+      (m.tools || (m.who === "model" && thoughtOf(m.body))) && stepTrail(m.tools, m.body),
       m.who === "model" && stepped && t.workspace ? h("button", { class: "link small", onclick: () => (location.hash = "#/code/" + t.id) }, "See the changes in the code view ›") : null);
     const links = h("div", { class: "msg-links" });
+    if (m.who === "model" && m.body && !asPlan) links.append(h("button", { class: "link", title: "Read this answer as a clean page, without the steps and buttons", onclick: () => openReader(t, conv, i) }, "Read"));
     if (long) links.append(h("button", { class: "link", onclick: (e) => {
       const on = el.classList.toggle("clamp");
       if (on) shownInFull.delete(fullKey); else shownInFull.add(fullKey);
@@ -220,7 +221,7 @@ function chatView(t, conv, clamp, live) {
         h("a", { href: "#/tasks/" + t.id, class: "small" }, "Run " + r.run_id + " in full"));
       // A real <details>, so it stays open when the page redraws.
       el.append(links, h("details", { class: "msg-more", "data-deep-open": "1" }, h("summary", { class: "link" }, "Details"), stats));
-    } else if (long) el.append(links);
+    } else if (links.childNodes.length) el.append(links);
     // The last answer of a finished task: ask again, of the same model or
     // another one. Your ask: edit it and branch a new task to compare.
     const finished = !["running", "checking", "queued", "waiting"].includes(t.status);
@@ -669,6 +670,10 @@ async function task(id, fresh) {
       h("h1", {}, "#" + t.id + " " + t.title),
       h("span", { class: "row", style: "gap:6px" }, !t.epic_id && !t.parent_id && starButton(t.id, d.important), runsInBadge(t.sandbox, !!t.epic_id, d.containment), pill(t.status, d.closed))),
     statusLine(t, d, running),
+    (() => {
+      const think = thinkPicker(t, d), ring = taskRing(d);
+      return think || ring ? h("div", { class: "chip-row task-now", style: "margin:-4px 0 12px" }, think, ring) : "";
+    })(),
     h("div", { class: "muted small", style: "margin:-8px 0 14px" },
       [t.project, d.skill && d.skill !== "general" && d.skill + " work", t.role && "role " + t.role, d.docs && d.docs.packs && d.docs.packs.length && "docs: " + d.docs.packs.map((p) => p.slug).join(", "), t.model && "model " + t.model, t.backend && "on " + t.backend, t.batch && "playbook " + t.batch, "Python: " + describeSandbox(t.sandbox, !!t.epic_id)]
         .filter(Boolean).join(" · ")),

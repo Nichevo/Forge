@@ -461,6 +461,10 @@ pub(super) struct AddTask {
     /// and it pings your phone when it finishes.
     #[serde(default)]
     important: bool,
+    /// How hard a thinking model thinks: off, low, medium or high
+    /// (unset: Forge decides; see `think.rs`).
+    #[serde(default)]
+    think: Option<String>,
 }
 
 pub(super) fn yes() -> bool {
@@ -596,6 +600,9 @@ pub(super) async fn add_task(
     } else if b.minds && forge_core::minds::allowed(&task) {
         store.set_task_minds(task.id, 1)?;
         task.minds = 1;
+    }
+    if let Some(level) = b.think.as_deref().and_then(forge_core::think::Level::parse) {
+        forge_core::think::set_for_task(&store, task.id, Some(level))?;
     }
     if b.important {
         let mut imp = crate::gui_api::Important::read(&store)?;
@@ -805,7 +812,59 @@ pub(super) async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i
             },
         }),
         "conversation": conversation(&shared, &store, &task)?,
+        // The thinking level picked for it, and whether its model can think.
+        "think": forge_core::think::for_task(&store, id)?,
+        "can_think": can_think(&store, &task, runs.iter().max_by_key(|r| r.id).map(|r| r.model.as_str())),
     })))
+}
+
+/// Whether a thinking level means anything for this task: its model (or
+/// its last run's) can think, or Forge picks the model and some
+/// installed model can.
+fn can_think(store: &Store, task: &Task, last_model: Option<&str>) -> bool {
+    let models = store.list_models(None).unwrap_or_default();
+    let thinks = |name: &str| {
+        models
+            .iter()
+            .any(|m| m.name == name && m.capabilities.iter().any(|c| c == "thinking"))
+            || forge_core::think::takes_levels(name)
+    };
+    match task.model.as_deref().or(last_model) {
+        Some(m) => thinks(m),
+        None => models
+            .iter()
+            .any(|m| m.capabilities.iter().any(|c| c == "thinking")),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct SetThink {
+    /// off, low, medium or high; null or "auto": Forge decides.
+    #[serde(default)]
+    level: Option<String>,
+}
+
+/// Pick how hard a thinking model thinks on this task, from its next run.
+pub(super) async fn set_task_think(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<i64>,
+    Json(b): Json<SetThink>,
+) -> ApiResult {
+    let store = shared.store()?;
+    store
+        .get_task(id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no task {id}")))?;
+    let level = match b.level.as_deref().map(str::trim) {
+        None | Some("" | "auto") => None,
+        Some(l) => Some(forge_core::think::Level::parse(l).ok_or_else(|| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                format!("thinking level {l:?}: use off, low, medium, high or auto"),
+            )
+        })?),
+    };
+    forge_core::think::set_for_task(&store, id, level)?;
+    Ok(Json(json!({"think": level})))
 }
 
 /// How full the model's context window was at each step of a run, and

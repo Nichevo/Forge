@@ -3474,3 +3474,125 @@ fn urlencoding(v: &str) -> String {
         })
         .collect()
 }
+
+/// Answers you can follow (0.87): a finished answer with its step trail,
+/// thinking and context readings, a thinking level, a snip waiting to be
+/// asked about, and an Open WebUI finding in Noticed. Run with
+/// `FORGE_DEMO_SECS=600 cargo test --test window demo_answers -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore]
+async fn demo_answers_for_screenshots() {
+    use forge_core::noticed::{self, openwebui};
+    use forge_core::store::{NewTask, RunStatus, TaskStatus};
+    let paths = temp_paths("demo-answers");
+    let (base, shared) = start(paths.clone()).await;
+    let store = shared.store().unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "inbox".into(),
+            title: "Which local models run well on a 32 GB GPU this month?".into(),
+            kind: Some("research".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    forge_core::think::set_for_task(&store, task.id, Some(forge_core::think::Level::High)).unwrap();
+    let run = store
+        .start_run(task.id, "local", "qwen3:32b", None)
+        .unwrap();
+    let calls = [
+        (
+            "web_search",
+            json!({"query": "best local LLM 32GB VRAM December 2026"}),
+            "8 results",
+        ),
+        (
+            "web_fetch",
+            json!({"url": "https://ollama.com/library"}),
+            "Ollama library: 212 models",
+        ),
+        (
+            "web_fetch",
+            json!({"url": "https://huggingface.co/blog/open-llm-roundup"}),
+            "Open model round-up",
+        ),
+        (
+            "web_fetch",
+            json!({"url": "https://www.reddit.com/r/LocalLLaMA/"}),
+            "Threads on 5090 builds",
+        ),
+        (
+            "search_docs",
+            json!({"query": "num_ctx VRAM"}),
+            "2 passages",
+        ),
+        (
+            "write_file",
+            json!({"path": "notes/models.md"}),
+            "wrote 2.1 KB",
+        ),
+    ];
+    for (i, (name, args, result)) in calls.iter().enumerate() {
+        store
+            .add_event(
+                run,
+                "tool-result",
+                &json!({"name": name, "args": args, "result": result}),
+            )
+            .unwrap();
+        store
+            .add_event(
+                run,
+                "context",
+                &json!({"used": 4_000 + i * 3_100, "window": 32_768}),
+            )
+            .unwrap();
+    }
+    store
+        .add_event(run, "context", &json!({"used": 22_900, "window": 32_768}))
+        .unwrap();
+    let answer = "<think>The ask is about this month, so recent posts matter more than older benchmarks. Qwen3 32B and Gemma 3 27B both fit at Q4 with room for a 32k window; the MoE models fit only with some layers in RAM.</think>\n\n## Models that run well on a 32 GB GPU\n\nThree stand out this month for a single 32 GB card.\n\n1. **Qwen3 32B (Q4_K_M)**: about 20 GB, leaves room for a 32k window. Best all-round pick for code and research.\n2. **Gemma 3 27B (Q4)**: about 17 GB, strong at writing and reading pictures.\n3. **Qwen3 30B-A3B**: fast because only 3B is active per word, good for quick asks.\n\nAssumptions: you want everything on the GPU, and a 32k window is enough.";
+    store
+        .finish_run(run, RunStatus::Succeeded, answer, None, None)
+        .unwrap();
+    store.set_task_status(task.id, TaskStatus::Done).unwrap();
+    // A snip from the tray, ready to ask about.
+    let snips = paths.data_dir.join("snips");
+    std::fs::create_dir_all(&snips).unwrap();
+    // Copy a picture in as snips/snip-20261216-214500.png to show one.
+    // Open WebUI with its authoring tools on for two models.
+    let list = vec![
+        openwebui::ModelSwitches {
+            id: "qwen3:32b".into(),
+            name: "Qwen3 32B".into(),
+            on: vec!["tools".into(), "models".into(), "notes".into()],
+            set_on: vec![],
+        },
+        openwebui::ModelSwitches {
+            id: "gemma3:27b".into(),
+            name: "Gemma 3 27B".into(),
+            on: vec!["tools".into(), "models".into()],
+            set_on: vec![],
+        },
+    ];
+    let (found, _) = openwebui::candidate(&list, openwebui::DEFAULT_URL);
+    let s = noticed::load(&store).unwrap();
+    noticed::keep(
+        &store,
+        &s,
+        found,
+        chrono::Utc::now(),
+        chrono_tz::Pacific::Auckland,
+    )
+    .unwrap();
+    let token = read_local_token(&paths.data_dir).unwrap();
+    println!(
+        "DEMO {base}/#token={token} task {} snips {}",
+        task.id,
+        snips.display()
+    );
+    let secs: u64 = std::env::var("FORGE_DEMO_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
+    tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+}

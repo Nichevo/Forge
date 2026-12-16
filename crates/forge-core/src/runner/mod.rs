@@ -759,6 +759,18 @@ pub async fn run_task<H: RunHooks>(
             "Correction from the person: {c}"
         )));
     }
+    // The thinking level picked for this task (think.rs): one line on how
+    // long to think, on a fresh start only (a resumed run has it already).
+    let think_level = crate::think::for_task(store, task.id)?;
+    if opts.resume_from.is_none() {
+        if let (Some(line), Some(sys)) = (
+            think_level.and_then(|l| l.instruction()),
+            messages.iter_mut().find(|m| m.role == "system"),
+        ) {
+            sys.content.push_str("\n\n");
+            sys.content.push_str(line);
+        }
+    }
     for m in &messages {
         store.add_event(run_id, "message", &serde_json::to_value(m)?)?;
     }
@@ -834,7 +846,16 @@ pub async fn run_task<H: RunHooks>(
         top_k: sampling.top_k,
         min_p: sampling.min_p,
         keep_alive: (on_ollama && backend.config().is_local()).then(|| KEEP_LOADED.to_string()),
-        think: (thinks && (planning || task.handbacks > 0)).then_some(true),
+        // A level picked for the task wins; unset, a thinking model thinks
+        // hard on plans and retries. Ollama refuses `think` for a model
+        // that can't think, so it only goes to one that can.
+        think: match think_level {
+            Some(l) if thinks || !on_ollama => Some(l.thinks()),
+            _ => (thinks && (planning || task.handbacks > 0)).then_some(true),
+        },
+        think_level: think_level
+            .filter(|l| l.thinks())
+            .map(|l| l.as_str().to_string()),
         ..Default::default()
     };
     // This PC's GPU readings only describe backends running on this PC.

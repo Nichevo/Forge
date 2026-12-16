@@ -60,6 +60,9 @@ struct ChatRequest<'a> {
     /// template reads `enable_thinking`). Only sent when asked.
     #[serde(skip_serializing_if = "Option::is_none")]
     chat_template_kwargs: Option<serde_json::Value>,
+    /// How hard a reasoning model thinks, when a task picked a level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -391,6 +394,9 @@ impl OpenAiClient {
                 .collect(),
             chat_template_kwargs: (options.think == Some(false))
                 .then(|| serde_json::json!({"enable_thinking": false})),
+            reasoning_effort: (options.think == Some(true))
+                .then(|| options.think_level.clone())
+                .flatten(),
         };
         let resp = self
             .request(reqwest::Method::POST, "/chat/completions")

@@ -21,6 +21,9 @@ pub const SYSTEM: &str = "You are answering in Forge's quick chat. Answer direct
 You have no tools here: you can't read files, run anything or look at the web. If the question needs any of \
 that, say so in one line and suggest starting it as a task.";
 
+/// The context window a quick answer gets.
+const WINDOW: u32 = 16_384;
+
 /// Most turns kept from the window's conversation.
 const KEEP_TURNS: usize = 20;
 
@@ -35,6 +38,10 @@ pub struct Ask {
     messages: Vec<Turn>,
     #[serde(default)]
     model: Option<String>,
+    /// How hard a thinking model thinks: off, low, medium or high (unset:
+    /// the model's own way).
+    #[serde(default)]
+    think: Option<String>,
 }
 
 fn bad(msg: &str) -> ApiError {
@@ -132,8 +139,24 @@ pub async fn ask(State(shared): State<Arc<Shared>>, Json(b): Json<Ask>) -> ApiRe
             ChatMessage::assistant(text, Vec::new())
         });
     }
+    let level = b.think.as_deref().and_then(forge_core::think::Level::parse);
+    // Ollama refuses `think` for a model that can't think.
+    let thinks = backend.config().kind != forge_core::backend::BackendKind::Ollama
+        || forge_core::think::takes_levels(&model)
+        || shared.store().ok().is_some_and(|s| {
+            s.list_models(Some(backend.name()))
+                .unwrap_or_default()
+                .iter()
+                .any(|m| m.name == model && m.capabilities.iter().any(|c| c == "thinking"))
+        });
+    if let (Some(line), Some(sys)) = (level.and_then(|l| l.instruction()), messages.first_mut()) {
+        sys.content.push_str("\n\n");
+        sys.content.push_str(line);
+    }
     let options = ChatOptions {
-        num_ctx: Some(16_384),
+        num_ctx: Some(WINDOW),
+        think: level.filter(|_| thinks).map(|l| l.thinks()),
+        think_level: level.filter(|l| l.thinks()).map(|l| l.as_str().to_string()),
         ..Default::default()
     };
     let started = Instant::now();
@@ -151,5 +174,9 @@ pub async fn ask(State(shared): State<Arc<Shared>>, Json(b): Json<Ask>) -> ApiRe
         "answer": answer,
         "model": model,
         "ms": started.elapsed().as_millis() as u64,
+        // How full the window got, for the ring by the quick chat.
+        "used": reply.stats.prompt_tokens + reply.stats.completion_tokens,
+        "window": WINDOW,
+        "think": level,
     })))
 }

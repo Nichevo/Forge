@@ -1236,3 +1236,82 @@ async fn tasks_go_in_the_bin_and_come_back() {
     let (_, bin) = c.get("/api/bin").await;
     assert!(bin["tasks"].as_array().unwrap().is_empty(), "{bin}");
 }
+
+#[tokio::test]
+async fn a_task_keeps_its_thinking_level_and_a_snip_goes_with_it() {
+    let paths = temp_paths("think-snip");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths, "").await;
+    let c = Client {
+        base: base.clone(),
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    c.post("/api/hold", json!({"on_hold": true})).await;
+    let (code, t) = c
+        .post(
+            "/api/tasks",
+            json!({"project": "inbox", "title": "Why?", "spec": "Why?", "queue": false, "think": "low"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{t}");
+    let id = t["id"].as_i64().unwrap();
+    assert_eq!(c.get(&format!("/api/tasks/{id}")).await.1["think"], "low");
+    let (code, r) = c
+        .post(&format!("/api/tasks/{id}/think"), json!({"level": "high"}))
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(c.get(&format!("/api/tasks/{id}")).await.1["think"], "high");
+    let (code, _) = c
+        .post(&format!("/api/tasks/{id}/think"), json!({"level": "loud"}))
+        .await;
+    assert_eq!(code, 400);
+    c.post(&format!("/api/tasks/{id}/think"), json!({"level": null}))
+        .await;
+    assert!(c.get(&format!("/api/tasks/{id}")).await.1["think"].is_null());
+
+    // A snip: kept, served back, and attached to the task.
+    let png = b"\x89PNG\r\n\x1a\nnot really a picture".to_vec();
+    let r: Value = c
+        .http
+        .post(format!("{base}/api/snips"))
+        .bearer_auth(&c.token)
+        .body(png.clone())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let name = r["name"].as_str().unwrap().to_string();
+    assert!(name.starts_with("snip-"), "{r}");
+    let back = c
+        .http
+        .get(format!("{base}/api/snips/{name}"))
+        .bearer_auth(&c.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(back.headers()["content-type"], "image/png");
+    assert_eq!(back.bytes().await.unwrap().to_vec(), png);
+    let (_, p) = c.get(&format!("/api/snips/{name}/path")).await;
+    assert_eq!(p["path"], r["path"]);
+    let not_a_picture = c
+        .http
+        .post(format!("{base}/api/snips"))
+        .bearer_auth(&c.token)
+        .body("hello")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(not_a_picture.status(), 400);
+    let (code, _) = c.get("/api/snips/..%2Fforge.db").await;
+    assert_eq!(code, 404);
+    let (code, r2) = c
+        .post(
+            &format!("/api/tasks/{id}/notes"),
+            json!({"kind": "attachment", "body": r["path"]}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r2}");
+}

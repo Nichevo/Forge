@@ -206,8 +206,21 @@ struct ChatRequest<'a> {
     format: Option<&'a serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     keep_alive: Option<&'a str>,
+    /// `true`/`false`, or a level for a model that takes one (gpt-oss).
     #[serde(skip_serializing_if = "Option::is_none")]
-    think: Option<bool>,
+    think: Option<serde_json::Value>,
+}
+
+/// What Ollama's `think` gets: a level for a model that takes one, else
+/// on or off.
+fn think_value(model: &str, options: &ChatOptions) -> Option<serde_json::Value> {
+    match (options.think, options.think_level.as_deref()) {
+        (Some(true), Some(level)) if crate::think::takes_levels(model) => {
+            Some(serde_json::json!(level))
+        }
+        (Some(on), _) => Some(serde_json::json!(on)),
+        (None, _) => None,
+    }
 }
 
 /// A message as Ollama's `/api/chat` sends and receives it.
@@ -544,7 +557,7 @@ impl OllamaClient {
             options: &opts,
             format: options.format.as_ref(),
             keep_alive: options.keep_alive.as_deref(),
-            think: options.think,
+            think: think_value(model, options),
             tools: tools
                 .iter()
                 .map(|t| WireTool {

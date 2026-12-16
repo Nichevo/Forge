@@ -105,6 +105,7 @@ pub mod stepnotes;
 pub mod steps;
 pub mod store;
 pub mod tasks_md;
+pub mod think;
 pub mod toolkit;
 pub mod tools;
 pub mod transcribe;

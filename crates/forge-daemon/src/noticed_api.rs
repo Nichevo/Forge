@@ -143,6 +143,15 @@ async fn look_inner(shared: &Arc<Shared>, by_hand: bool) -> Result<noticed::Last
             checked.push(k);
         }
     }
+    // Open WebUI's built-in tools that let a model change the server, when
+    // its key is saved. With no key there is nothing to check.
+    if settings.sources.openwebui {
+        if let Ok((key, _)) = shared.env.secrets.get(noticed::openwebui::SECRET) {
+            let (c, k) = openwebui_look(&settings.openwebui_url, &key).await;
+            found.extend(c);
+            checked.push(k);
+        }
+    }
     if settings.sources.news || !conn_feeds.is_empty() {
         let model = local_model(shared, settings.model.as_deref()).unwrap_or(None);
         // Topics from memory, picked by the local model once a week.
@@ -506,4 +515,85 @@ pub(crate) fn showing(store: &forge_core::store::Store, top: usize) -> serde_jso
         "count": list.len(),
         "top": list.into_iter().take(top).collect::<Vec<_>>(),
     })
+}
+
+fn openwebui_http() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .user_agent(concat!("Forge/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(10))
+        .build()?)
+}
+
+/// Open WebUI's part of a look: its finding, or why it could not look.
+async fn openwebui_look(url: &str, key: &str) -> (Vec<noticed::Candidate>, noticed::Checked) {
+    let read = match openwebui_http() {
+        Ok(http) => noticed::openwebui::read(&http, url, key).await,
+        Err(e) => Err(e),
+    };
+    match read {
+        Ok(list) => noticed::openwebui::candidate(&list, url),
+        Err(e) => (
+            Vec::new(),
+            noticed::Checked {
+                source: "openwebui".into(),
+                note: Some(format!("{e:#}")),
+                ..Default::default()
+            },
+        ),
+    }
+}
+
+fn openwebui_key(shared: &Shared) -> Result<String, crate::api::ApiError> {
+    shared
+        .env
+        .secrets
+        .get(noticed::openwebui::SECRET)
+        .map(|(k, _)| k)
+        .map_err(|e| {
+            crate::api::ApiError(
+                axum::http::StatusCode::BAD_REQUEST,
+                format!("No Open WebUI key: save an admin's API key with forge secrets set openwebui ({e:#})"),
+            )
+        })
+}
+
+/// Turn off Open WebUI's built-in tools on every model that has not set
+/// them, keep what changed for Undo, and mark the finding dealt with.
+pub async fn openwebui_off(State(shared): State<Arc<Shared>>) -> ApiResult {
+    let key = openwebui_key(&shared)?;
+    let url = noticed::load(&shared.store()?)?.openwebui_url;
+    let changed =
+        noticed::openwebui::turn_off(&openwebui_http()?, &url, &key, &shared.paths.data_dir)
+            .await?;
+    let store = shared.store()?;
+    store.set_setting(noticed::openwebui::UNDO_SETTING, &json!(changed))?;
+    for f in store.findings_with_key(noticed::openwebui::KEY)? {
+        if matches!(f.status.as_str(), "new" | "later") {
+            store.set_finding_status(f.id, "done", None, None)?;
+        }
+    }
+    Ok(Json(json!({"models": changed.len(), "changed": changed})))
+}
+
+/// Turn back on what the last Turn off turned off.
+pub async fn openwebui_undo(State(shared): State<Arc<Shared>>) -> ApiResult {
+    let key = openwebui_key(&shared)?;
+    let store = shared.store()?;
+    let url = noticed::load(&store)?.openwebui_url;
+    let changed: Vec<noticed::openwebui::Changed> = store
+        .get_setting(noticed::openwebui::UNDO_SETTING)?
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    drop(store);
+    if changed.is_empty() {
+        return Err(crate::api::ApiError(
+            axum::http::StatusCode::BAD_REQUEST,
+            "Nothing to undo: Forge has not turned anything off in Open WebUI".into(),
+        ));
+    }
+    let n = noticed::openwebui::undo(&openwebui_http()?, &url, &key, &changed).await?;
+    shared
+        .store()?
+        .set_setting(noticed::openwebui::UNDO_SETTING, &serde_json::Value::Null)?;
+    Ok(Json(json!({"models": n})))
 }

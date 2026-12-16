@@ -4,6 +4,16 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.87.0
+
+- **What it did, in plain words.** Under each answer one line says what the model did ("Searched the web, read 4 pages, ran 2 commands"). Open it for a row per step with what it acted on and links; Deep also shows what it was thinking. While a task works, the line under its reply says what it is doing now ("Reading 3 pages…").
+- **Read an answer as a page.** **Read** under any answer opens it as a clean page: your question at the top, a **Summarise** button (a local model writes two or three sentences), and Aa for White, Sepia, Grey or Black, serif, sans or mono, and size. One page colour is kept for light mode and one for dark.
+- **Snip and ask.** Ctrl+Alt+S (or **Snip and ask** on the tray icon's menu) starts Windows' snipping: drag a box, and Quick capture opens with the picture. Ask about it and it goes with the task; a model that can see reads it, and for others Forge reads its text first. Pasting a picture into Quick capture works too.
+- **Thinking level.** Pick Off, Low, Medium or High on the ask box, in Quick capture, beside a quick answer's model, or on a task page (from its next run). Off answers fastest; gpt-oss gets the level itself, and other thinking models are told how long to think. Unset, Forge decides as before.
+- **Context ring.** A task page shows how full the model's memory is (now while it runs, else at the end of its last run), and so does the quick chat: amber from 60%, red from 75%, where Forge folds older steps. Hover for the numbers.
+- **Reply with quote.** Select words in an answer and press **Reply with quote** to put them in the reply box, next to **Comment**.
+- **Open WebUI check.** With an Open WebUI admin key saved (`forge secrets set openwebui`), Noticed checks each night whether Open WebUI's built-in tools let your models write tools that run on its server or change models' settings (on by default). **Turn off** saves a copy of every model's settings, then turns them off where a model never set them; it never changes a switch you set. **Undo the last Turn off** is on the Noticed page, with the Open WebUI address.
+
 ## 0.86.0
 
 - **Bring in old chats.** Library › Old chats brings in what you asked other chat apps: Open WebUI running in Docker on this PC (one button, Forge reads a copy of its chat database and deletes the copy), ChatGPT's or Claude's export zip, an Open WebUI chat export or its webui.db. A chat brought in twice is kept once.
