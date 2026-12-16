@@ -4,6 +4,13 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.83.0
+
+- **Projects sit in groups.** The Tasks page has your projects down the side, in groups such as Coding or Research, with how many tasks each has and how many wait for you. Press one to see its tasks. **By project** lists every task under its project, in group order; **By time** is the newest-first list as before. Forge picks a group for a project when it first writes its summary; change it on the project's Home or in its settings.
+- **A living summary for each project.** Each project's Home has a short summary: Key facts, What's been learned and Open questions. A local model rewrites it after work in the project finishes, when the project's git history or docs packs change, and only while the PC is quiet. Every task in the project reads it first, before memory facts and past tasks. **Edit** it yourself (Forge keeps your lines next time), **Update now**, or turn it off in Project settings. Summaries stay on this PC and are never sent to a cloud model.
+- **Forge guesses the project.** Under the ask box on Home (with All projects picked), Forge shows which project your ask belongs to, from the projects' names, summaries and past tasks, with one press to pick another. If it isn't sure the ask goes to **Not sorted yet**.
+- **Not sorted yet.** Under Tidy up on the Tasks page: asks Forge couldn't place, each with where Forge would put it now, and **Move the N Forge is sure of**.
+
 ## 0.79.0
 
 - **Shells keep running when Forge restarts.** Your shells in the Terminal panel, the Code page's runs and its Python prompt now each run under a small keeper of their own. An update, a crash or Quit and start again no longer stops them: Forge picks them up when it starts, with what they printed meanwhile, and the panel says "Kept running while Forge restarted". A run that ended while Forge was stopped still shows, with its last output and exit code.
