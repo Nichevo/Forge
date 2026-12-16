@@ -329,6 +329,18 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/editor/files", get(crate::editor_api::files))
         .route("/api/editor/search", get(crate::editor_api::search))
         .route("/api/editor/ask", post(crate::editor_api::ask))
+        .route(
+            "/api/editor/notes",
+            get(crate::code_notes_api::list).post(crate::code_notes_api::add),
+        )
+        .route(
+            "/api/editor/notes/:id",
+            axum::routing::put(crate::code_notes_api::edit).delete(crate::code_notes_api::remove),
+        )
+        .route("/api/editor/notes/fix", get(crate::code_notes_api::fix))
+        .route("/api/editor/notes/hand", post(crate::code_notes_api::hand))
+        .route("/api/editor/asks", get(crate::code_notes_api::asks))
+        .route("/api/editor/asks/:id", post(crate::code_notes_api::outcome))
         .route("/api/editor/plot", get(crate::editor_api::plot))
         .route("/api/editor/stat", get(crate::editor_api::stat))
         .route("/api/editor/git", get(crate::editor_api::git_status))

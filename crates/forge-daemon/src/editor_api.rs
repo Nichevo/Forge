@@ -86,7 +86,11 @@ fn phone_places(shared: &Shared) -> Vec<PathBuf> {
 
 /// The folder a read asks for: any folder on this PC from the PC itself,
 /// only a project's, an epic's or the scratch folder from a paired phone.
-fn readable(shared: &Shared, device: &Device, folder: &str) -> Result<PathBuf, ApiError> {
+pub(crate) fn readable(
+    shared: &Shared,
+    device: &Device,
+    folder: &str,
+) -> Result<PathBuf, ApiError> {
     let root = editor::folder(folder).map_err(bad)?;
     if device.role == "local" || phone_places(shared).iter().any(|p| under(&root, p)) {
         Ok(root)
@@ -308,7 +312,7 @@ pub async fn version(
 
 /// The project a folder belongs to: the one whose folder holds it, or the
 /// epic's project when it is an epic's folder.
-fn project_of(
+pub(crate) fn project_of(
     shared: &Shared,
     store: &forge_core::store::Store,
     folder: &Path,
@@ -1196,6 +1200,10 @@ pub async fn search(
 
 #[derive(Deserialize)]
 pub struct AskBody {
+    /// The folder open on the Code page, for its notes and the ask's
+    /// history; empty from an older window.
+    #[serde(default)]
+    folder: String,
     path: String,
     /// The whole file as it is in the editor.
     text: String,
@@ -1239,6 +1247,20 @@ pub async fn ask(
             ))
         })?;
     let language = editor::language_of(&b.path);
+    let folder = editor::folder(&b.folder)
+        .ok()
+        .map(|f| f.display().to_string());
+    let notes = match &folder {
+        Some(f) => {
+            let all = shared.store()?.code_notes(f, &b.path)?;
+            forge_core::code_notes::ask_text(&forge_core::code_notes::near(
+                &all,
+                b.first_line as i64,
+                b.last_line as i64,
+            ))
+        }
+        None => String::new(),
+    };
     let (system, user) = editor::ask_messages(&editor::Ask {
         kind,
         path: &b.path,
@@ -1248,6 +1270,7 @@ pub async fn ask(
         last_line: b.last_line,
         selection: &b.selection,
         note: &b.note,
+        notes: &notes,
     });
     let messages = vec![ChatMessage::system(&system), ChatMessage::user(&user)];
     let options = ChatOptions {
@@ -1273,12 +1296,38 @@ pub async fn ask(
             c
         }
     });
+    // Kept for the file's ask history (Deep view › Asks about this file).
+    let shown = if kind.edits() && code.is_some() || kind == editor::AskKind::Test {
+        words.clone()
+    } else {
+        answer.clone()
+    };
+    let ask_id = match &folder {
+        Some(f) => Some(
+            shared
+                .store()?
+                .add_code_ask(&forge_core::store::NewCodeAsk {
+                    folder: f,
+                    path: &b.path,
+                    kind: &b.kind,
+                    note: &b.note,
+                    model: &model,
+                    first_line: b.first_line as i64,
+                    last_line: b.last_line as i64,
+                    selection: &forge_core::tools::truncate_middle(&b.selection, 4_000),
+                    answer: &forge_core::tools::truncate_middle(&shown, 8_000),
+                    code: code.as_deref(),
+                })?,
+        ),
+        None => None,
+    };
     if kind.edits() && code.is_none() {
         return Ok(Json(json!({
             "model": model,
             "answer": answer,
             "note": "The model answered in words only, with no new code.",
             "ms": started.elapsed().as_millis() as u64,
+            "ask_id": ask_id,
         })));
     }
     let models: Vec<String> = backend
@@ -1296,6 +1345,7 @@ pub async fn ask(
         "edits": kind.edits(),
         "models": models,
         "ms": started.elapsed().as_millis() as u64,
+        "ask_id": ask_id,
     })))
 }
 
