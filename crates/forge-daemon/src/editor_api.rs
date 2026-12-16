@@ -639,6 +639,7 @@ pub async fn vars(Extension(device): Extension<Device>, Query(q): Query<VarsQuer
     let ended = live::get(q.session).is_none_or(|i| i.ended.is_some());
     let mut v = editor::prompt_vars(&p.dir);
     v["ended"] = json!(ended);
+    v["plots"] = json!(editor::prompt_plots(&p.dir));
     Ok(Json(v))
 }
 
@@ -1062,4 +1063,169 @@ pub async fn ask(
         "models": models,
         "ms": started.elapsed().as_millis() as u64,
     })))
+}
+
+#[derive(Deserialize)]
+pub struct PlotQuery {
+    session: u64,
+    name: String,
+}
+
+/// A chart a Python prompt saved.
+pub async fn plot(
+    Extension(device): Extension<Device>,
+    Query(q): Query<PlotQuery>,
+) -> Result<axum::response::Response, ApiError> {
+    require_local(&device)?;
+    use axum::response::IntoResponse;
+    let p = prompt_of(q.session)
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "that prompt has gone".into()))?;
+    if !editor::is_plot_name(&q.name) {
+        return Err(ApiError(StatusCode::NOT_FOUND, "no such chart".into()));
+    }
+    // Picked from the folder's own list, never a path built from the request.
+    let name = editor::prompt_plots(&p.dir)
+        .into_iter()
+        .find(|n| *n == q.name)
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such chart".into()))?;
+    let bytes = std::fs::read(p.dir.join("plots").join(name)).map_err(anyhow::Error::from)?;
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "image/png"),
+            (axum::http::header::CACHE_CONTROL, "max-age=3600"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+/// A file's fingerprint on disk now, to notice a task changing it.
+pub async fn stat(Extension(device): Extension<Device>, Query(q): Query<At>) -> ApiResult {
+    require_local(&device)?;
+    let root = editor::folder(&q.folder).map_err(bad)?;
+    match editor::open(&root, &q.path) {
+        Ok(f) => Ok(Json(json!({"hash": f.hash}))),
+        Err(_) => Ok(Json(json!({"gone": true}))),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct FolderQuery {
+    folder: String,
+    #[serde(default)]
+    path: String,
+}
+
+/// The folder's git state: branch and changed files.
+pub async fn git_status(
+    Extension(device): Extension<Device>,
+    Query(q): Query<FolderQuery>,
+) -> ApiResult {
+    require_local(&device)?;
+    let root = editor::folder(&q.folder).map_err(bad)?;
+    let s = editor::git::status(&root).await.map_err(bad)?;
+    Ok(Json(serde_json::to_value(s).map_err(anyhow::Error::from)?))
+}
+
+/// One file's diff since the last commit, and its history.
+pub async fn git_file(
+    Extension(device): Extension<Device>,
+    Query(q): Query<FolderQuery>,
+) -> ApiResult {
+    require_local(&device)?;
+    let root = editor::folder(&q.folder).map_err(bad)?;
+    let diff = editor::git::diff(&root, &q.path).await.map_err(bad)?;
+    let history = editor::git::history(&root, &q.path).await.map_err(bad)?;
+    Ok(Json(
+        json!({"diff": forge_core::tools::truncate_middle(&diff, 200_000), "history": history}),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct CommitBody {
+    folder: String,
+    paths: Vec<String>,
+    message: String,
+}
+
+/// Commit the picked files, with your own git name.
+pub async fn git_commit(
+    Extension(device): Extension<Device>,
+    Json(b): Json<CommitBody>,
+) -> ApiResult {
+    require_local(&device)?;
+    let root = editor::folder(&b.folder).map_err(bad)?;
+    let hash = editor::git::commit(&root, &b.paths, &b.message)
+        .await
+        .map_err(bad)?;
+    Ok(Json(json!({"commit": hash})))
+}
+
+#[derive(Deserialize)]
+pub struct CompleteBody {
+    path: String,
+    before: String,
+    #[serde(default)]
+    after: String,
+    model: String,
+}
+
+/// A few words of code to show greyed at the cursor (Tab takes them),
+/// from the small model you picked.
+pub async fn complete(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Json(b): Json<CompleteBody>,
+) -> ApiResult {
+    require_local(&device)?;
+    use forge_core::backend::Backend;
+    use forge_core::chat::{ChatMessage, ChatOptions};
+    let model = b.model.trim();
+    if model.is_empty() {
+        return Err(bad(anyhow::anyhow!("pick a model for completions first")));
+    }
+    let cfg = shared.env.config.pick(None).map_err(bad)?;
+    let backend = Backend::connect_with(cfg, Some(&shared.env.secrets)).map_err(bad)?;
+    let (system, user) =
+        editor::complete_messages(editor::language_of(&b.path), &b.before, &b.after);
+    let messages = vec![ChatMessage::system(&system), ChatMessage::user(&user)];
+    let options = ChatOptions {
+        num_ctx: Some(4096),
+        temperature: Some(0.2),
+        think: Some(false),
+        keep_alive: Some("30m".into()),
+        ..Default::default()
+    };
+    let reply = tokio::time::timeout(
+        Duration::from_secs(20),
+        backend.chat(model, &messages, &[], &options, |_| {}),
+    )
+    .await
+    .map_err(|_| bad(anyhow::anyhow!("{model} was too slow for a completion")))?
+    .map_err(|e| bad(anyhow::anyhow!("{model}: {e:#}")))?;
+    let text = forge_core::variety::strip_thinking(&reply.content);
+    Ok(Json(
+        json!({"text": editor::clean_completion(text, &b.before)}),
+    ))
+}
+
+/// The models installed, for the completion and ask pickers.
+pub async fn models(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+) -> ApiResult {
+    require_local(&device)?;
+    let cfg = shared.env.config.pick(None).map_err(bad)?;
+    let backend =
+        forge_core::backend::Backend::connect_with(cfg, Some(&shared.env.secrets)).map_err(bad)?;
+    let mut names: Vec<String> = backend
+        .list_models()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| m.name)
+        .filter(|n| !n.contains("embed"))
+        .collect();
+    names.sort();
+    Ok(Json(json!({"models": names})))
 }

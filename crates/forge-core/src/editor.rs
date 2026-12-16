@@ -12,6 +12,7 @@
 //!
 //! Language servers (ty, rust-analyzer) are run by [`lsp`].
 
+pub mod git;
 pub mod lsp;
 
 use std::path::{Path, PathBuf};
@@ -942,6 +943,70 @@ pub fn prompt_vars(prompt_dir: &Path) -> serde_json::Value {
         .unwrap_or_else(|| serde_json::json!({"vars": [], "more": false}))
 }
 
+/// The charts a prompt saved (matplotlib), oldest first, at most the last 30.
+pub fn prompt_plots(prompt_dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(prompt_dir.join("plots"))
+        .map(|r| {
+            r.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| is_plot_name(n))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    let skip = names.len().saturating_sub(30);
+    names.split_off(skip)
+}
+
+/// A chart's file name as the helper writes it: `plot-0001.png`.
+pub fn is_plot_name(name: &str) -> bool {
+    name.strip_prefix("plot-")
+        .and_then(|n| n.strip_suffix(".png"))
+        .is_some_and(|n| n.len() == 4 && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+// ---------- ghost completions ----------
+
+/// The messages that ask a small model to continue code at the cursor.
+pub fn complete_messages(language: &str, before: &str, after: &str) -> (String, String) {
+    let lang = if language.is_empty() || language == "plaintext" {
+        "code"
+    } else {
+        language
+    };
+    let before: String = {
+        let chars: Vec<char> = before.chars().collect();
+        chars[chars.len().saturating_sub(3000)..].iter().collect()
+    };
+    let after: String = after.chars().take(800).collect();
+    let system = "You complete code. Reply with ONLY the text that goes at <CURSOR>: no fences, no \
+explanation, no repeat of what is already there. At most 3 lines; stop at the end of the statement. \
+If nothing sensible fits, reply with nothing.";
+    let user = format!("Language: {lang}\n\n{before}<CURSOR>{after}");
+    (system.to_string(), user)
+}
+
+/// A completion trimmed to what can be shown: fences and a repeat of the
+/// line so far taken off, at most 3 lines.
+pub fn clean_completion(reply: &str, before: &str) -> String {
+    let mut text = reply.trim_end().to_string();
+    if text.trim_start().starts_with("```") {
+        text = split_answer(&text).0.unwrap_or_default();
+    }
+    let line_so_far = before.rsplit('\n').next().unwrap_or("");
+    let trimmed = line_so_far.trim_start();
+    if !trimmed.is_empty() {
+        if let Some(rest) = text.trim_start().strip_prefix(trimmed) {
+            text = rest.to_string();
+        }
+    }
+    text.replace("<CURSOR>", "")
+        .lines()
+        .take(3)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 // ---------- asking a model about selected code ----------
 
 /// What you can ask about selected code.
@@ -1371,6 +1436,23 @@ mod tests {
         assert!(user.contains("make it 2") && user.contains("lines 1-1"));
         assert!(AskKind::parse("tidy").unwrap().edits());
         assert!(!AskKind::parse("explain").unwrap().edits());
+    }
+
+    #[test]
+    fn completions_are_trimmed_to_the_new_text() {
+        assert_eq!(
+            clean_completion("total = sum(xs)\n", "    total = "),
+            "sum(xs)"
+        );
+        assert_eq!(
+            clean_completion("```python\nreturn x\n```", "    "),
+            "return x"
+        );
+        assert_eq!(clean_completion("a\nb\nc\nd", ""), "a\nb\nc");
+        let (_, user) = complete_messages("python", "def f(", "):\n");
+        assert!(user.ends_with("def f(<CURSOR>):\n"));
+        assert!(is_plot_name("plot-0003.png"));
+        assert!(!is_plot_name("../plot-0003.png") && !is_plot_name("plot-3.png"));
     }
 
     #[test]
