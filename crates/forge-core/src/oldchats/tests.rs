@@ -128,3 +128,12 @@ fn old_chats_are_kept_once_sorted_and_searched() {
     assert!(store.old_chats(Some("Recipe app")).unwrap().is_empty());
     assert_eq!(store.old_chats(None).unwrap().len(), 1);
 }
+
+#[test]
+fn files_that_are_not_chat_lists_are_refused() {
+    let dir = std::env::temp_dir();
+    assert!(read_file(b"hello", &dir).is_err());
+    assert!(read_file(b"[1, 2]", &dir).is_err());
+    assert!(read_file(b"\"text\"", &dir).is_err());
+    assert!(read_file(b"[]", &dir).is_err());
+}

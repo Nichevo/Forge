@@ -10,6 +10,8 @@ use std::io::Read;
 
 /// The most text one chat keeps.
 pub const MAX_CHAT_CHARS: usize = 60_000;
+/// The most JSON read from one export, unpacked.
+pub const MAX_JSON_BYTES: u64 = 1024 * 1024 * 1024;
 /// The most chats one import takes.
 pub const MAX_CHATS: usize = 5_000;
 
@@ -305,11 +307,25 @@ pub fn read_file(bytes: &[u8], scratch: &std::path::Path) -> Result<Vec<Chat>> {
         let mut inner = z.by_name("conversations.json").map_err(|_| {
             anyhow!("no conversations.json in that zip: is it a ChatGPT or Claude export?")
         })?;
+        // A zip can unpack to far more than it weighs: stop at the limit.
+        if inner.size() > MAX_JSON_BYTES {
+            bail!(
+                "conversations.json is bigger than Forge reads ({} MB)",
+                MAX_JSON_BYTES >> 20
+            );
+        }
         let mut text = String::new();
-        inner
+        (&mut inner)
+            .take(MAX_JSON_BYTES + 1)
             .read_to_string(&mut text)
             .context("reading conversations.json")?;
-        return from_json(&serde_json::from_str(&text).context("conversations.json isn't JSON")?);
+        if text.len() as u64 > MAX_JSON_BYTES {
+            bail!(
+                "conversations.json is bigger than Forge reads ({} MB)",
+                MAX_JSON_BYTES >> 20
+            );
+        }
+        return parse_json(text.as_bytes());
     }
     if bytes.starts_with(b"SQLite format 3") {
         std::fs::create_dir_all(scratch)?;
@@ -319,8 +335,33 @@ pub fn read_file(bytes: &[u8], scratch: &std::path::Path) -> Result<Vec<Chat>> {
         let _ = std::fs::remove_file(&path);
         return r;
     }
-    let v: Value = serde_json::from_slice(bytes)
-        .context("Forge doesn't know this file: bring in ChatGPT's or Claude's export zip, Open WebUI's export, or its webui.db")?;
+    parse_json(bytes)
+}
+
+/// Read an export's JSON only after checking it looks like one: a list
+/// of chat objects within the size limit. It is read as plain JSON
+/// values, never into types the file could choose.
+fn parse_json(bytes: &[u8]) -> Result<Vec<Chat>> {
+    if bytes.len() as u64 > MAX_JSON_BYTES {
+        bail!(
+            "that file is bigger than Forge reads ({} MB)",
+            MAX_JSON_BYTES >> 20
+        );
+    }
+    let start = bytes.iter().find(|b| !b.is_ascii_whitespace());
+    if start != Some(&b'[') && start != Some(&b'{') {
+        bail!("Forge doesn't know this file: bring in ChatGPT's or Claude's export zip, Open WebUI's export, or its webui.db");
+    }
+    let v: Value = serde_json::from_slice(bytes).context("that file isn't valid JSON")?;
+    // Open WebUI can export one chat as an object.
+    let v = if v.is_object() {
+        Value::Array(vec![v])
+    } else {
+        v
+    };
+    if !v.as_array().is_some_and(|a| a.iter().all(Value::is_object)) {
+        bail!("Forge doesn't know this file: it should be a list of chats");
+    }
     from_json(&v)
 }
 
