@@ -284,6 +284,7 @@ function codeKeys(cm, rel) {
     { key: "Shift-Enter", run: () => { if (ed.files.get(rel).language !== "python") return false; runCell(true); return true; } },
     { key: "Mod-/", run: cm.toggleComment },
     { key: "Mod-k", preventDefault: true, run: () => { openAsk(); return true; } },
+    { key: "Alt-ArrowLeft", preventDefault: true, run: () => { codeBack(); return true; } },
   ]));
 }
 
@@ -314,9 +315,18 @@ async function openCodeFile(rel) {
     askField(cm).field,
     cm.EditorView.cspNonce.of(cspNonce()),
     cm.EditorView.updateListener.of((u) => {
-      if (u.docChanged) codeChanged(rel);
+      const me = ed.files.get(rel);
+      if (u.docChanged) {
+        // A change a task made on disk, shown here: nothing to save.
+        if (me && me.quietChange) me.quietChange = false;
+        else codeChanged(rel);
+        codeTyped(rel, u);
+        outlineSoon();
+      }
       if (u.selectionSet || u.docChanged) codeFocusSoon();
+      if (u.selectionSet && !u.docChanged) noteJump(rel, u.startState.selection.main.head, u.state);
     }),
+    ghostField(cm),
   ];
   if (r.read_only) exts.push(cm.EditorState.readOnly.of(true));
   const entry = await lspClient(r.language);
@@ -335,11 +345,14 @@ async function openCodeFile(rel) {
 }
 
 function showCodeFile(rel) {
+  const prev = ed.files.get(ed.active);
+  if (prev && ed.active !== rel && prev.view) pushBack(ed.active, prev.view.state.selection.main.head);
   ed.active = rel;
   writeStore("forge-code-file:" + ed.folder, rel);
   ed.versions = null;
   drawCodeEditor();
   drawCodeAsk();
+  ed.git = null;
   loadCodeInfo().then(() => { drawCodeSide(); drawCodeHead(); }).catch(() => {});
   codeFocusSoon();
 }
@@ -540,7 +553,8 @@ function drawCodeVars() {
             h("tbody", {}, rows.map((r) => h("tr", {},
               h("td", {}, h("code", {}, r.name)), h("td", { class: "muted" }, r.kind), h("td", { class: "muted" }, r.size || ""),
               h("td", { title: r.value }, h("code", {}, r.value)))))),
-    v && v.more && h("p", { class: "muted small" }, "Only the first 300 names show."));
+    v && v.more && h("p", { class: "muted small" }, "Only the first 300 names show."),
+    v && drawCodePlots(el, v.plots));
 }
 
 // A ▶ beside each `# %%` line: runs that cell in the Python prompt.
@@ -645,7 +659,7 @@ function drawCodeBanner() {
   const el = document.getElementById("code-banner");
   if (!el) return;
   const f = ed.files.get(ed.active);
-  const parts = [];
+  const parts = [incomingBanner(f)];
   if (f && f.changed) {
     parts.push(h("div", { class: "banner warn" },
       h("b", {}, baseName(f.rel) + " changed on disk since you opened it"), " (a task or another program). Your edits aren't saved over it yet.",
@@ -723,10 +737,15 @@ function drawCodeSide() {
       help, server,
       f.language === "python" && h("label", { class: "small row", style: "gap:6px" }, h("input", { type: "checkbox", checked: tidy, onchange: (e) => writeStore("forge-code-tidy", e.target.checked ? "" : "off") }), "Tidy with ruff on Ctrl+S")),
     f && h("section", {}, h("h4", {}, "Problems", problems.length ? " (" + problems.length + ")" : ""), problems.length ? problems : h("p", { class: "muted small" }, "None found.")),
+    f && h("section", { id: "code-outline" }),
     f && f.language === "python" && h("section", { id: "code-vars" }),
+    h("section", { id: "code-git" }),
+    f && h("section", {}, h("h4", {}, "Complete as I type"), completeSetting()),
     f && h("section", {}, h("h4", {}, "Earlier versions"), codeVersions(f)),
     ed.info.project && h("p", { class: "muted small" }, "Tasks in ", h("b", {}, ed.info.project), " are told which file you have open here and what you selected."));
   drawCodeVars();
+  drawCodeOutline();
+  drawCodeGit();
 }
 
 function codeVersions(f) {
@@ -783,6 +802,7 @@ async function codePage(arg) {
     if (last && !ed.files.size) await openCodeFile(last).catch(() => {});
   }
   if (!ed.host) ed.host = h("div", { class: "code-host" });
+  watchDisk();
   const page = h("div", { class: "code-page" },
     h("div", { id: "code-head", class: "code-head" }),
     h("div", { class: "code-body" },

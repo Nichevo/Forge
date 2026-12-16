@@ -183,9 +183,10 @@ async function addTests(code) {
     const made = await api("GET", "/api/editor/file?" + q);
     base = made.hash;
   }
-  await api("POST", "/api/editor/file", { folder: ed.folder, path: rel, text, base });
+  const saved = await api("POST", "/api/editor/file", { folder: ed.folder, path: rel, text, base });
   await loadCodeDir("").catch(() => {});
-  if (ed.files.has(rel)) await takeTheirs(rel).catch(() => {});
+  const open = ed.files.get(rel);
+  if (open && saved.hash) { open.changed = { text, hash: saved.hash }; takeTheirs(rel); }
   await openCodeFile(rel);
   drawCodeTree();
   toast("Added to " + rel);
