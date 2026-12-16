@@ -120,7 +120,7 @@ async function askCode(kind, again) {
   a.busy = true; a.kind = kind; a.asked = sel; a.result = null;
   drawCodeAsk();
   try {
-    const r = await api("POST", "/api/editor/ask", { path: f.rel, text: f.view.state.doc.toString(), selection: sel.text,
+    const r = await api("POST", "/api/editor/ask", { folder: ed.folder, path: f.rel, text: f.view.state.doc.toString(), selection: sel.text,
       first_line: sel.first, last_line: sel.last, kind, note: a.note, model: a.model });
     if (ed.ask !== a) return;
     a.result = r;
@@ -144,6 +144,7 @@ async function askCode(kind, again) {
 function keepAsk() {
   const f = ed.ask && ed.files.get(ed.ask.rel);
   if (f && ed.ask.applied) markAsk(f, null);
+  if (ed.ask && ed.ask.applied) askOutcome(ed.ask, "kept");
   if (ed.ask) { ed.ask.applied = null; ed.ask.kept = true; }
   drawCodeAsk();
 }
@@ -156,7 +157,7 @@ function undoAsk(quiet) {
   markAsk(f, null);
   if (now.length === to - from) f.view.dispatch({ changes: { from, to, insert: old } });
   a.applied = null;
-  if (!quiet) { a.result = null; drawCodeAsk(); }
+  if (!quiet) { askOutcome(a, "undone"); a.result = null; drawCodeAsk(); }
 }
 
 async function addTests(code) {
@@ -167,6 +168,7 @@ async function addTests(code) {
     const insert = "\n\n" + code.trim() + "\n";
     f.view.dispatch({ changes: { from: end, insert }, selection: { anchor: end + 2 }, scrollIntoView: true });
     ed.ask.applied = { from: end, to: end + insert.length, old: "" };
+    askOutcome(ed.ask, "added");
     markAsk(f, end, end + insert.length, "");
     drawCodeAsk();
     return;
@@ -204,6 +206,7 @@ async function makeTask() {
       title: (note || "Work on " + baseName(f.rel) + " " + (sel.first === sel.last ? "line " + sel.first : "lines " + sel.first + "-" + sel.last)).split("\n")[0].slice(0, 80),
       spec: taskSpec(f.rel, sel.first, sel.last, sel.text, note) });
     a.task = t;
+    askOutcome(a, "task", t.id);
     drawCodeAsk();
   } catch (e) { toast(e.message, true); }
 }
@@ -265,6 +268,8 @@ function drawCodeAsk() {
       ...CODE_ASK_KINDS.map(([k, label]) => h("button", { type: "button", class: "small", disabled: a.busy, onclick: () => askCode(k) }, label)),
       !r && h("span", { class: "code-ask-model" }, select(models, a.model, { class: "small code-ask-pick", "aria-label": "Model to ask", onchange: (e) => { a.model = e.target.value; } })),
       ed.info && ed.info.project && h("button", { type: "button", class: "small", disabled: a.busy, title: "Start a task in " + ed.info.project + " with this code and your note", onclick: act(makeTask) }, "Make a task from this"),
+      !codeReadOnly() && h("button", { type: "button", class: "small", disabled: a.busy, title: "Leave what you wrote as a note on this line: it shows under the line, and Ctrl+K and the project's tasks read it",
+        onclick: async () => { const sel = askSelection(f); if (await addNote(f.rel, sel.first, a.note)) { a.note = ""; closeAsk(); } } }, "Note"),
       h("span", { style: "flex:1" }),
       h("button", { type: "button", class: "small", "aria-label": "Close", onclick: closeAsk }, "×")),
     note, result);

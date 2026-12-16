@@ -333,6 +333,7 @@ async function openCodeFile(rel) {
     lang.ext, codeTheme(cm),
     r.language === "python" ? [breakpointsFor(cm, rel, r.text), cellGutter(cm)] : [],
     askField(cm).field,
+    codeNotesExt(cm),
     cm.EditorView.cspNonce.of(cspNonce()),
     cm.EditorView.updateListener.of((u) => {
       const me = ed.files.get(rel);
@@ -361,6 +362,7 @@ async function openCodeFile(rel) {
     closeCodeFile(old, true);
   }
   showCodeFile(rel);
+  loadCodeNotes(rel);
   if (r.language === "python" && !codeReadOnly()) lintCode(rel);
 }
 
@@ -419,6 +421,7 @@ async function saveCodeFile(rel, tidy, force) {
       f.hash = r.hash;
       f.changed = null;
       f.saved = f.view.state.doc.toString() === text;
+      notesMoved(rel);
       if (f.language === "python") lintCode(rel);
       if (tidy) toast("Saved");
     }
@@ -734,6 +737,7 @@ function drawCodeHead() {
     (lang === "python" || lang === "rust") && h("button", { type: "button", class: "small", title: lang === "rust" ? "cargo test" : "pytest", onclick: () => runCode("test") }, "Tests"),
     (check || lang === "python" || lang === "rust") && h("button", { type: "button", class: "small", title: check ? "The project's check: " + check : lang === "rust" ? "cargo clippy" : "ruff check", onclick: () => runCode("check") }, "Check"),
     lang === "python" && h("button", { type: "button", class: "small deep-only", title: "A Python prompt in the place picked", onclick: () => runCode("repl") }, "Python prompt"),
+    f && noteCounts(f.rel).open > 0 && h("button", { type: "button", class: "small", title: "One task works through this file's notes that no task is on yet", onclick: () => fixMyNotes(f.rel) }, "Fix my notes (" + noteCounts(f.rel).open + ")"),
     h("button", { type: "button", class: "small code-zen-keep", title: "Only the code, nothing else (Ctrl+Shift+Enter; Esc leaves)", onclick: () => codeFocusMode() }, document.body.classList.contains("code-zen") ? "Leave focus" : "Focus"));
 }
 
@@ -765,6 +769,7 @@ function drawCodeSide() {
   }
   const tidy = readStore("forge-code-tidy") !== "off";
   refill(el,
+    h("div", { id: "code-notes-side" }),
     f && (f.language === "python" || f.language === "rust") && h("section", {},
       h("h4", {}, f.language === "python" ? "Python help" : "Rust help"),
       help, server,
@@ -782,6 +787,7 @@ function drawCodeSide() {
   drawCodePackages();
   drawCodeOutline();
   drawCodeGit();
+  drawCodeNotesSide();
 }
 
 function codeVersions(f) {

@@ -11,6 +11,17 @@ const HELP = {
     "A short living page for this project: **Key facts** (how it runs, where things are, what it is for), **What's been learned** and **Open questions**. A local model rewrites it after work in the project finishes, when the folder's git history or its docs packs change, and only while the PC is quiet. Every task in the project reads it first, before memory facts and past tasks.",
     "**Edit** to write it yourself: tasks read your version straight away, and Forge keeps your lines when it next updates it. **Update now** rewrites it at once. **Group** is where the project sits on the Tasks page; Forge picks one when it first writes the summary if you haven't. Turn summaries off in the project's settings.",
   ],
+  // Code page
+  "Notes in this file": [
+    "Notes you left on lines of this file. Select a line, press **Ctrl+K**, write the note and press **Note**: it shows under the line and moves with it as you edit, and Forge finds the line again if a task or another program changes the file.",
+    "Your Ctrl+K asks about lines near a note are given the note, and so is every task in the project. **Fix my notes** starts one task that works through every note no task is on yet; its changes come back for you to review. Press **Done** on a note when you're finished with it.",
+  ],
+  "Asks about this file": [
+    "Your Ctrl+K asks about this file, newest first: what you asked, the model, its answer and code, and whether you **kept** or **undid** the change, or made a task from it. Kept for 90 days.",
+  ],
+  "Project notes": [
+    "The Key facts from the project's summary, which tasks in the project read first. Open the whole summary to edit it or have Forge update it now.",
+  ],
   "Not sorted yet": [
     "Asks Forge couldn't place in a project when you asked them. Beside each is where Forge would put it now; **Move the N Forge is sure of** moves the clear ones in one go. Each task you move teaches the guess under the ask box.",
   ],
