@@ -311,7 +311,7 @@ async function openCodeFile(rel) {
     codeKeys(cm, rel),
     cm.keymap.of([...cm.closeBracketsKeymap, ...cm.defaultKeymap, ...cm.searchKeymap, ...cm.historyKeymap, ...cm.foldKeymap, ...cm.completionKeymap, ...cm.lintKeymap, cm.indentWithTab]),
     lang.ext, codeTheme(cm),
-    r.language === "python" ? cellGutter(cm) : [],
+    r.language === "python" ? [breakpointsFor(cm, rel, r.text), cellGutter(cm)] : [],
     askField(cm).field,
     cm.EditorView.cspNonce.of(cspNonce()),
     cm.EditorView.updateListener.of((u) => {
@@ -480,7 +480,8 @@ async function runCode(mode) {
   if (!f) return toast("Open a file to run first", true);
   if (!f.saved) await saveCodeFile(f.rel, false);
   try {
-    const r = await api("POST", "/api/editor/run", { folder: ed.folder, path: f.rel, target: codeTarget(), mode, replace: ed.run });
+    const setup = mode === "file" ? runSetup(f.rel) : { args: "", env: [] };
+    const r = await api("POST", "/api/editor/run", { folder: ed.folder, path: f.rel, target: codeTarget(), mode, replace: ed.run, args: setup.args, env: setup.env });
     ed.run = r.session;
     ed.repl = f.language === "python" && (mode === "file" || mode === "repl") ? { id: r.session, folder: ed.folder, target: codeTarget(), vars: !!r.vars } : null;
     ed.vars = null;
@@ -659,7 +660,7 @@ function drawCodeBanner() {
   const el = document.getElementById("code-banner");
   if (!el) return;
   const f = ed.files.get(ed.active);
-  const parts = [incomingBanner(f)];
+  const parts = [debugBanner(), incomingBanner(f)];
   if (f && f.changed) {
     parts.push(h("div", { class: "banner warn" },
       h("b", {}, baseName(f.rel) + " changed on disk since you opened it"), " (a task or another program). Your edits aren't saved over it yet.",
@@ -698,6 +699,8 @@ function drawCodeHead() {
     h("span", { style: "flex:1" }),
     codeTargetPicker(),
     h("button", { type: "button", class: "primary small", disabled: !f, title: lang === "python" ? "Run the file, then a Python prompt with its variables (F5)" : "Run it (F5)", onclick: () => runCode("file") }, "▶ Run F5"),
+    f && h("button", { type: "button", class: "small" + (hasSetup(f.rel) ? " on" : ""), title: hasSetup(f.rel) ? "This file's run setup: " + [runSetup(f.rel).args, ...runSetup(f.rel).env.map((e) => e[0] + "=" + e[1])].filter(Boolean).join(" ") : "Arguments and environment variables for Run", onclick: () => { ed.setupOpen = !ed.setupOpen; setupPanel(); } }, "⚙"),
+    lang === "python" && h("button", { type: "button", class: "small", title: "Run under the debugger: stops at the breakpoints you set in the margin (F9 on a line)", onclick: () => debugCode() }, "Debug"),
     lang === "python" && h("button", { type: "button", class: "small", title: "Run the # %% cell you're in, or what you selected, in the Python prompt (Ctrl+Enter)", onclick: () => runCell(false) }, "Run cell"),
     (lang === "python" || lang === "rust") && h("button", { type: "button", class: "small", title: lang === "rust" ? "cargo test" : "pytest", onclick: () => runCode("test") }, "Tests"),
     (check || lang === "python" || lang === "rust") && h("button", { type: "button", class: "small", title: check ? "The project's check: " + check : lang === "rust" ? "cargo clippy" : "ruff check", onclick: () => runCode("check") }, "Check"),
@@ -739,11 +742,13 @@ function drawCodeSide() {
     f && h("section", {}, h("h4", {}, "Problems", problems.length ? " (" + problems.length + ")" : ""), problems.length ? problems : h("p", { class: "muted small" }, "None found.")),
     f && h("section", { id: "code-outline" }),
     f && f.language === "python" && h("section", { id: "code-vars" }),
+    f && f.language === "python" && h("section", { id: "code-packages" }),
     h("section", { id: "code-git" }),
     f && h("section", {}, h("h4", {}, "Complete as I type"), completeSetting()),
     f && h("section", {}, h("h4", {}, "Earlier versions"), codeVersions(f)),
     ed.info.project && h("p", { class: "muted small" }, "Tasks in ", h("b", {}, ed.info.project), " are told which file you have open here and what you selected."));
   drawCodeVars();
+  drawCodePackages();
   drawCodeOutline();
   drawCodeGit();
 }
@@ -805,6 +810,7 @@ async function codePage(arg) {
   watchDisk();
   const page = h("div", { class: "code-page" },
     h("div", { id: "code-head", class: "code-head" }),
+    h("div", { id: "code-setup" }),
     h("div", { class: "code-body" },
       h("aside", { id: "code-tree", class: "code-tree", "aria-label": "Files" }),
       h("div", { class: "code-main" },
@@ -813,7 +819,7 @@ async function codePage(arg) {
         h("div", { id: "code-ask", class: "code-ask", hidden: true }),
         ed.host),
       h("aside", { id: "code-side", class: "code-side deep-only", "aria-label": "About this file" })));
-  setTimeout(() => { drawCodeHead(); drawCodeEditor(); drawCodeSide(); drawCodeAsk(); }, 0);
+  setTimeout(() => { drawCodeHead(); setupPanel(); drawCodeEditor(); drawCodeSide(); drawCodeAsk(); }, 0);
   return page;
 }
 
