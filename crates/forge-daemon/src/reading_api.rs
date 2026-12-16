@@ -18,7 +18,7 @@ use forge_core::store::Device;
 /// A setup running in the background, for the window to show.
 #[derive(Debug, Clone, Default, Serialize)]
 struct Setup {
-    /// `ocr` or `speech`.
+    /// `ocr`, `speech` or `clips`.
     what: String,
     running: bool,
     /// What is downloading now.
@@ -79,6 +79,10 @@ pub async fn settings(State(shared): State<Arc<Shared>>) -> ApiResult {
             "models": models,
             "windows": cfg!(windows),
         },
+        "clips": {
+            "ffmpeg": forge_core::clips::find_ffmpeg(data).map(|p| p.display().to_string()),
+            "windows": cfg!(windows),
+        },
         "setup": setup_state().locked().clone(),
     })))
 }
@@ -95,7 +99,7 @@ pub async fn save_settings(
 
 #[derive(Deserialize)]
 pub struct SetupBody {
-    /// `ocr` or `speech`.
+    /// `ocr`, `speech` or `clips` (ffmpeg, for frames from clips).
     what: String,
 }
 
@@ -107,10 +111,10 @@ pub async fn setup(
     Json(b): Json<SetupBody>,
 ) -> ApiResult {
     require_local(&device)?;
-    if !["ocr", "speech"].contains(&b.what.as_str()) {
+    if !["ocr", "speech", "clips"].contains(&b.what.as_str()) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "set up 'ocr' or 'speech'".into(),
+            "set up 'ocr', 'speech' or 'clips'".into(),
         ));
     }
     {
@@ -144,6 +148,11 @@ pub async fn setup(
         let result = if what == "ocr" {
             progress("Forge's OCR models", 0, 0);
             forge_core::ocr::download_models(&r.http, &r.data_dir).await
+        } else if what == "clips" {
+            progress("ffmpeg", 0, 0);
+            forge_core::clips::setup_ffmpeg(&r.http, &r.data_dir, progress)
+                .await
+                .map(|_| ())
         } else {
             forge_core::transcribe::setup(
                 &r.http,
