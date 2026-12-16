@@ -309,7 +309,9 @@ pub async fn start_over(
         ));
     }
     let data = shared.paths.data_dir.clone();
-    let has_snapshot = forge_core::snapshot::exists(&data, id);
+    // The id from the task's own record, not the request, names its snapshot.
+    let tid = task.id;
+    let has_snapshot = forge_core::snapshot::exists(&data, tid);
     if (found.is_some() || has_snapshot) && device.role != "local" {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -344,7 +346,7 @@ pub async fn start_over(
     if has_snapshot {
         let d = data.clone();
         let done = tokio::task::spawn_blocking(move || {
-            forge_core::snapshot::Snapshot::open(&d, id, std::path::Path::new(""))?.undo()
+            forge_core::snapshot::Snapshot::open(&d, tid, std::path::Path::new(""))?.undo()
         })
         .await
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
