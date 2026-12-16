@@ -437,6 +437,18 @@ pub struct RunBody {
     /// Where a cell starts in its file (1-based), so errors point there.
     #[serde(default)]
     line: u32,
+    /// The file's run setup: arguments after it and environment
+    /// variables (modes `file` and `debug`).
+    #[serde(default)]
+    args: String,
+    #[serde(default)]
+    env: Vec<(String, String)>,
+    /// Breakpoint lines (mode `debug`).
+    #[serde(default)]
+    breaks: Vec<u32>,
+    /// A package to add or remove (modes `pip-add`, `pip-remove`).
+    #[serde(default)]
+    package: String,
 }
 
 /// Python prompts started through Forge's helper, by Terminal session:
@@ -476,6 +488,91 @@ fn host_shell() -> Shell {
     } else {
         Shell::Sh
     }
+}
+
+/// The command a run starts, and the helper prompt it uses (if any).
+fn run_command(
+    shared: &Shared,
+    store: &forge_core::store::Store,
+    b: &RunBody,
+    target: &Target,
+    root: &Path,
+    rel: &str,
+) -> Result<(String, Option<editor::Prompt>), ApiError> {
+    let args = editor::run_args(&b.args).map_err(bad)?;
+    let with_args = |line: String, cargo: bool| -> String {
+        match (args.is_empty(), cargo) {
+            (true, _) => line,
+            (false, true) => format!("{line} -- {args}"),
+            (false, false) => format!("{line} {args}"),
+        }
+    };
+    if let Some(what) = b.mode.strip_prefix("pip-") {
+        if *target == Target::Cargo {
+            return Err(bad(anyhow::anyhow!(
+                "packages here are Python packages: pick a Python place"
+            )));
+        }
+        let env = editor::env_dir(target, root);
+        let uv = editor::find_program("uv", env.as_deref()).is_some();
+        let line = editor::pip_line(target, root, &b.package, what == "remove", uv).map_err(bad)?;
+        return Ok((line, None));
+    }
+    // Python on this PC goes through Forge's helper (variables, short
+    // cell lines, errors at the file's own lines, the debugger).
+    let helped = editor::language_of(rel) == "python"
+        && !target.contained()
+        && *target != Target::Cargo
+        && matches!(b.mode.as_str(), "file" | "repl" | "cell" | "debug");
+    if helped {
+        let p = editor::new_prompt(&shared.paths.data_dir).map_err(bad)?;
+        let line = match b.mode.as_str() {
+            "cell" => {
+                editor::write_cell(&p, 1, &b.code, b.line, &root.join(rel)).map_err(bad)?;
+                editor::prompt_line(target, root, &p, None, Some(1))
+            }
+            "file" => {
+                editor::prompt_line(target, root, &p, Some(rel), None).map(|l| with_args(l, false))
+            }
+            "debug" => {
+                let file = editor::inside(root, rel).map_err(bad)?;
+                editor::write_breaks(&p.dir, &file, &b.breaks).map_err(bad)?;
+                editor::debug_line(target, root, &p, rel).map(|l| with_args(l, false))
+            }
+            _ => editor::prompt_line(target, root, &p, None, None),
+        }
+        .map_err(bad)?;
+        return Ok((line, Some(p)));
+    }
+    if b.mode == "debug" {
+        return Err(bad(anyhow::anyhow!(
+            "the debugger runs Python files on this PC (this PC, a .venv or a conda env)"
+        )));
+    }
+    if b.mode == "cell" {
+        return Ok((
+            editor::cell_start(target, root, &b.code, &b.cell_name).map_err(bad)?,
+            None,
+        ));
+    }
+    let mode = match b.mode.as_str() {
+        "file" => Mode::File,
+        "repl" => Mode::Repl,
+        "test" => Mode::Test,
+        "check" => Mode::Check,
+        other => return Err(bad(anyhow::anyhow!("'{other}' isn't a way to run"))),
+    };
+    let check = project_of(shared, store, root).and_then(|p| p.1);
+    let line = editor::command_line(target, root, rel, mode, check.as_deref()).map_err(bad)?;
+    let cargo = line.starts_with("cargo ");
+    Ok((
+        if mode == Mode::File {
+            with_args(line, cargo)
+        } else {
+            line
+        },
+        None,
+    ))
 }
 
 /// Run a file, the tests, the check, a Python prompt, or a cell, in a
@@ -519,39 +616,9 @@ pub async fn run(
             live::stop(old);
         }
     }
-    // Python prompts on this PC go through Forge's helper (variables,
-    // short cell lines, errors at the file's own lines).
-    let helped = editor::language_of(&rel) == "python"
-        && !target.contained()
-        && target != Target::Cargo
-        && matches!(b.mode.as_str(), "file" | "repl" | "cell");
-    let mut prompt = None;
-    let command = if helped {
-        let p = editor::new_prompt(&shared.paths.data_dir).map_err(bad)?;
-        let line = match b.mode.as_str() {
-            "cell" => {
-                editor::write_cell(&p, 1, &b.code, b.line, &root.join(&rel)).map_err(bad)?;
-                editor::prompt_line(&target, &root, &p, None, Some(1))
-            }
-            "file" => editor::prompt_line(&target, &root, &p, Some(&rel), None),
-            _ => editor::prompt_line(&target, &root, &p, None, None),
-        }
-        .map_err(bad)?;
-        prompt = Some(p);
-        line
-    } else if b.mode == "cell" {
-        editor::cell_start(&target, &root, &b.code, &b.cell_name).map_err(bad)?
-    } else {
-        let mode = match b.mode.as_str() {
-            "file" => Mode::File,
-            "repl" => Mode::Repl,
-            "test" => Mode::Test,
-            "check" => Mode::Check,
-            other => return Err(bad(anyhow::anyhow!("'{other}' isn't a way to run"))),
-        };
-        let check = project_of(&shared, &store, &root).and_then(|p| p.1);
-        editor::command_line(&target, &root, &rel, mode, check.as_deref()).map_err(bad)?
-    };
+    let (command, prompt) = run_command(&shared, &store, &b, &target, &root, &rel)?;
+    let env_for = |cmd_exe: bool| editor::env_prefix(&b.env, cmd_exe).map_err(bad);
+    let host_env = env_for(host_shell() == Shell::Cmd)?;
     let (shell, first, folder) = match &target {
         Target::Epic(id) => {
             let (epic, sub) = epic_with_container(&shared, &store, &root)
@@ -570,7 +637,8 @@ pub async fn run(
                     "Forge can't run in a folder with ' in its name"
                 )));
             }
-            (shell, format!("cd '{dir}' && {command}"), root.clone())
+            let env = env_for(false)?;
+            (shell, format!("cd '{dir}' && {env}{command}"), root.clone())
         }
         Target::Container => {
             let (cfg, extra) =
@@ -583,6 +651,11 @@ pub async fn run(
             if !forge_core::sandbox::image_exists(&cfg.docker, &image).await {
                 return Err(bad(anyhow::anyhow!(
                     "Forge's Python image isn't built yet (or Docker isn't running): it's built the first time a task runs Python in a container, or from This PC › Containers"
+                )));
+            }
+            if !host_env.is_empty() || b.mode.starts_with("pip") {
+                return Err(bad(anyhow::anyhow!(
+                    "the shared container starts fresh each run: pick an epic's container or this PC for environment variables and packages"
                 )));
             }
             let mount = root.display().to_string();
@@ -598,11 +671,14 @@ pub async fn run(
             (host_shell(), line, root.clone())
         }
         Target::Conda(env) => {
-            let line = crate::toolkit_api::conda_first(&env.display().to_string(), Some(&command))
-                .map_err(bad)?;
+            let line = crate::toolkit_api::conda_first(
+                &env.display().to_string(),
+                Some(&format!("{host_env}{command}")),
+            )
+            .map_err(bad)?;
             (host_shell(), line, root.clone())
         }
-        _ => (host_shell(), command.clone(), root.clone()),
+        _ => (host_shell(), format!("{host_env}{command}"), root.clone()),
     };
     let id = live::open_shell(
         ShellAsk {
@@ -611,7 +687,11 @@ pub async fn run(
             first: Some(first),
             task_id: None,
             epic_id: None,
-            source: "Code page".into(),
+            source: if b.mode.starts_with("pip") {
+                "Code page packages".into()
+            } else {
+                "Code page".into()
+            },
         },
         Some(shared.env.secrets.clone()),
     )
@@ -1228,4 +1308,149 @@ pub async fn models(
         .collect();
     names.sort();
     Ok(Json(json!({"models": names})))
+}
+
+// ---------- debugging ----------
+
+#[derive(Deserialize)]
+pub struct DebugQuery {
+    session: u64,
+}
+
+/// Where a debug run is: stopped (file, line, stack, locals), running or
+/// done.
+pub async fn debug_state(
+    Extension(device): Extension<Device>,
+    Query(q): Query<DebugQuery>,
+) -> ApiResult {
+    require_local(&device)?;
+    let Some(p) = prompt_of(q.session) else {
+        return Ok(Json(json!({"none": true})));
+    };
+    let mut v = editor::debug_state(&p.dir);
+    v["ended"] = json!(live::get(q.session).is_none_or(|i| i.ended.is_some()));
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+pub struct DebugBody {
+    session: u64,
+    seq: u64,
+    cmd: String,
+}
+
+/// Continue, step over, step into, step out or stop.
+pub async fn debug_step(
+    Extension(device): Extension<Device>,
+    Json(b): Json<DebugBody>,
+) -> ApiResult {
+    require_local(&device)?;
+    let p = prompt_of(b.session).ok_or_else(|| bad(anyhow::anyhow!("that debug run has ended")))?;
+    editor::debug_command(&p.dir, b.seq, &b.cmd).map_err(bad)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+pub struct BreaksBody {
+    session: u64,
+    folder: String,
+    path: String,
+    lines: Vec<u32>,
+}
+
+/// Breakpoints changed while a debug run is going: it picks them up the
+/// next time it stops.
+pub async fn debug_breaks(
+    Extension(device): Extension<Device>,
+    Json(b): Json<BreaksBody>,
+) -> ApiResult {
+    require_local(&device)?;
+    let Some(p) = prompt_of(b.session) else {
+        return Ok(Json(json!({"none": true})));
+    };
+    let root = editor::folder(&b.folder).map_err(bad)?;
+    let file = editor::inside(&root, &b.path).map_err(bad)?;
+    editor::write_breaks(&p.dir, &file, &b.lines).map_err(bad)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+// ---------- packages ----------
+
+#[derive(Deserialize)]
+pub struct PackagesQuery {
+    folder: String,
+    #[serde(default)]
+    target: String,
+}
+
+/// The Python packages installed in the place picked to run in.
+pub async fn packages(
+    Extension(device): Extension<Device>,
+    Query(q): Query<PackagesQuery>,
+) -> ApiResult {
+    require_local(&device)?;
+    let root = editor::folder(&q.folder).map_err(bad)?;
+    let target = Target::parse(&q.target).map_err(bad)?;
+    let Some(py) = editor::python_exe(&target, &root) else {
+        return Ok(Json(json!({
+            "unsupported": "Forge lists packages for Python on this PC, a .venv or a conda env. Open a terminal in a container to see its packages."
+        })));
+    };
+    let list = |program: PathBuf, args: Vec<String>| {
+        let root = root.clone();
+        async move {
+            let mut cmd = tokio::process::Command::new(program);
+            cmd.no_window()
+                .args(&args)
+                .current_dir(&root)
+                .env("PIP_DISABLE_PIP_VERSION_CHECK", "1")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true);
+            let out = tokio::time::timeout(Duration::from_secs(30), cmd.output())
+                .await
+                .ok()?
+                .ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            serde_json::from_slice::<Vec<Value>>(&out.stdout).ok()
+        }
+    };
+    let pip = vec![
+        "-m".into(),
+        "pip".into(),
+        "list".into(),
+        "--format=json".into(),
+    ];
+    let mut via = "pip";
+    let mut found = list(py.clone(), pip).await;
+    if found.is_none() {
+        let env = editor::env_dir(&target, &root);
+        if let Some(uv) = editor::find_program("uv", env.as_deref()) {
+            let args = vec![
+                "pip".into(),
+                "list".into(),
+                "--format=json".into(),
+                "--python".into(),
+                py.display().to_string(),
+            ];
+            found = list(uv, args).await;
+            via = "uv";
+        }
+    }
+    let Some(found) = found else {
+        return Ok(Json(json!({
+            "error": format!("Forge couldn't list packages with {} (is Python there, with pip?)", py.display())
+        })));
+    };
+    let mut rows: Vec<Value> = found
+        .into_iter()
+        .map(|p| json!({"name": p["name"], "version": p["version"]}))
+        .collect();
+    rows.sort_by_key(|r| r["name"].as_str().unwrap_or("").to_lowercase());
+    Ok(Json(
+        json!({"packages": rows, "via": via, "python": py.display().to_string()}),
+    ))
 }
