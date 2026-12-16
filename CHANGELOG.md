@@ -4,6 +4,15 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.75.0
+
+- **Ask about this code (Ctrl+K).** Select some code on the Code page (or put the cursor on a line) and pick **Explain**, **Fix**, **Write tests** or **Tidy**, or type what to change and press Enter. A fix or change goes straight into the file, highlighted, with the old code struck through above it: **Keep** or **Undo**. **Try another model** asks again about the same code with a model you pick. Tests go into `tests/test_<name>.py` (Python) or the end of the file (Rust) when you say so.
+- **Make a task from this.** In a project's folder, hand the selected code and your note to a normal project task. Its changes come back for you to review as usual.
+- **Variables panel.** Deep view shows the names in your Python prompt: type, size (length or shape) and value. Data frames and other objects show their type and shape only, so looking never slows or changes your code.
+- **Tidier cells.** A ▶ beside each `# %%` line runs that cell. A cell now goes to the prompt as a short `_cell(3)  # Daily highs` line, and its errors point at the file's own lines.
+- **Ctrl+P** jumps to any file in the folder by a few letters of its name; **Ctrl+Shift+F** finds a word in all the folder's files.
+- Python prompts on this PC (Python, a .venv or a conda env) start through a small helper in Forge's data folder; prompts in containers work as before.
+
 ## 0.74.0
 
 - **A Code page for your own coding.** A new **Code** link in the sidebar opens a calm editor: a file list, tabs and the code, nothing else in Simple view. Open a project's folder, an epic's folder, any folder on this PC, or Forge's scratch folder. Files save by themselves a moment after you stop typing; a file changed on disk meanwhile (by a task, say) is never written over, and you pick whose text to keep.
