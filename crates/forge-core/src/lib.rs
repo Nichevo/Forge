@@ -68,6 +68,7 @@ pub mod pair_sub;
 pub mod permissions;
 pub mod planner;
 pub mod problems;
+pub mod project_notes;
 pub mod prompts;
 pub mod pyscan;
 pub mod question;

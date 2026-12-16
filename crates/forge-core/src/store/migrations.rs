@@ -673,9 +673,25 @@ CREATE TABLE command_history (
 CREATE INDEX command_history_started ON command_history(started_at);
 "#;
 
+/// Project groups (Coding, Research…) and each project's living summary,
+/// kept up to date from finished work (see `project_notes.rs`).
+pub(super) const MIGRATION_35: &str = r#"
+ALTER TABLE projects ADD COLUMN grp TEXT NOT NULL DEFAULT '';
+CREATE TABLE project_notes (
+    project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    body TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    by_model TEXT NOT NULL DEFAULT '',
+    edited_at TEXT,
+    last_task INTEGER,
+    mark TEXT NOT NULL DEFAULT '',
+    tried_at TEXT
+);
+"#;
+
 /// Every migration in order; the schema version is how many have run.
 /// Add a new one at the end.
-pub(super) const MIGRATIONS: [&str; 34] = [
+pub(super) const MIGRATIONS: [&str; 35] = [
     MIGRATION_1,
     MIGRATION_2,
     MIGRATION_3,
@@ -710,4 +726,5 @@ pub(super) const MIGRATIONS: [&str; 34] = [
     MIGRATION_32,
     MIGRATION_33,
     MIGRATION_34,
+    MIGRATION_35,
 ];
