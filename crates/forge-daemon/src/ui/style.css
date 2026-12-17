@@ -1576,7 +1576,7 @@ body.code-zen .code-body { border: none; background: transparent; width: 100%; m
 
 /* Tasks page: projects in groups on the side (0.83) */
 .tasks-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 18px; align-items: start; }
-@media (max-width: 900px) { .tasks-layout { grid-template-columns: 1fr; } }
+@media (max-width: 900px) { .tasks-layout { grid-template-columns: minmax(0, 1fr); } }
 .ptree { position: sticky; top: 8px; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
 .ptree-group { margin-top: 10px; display: flex; flex-direction: column; gap: 2px; }
 .ptree-head { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); padding: 0 8px 2px; }
@@ -1682,3 +1682,15 @@ td.nowrap { white-space: nowrap; }
 .term-list li { margin: 2px 0; }
 .clip-chip { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
 .ask-teach { margin-top: 4px; }
+
+/* Phones (0.88.2): the sidebar becomes a short header. The meters, the
+   project label and the tall search and bell buttons took half the screen,
+   because the #nav rules above outrank the first phone block. */
+@media (max-width: 760px) {
+  #nav #meters, #nav #gpus, #nav #version, #project-switch label { display: none; }
+  #nav #project-switch { margin: 0; flex: 1 1 140px; min-width: 0; }
+  #nav .nav-tools { align-items: center; }
+  #nav .nav-tools #jump, #nav .nav-tools #bell { padding: 6px 9px; height: auto; align-self: center; }
+  #nav a { padding: 6px 10px; }
+  .ptree { position: static; }
+}

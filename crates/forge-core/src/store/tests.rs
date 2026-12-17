@@ -612,3 +612,44 @@ fn a_binned_task_leaves_the_lists_and_comes_back_or_goes_for_good() {
     assert!(store.get_task(t.id).unwrap().is_none());
     assert!(store.binned_tasks().unwrap().is_empty());
 }
+
+#[test]
+fn runs_since_names_each_runs_project_for_the_year_calendar() {
+    let store = Store::open_in_memory().unwrap();
+    let t = store
+        .add_task(&NewTask {
+            project: "shop".into(),
+            title: "Export".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let r = store.start_run(t.id, "local", "qwen3:8b", None).unwrap();
+    store
+        .finish_run(r, RunStatus::Succeeded, "done", None, None)
+        .unwrap();
+    let runs = store
+        .runs_since(Utc::now() - chrono::Duration::days(1))
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].0, t.id);
+    assert_eq!(runs[0].1, "shop");
+}
+
+#[test]
+fn a_broken_query_is_told_apart_from_a_missing_row() {
+    let store = Store::open_in_memory().unwrap();
+    let bad = store
+        .conn
+        .query_row("SELECT nope FROM tasks", [], |r| r.get::<_, i64>(0))
+        .map_err(anyhow::Error::from)
+        .unwrap_err();
+    assert!(is_query_fault(&bad), "{bad:#}");
+    let none = store
+        .conn
+        .query_row("SELECT id FROM tasks WHERE id = -1", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .map_err(anyhow::Error::from)
+        .unwrap_err();
+    assert!(!is_query_fault(&none));
+}

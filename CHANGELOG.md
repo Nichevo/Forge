@@ -4,6 +4,14 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.88.2
+
+- **Your year shows again.** The year calendar on Tasks › Activity said "Couldn't load the year." every time since it came in (0.55): its query asked for a column the tasks table doesn't have. It now names each run's project properly, and its line reads "14 runs on 3 days" rather than "on 1 days".
+- **Forge's own faults aren't hidden as "not found".** A mistake in one of Forge's own queries came back to the window as "not found", so a broken card just looked empty. Such faults are now a server fault, and each one is written to forged.log with the query that failed, so they get seen and fixed.
+- **Timed tools and runbooks wait while Forge steps aside.** A saved tool or runbook on a timetable started even while Forge was stepping aside for a game, a render or another app using the GPU. What is due now waits, and runs once Forge is back.
+- **Phones get a short header.** On a phone the sidebar's meters, the project label and tall Search and bell buttons took half the screen, and the Terminal panel opened over the other half. The header is now a few short rows, and on a phone the panel only lights its bar when a command waits for you (Show opens it; the panel's own setting still wins). The Tasks list no longer runs off the side of a phone.
+- **Opening a shell in a stopped epic container can't stall Forge.** Starting the container waited on Docker without a limit, holding up other requests if Docker hung; it now waits at most a minute.
+
 ## 0.88.1
 
 - **The caret stays where you type.** The page refreshes itself every couple of seconds, and each refresh threw the caret in the ask box (and any other box that keeps its text) to the end, so an edit in the middle of your words jumped away. Forge now puts the caret, any selected text and the box's scroll back where they were.

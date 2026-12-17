@@ -19,7 +19,9 @@ const term = {
   polling: false, typed: "", typeTimer: null, sizeFor: null,
 };
 
-function termAutoMode() { return readStore("forge-term-auto") || "open"; }
+// On a phone the panel would cover half the screen, so there it only lights
+// the bar unless you choose otherwise.
+function termAutoMode() { return readStore("forge-term-auto") || (window.matchMedia && window.matchMedia("(max-width: 760px)").matches ? "light" : "open"); }
 function termKey() { return "forge-term:" + (view.name === "task" || view.name === "epic" ? view.name : detailPage(view.name)); }
 function termOpen() {
   if (view.name === "terminal") return true;

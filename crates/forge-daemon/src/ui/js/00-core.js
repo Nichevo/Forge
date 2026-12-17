@@ -98,6 +98,8 @@ function handleError(e) {
   toast(e.message || String(e), true);
 }
 
+// "1 run", "3 runs".
+function plural(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
 function ago(iso) {
   if (!iso) return "";
   const s = (Date.now() - new Date(iso).getTime()) / 1000;
