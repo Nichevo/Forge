@@ -620,8 +620,9 @@ impl Store {
     /// Every run since a time, briefly, for the year calendar.
     pub fn runs_since(&self, since: DateTime<Utc>) -> Result<Vec<RunBrief>> {
         let mut stmt = self.conn.prepare(
-            "SELECT r.task_id, COALESCE(t.project, ''), r.started_at, r.finished_at, r.outcome
+            "SELECT r.task_id, COALESCE(p.name, ''), r.started_at, r.finished_at, r.outcome
              FROM runs r LEFT JOIN tasks t ON t.id = r.task_id
+             LEFT JOIN projects p ON p.id = t.project_id
              WHERE r.started_at >= ?1 ORDER BY r.id",
         )?;
         let rows = stmt.query_map(params![since.to_rfc3339()], |r| {
