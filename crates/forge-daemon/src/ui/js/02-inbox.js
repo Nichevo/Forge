@@ -109,8 +109,8 @@ async function yearCard() {
   });
   return h("div", { class: "card" },
     h("p", { class: "small", style: "margin-top:0" },
-      y.runs ? [y.runs + " runs on " + y.active_days + " days, " + y.done + " done, " + y.hours + " hours of model time. ",
-        y.streak > 1 ? "Busy " + y.streak + " days in a row now; " : "", "longest run of days: " + y.longest_streak + "."] : "Nothing has run yet this year."),
+      y.runs ? [plural(y.runs, "run") + " on " + plural(y.active_days, "day") + ", " + y.done + " done, " + plural(y.hours, "hour") + " of model time. ",
+        y.streak > 1 ? "Busy " + y.streak + " days in a row now. " : "", y.longest_streak > 1 ? "Most days in a row: " + y.longest_streak + "." : ""] : "Nothing has run yet this year."),
     h("div", { class: "year-wrap" },
       h("div", { class: "year-months" }, months),
       h("div", { class: "year-grid" }, weeks.map((w) => h("div", { class: "year-week" },
