@@ -15,6 +15,7 @@ use chrono::{DateTime, Utc};
 use forge_core::commands::{self, Saved};
 use forge_core::runbooks;
 use forge_core::store::Store;
+use forge_core::Locked;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -262,6 +263,14 @@ pub async fn run_timetable(shared: Arc<Shared>) {
     let running_now = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     loop {
         tokio::time::sleep(Duration::from_secs(30)).await;
+        if Arc::strong_count(&shared) == 1 {
+            return;
+        }
+        // Never while Forge steps aside for a game, a render or another
+        // app using the GPU: what is due waits and runs once it is back.
+        if shared.stepping_aside.locked().is_some() {
+            continue;
+        }
         let Ok(list) = entries(&shared) else { continue };
         let Ok(store) = shared.store() else { continue };
         let done = fired(&store);
