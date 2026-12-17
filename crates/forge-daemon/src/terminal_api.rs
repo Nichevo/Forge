@@ -254,14 +254,17 @@ pub(crate) async fn container_shell(shared: &Shared, epic: i64) -> anyhow::Resul
         );
     };
     if !c.running {
-        let mut cmd = std::process::Command::new(&cfg.docker);
+        // Not a blocking wait: a Docker that hangs must not hold up the
+        // service's other requests.
+        let mut cmd = tokio::process::Command::new(&cfg.docker);
         forge_core::quiet::NoWindow::no_window(&mut cmd);
-        let ok = cmd
-            .args(["start", &name])
+        cmd.args(["start", &name])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
+            .kill_on_drop(true);
+        let ok = tokio::time::timeout(std::time::Duration::from_secs(60), cmd.status())
+            .await
+            .is_ok_and(|s| s.is_ok_and(|s| s.success()));
         if !ok {
             anyhow::bail!("its container {name} would not start; see This PC › Containers");
         }
