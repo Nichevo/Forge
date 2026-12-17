@@ -39,6 +39,26 @@ mod code_notes;
 mod command_history;
 mod health;
 pub use ai_use::AI_KEEP_DAYS;
+
+/// Is this a fault in Forge's own queries (a missing column or table, a
+/// mistyped statement), rather than something missing or a bad request?
+/// The window shows these as a server fault and logs them, so they are
+/// seen and fixed instead of reading like "not found".
+pub fn is_query_fault(e: &anyhow::Error) -> bool {
+    e.chain()
+        .any(|c| match c.downcast_ref::<rusqlite::Error>() {
+            Some(rusqlite::Error::SqliteFailure(f, _)) => f.code == rusqlite::ErrorCode::Unknown,
+            Some(
+                rusqlite::Error::SqlInputError { .. }
+                | rusqlite::Error::InvalidColumnName(_)
+                | rusqlite::Error::InvalidColumnIndex(_)
+                | rusqlite::Error::InvalidColumnType(..)
+                | rusqlite::Error::InvalidParameterCount(..)
+                | rusqlite::Error::InvalidParameterName(_),
+            ) => true,
+            _ => false,
+        })
+}
 pub use code_notes::*;
 mod bin;
 pub use bin::*;

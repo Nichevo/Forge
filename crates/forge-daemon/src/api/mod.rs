@@ -40,6 +40,10 @@ impl IntoResponse for ApiError {
 impl From<anyhow::Error> for ApiError {
     fn from(e: anyhow::Error) -> Self {
         let msg = format!("{e:#}");
+        if forge_core::store::is_query_fault(&e) {
+            forge_core::log_err!("Window request failed in Forge's own query: {msg}");
+            return ApiError(StatusCode::INTERNAL_SERVER_ERROR, msg);
+        }
         let code = if msg.starts_with("no ") || msg.contains("not found") {
             StatusCode::NOT_FOUND
         } else {
