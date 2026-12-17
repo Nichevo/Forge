@@ -6,8 +6,6 @@ file, so every pull request adds its lines under the version it will ship in.
 
 ## 0.88.2
 
-A bug, speed and look review of what came in from 0.62 to 0.88.
-
 - **Your year shows again.** The year calendar on Tasks › Activity said "Couldn't load the year." every time since it came in (0.55): its query asked for a column the tasks table doesn't have. It now names each run's project properly, and its line reads "14 runs on 3 days" rather than "on 1 days".
 - **Forge's own faults aren't hidden as "not found".** A mistake in one of Forge's own queries came back to the window as "not found", so a broken card just looked empty. Such faults are now a server fault, and each one is written to forged.log with the query that failed, so they get seen and fixed.
 - **Timed tools and runbooks wait while Forge steps aside.** A saved tool or runbook on a timetable started even while Forge was stepping aside for a game, a render or another app using the GPU. What is due now waits, and runs once Forge is back.
