@@ -124,6 +124,25 @@ pub fn rank(
     } else {
         &need.key
     };
+    let cands = candidates(backend, models, scores, loaded, vram_mb, need);
+    rank_from(cfg, skill, cands, need, roll)
+}
+
+/// Every installed model for a need, usable ones first, each with why it
+/// was left out if it was.
+pub fn candidates(
+    backend: &str,
+    models: &[ModelRecord],
+    scores: &[Score],
+    loaded: &[String],
+    vram_mb: Option<u64>,
+    need: &Need,
+) -> Vec<Candidate> {
+    let skill = if need.key.is_empty() {
+        "general"
+    } else {
+        &need.key
+    };
     let mut cands: Vec<Candidate> = models
         .iter()
         .map(|m| {
@@ -203,6 +222,16 @@ pub fn rank(
             .partial_cmp(&key(a))
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+    cands
+}
+
+fn rank_from(
+    cfg: &RouterConfig,
+    skill: &str,
+    cands: Vec<Candidate>,
+    need: &Need,
+    roll: f64,
+) -> Option<Choice> {
     let usable: Vec<&Candidate> = cands.iter().filter(|c| c.excluded.is_none()).collect();
     let best = (*usable.first()?).clone();
     let pct = |v: f64| (v * 100.0).round();
@@ -281,6 +310,20 @@ pub fn rank(
     })
 }
 
+/// Why the router picked nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoPick {
+    /// The model list could not be read (the model server is starting,
+    /// busy or off): trying again later may work.
+    NoList(String),
+    /// The server lists no models at all.
+    NoModels,
+    /// Models are installed but none could be used, with why for each.
+    NoneUsable(String),
+    /// The router is off and nothing else names a model.
+    NothingSet,
+}
+
 /// Pick the model for `task` on `backend`, or `None` if nothing is set
 /// and the router has nothing to go on.
 pub async fn pick_model(
@@ -289,6 +332,16 @@ pub async fn pick_model(
     backend: &Backend,
     task: &Task,
 ) -> Result<Option<Choice>> {
+    Ok(pick_model_explained(store, env, backend, task).await?.ok())
+}
+
+/// [`pick_model`], saying why when nothing was picked.
+pub async fn pick_model_explained(
+    store: &mut Store,
+    env: &Env,
+    backend: &Backend,
+    task: &Task,
+) -> Result<std::result::Result<Choice, NoPick>> {
     let fixed = |model: &str, why: &str| Choice {
         model: model.to_string(),
         why: why.to_string(),
@@ -306,23 +359,23 @@ pub async fn pick_model(
     let allowed = |m: &str| lock.allows(m);
     if let Some(m) = task.model.as_deref().filter(|m| !m.trim().is_empty()) {
         if allowed(m) {
-            return Ok(Some(fixed(m, "set on the task")));
+            return Ok(Ok(fixed(m, "set on the task")));
         }
     }
     if let Some(m) = crate::minds::merge_model(store, task).filter(|m| allowed(m)) {
-        return Ok(Some(fixed(
+        return Ok(Ok(fixed(
             &m,
             "merges the two answers (Settings › Two minds)",
         )));
     }
     if let Some(m) = crate::pair::finish_model(store, task).filter(|m| allowed(m)) {
-        return Ok(Some(fixed(
+        return Ok(Ok(fixed(
             &m,
             "writes the research pair's final answer (Settings › Research pair)",
         )));
     }
     if let Some(m) = lock.for_role(task.role.as_deref()) {
-        return Ok(Some(fixed(m, "set for this role by the epic")));
+        return Ok(Ok(fixed(m, "set for this role by the epic")));
     }
     let role = task
         .role
@@ -333,25 +386,28 @@ pub async fn pick_model(
         .and_then(|r| r.model.clone())
         .filter(|m| allowed(m))
     {
-        return Ok(Some(fixed(&m, "set by the role")));
+        return Ok(Ok(fixed(&m, "set by the role")));
     }
     if let Ok(m) = std::env::var("FORGE_MODEL") {
         if !m.trim().is_empty() && allowed(m.trim()) {
-            return Ok(Some(fixed(m.trim(), "set by FORGE_MODEL")));
+            return Ok(Ok(fixed(m.trim(), "set by FORGE_MODEL")));
         }
     }
+    let mut none = NoPick::NothingSet;
     if env.config.router.enabled && !backend.is_human() {
-        if let Some(c) = route(store, env, backend, task, role.as_ref(), &lock).await? {
-            return Ok(Some(c));
+        match route(store, env, backend, task, role.as_ref(), &lock).await? {
+            Ok(c) => return Ok(Ok(c)),
+            Err(why) => none = why,
         }
     }
     if let Some(m) = env.config.default_model.as_deref().filter(|m| allowed(m)) {
-        return Ok(Some(fixed(m, "default_model in forge.toml")));
+        return Ok(Ok(fixed(m, "default_model in forge.toml")));
     }
     Ok(lock
         .only
         .first()
-        .map(|m| fixed(m, "the first of the models this epic is locked to")))
+        .map(|m| fixed(m, "the first of the models this epic is locked to"))
+        .ok_or(none))
 }
 
 async fn route(
@@ -361,12 +417,13 @@ async fn route(
     task: &Task,
     role: Option<&Role>,
     lock: &crate::variety::ModelLock,
-) -> Result<Option<Choice>> {
-    let Ok(installed) = backend.list_models().await else {
-        return Ok(None);
+) -> Result<std::result::Result<Choice, NoPick>> {
+    let installed = match backend.list_models().await {
+        Ok(l) => l,
+        Err(e) => return Ok(Err(NoPick::NoList(format!("{e:#}")))),
     };
     if installed.is_empty() {
-        return Ok(None);
+        return Ok(Err(NoPick::NoModels));
     }
     sync_registry(store, backend, &installed).await;
     let models = store.list_models(Some(backend.name()))?;
@@ -437,20 +494,46 @@ async fn route(
     } else {
         1.0
     };
+    let vram = vram_mb(backend);
     let mut choice = rank(
         &env.config.router,
         backend.name(),
         &models,
         &scores,
         &loaded,
-        vram_mb(backend),
+        vram,
         &need,
         roll,
     );
     if let Some(c) = choice.as_mut() {
         crate::lineup::steer(&lineup, c, Some(task), random_unit());
     }
-    Ok(choice)
+    Ok(choice.ok_or_else(|| {
+        let cands = candidates(backend.name(), &models, &scores, &loaded, vram, &need);
+        NoPick::NoneUsable(none_usable(&installed, &cands))
+    }))
+}
+
+/// Why no installed model could be used, in plain words: each model and
+/// what left it out.
+pub fn none_usable(installed: &[crate::backend::ModelEntry], cands: &[Candidate]) -> String {
+    if cands.is_empty() {
+        let names: Vec<&str> = installed.iter().take(6).map(|m| m.name.as_str()).collect();
+        return format!(
+            "Forge has no details yet for the {} installed model(s) ({})",
+            installed.len(),
+            names.join(", ")
+        );
+    }
+    let mut out: Vec<String> = cands
+        .iter()
+        .take(8)
+        .map(|c| format!("{}: {}", c.model, c.excluded.as_deref().unwrap_or("usable")))
+        .collect();
+    if cands.len() > 8 {
+        out.push(format!("and {} more", cands.len() - 8));
+    }
+    out.join("; ")
 }
 
 /// The router's pick for one skill on one backend.
