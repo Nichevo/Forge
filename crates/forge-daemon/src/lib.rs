@@ -664,6 +664,7 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
         tokio::spawn(worker::watch_ai_use(shared.clone())),
         tokio::spawn(worker::keep_command_history(shared.clone())),
         tokio::spawn(docker_api::watch_containers(shared.clone())),
+        tokio::spawn(docker_api::start_docker_at_launch(shared.clone())),
         tokio::spawn(programs_api::watch_programs(shared.clone())),
         tokio::spawn(runbooks_api::run_runbooks(shared.clone())),
         tokio::spawn(timetable_api::run_timetable(shared.clone())),
