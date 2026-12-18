@@ -89,6 +89,9 @@ struct State {
     /// The service answered the last time it was asked.
     reachable: bool,
     running: usize,
+    /// Tasks, approvals and epic plans waiting for you: the icon gets an
+    /// orange dot while there are any.
+    needs_you: usize,
     on_hold: bool,
     stepping_aside: Option<String>,
     /// The bench round running now, if any.
@@ -266,6 +269,11 @@ fn tooltip() -> String {
         1 => "1 task running".to_string(),
         n => format!("{n} tasks running"),
     }];
+    match s.needs_you {
+        0 => {}
+        1 => parts.push("1 thing waits for you".into()),
+        n => parts.push(format!("{n} things wait for you")),
+    }
     if s.on_hold {
         parts.push("new tasks on hold".into());
     }
@@ -283,7 +291,16 @@ fn add_icon(hwnd: HWND, how: u32) {
     // own application icon stands in if it is missing.
     unsafe {
         let instance = GetModuleHandleW(std::ptr::null());
-        d.hIcon = LoadIconW(instance, 1 as _);
+        // Icon 2 has an orange dot: something waits for you.
+        let dot = STATE.locked().as_ref().is_some_and(|s| s.needs_you > 0);
+        d.hIcon = if dot {
+            LoadIconW(instance, 2 as _)
+        } else {
+            std::ptr::null_mut()
+        };
+        if d.hIcon.is_null() {
+            d.hIcon = LoadIconW(instance, 1 as _);
+        }
         if d.hIcon.is_null() {
             d.hIcon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
         }
@@ -536,6 +553,7 @@ async fn poll(paths: Paths, cfg: ForgeConfig, mut rx: mpsc::UnboundedReceiver<Co
                         Some(v) => {
                             s.reachable = true;
                             s.running = v["running"].as_u64().unwrap_or(0) as usize;
+                            s.needs_you = v["needs_you"].as_u64().unwrap_or(0) as usize;
                             s.on_hold = v["on_hold"].as_bool().unwrap_or(false);
                             s.stepping_aside = v["stepping_aside"].as_str().map(String::from);
                             s.bench = v["bench_batch"].as_str().map(String::from);
