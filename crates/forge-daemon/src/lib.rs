@@ -239,6 +239,8 @@ pub struct Shared {
     /// Runs going on now that Forge didn't start, Docker's containers, and
     /// how each place the AI use watcher looks is doing.
     pub(crate) ai_now: Mutex<worker::AiNow>,
+    /// Apps Forge pauses while the GPU is in heavy use, and how each is.
+    pub(crate) pausing: Mutex<worker::PauseNow>,
     /// The latest readings of this PC, newest last (two hours' worth).
     pub(crate) readings: Mutex<std::collections::VecDeque<forge_core::resources::Reading>>,
     /// Why each queued task has not started yet.
@@ -321,6 +323,8 @@ pub(crate) fn notice_topic(title: &str, tags: &str) -> String {
         "report"
     } else if t.contains("memory") {
         "memory"
+    } else if t.starts_with("gpu: ") {
+        "app-pause"
     } else if t.contains("is available") {
         "update"
     } else if tags == "test" {
@@ -333,7 +337,7 @@ pub(crate) fn notice_topic(title: &str, tags: &str) -> String {
 
 /// Sorts of notification that stay in the history without popping up:
 /// progress you can see in the window when you look.
-const QUIET_BY_DEFAULT: &[&str] = &["bench", "epic-milestone", "memory"];
+const QUIET_BY_DEFAULT: &[&str] = &["bench", "epic-milestone", "memory", "app-pause"];
 
 /// Sorts you asked not to pop up (Settings key), from "Didn't need this".
 pub(crate) const QUIET_TOPICS_KEY: &str = "notices_quiet_topics";
@@ -370,6 +374,9 @@ fn notice_link(title: &str) -> String {
     }
     if lower.contains("memory") {
         return "#/memory".into();
+    }
+    if lower.starts_with("gpu: ") {
+        return "#/ai-use".into();
     }
     "#/".into()
 }
@@ -423,6 +430,7 @@ impl Shared {
             update_when_quiet: Mutex::new(None),
             readings: Mutex::new(std::collections::VecDeque::new()),
             ai_now: Mutex::new(Default::default()),
+            pausing: Mutex::new(Default::default()),
             building: Mutex::new(std::collections::HashSet::new()),
             waiting_reasons: Mutex::new(HashMap::new()),
             last_start: Mutex::new(HashMap::new()),
@@ -454,6 +462,16 @@ impl Shared {
     /// 10 s: for tests and the screenshot demo.
     pub fn read_app_logs_once(self: &Arc<Self>) {
         worker::read_app_logs_once(self);
+    }
+
+    /// Decide on pausing apps for one reading at `now`, as the sampler
+    /// does every 2 seconds: for tests.
+    pub fn pause_apps_tick(
+        &self,
+        r: &forge_core::resources::Reading,
+        now: chrono::DateTime<chrono::Utc>,
+    ) {
+        worker::pause_for_heavy_use_at(self, r, false, now);
     }
 
     /// Add a reading of this PC, as the sampler does: for tests and the

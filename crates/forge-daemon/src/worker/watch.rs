@@ -333,6 +333,9 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                         .then(|| hold_for_room(&r, limits, freed))
                         .flatten()
                 });
+                // Apps that run models on a timer: pause them while a game
+                // or a render keeps the GPU busy.
+                pause_for_heavy_use(&shared, &r, generating);
                 let named = why.as_ref().map(|a| name_gpu_users(&shared, a));
                 {
                     let mut now = shared.stepping_aside.locked();
