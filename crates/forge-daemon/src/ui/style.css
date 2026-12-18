@@ -1703,3 +1703,9 @@ td.nowrap { white-space: nowrap; }
 .pr-mark.success, .pr-mark.neutral { color: var(--ok); }
 .pr-mark.failure, .pr-mark.timed_out, .pr-mark.cancelled, .pr-mark.action_required { color: var(--warn); }
 .pr-mark.running, .pr-mark.skipped { color: var(--muted, #888); }
+
+/* Code › Preview (13m-preview.js). */
+.preview-wrap { margin-top: 10px; border: 1px solid var(--line, #ddd); border-radius: 8px; overflow: hidden; }
+.preview-shot { display: block; width: 100%; height: auto; cursor: pointer; }
+.preview-shot.picking { cursor: crosshair; outline: 2px dashed #ea6c00; outline-offset: -2px; }
+.preview-outline { width: 360px; max-width: 100%; border: 1px solid var(--line, #ddd); border-radius: 6px; }
