@@ -4,6 +4,14 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.89.0
+
+- **Claude Code, Codex and Gemini CLI can do a task's work.** Tasks that may run commands could already hand a job to aider or opencode; Forge now also finds Claude Code, Codex and Gemini CLI on this PC and offers them. Each runs in the task's own folder, may only edit files (it can't run commands of its own), and uses your own sign-in and plan for that tool. Settings › Tools inside tasks lists the ones found.
+- **Continue with another.** On a task's answer, **Continue with another…** (next to Try another model) hands the task to a different model or to one of those coding agents. It carries on as a new task in the same folder and on the same branch, so nothing done so far is lost, and it gets your first ask, where the last attempt got to (or the error it ended with), your replies, and why you handed it over. The old task says where the work went. For when a model gets stuck going round in circles.
+- **Pull request checks and Merge on GitHub.** After **Open a pull request**, the task's Changes show a Pull request card: each of GitHub's checks with a tick, a cross or "running", looking again every 30 seconds while they run. **Merge on GitHub** squash-merges it once the checks pass and GitHub sees no conflict. It uses your `github` token if one is kept, else the GitHub CLI's own sign-in.
+- **A setup script for each project.** Project settings have a **Setup script**, run in each task's new folder before the model starts: install packages, copy a `.env`, set its port. It gets `FORGE_TASK_ID`, `FORGE_TASK_PATH`, `FORGE_REPO_PATH`, `FORGE_BRANCH` and `FORGE_PORT` (a port just for that task, so two tasks' dev servers don't clash). If it fails, the task still runs and is told what went wrong.
+- **A chime and a dot when something needs you.** The tray icon gets an orange dot while a task, an approval or an epic plan waits for you, and its tooltip counts them. The window can play a chime: two rising notes when something waits for you, one when work is done (Settings › Notifications; off by default while the tray's own Windows notifications make a sound).
+
 ## 0.88.2
 
 - **Your year shows again.** The year calendar on Tasks › Activity said "Couldn't load the year." every time since it came in (0.55): its query asked for a column the tasks table doesn't have. It now names each run's project properly, and its line reads "14 runs on 3 days" rather than "on 1 days".
