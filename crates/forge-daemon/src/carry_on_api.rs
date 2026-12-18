@@ -43,6 +43,59 @@ fn bad(msg: &str) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, msg.into())
 }
 
+/// A trimmed, non-empty value.
+pub(crate) fn clean(s: &Option<String>) -> Option<String> {
+    s.as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(String::from)
+}
+
+/// Who takes the work: a coding agent installed here, else a model.
+pub(crate) fn taker_from(
+    shared: &Shared,
+    model: Option<String>,
+    agent: Option<String>,
+) -> Result<Taker, ApiError> {
+    match (agent, model) {
+        (Some(a), _) => {
+            let known = DelegateConfig::available(&shared.env.config.delegates)
+                .iter()
+                .any(|d| d.name == a);
+            if !known {
+                return Err(bad(&format!(
+                    "{} isn't installed on this PC (or isn't in [[delegates]]); install it, then try again",
+                    delegate_label(&a)
+                )));
+            }
+            Ok(Taker::Agent(a))
+        }
+        (None, Some(m)) => Ok(Taker::Model(m)),
+        (None, None) => Err(bad("pick a model or a coding agent")),
+    }
+}
+
+/// The profile the new task runs with. A coding agent is a command: the
+/// task needs a profile that may run them (asking you first), else it gets
+/// the coder one.
+pub(crate) fn profile_for(
+    shared: &Shared,
+    task: &forge_core::store::Task,
+    taker: &Taker,
+) -> Option<String> {
+    if matches!(taker, Taker::Agent(_)) {
+        let shell_off = shared
+            .env
+            .profile_for(task)
+            .map(|p| p.shell == Mode::Off)
+            .unwrap_or(true);
+        if shell_off {
+            return Some("coder".into());
+        }
+    }
+    task.profile.clone()
+}
+
 /// Hand the task to another model or coding agent. The new task works in
 /// this one's folder and branch, so nothing done so far is lost; this one
 /// is stopped if it was still waiting, and says where the work went.
@@ -69,43 +122,9 @@ pub async fn carry_on(
             "it is still working: stop it first".into(),
         ));
     }
-    let clean = |s: &Option<String>| {
-        s.as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map(String::from)
-    };
     let model = clean(&b.model);
-    let agent = clean(&b.agent);
-    let taker = match (&agent, &model) {
-        (Some(a), _) => {
-            let known = DelegateConfig::available(&shared.env.config.delegates)
-                .iter()
-                .any(|d| &d.name == a);
-            if !known {
-                return Err(bad(&format!(
-                    "{} isn't installed on this PC (or isn't in [[delegates]]); install it, then try again",
-                    delegate_label(a)
-                )));
-            }
-            Taker::Agent(a.clone())
-        }
-        (None, Some(m)) => Taker::Model(m.clone()),
-        (None, None) => return Err(bad("pick a model or a coding agent to carry on")),
-    };
-    // A coding agent is a command: the task needs a profile that may run
-    // them (asking you first), else it gets the coder one.
-    let mut profile = task.profile.clone();
-    if matches!(taker, Taker::Agent(_)) {
-        let shell_off = shared
-            .env
-            .profile_for(&task)
-            .map(|p| p.shell == Mode::Off)
-            .unwrap_or(true);
-        if shell_off {
-            profile = Some("coder".into());
-        }
-    }
+    let taker = taker_from(&shared, model.clone(), clean(&b.agent))?;
+    let profile = profile_for(&shared, &task, &taker);
     let runs = store.list_runs(Some(id))?;
     let notes = store.list_notes(id)?;
     let spec = carry_on_ask(&task, &runs, &notes, &taker, &b.note);
