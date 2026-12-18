@@ -45,13 +45,16 @@ pub(crate) async fn fake_ollama(replies: Vec<String>) -> String {
                 }
             }
             let head = String::from_utf8_lossy(&buf[..n]);
-            // Model lists are empty, so the router falls back to default_model;
-            // chats get the next scripted reply.
-            let body = if head.starts_with("GET /api/tags") || head.starts_with("GET /api/ps") {
-                "{\"models\":[]}".to_string()
-            } else {
-                replies.next().unwrap_or_default()
-            };
+            // Model lists are empty, so the router falls back to default_model.
+            // Only chats take the next scripted reply: a background call such
+            // as /api/show that lands first on a slow runner must not use up
+            // the reply the task's chat is waiting for.
+            let body =
+                if head.starts_with("POST /api/chat") || head.starts_with("POST /api/generate") {
+                    replies.next().unwrap_or_default()
+                } else {
+                    "{\"models\":[]}".to_string()
+                };
             let head = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
