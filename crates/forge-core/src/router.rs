@@ -320,6 +320,10 @@ pub enum NoPick {
     NoModels,
     /// Models are installed but none could be used, with why for each.
     NoneUsable(String),
+    /// The server lists far fewer models than it had lately: it was
+    /// probably started without its usual settings (where the models are
+    /// kept). Says which are missing and what to do.
+    ModelsMissing(String),
     /// The router is off and nothing else names a model.
     NothingSet,
 }
@@ -508,10 +512,51 @@ async fn route(
     if let Some(c) = choice.as_mut() {
         crate::lineup::steer(&lineup, c, Some(task), random_unit());
     }
+    if choice.is_none() {
+        let known = store.list_models(Some(backend.name()))?;
+        if let Some(why) = models_missing(&known, &installed, chrono::Utc::now()) {
+            return Ok(Err(NoPick::ModelsMissing(why)));
+        }
+    }
     Ok(choice.ok_or_else(|| {
         let cands = candidates(backend.name(), &models, &scores, &loaded, vram, &need);
         NoPick::NoneUsable(none_usable(&installed, &cands))
     }))
+}
+
+/// When the model server lists far fewer models than it had in the last
+/// two weeks: which are missing and what to do. A server started without
+/// its usual settings (a bare `ollama serve` instead of the Ollama app,
+/// say) looks in another folder for models and sees few or none.
+pub fn models_missing(
+    known: &[ModelRecord],
+    installed: &[crate::backend::ModelEntry],
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<String> {
+    let recent: Vec<&ModelRecord> = known
+        .iter()
+        .filter(|m| now - m.last_seen < chrono::Duration::days(14))
+        .collect();
+    let missing: Vec<&str> = recent
+        .iter()
+        .filter(|m| !installed.iter().any(|i| i.name == m.name))
+        .map(|m| m.name.as_str())
+        .collect();
+    if missing.len() < 3 || missing.len() * 2 < recent.len() {
+        return None;
+    }
+    let mut names: Vec<&str> = missing.iter().take(5).copied().collect();
+    if missing.len() > 5 {
+        names.push("…");
+    }
+    Some(format!(
+        "Ollama lists only {} of the {} models it had lately (missing: {}). It was probably started \
+         without its usual settings, such as where your models are kept. Quit Ollama from its tray \
+         icon and start it again from the Start menu",
+        recent.len() - missing.len(),
+        recent.len(),
+        names.join(", ")
+    ))
 }
 
 /// Why no installed model could be used, in plain words: each model and
@@ -659,6 +704,43 @@ fn random_unit() -> f64 {
 mod tests {
     use super::*;
     use chrono::Utc;
+
+    #[test]
+    fn a_server_missing_most_models_is_spotted() {
+        let now = chrono::Utc::now();
+        let known: Vec<ModelRecord> = ["a:1", "b:1", "c:1", "d:1", "nomic-embed-text:latest"]
+            .iter()
+            .map(|n| ModelRecord {
+                last_seen: now,
+                ..model(n, 1000, &["tools"])
+            })
+            .collect();
+        let entry = |n: &str| crate::backend::ModelEntry {
+            name: n.into(),
+            size_bytes: None,
+            parameter_size: None,
+            quantization: None,
+        };
+        let why = models_missing(&known, &[entry("nomic-embed-text:latest")], now).unwrap();
+        assert!(why.contains("only 1 of the 5"), "{why}");
+        assert!(why.contains("tray icon"), "{why}");
+        // One model removed is not a broken server.
+        let most: Vec<_> = ["a:1", "b:1", "c:1", "nomic-embed-text:latest"]
+            .iter()
+            .map(|n| entry(n))
+            .collect();
+        assert!(models_missing(&known, &most, now).is_none());
+        // Models not seen for weeks don't count.
+        let old: Vec<ModelRecord> = known
+            .iter()
+            .cloned()
+            .map(|m| ModelRecord {
+                last_seen: now - chrono::Duration::days(30),
+                ..m
+            })
+            .collect();
+        assert!(models_missing(&old, &[entry("nomic-embed-text:latest")], now).is_none());
+    }
 
     fn model(name: &str, size_mb: u64, caps: &[&str]) -> ModelRecord {
         ModelRecord {
