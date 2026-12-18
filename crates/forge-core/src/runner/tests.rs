@@ -294,6 +294,46 @@ fn a_container_that_will_not_start_says_what_to_do() {
 }
 
 #[test]
+fn a_container_that_will_not_start_tries_again_before_asking_you() {
+    let store = Store::open_in_memory().unwrap();
+    let env = Env::ephemeral();
+    let t = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: "Local AI news".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let down =
+        container_down_ask("Cannot connect to the Docker daemon. Is the docker daemon running?");
+    for n in 1..=finish::CONTAINER_RETRIES {
+        let out = finish::settle_task(&store, &env, &t, Outcome::Waiting(down.clone())).unwrap();
+        assert!(matches!(out, Outcome::HandedBack(_)), "try {n}: {out:?}");
+        let now = store.get_task(t.id).unwrap().unwrap();
+        assert_eq!(now.status, TaskStatus::Queued);
+        assert!(now.not_before.is_some());
+    }
+    // After the last try it waits for you, with the plain steps.
+    let out = finish::settle_task(&store, &env, &t, Outcome::Waiting(down)).unwrap();
+    assert!(matches!(out, Outcome::Waiting(_)), "{out:?}");
+    assert_eq!(
+        store.get_task(t.id).unwrap().unwrap().status,
+        TaskStatus::Waiting
+    );
+    // A folder Docker can't see won't fix itself: it asks at once.
+    let t2 = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: "t2".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let cant = container_down_ask("invalid mount config: bind source path does not exist: /g");
+    let out = finish::settle_task(&store, &env, &t2, Outcome::Waiting(cant)).unwrap();
+    assert!(matches!(out, Outcome::Waiting(_)), "{out:?}");
+}
+
+#[test]
 fn a_fold_keeps_files_changed_and_the_checklist() {
     let dir = std::env::temp_dir().join(format!("forge-fold-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

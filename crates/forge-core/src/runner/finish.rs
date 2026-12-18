@@ -23,6 +23,9 @@ pub(super) fn settle_task(
             store.set_task_status(task.id, TaskStatus::Queued)?;
             Outcome::Split(why)
         }
+        Outcome::Waiting(why) if container_retry(store, task, &why)?.is_some() => {
+            Outcome::HandedBack(container_retry_note(store, task)?)
+        }
         Outcome::Waiting(why) => {
             store.set_task_status(task.id, TaskStatus::Waiting)?;
             if !why.starts_with("asked:") && !why.starts_with("wants to ") {
@@ -240,16 +243,63 @@ pub(super) fn note_hand_back(store: &Store, task_id: i64, why: &str) -> Result<(
     Ok(())
 }
 
+/// How many times a task whose container would not start tries again by
+/// itself before it waits for you, and how long it waits between tries.
+pub const CONTAINER_RETRIES: usize = 3;
+pub const CONTAINER_RETRY_MINUTES: i64 = 5;
+/// How the note for each try starts, so the tries can be counted.
+const CONTAINER_RETRY_NOTE: &str = "Docker may still be starting:";
+
+/// Whether a run that stopped because its container would not start
+/// should try again by itself: Docker may still be starting (after a
+/// restart it can take minutes), so a scheduled task isn't left waiting
+/// for you over something that sorts itself out. `Some(tries so far)`.
+fn container_retry(store: &Store, task: &Task, why: &str) -> Result<Option<usize>> {
+    // A folder Docker can't see won't fix itself by waiting.
+    if !why.starts_with(CONTAINER_DOWN_START) || why.contains(CANT_SEE) {
+        return Ok(None);
+    }
+    let tries = store
+        .list_notes(task.id)?
+        .iter()
+        .filter(|n| n.author == "forge" && n.body.starts_with(CONTAINER_RETRY_NOTE))
+        .count();
+    Ok((tries < CONTAINER_RETRIES).then_some(tries))
+}
+
+/// Queue the task again a few minutes from now, with a note saying so.
+fn container_retry_note(store: &Store, task: &Task) -> Result<String> {
+    let tries = store
+        .list_notes(task.id)?
+        .iter()
+        .filter(|n| n.author == "forge" && n.body.starts_with(CONTAINER_RETRY_NOTE))
+        .count()
+        + 1;
+    let at = chrono::Utc::now() + chrono::Duration::minutes(CONTAINER_RETRY_MINUTES);
+    let why = format!(
+        "{CONTAINER_RETRY_NOTE} its container would not start, so Forge tries again in \
+         {CONTAINER_RETRY_MINUTES} minutes (try {tries} of {CONTAINER_RETRIES}) before asking you"
+    );
+    store.add_note(task.id, "forge", "message", &why)?;
+    store.set_not_before(task.id, Some(at))?;
+    store.set_task_status(task.id, TaskStatus::Queued)?;
+    crate::log_out!("task {}: {why}", task.id);
+    Ok(why)
+}
+
+const CONTAINER_DOWN_START: &str = "its container would not start";
+const CANT_SEE: &str = "Docker can't see one of the folders";
+
 /// What a stopped run says when its container would not start: plain
 /// steps for you, not the model's guesses.
 pub(super) fn container_down_ask(why: &str) -> String {
-    let mut s = String::from("its container would not start, so it stopped. ");
+    let mut s = format!("{CONTAINER_DOWN_START}, so it stopped. ");
     let lower = why.to_lowercase();
     if lower.contains("bind source path does not exist") || lower.contains("invalid mount") {
-        s.push_str(
-            "Docker can't see one of the folders or drives it was given to read. Remove it in the epic's \
-             Setup (Can also read), or restart Docker Desktop, then press Run.",
-        );
+        s.push_str(&format!(
+            "{CANT_SEE} or drives it was given to read. Remove it in the epic's \
+             Setup (Can also read), or restart Docker Desktop, then press Run."
+        ));
     } else if lower.contains("docker")
         && (lower.contains("not running") || lower.contains("daemon"))
     {
