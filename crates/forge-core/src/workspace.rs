@@ -27,6 +27,9 @@ pub struct Workspace {
     pub base: Option<String>,
     /// The repository's main folder, for git projects.
     pub repo: Option<PathBuf>,
+    /// Made just now (a new worktree), so the project's setup script runs.
+    #[serde(skip)]
+    pub fresh: bool,
 }
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -135,6 +138,7 @@ pub async fn prepare(
                         branch: Some(on),
                         base: Some(base),
                         repo: Some(repo),
+                        fresh: false,
                     });
                 }
             }
@@ -161,6 +165,7 @@ pub async fn prepare(
                 branch: Some(branch),
                 base: Some(base),
                 repo: Some(repo),
+                fresh: true,
             });
         }
         return Ok(Workspace {
@@ -168,6 +173,7 @@ pub async fn prepare(
             branch: None,
             base: None,
             repo: None,
+            fresh: false,
         });
     }
     let path = match existing {
@@ -182,6 +188,7 @@ pub async fn prepare(
         branch: None,
         base: None,
         repo: None,
+        fresh: false,
     })
 }
 
@@ -228,6 +235,43 @@ pub async fn run_check_env(
         passed: out.status.success(),
         output: crate::tools::truncate_middle(&text, 8_000),
     })
+}
+
+/// The values a project's setup script gets, so each task folder can have
+/// its own settings: `FORGE_TASK_ID`, `FORGE_TASK_PATH`, `FORGE_REPO_PATH`,
+/// `FORGE_BRANCH`, and `FORGE_PORT`, a port of its own (20000 plus the
+/// task number's last four digits) for a dev server.
+pub fn setup_env(ws: &Workspace, task_id: i64) -> Vec<(String, String)> {
+    let mut env = vec![
+        ("FORGE_TASK_ID".to_string(), task_id.to_string()),
+        (
+            "FORGE_TASK_PATH".to_string(),
+            ws.path.to_string_lossy().into_owned(),
+        ),
+        ("FORGE_PORT".to_string(), task_port(task_id).to_string()),
+    ];
+    if let Some(r) = &ws.repo {
+        env.push((
+            "FORGE_REPO_PATH".to_string(),
+            r.to_string_lossy().into_owned(),
+        ));
+    }
+    if let Some(b) = &ws.branch {
+        env.push(("FORGE_BRANCH".to_string(), b.clone()));
+    }
+    env
+}
+
+/// The port a task's dev server should use, kept apart from other tasks'.
+pub fn task_port(task_id: i64) -> u16 {
+    20_000 + (task_id.rem_euclid(10_000)) as u16
+}
+
+/// Run a project's setup script in a task's new folder: install packages,
+/// copy a `.env`, pick its port. Like the check, it runs on this PC with
+/// the folder as its working folder, for at most 30 minutes.
+pub async fn run_setup(ws: &Workspace, task_id: i64, command: &str) -> Result<CheckResult> {
+    run_check_env(&ws.path, command, &setup_env(ws, task_id)).await
 }
 
 /// What happened to the task's changes.
@@ -1226,5 +1270,44 @@ mod tests {
         assert_eq!(left, vec!["forge/task-8".to_string()]);
         let _ = std::fs::remove_dir_all(&repo);
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn setup_script_runs_in_a_new_task_folder_with_its_values() {
+        let dir = std::env::temp_dir().join(format!("forge-setup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]).await.unwrap();
+        std::fs::write(repo.join("a.txt"), "a").unwrap();
+        git(&repo, &["add", "-A"]).await.unwrap();
+        git(&repo, &["commit", "-q", "-m", "first"]).await.unwrap();
+        let data = dir.join("data");
+        let ws = prepare(&data, "p", Some(&repo), 42, None).await.unwrap();
+        assert!(ws.fresh);
+        let r = run_setup(
+            &ws,
+            42,
+            "echo $FORGE_TASK_ID $FORGE_PORT $FORGE_BRANCH > setup.txt",
+        )
+        .await
+        .unwrap();
+        assert!(r.passed, "{}", r.output);
+        let got = std::fs::read_to_string(ws.path.join("setup.txt")).unwrap();
+        assert_eq!(got.trim(), "42 20042 forge/task-42");
+        // The same task again reuses its folder: no second setup.
+        let again = prepare(
+            &data,
+            "p",
+            Some(&repo),
+            42,
+            Some(&ws.path.to_string_lossy()),
+        )
+        .await
+        .unwrap();
+        assert!(!again.fresh);
+        assert_eq!(task_port(10_007), 20_007);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

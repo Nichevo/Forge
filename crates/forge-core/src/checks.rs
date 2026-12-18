@@ -250,6 +250,7 @@ mod tests {
             branch: Some("main".into()),
             base: None,
             repo: Some(d.clone()),
+            fresh: false,
         };
         let ok = fresh_check(&w, "test -f kept.txt && test -f new.txt")
             .await
