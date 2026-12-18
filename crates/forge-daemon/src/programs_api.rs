@@ -139,8 +139,13 @@ pub async fn watch_programs(shared: Arc<Shared>) {
     tokio::time::sleep(Duration::from_secs(15)).await;
     let mut first = true;
     loop {
-        tick(&shared, first).await;
-        first = false;
+        // Just after Windows starts, programs get a few minutes to start
+        // by themselves; only then does Forge start the ones still missing.
+        let booting = bringback::just_booted();
+        tick(&shared, first && !booting).await;
+        if !booting {
+            first = false;
+        }
         tokio::time::sleep(EVERY).await;
     }
 }

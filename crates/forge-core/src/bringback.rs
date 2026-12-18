@@ -212,6 +212,35 @@ pub fn log_path(data_dir: &Path, name: &str) -> PathBuf {
     data_dir.join("programs").join(format!("{safe}.log"))
 }
 
+/// How long after Windows starts Forge leaves programs to start by
+/// themselves (from your sign-in items) before it starts them. Without
+/// this, Forge can win the race against the Ollama app at sign-in and run
+/// a bare `ollama serve` without the app's settings.
+pub const BOOT_GRACE_SECS: u64 = 180;
+
+/// True in the first minutes after this PC started.
+pub fn just_booted() -> bool {
+    sysinfo::System::uptime() < BOOT_GRACE_SECS
+}
+
+/// On Windows, Ollama is started through its own app when it is
+/// installed, not with a bare `ollama serve`: the app passes on its
+/// settings (where the models are kept, who may connect, the context
+/// length), and a bare server without them can come up seeing few or none
+/// of your models, or unreachable by other apps.
+pub fn ollama_app(p: &Program) -> Option<PathBuf> {
+    if !cfg!(windows) || p.kind != Kind::Program {
+        return None;
+    }
+    let start = p.start.trim().to_lowercase();
+    if start != "ollama serve" && start != "ollama.exe serve" {
+        return None;
+    }
+    let local = std::env::var("LOCALAPPDATA").ok()?;
+    let app = PathBuf::from(local).join(r"Programs\Ollama\ollama app.exe");
+    app.exists().then_some(app)
+}
+
 /// Start a program on this PC with its command line, detached and with no
 /// window, its output going to `log` (started afresh).
 pub fn start_program(p: &Program, log: &Path) -> Result<()> {
@@ -226,7 +255,9 @@ pub fn start_program(p: &Program, log: &Path) -> Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let out = std::fs::File::create(log).with_context(|| format!("opening {}", log.display()))?;
-    let mut cmd = if cfg!(windows) {
+    let mut cmd = if let Some(app) = ollama_app(p) {
+        std::process::Command::new(app)
+    } else if cfg!(windows) {
         let mut c = std::process::Command::new("cmd.exe");
         c.args(["/C", p.start.trim()]);
         c

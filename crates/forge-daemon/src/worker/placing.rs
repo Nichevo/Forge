@@ -383,6 +383,20 @@ pub(super) fn no_pick(
              Choose one in the Model menu above, then press Run."
                 .to_string(),
         ),
+        NoPick::ModelsMissing(why) => {
+            let (since, first) = no_pick_since(task.id, now);
+            if first {
+                forge_core::log_err!("task {}: {why}", task.id);
+            }
+            if now.duration_since(since) < NO_PICK_RETRY {
+                NoModel::Retry(format!(
+                    "{why}. Forge tries again for up to {} minutes",
+                    NO_PICK_RETRY.as_secs() / 60
+                ))
+            } else {
+                NoModel::AskYou(format!("{why}, then press Run."))
+            }
+        }
         NoPick::NoneUsable(why) => {
             let (since, first) = no_pick_since(task.id, now);
             if first {
