@@ -16,7 +16,10 @@ use crate::api::{require_local, ApiError, ApiResult};
 use crate::Shared;
 
 /// The task, its project's repository and its branch, or why it has none.
-fn locate(shared: &Shared, id: i64) -> Result<(Task, Option<(PathBuf, String)>), ApiError> {
+pub(crate) fn locate(
+    shared: &Shared,
+    id: i64,
+) -> Result<(Task, Option<(PathBuf, String)>), ApiError> {
     let store = shared.store()?;
     let task = store
         .get_task(id)?
@@ -30,11 +33,11 @@ fn locate(shared: &Shared, id: i64) -> Result<(Task, Option<(PathBuf, String)>),
     Ok((task, found))
 }
 
-fn worktree(task: &Task) -> Option<PathBuf> {
+pub(crate) fn worktree(task: &Task) -> Option<PathBuf> {
     task.workspace.as_deref().map(PathBuf::from)
 }
 
-fn not_while_running(shared: &Shared, id: i64) -> Result<(), ApiError> {
+pub(crate) fn not_while_running(shared: &Shared, id: i64) -> Result<(), ApiError> {
     if shared.running.locked().contains_key(&id) {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -189,6 +192,47 @@ pub async fn pull_request(
         },
     )?;
     Ok(Json(json!(pr)))
+}
+
+/// The task's pull request on GitHub: its checks and whether it can merge.
+/// `{"pr": null}` when the task has none.
+pub async fn pr_status(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+    let notes = shared.store()?.list_notes(id)?;
+    let Some(url) = forge_core::pr_checks::pr_url_in(&notes) else {
+        return Ok(Json(json!({"pr": null})));
+    };
+    let token = shared.env.secrets.get("github").ok().map(|(v, _)| v);
+    match forge_core::pr_checks::status(&url, token.as_deref()).await {
+        Ok(s) => Ok(Json(json!({"pr": s}))),
+        Err(e) => Ok(Json(json!({"pr": {"url": url}, "error": format!("{e:#}")}))),
+    }
+}
+
+/// Squash-merge the task's pull request on GitHub once its checks pass.
+pub async fn pr_merge(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    require_local(&device)?;
+    let notes = shared.store()?.list_notes(id)?;
+    let url = forge_core::pr_checks::pr_url_in(&notes).ok_or_else(|| {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            "this task has no pull request yet: use Open a pull request first".into(),
+        )
+    })?;
+    let token = shared.env.secrets.get("github").ok().map(|(v, _)| v);
+    let said = forge_core::pr_checks::merge(&url, token.as_deref())
+        .await
+        .map_err(|e| ApiError(StatusCode::CONFLICT, format!("{e:#}")))?;
+    shared.store()?.add_note(
+        id,
+        &device.name,
+        "message",
+        &format!("Merged the pull request on GitHub: {url} ({said})."),
+    )?;
+    Ok(Json(json!({"merged": true, "message": said})))
 }
 
 /// What a task changed in a folder without git, from its snapshot.

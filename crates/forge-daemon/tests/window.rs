@@ -3927,3 +3927,79 @@ async fn demo_video_lessons_for_screenshots() {
         .unwrap_or(5);
     tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
 }
+
+#[tokio::test]
+async fn continue_with_another_carries_on_in_the_same_folder() {
+    use forge_core::store::{NewTask, TaskStatus};
+    let paths = temp_paths("carry-on");
+    let (base, shared) = start(paths.clone()).await;
+    let c = local_client(base, &paths).await;
+    let store = shared.store().unwrap();
+    let t = store
+        .add_task(&NewTask {
+            project: "inbox".into(),
+            title: "Fix the login page".into(),
+            spec: "Fix the login page so it remembers me".into(),
+            kind: Some("code".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let folder = paths.data_dir.join("some-task-folder");
+    std::fs::create_dir_all(&folder).unwrap();
+    store
+        .set_task_workspace(t.id, &folder.to_string_lossy(), Some("forge/task-1"))
+        .unwrap();
+    store
+        .add_note(t.id, "you", "message", "use the cookie")
+        .unwrap();
+    store.set_task_status(t.id, TaskStatus::Waiting).unwrap();
+    drop(store);
+    // No model and no agent: nothing to hand it to.
+    let (code, _) = c
+        .post(&format!("/api/tasks/{}/carry-on", t.id), json!({}))
+        .await;
+    assert_eq!(code, 400);
+    // An agent that isn't installed is refused with what to do.
+    let (code, r) = c
+        .post(
+            &format!("/api/tasks/{}/carry-on", t.id),
+            json!({"agent": "no-such-agent"}),
+        )
+        .await;
+    assert_eq!(code, 400, "{r}");
+    let (code, r) = c
+        .post(
+            &format!("/api/tasks/{}/carry-on", t.id),
+            json!({"model": "big-model:70b", "note": "it went round in circles"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let new = r["task"].as_i64().unwrap();
+    let store = shared.store().unwrap();
+    let next = store.get_task(new).unwrap().unwrap();
+    assert_eq!(next.status, TaskStatus::Queued);
+    assert_eq!(next.model.as_deref(), Some("big-model:70b"));
+    assert_eq!(
+        next.workspace.as_deref(),
+        Some(folder.to_string_lossy().as_ref())
+    );
+    assert_eq!(next.branch.as_deref(), Some("forge/task-1"));
+    assert!(next.spec.contains("use the cookie"), "{}", next.spec);
+    assert!(next.spec.contains("went round in circles"));
+    let old = store.get_task(t.id).unwrap().unwrap();
+    assert_eq!(old.status, TaskStatus::Cancelled);
+    assert!(store
+        .list_notes(t.id)
+        .unwrap()
+        .iter()
+        .any(|n| n.body.contains(&format!("as task #{new}"))));
+    let (code, r) = c.get(&format!("/api/tasks/{}/carry-on", t.id)).await;
+    assert_eq!(code, 200);
+    assert!(r["agents"].is_array());
+    // No pull request yet: the card stays away.
+    let (code, r) = c
+        .get(&format!("/api/tasks/{}/changes/pr/status", t.id))
+        .await;
+    assert_eq!(code, 200);
+    assert!(r["pr"].is_null());
+}

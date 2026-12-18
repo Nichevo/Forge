@@ -112,6 +112,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
             get(crate::guardrails_api::status).post(crate::guardrails_api::apply),
         )
         .route("/api/tasks/:id/start-over", post(review_api::start_over))
+        .route(
+            "/api/tasks/:id/carry-on",
+            get(crate::carry_on_api::choices).post(crate::carry_on_api::carry_on),
+        )
         .route("/api/snips/:name", get(crate::snips_api::picture))
         .route("/api/snips/:name/path", get(crate::snips_api::path_of))
         .route(
@@ -553,6 +557,14 @@ pub fn router(shared: Arc<Shared>) -> Router {
             post(review_api::undo_snapshot),
         )
         .route("/api/tasks/:id/changes/pr", post(review_api::pull_request))
+        .route(
+            "/api/tasks/:id/changes/pr/status",
+            get(review_api::pr_status),
+        )
+        .route(
+            "/api/tasks/:id/changes/pr/merge",
+            post(review_api::pr_merge),
+        )
         .route("/api/notices", get(gui_api::notices))
         .route("/api/notices/history", get(crate::notices_api::history))
         .route("/api/notices/quiet", post(crate::notices_api::quiet))
