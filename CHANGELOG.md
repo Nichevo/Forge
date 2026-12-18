@@ -4,6 +4,11 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.90.0
+
+- **Click to change.** Code › Preview shows a page served on this PC, such as your project's dev server, in Forge's own browser. It lists what is running on the usual dev ports and on each recent task's own port. **Use** clicks through the page like a mouse. **Pick a part** turns a click into "this bit": Forge shows the part's tag, text, main styles and HTML, and a picture of the page with it outlined in orange. Say what should change, pick the project, and **Start a task**: the task gets your words, the part's details and the picture, and looks at the page again when it is done. Preview only opens pages on this PC (localhost), and closes after 10 minutes unused.
+- **Race it.** On a task in a git project, **Race it…** (next to Continue with another) gives the same ask to one to three more workers: other models, or a coding agent such as Claude Code. Each works in a folder and branch of its own, so their changes never touch. The task's **Race** card lists every attempt with what it changed. **Compare** opens any racer's files side by side with the first task's, and **Keep this one** merges the one you like and throws the other attempts away. Racers on this PC take turns on its GPU; one set to the 2080 PC or the cloud runs at the same time.
+
 ## 0.89.0
 
 - **Claude Code, Codex and Gemini CLI can do a task's work.** Tasks that may run commands could already hand a job to aider or opencode; Forge now also finds Claude Code, Codex and Gemini CLI on this PC and offers them. Each runs in the task's own folder, may only edit files (it can't run commands of its own), and uses your own sign-in and plan for that tool. Settings › Tools inside tasks lists the ones found.
