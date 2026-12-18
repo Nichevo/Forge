@@ -167,6 +167,7 @@ function changesSection(t) {
     const c = r.changes;
     if (c.merged && !c.files.length) {
       box.append(h("div", { class: "card muted small" }, `Everything from ${c.branch} is in ${c.base}.`));
+      if (r.github) box.append(prCard(t));
       return;
     }
     const pieces = splitDiff(c.diff);
@@ -213,6 +214,7 @@ function changesSection(t) {
         if (d.open) d.append(diffLines(pieces[f.path] || ["(no text to show)"], f.path, t.id));
         return d;
       }))));
+    if (r.github) box.append(prCard(t));
     drawCommentBar(t.id);
   }).catch((e) => refill(box, h("h2", {}, "Changes"), h("div", { class: "card bad small" }, e.message)));
   return box;
@@ -411,4 +413,49 @@ async function containers() {
           return r2;
         }, (x) => "Added " + x.profile.name) }, "Add"),
         h("span", { class: "muted small" }, "Packages are installed from PyPI when the image is built; the container itself never has the internet."))));
+}
+
+// The task's pull request on GitHub: each check with a tick, a cross or
+// "running", and Merge on GitHub once they pass. It looks again every 30
+// seconds while checks run and the card is on screen.
+const CHECK_MARK = { success: "\u2713", neutral: "\u2713", skipped: "\u2013", failure: "\u2717", timed_out: "\u2717", cancelled: "\u2717", action_required: "!" };
+function prCard(t) {
+  const card = h("div", { class: "card pr-card", "data-pr": String(t.id) });
+  const load = async () => {
+    const r = await api("GET", `/api/tasks/${t.id}/changes/pr/status`);
+    if (!r.pr) { card.remove(); return; }
+    const p = r.pr;
+    if (r.error) {
+      refill(card, h("h3", {}, "Pull request"), h("p", { class: "small" }, h("a", { href: p.url, target: "_blank", rel: "noopener" }, p.url)),
+        h("p", { class: "warn-text small" }, "Couldn't read its checks: " + r.error));
+      return;
+    }
+    const words = p.merged ? "Merged on GitHub" : p.state === "closed" ? "Closed without merging" :
+      { passing: "All checks passed", failing: "A check failed", running: "Checks are running", none: "No checks on it" }[p.overall];
+    const tone = p.merged || p.overall === "passing" ? "ok-text" : p.overall === "failing" ? "warn-text" : "muted";
+    refill(card,
+      h("div", { class: "row spread" },
+        h("div", {}, h("h3", { style: "margin:0" }, "Pull request"),
+          h("a", { class: "small", href: p.url, target: "_blank", rel: "noopener" }, p.title || p.url),
+          h("div", { class: "small " + tone }, words + (p.draft ? " · still a draft" : ""))),
+        h("div", { class: "row" },
+          h("button", { class: "small", onclick: act(load, "Looked again") }, "Refresh"),
+          !p.merged && p.state === "open" && h("button", { class: "primary", disabled: !p.can_merge || null,
+            title: p.can_merge ? "Squash-merge it on GitHub" : "Waits for the checks to pass and for GitHub to see no conflict",
+            onclick: act(async () => {
+              if (!confirm("Squash-merge this pull request on GitHub?")) throw new Error("Not merged.");
+              const m = await api("POST", `/api/tasks/${t.id}/changes/pr/merge`);
+              await load();
+              return m;
+            }, (m) => m.message || "Merged") }, "Merge on GitHub"))),
+      p.checks.length ? h("ul", { class: "pr-checks small" }, p.checks.map((c) =>
+        h("li", {}, h("span", { class: "pr-mark " + (c.conclusion || "running") }, c.status === "completed" ? (CHECK_MARK[c.conclusion] || "?") : "\u25CB"), " ",
+          c.url ? h("a", { href: c.url, target: "_blank", rel: "noopener" }, c.name) : c.name,
+          c.status !== "completed" ? h("span", { class: "muted" }, " running") : ""))) : null,
+      p.overall === "failing" ? h("p", { class: "small muted" }, "Open the failed check to read why, or reply to the task with what failed so it can fix it on the same branch and push again.") : null);
+    if (p.overall === "running" && !p.merged) setTimeout(() => { if (card.isConnected) load().catch(() => {}); }, 30000);
+  };
+  refill(card, h("h3", {}, "Pull request"), h("p", { class: "muted small" }, "Reading its checks on GitHub\u2026"));
+  load().catch((e) => refill(card, h("h3", {}, "Pull request"), h("p", { class: "warn-text small" }, String(e.message || e))));
+  return card;
 }

@@ -360,6 +360,32 @@ function startOverClean(t) {
   return btn;
 }
 
+// Continue with another: hand this task to a different model or a coding
+// agent (Claude Code, Codex, Gemini CLI…) as a new task in the same folder
+// and branch, told where the work got to. For when one gets stuck.
+function continueWith(t) {
+  const btn = h("button", { class: "link small", title: "Hand this task to another model or coding agent; it carries on in the same folder with what was done so far" }, "Continue with another\u2026");
+  btn.onclick = async () => {
+    const [models, c] = await Promise.all([modelOptions(), api("GET", `/api/tasks/${t.id}/carry-on`)]);
+    const pick = h("select", { "aria-label": "Who carries on", style: "width:auto;max-width:280px" },
+      c.agents.length ? h("optgroup", { label: "Coding agents on this PC" }, c.agents.map((a) => h("option", { value: "agent:" + a.name }, a.label))) : null,
+      h("optgroup", { label: "Models" }, models.slice(1).map(([v, label]) => h("option", { value: v }, label))));
+    const why = h("input", { type: "text", placeholder: "Why hand it over? (optional) e.g. it went round in circles", style: "width:auto;flex:1;min-width:240px" });
+    const go = h("button", { class: "small primary", onclick: act(async () => {
+      const v = pick.value;
+      const r = await api("POST", `/api/tasks/${t.id}/carry-on`, v.startsWith("agent:") ? { agent: v.slice(6), note: why.value } : { model: v, note: why.value });
+      location.hash = "#/tasks/" + r.task;
+      return r;
+    }, (r) => "Handed to " + r.who + " as #" + r.task) }, "Hand it over");
+    btn.replaceWith(h("div", { class: "branch-edit" },
+      h("div", { class: "row small", style: "gap:8px;flex-wrap:wrap" }, pick, why, go, h("button", { class: "small", onclick: () => render() }, "Cancel")),
+      h("p", { class: "muted small" }, (t.branch ? "The new task works on this task's branch, " : "The new task works in this task's folder, "),
+        "with your first ask, where this one got to and your replies. ",
+        c.agents.length ? "A coding agent uses your own sign-in and plan for it; the task's model hands it the work and checks it." : "No coding agents found on this PC: install Claude Code, Codex or Gemini CLI to see them here.")));
+  };
+  return btn;
+}
+
 const AGAIN_NOTE = "Try again: answer my ask afresh. Don't lean on your last answer; check things again where it matters.";
 function againLinks(t, m) {
   const row = h("div", { class: "row small again" });
@@ -375,6 +401,7 @@ function againLinks(t, m) {
     other.replaceWith(h("span", { class: "row", style: "gap:6px" }, pick, go));
   };
   row.append(h("button", { class: "link small", title: "Run it again on " + ((m.run && m.run.model) || "the same model"), onclick: again(undefined) }, "Try again"), other,
+    !t.epic_id ? continueWith(t) : "",
     !t.epic_id ? startOverClean(t) : "",
     m.who === "model" && m.body ? readAloud(m.body) : "");
   return row;

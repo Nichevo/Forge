@@ -15,6 +15,7 @@ mod api;
 mod auth;
 mod bench_api;
 mod bin_api;
+mod carry_on_api;
 mod clips_api;
 mod code_api;
 mod code_notes_api;

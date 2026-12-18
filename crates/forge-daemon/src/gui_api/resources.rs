@@ -375,6 +375,7 @@ pub async fn notices(
     }
     // The tray shows nothing when its notifications are turned off.
     let quiet = q.tray && !tray_notify(&shared.store()?)?;
+    let needs_you = needs_you(&shared.store()?).unwrap_or(0);
     let list = shared.notices.locked();
     let latest = list.back().map_or(0, |n| n.id);
     let new: Vec<_> = match q.after {
@@ -391,6 +392,9 @@ pub async fn notices(
         "notices": new,
         "on_hold": *shared.on_hold.locked(),
         "running": shared.running.locked().len(),
+        // Tasks waiting for you, approvals and epic plans to OK, for the
+        // tray icon's dot.
+        "needs_you": needs_you,
         "stepping_aside": *shared.stepping_aside.locked(),
         // The bench round now running, for the tray's Stop.
         "bench_batch": shared
@@ -431,4 +435,21 @@ pub async fn stop_background_command(Path(id): Path<u64>) -> ApiResult {
         );
     }
     Ok(Json(json!({"ok": true})))
+}
+
+/// How many things wait for you: tasks waiting on an answer, actions to
+/// approve and epic plans to OK.
+pub(crate) fn needs_you(store: &forge_core::store::Store) -> anyhow::Result<usize> {
+    let waiting = store
+        .tasks_with_status(forge_core::store::TaskStatus::Waiting)?
+        .len();
+    let approvals = store
+        .list_approvals(Some(forge_core::store::ApprovalStatus::Pending))?
+        .len();
+    let plans = store
+        .list_epics()?
+        .iter()
+        .filter(|e| !e.archived && e.stage == "review" && e.proposal.is_some())
+        .count();
+    Ok(waiting + approvals + plans)
 }

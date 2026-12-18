@@ -1694,3 +1694,12 @@ td.nowrap { white-space: nowrap; }
   #nav a { padding: 6px 10px; }
   .ptree { position: static; }
 }
+
+/* A task's pull request and its checks (06-review.js). */
+.pr-card { margin-top: 10px; }
+.pr-checks { list-style: none; padding: 0; margin: 8px 0 0; }
+.pr-checks li { padding: 2px 0; }
+.pr-mark { display: inline-block; width: 1.2em; text-align: center; font-weight: 600; }
+.pr-mark.success, .pr-mark.neutral { color: var(--ok); }
+.pr-mark.failure, .pr-mark.timed_out, .pr-mark.cancelled, .pr-mark.action_required { color: var(--warn); }
+.pr-mark.running, .pr-mark.skipped { color: var(--muted, #888); }

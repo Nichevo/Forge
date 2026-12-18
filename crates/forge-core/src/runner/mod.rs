@@ -403,6 +403,9 @@ pub async fn run_task<H: RunHooks>(
             }
         }
     }
+    if let Some(w) = ws.as_ref().filter(|w| w.fresh) {
+        project_setup(store, &task, w, run_id).await?;
+    }
     let ws_path = ws
         .as_ref()
         .map(|w| w.path.clone())
@@ -2610,4 +2613,40 @@ fn self_view_answer<H: RunHooks>(
         }
         _ => crate::selfview::view(messages),
     })
+}
+
+/// The project's setup script, run once in a task's new folder before the
+/// model starts. A failure is noted on the task and the run goes on: the
+/// model reads the note and can fix what is missing.
+async fn project_setup(store: &mut Store, task: &Task, w: &Workspace, run_id: i64) -> Result<()> {
+    let Some(cmd) = store
+        .get_project(&task.project)?
+        .and_then(|p| p.defaults.setup)
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty())
+    else {
+        return Ok(());
+    };
+    let (ok, text) = match workspace::run_setup(w, task.id, &cmd).await {
+        Ok(r) => (r.passed, r.output),
+        Err(e) => (false, format!("{e:#}")),
+    };
+    store.add_event(
+        run_id,
+        "note",
+        &json!({ "setup": cmd, "passed": ok, "output": crate::tools::truncate_middle(&text, 2_000) }),
+    )?;
+    if !ok {
+        store.add_note(
+            task.id,
+            "forge",
+            "message",
+            &format!(
+                "The project's setup script ({cmd}) failed in this task's new folder, so something it \
+                 sets up may be missing. What it printed:\n{}",
+                crate::tools::truncate_middle(text.trim(), 1_500)
+            ),
+        )?;
+    }
+    Ok(())
 }

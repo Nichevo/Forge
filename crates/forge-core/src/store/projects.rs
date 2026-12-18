@@ -39,6 +39,10 @@ pub struct ProjectDefaults {
     /// Forge leaves its summary alone: no refresh from finished work.
     #[serde(default)]
     pub summary_off: bool,
+    /// A command run in each new task folder before the model starts:
+    /// install packages, copy a `.env`, pick a port (`workspace::run_setup`).
+    #[serde(default)]
+    pub setup: Option<String>,
 }
 
 pub(super) fn project_from_row(r: &Row<'_>) -> rusqlite::Result<Project> {

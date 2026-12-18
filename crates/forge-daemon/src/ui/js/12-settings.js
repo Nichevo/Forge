@@ -637,8 +637,8 @@ async function taskToolsCard() {
     h("p", { class: "muted small" }, profiles ? "Permission profiles that may use them: " + profiles + "." : "No permission profile has mcp turned on yet, so tasks don't see them."),
     h("h3", {}, "Coding agents"),
     t.delegates.length
-      ? h("ul", { class: "small" }, t.delegates.map((d) => h("li", {}, h("strong", {}, d.name), " ", h("span", { class: "muted mono" }, d.command), d.found && h("span", { class: "muted" }, " · found on this PC"))))
-      : h("p", { class: "muted small" }, "None found. Install aider or opencode, or add [[delegates]] to forge.toml. Tasks that may run commands can hand work to them."),
+      ? h("ul", { class: "small" }, t.delegates.map((d) => h("li", {}, h("strong", {}, d.label || d.name), " ", h("span", { class: "muted mono" }, d.command), d.found && h("span", { class: "muted" }, " · found on this PC"))))
+      : h("p", { class: "muted small" }, "None found. Install Claude Code, Codex, Gemini CLI, aider or opencode (Forge finds them on the PATH), or add [[delegates]] to forge.toml. Tasks that may run commands can hand work to them, and Continue with another on a task page can give a whole task to one. They use your own sign-in and plan for that tool."),
     h("h3", {}, "Second opinion on approvals"),
     h("p", { class: "small" }, t.screen_model
       ? ["A local model, ", h("strong", {}, t.screen_model), ", reads each action that needs your OK and says on the card whether it looks like what the task needs. You still decide."]

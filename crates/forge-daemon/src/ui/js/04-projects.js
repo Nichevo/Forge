@@ -42,6 +42,7 @@ async function projectSettings(name) {
   const nameIn = h("input", { value: p.name, placeholder: "e.g. Recipe app", disabled: !isNew });
   const root = h("input", { value: p.root || "", placeholder: "D:\\code\\recipe-app (optional)" });
   const check = h("input", { value: p.check || "", placeholder: "e.g. cargo test (optional)" });
+  const setup = h("input", { value: p.defaults.setup || "", placeholder: "e.g. npm ci && copy ..\\.env .env (optional)" });
   const color = h("input", { type: "color", value: p.color });
   const prio = select([["high", "High: its work starts first"], ["normal", "Normal"], ["low", "Low: when nothing else is waiting"]], p.priority);
   const role = select(await roleOptions(), p.defaults.role || "");
@@ -57,6 +58,8 @@ async function projectSettings(name) {
       field("Name", nameIn),
       field("Folder its tasks work in. A git repository gets a branch per task.", root),
       field("Check command, run when a task finishes", check),
+      field("Setup script, run in each task's new folder before the model starts", setup),
+      h("p", { class: "muted small", style: "margin:-4px 0 8px" }, "For a git project each task gets a fresh copy, so put what that copy needs here: install packages, copy a .env, set its port. It runs on this PC in the new folder and gets FORGE_TASK_ID, FORGE_TASK_PATH, FORGE_REPO_PATH, FORGE_BRANCH and FORGE_PORT (a port just for that task). If it fails the task still runs and is told what went wrong."),
       h("div", { class: "row", style: "gap:16px;flex-wrap:wrap" },
         field("Colour", color),
         h("div", { class: "grow" }, field("Priority", prio)),
@@ -78,7 +81,7 @@ async function projectSettings(name) {
         h("button", { class: "primary", onclick: act(async () => {
           const r = await api("POST", "/api/projects", {
             name: nameIn.value, root: root.value, check: check.value, color: color.value, priority: prio.value,
-            defaults: { role: role.value || null, backend: backend.value || null, python: python.value || null, profile: p.defaults.profile || null, memory_only_own: ownFacts.checked, summary_off: !keepSummary.checked },
+            defaults: { role: role.value || null, backend: backend.value || null, python: python.value || null, profile: p.defaults.profile || null, memory_only_own: ownFacts.checked, summary_off: !keepSummary.checked, setup: setup.value.trim() || null },
           });
           if (group.value.trim() !== (p.group || "")) await api("POST", "/api/projects/" + encodeURIComponent(r.name) + "/group", { group: group.value });
           await loadProjects(true);

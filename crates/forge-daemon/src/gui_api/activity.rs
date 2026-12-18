@@ -283,7 +283,7 @@ pub async fn task_tools(State(shared): State<Arc<Shared>>) -> ApiResult {
     let configured = !cfg.delegates.is_empty();
     let delegates: Vec<Value> = forge_core::tools::DelegateConfig::available(&cfg.delegates)
         .iter()
-        .map(|d| json!({"name": d.name, "command": d.command, "found": !configured}))
+        .map(|d| json!({"name": d.name, "label": forge_core::tools::delegate_label(&d.name), "command": d.command, "found": !configured}))
         .collect();
     let screen = cfg
         .screen

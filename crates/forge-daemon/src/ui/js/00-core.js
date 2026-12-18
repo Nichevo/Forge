@@ -272,6 +272,7 @@ async function checkNotices() {
   if (latest <= lastNotice) return;
   const r = await api("GET", "/api/notices?after=" + lastNotice);
   lastNotice = r.latest;
+  if (r.notices.some((n) => CHIME_KINDS[n.kind]) && chimeOn()) chime(r.notices.some((n) => CHIME_KINDS[n.kind] === "you") ? "you" : "done");
   for (const n of r.notices) {
     if (!document.hidden) toast(n.title + (n.body ? ": " + n.body.split("\n")[0] : ""), n.kind === "failed");
     else if (!status.tray && notificationsOn() && "Notification" in window && Notification.permission === "granted") {
@@ -279,6 +280,34 @@ async function checkNotices() {
       note.onclick = () => { window.focus(); location.hash = n.link; note.close(); };
     }
   }
+}
+
+// A short chime when a task finishes or needs you: two notes going up
+// when something waits for you, one soft note when work is done. Off by
+// default while the tray's Windows notifications make their own sound.
+const CHIME_KINDS = { approval: "you", "task-waiting": "you", "your-step": "you", "epic-review": "you", "epic-stuck": "you",
+  "task-done": "done", "task-important": "done", "task-failed": "done", "epic-done": "done" };
+function chimeOn() {
+  const v = readStore("forge-chime");
+  if (v) return v === "on";
+  return !(status.tray && status.tray_notify !== false);
+}
+let chimeCtx = null;
+function chime(kind) {
+  try {
+    chimeCtx = chimeCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const notes = kind === "you" ? [660, 880] : [523];
+    notes.forEach((f, i) => {
+      const o = chimeCtx.createOscillator(), g = chimeCtx.createGain();
+      const t0 = chimeCtx.currentTime + i * 0.16;
+      o.type = "sine"; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(0.18, t0 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.35);
+      o.connect(g).connect(chimeCtx.destination);
+      o.start(t0); o.stop(t0 + 0.4);
+    });
+  } catch (e) { /* no sound on this PC */ }
 }
 
 // The sort of notification in plain words (the service says the same).
@@ -381,10 +410,13 @@ function notificationSettings() {
     rep.shown && rep.windows === "accepts" ? "Last notification: Windows took it and is showing notifications. If you did not see it, check Windows Settings → System → Notifications: Do not disturb is off and Forge is allowed." :
     rep.shown ? h("span", { class: "warn-text" }, "Last notification: Windows took it but is holding notifications back (" + rep.windows_words + "). They show in the notification centre instead of popping up.") :
     h("span", { class: "warn-text" }, "Last notification: Windows did not take it. " + (rep.error || "") + " Try Quit on the tray icon's menu and start Forge again."));
+  const ding = h("input", { type: "checkbox", style: "width:auto;flex:none", checked: chimeOn() || null, onchange: (e) => { writeStore("forge-chime", e.target.checked ? "on" : "off"); if (e.target.checked) chime("you"); } });
   return h("div", { class: "card" },
     h("div", { class: "row spread" },
       h("label", { class: "row", style: "gap:8px;margin:0" }, on, "Tell me when a task finishes, fails or needs me"),
       test),
+    h("label", { class: "row small", style: "gap:8px;margin:8px 0 0;flex-wrap:nowrap;align-items:flex-start" }, ding, h("span", {},
+      "Play a chime in this window: two rising notes when something waits for you, one when work is done. The tray icon gets an orange dot while anything waits for you.")),
     h("div", { class: "muted small", style: "margin-top:6px" },
       status.tray ? (on.checked
         ? "The Forge icon in the taskbar tray pops up a Windows notification when a task finishes, fails or needs your answer. Click one to open that task. While this window is in front, they also show as a note at the bottom of the window."

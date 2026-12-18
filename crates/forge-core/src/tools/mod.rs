@@ -99,7 +99,8 @@ pub struct ToolOutput {
 }
 
 /// A coding agent a task may hand work to (`[[delegates]]`). When none
-/// are set, aider and opencode are offered if they are installed.
+/// are set, the known agents installed on this PC are offered: aider,
+/// opencode, Claude Code, Codex and Gemini CLI.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DelegateConfig {
@@ -116,41 +117,86 @@ pub struct DelegateConfig {
     pub timeout_minutes: Option<u64>,
 }
 
+/// The coding agents Forge knows how to run without asking you anything:
+/// (name, program, arguments). Each edits files in the task's folder and
+/// prints what it did; none may run commands on its own (Claude Code and
+/// Gemini CLI only accept file edits, Codex stays in its folder sandbox).
+/// They use your own sign-in and plan for that tool.
+pub const KNOWN_DELEGATES: &[(&str, &str, &[&str])] = &[
+    (
+        "aider",
+        "aider",
+        &[
+            "--yes-always",
+            "--no-auto-commits",
+            "--no-check-update",
+            "--no-show-model-warnings",
+            "--no-pretty",
+            "--message",
+            "{instructions}",
+        ],
+    ),
+    ("opencode", "opencode", &["run", "{instructions}"]),
+    (
+        "claude-code",
+        "claude",
+        &[
+            "-p",
+            "{instructions}",
+            "--permission-mode",
+            "acceptEdits",
+            "--output-format",
+            "text",
+        ],
+    ),
+    (
+        "codex",
+        "codex",
+        &[
+            "exec",
+            "--full-auto",
+            "--skip-git-repo-check",
+            "{instructions}",
+        ],
+    ),
+    (
+        "gemini-cli",
+        "gemini",
+        &["--approval-mode", "auto_edit", "-p", "{instructions}"],
+    ),
+];
+
+/// The plain name of a known coding agent, for the window.
+pub fn delegate_label(name: &str) -> &str {
+    match name {
+        "aider" => "Aider",
+        "opencode" => "opencode",
+        "claude-code" => "Claude Code",
+        "codex" => "Codex",
+        "gemini-cli" => "Gemini CLI",
+        other => other,
+    }
+}
+
 impl DelegateConfig {
-    /// The ones to offer: those configured, else aider and opencode when
-    /// they are on the PATH.
+    /// The ones to offer: those configured, else the known agents that are
+    /// on the PATH.
     pub fn available(configured: &[DelegateConfig]) -> Vec<DelegateConfig> {
         if !configured.is_empty() {
             return configured.to_vec();
         }
-        let mut out = Vec::new();
-        if let Some(p) = on_path("aider") {
-            out.push(DelegateConfig {
-                name: "aider".into(),
-                command: p.to_string_lossy().into_owned(),
-                args: [
-                    "--yes-always",
-                    "--no-auto-commits",
-                    "--no-check-update",
-                    "--no-show-model-warnings",
-                    "--no-pretty",
-                    "--message",
-                    "{instructions}",
-                ]
-                .map(String::from)
-                .to_vec(),
-                timeout_minutes: None,
-            });
-        }
-        if let Some(p) = on_path("opencode") {
-            out.push(DelegateConfig {
-                name: "opencode".into(),
-                command: p.to_string_lossy().into_owned(),
-                args: vec!["run".into(), "{instructions}".into()],
-                timeout_minutes: None,
-            });
-        }
-        out
+        KNOWN_DELEGATES
+            .iter()
+            .filter_map(|(name, program, args)| {
+                let p = on_path(program)?;
+                Some(DelegateConfig {
+                    name: (*name).into(),
+                    command: p.to_string_lossy().into_owned(),
+                    args: args.iter().map(|a| (*a).to_string()).collect(),
+                    timeout_minutes: None,
+                })
+            })
+            .collect()
     }
 }
 
