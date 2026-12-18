@@ -4,6 +4,10 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.91.0
+
+- **Apps that run models on a timer pause while you game.** An app that runs local models by itself (a helper that checks for news every hour, say) can now be paused by Forge while something else needs the GPU: a game, a render, a program on your step-aside list, or InvokeAI making images. Forge waits until that has kept up for 2 minutes, so a moment's spike, a full-screen video or another app's model work never pauses anything. The app stops its model call, unloads its models to free the VRAM, and carries on 5 minutes after the heavy use ends. Add the app under This PC › AI use › **Pause apps while the GPU is busy** with the folder where it keeps `gpu-state.json`; the card shows whether it is at work, idle or paused and why, and the pauses of the last week. Forge asks through a small `gpu-pause.json` file that ends by itself 20 minutes after Forge last renewed it, so a pause is never left behind if Forge stops, and it never removes a pause another program asked for. Times and sizes are under `[ai_use.pause]` in forge.toml.
+
 ## 0.90.0
 
 - **Click to change.** Code › Preview shows a page served on this PC, such as your project's dev server, in Forge's own browser. It lists what is running on the usual dev ports and on each recent task's own port. **Use** clicks through the page like a mouse. **Pick a part** turns a click into "this bit": Forge shows the part's tag, text, main styles and HTML, and a picture of the page with it outlined in orange. Say what should change, pick the project, and **Start a task**: the task gets your words, the part's details and the picture, and looks at the page again when it is done. Preview only opens pages on this PC (localhost), and closes after 10 minutes unused.
