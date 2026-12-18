@@ -4,6 +4,11 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.91.2
+
+- **Forge no longer starts its own Ollama ahead of the Ollama app after a restart.** With Ollama on This PC › Programs, Forge looked 15 seconds after it started and, not seeing Ollama yet, ran a bare `ollama serve`. That can beat the Ollama app, which starts at sign-in and passes on its settings: where your models are kept, who may connect, the context length. A server without them can see few or none of your models, or be unreachable to other apps such as a newsletter helper. Now, for the first 3 minutes after Windows starts, Forge leaves programs to start by themselves and only then starts the ones still missing. When it does start Ollama on Windows, it starts the Ollama app, not a bare server.
+- **"Ollama is missing your models" in plain words.** When Ollama lists far fewer models than it had in the last two weeks and none can take a task, the task says which are missing and what to do (quit Ollama from its tray icon and start it again). It tries again for 20 minutes first, and the message goes to forged.log as well.
+
 ## 0.91.1
 
 - **Scheduled tasks don't stop for you after a restart.** After Windows restarted, three scheduled tasks in a row stopped at once with "Forge couldn't pick a model for this task" and sat waiting for hours, although models were installed. Now, when models are installed but none can take a task right now, it stays queued and Forge tries again for up to 20 minutes, while Ollama, the GPU and the rest of the PC settle. If still nothing fits, it uses the model that did that schedule's last run, and only asks you when there is none. The waiting line and forged.log now say why each model was left out, so the cause can be found next time.
