@@ -33,6 +33,7 @@ const SCRIPT: &str = concat!(
     include_str!("ui/js/05b-pairs.js"),
     include_str!("ui/js/05c-tidy.js"),
     include_str!("ui/js/05d-answers.js"),
+    include_str!("ui/js/05e-race.js"),
     include_str!("ui/js/06-review.js"),
     include_str!("ui/js/07-costs.js"),
     include_str!("ui/js/08-scores.js"),
@@ -56,6 +57,7 @@ const SCRIPT: &str = concat!(
     include_str!("ui/js/13j-editor-look.js"),
     include_str!("ui/js/13k-programs.js"),
     include_str!("ui/js/13l-code-notes.js"),
+    include_str!("ui/js/13m-preview.js"),
     include_str!("ui/js/14-start.js"),
 );
 const STYLE: &str = include_str!("ui/style.css");

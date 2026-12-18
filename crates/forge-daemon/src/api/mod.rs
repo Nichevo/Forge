@@ -113,6 +113,16 @@ pub fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/tasks/:id/start-over", post(review_api::start_over))
         .route(
+            "/api/tasks/:id/race",
+            get(crate::race_api::view).post(crate::race_api::start),
+        )
+        .route("/api/preview/ports", get(crate::preview_api::ports))
+        .route("/api/preview/act", post(crate::preview_api::act))
+        .route("/api/preview/place", get(crate::preview_api::place))
+        .route("/api/preview/pick", post(crate::preview_api::pick))
+        .route("/api/preview/outline", post(crate::preview_api::outline))
+        .route("/api/preview/change", post(crate::preview_api::change))
+        .route(
             "/api/tasks/:id/carry-on",
             get(crate::carry_on_api::choices).post(crate::carry_on_api::carry_on),
         )

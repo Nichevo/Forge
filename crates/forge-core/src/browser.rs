@@ -714,6 +714,11 @@ impl Visual {
         Ok(())
     }
 
+    /// Run JavaScript on the page and return its value.
+    pub async fn eval(&mut self, js: &str) -> Result<Value> {
+        self.page.eval(js).await
+    }
+
     pub async fn close(mut self) {
         let _ = self.child.kill().await;
     }

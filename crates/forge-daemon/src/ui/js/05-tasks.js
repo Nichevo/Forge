@@ -402,6 +402,7 @@ function againLinks(t, m) {
   };
   row.append(h("button", { class: "link small", title: "Run it again on " + ((m.run && m.run.model) || "the same model"), onclick: again(undefined) }, "Try again"), other,
     !t.epic_id ? continueWith(t) : "",
+    !t.epic_id && t.branch && !String(t.batch || "").startsWith("race-") ? raceIt(t) : "",
     !t.epic_id ? startOverClean(t) : "",
     m.who === "model" && m.body ? readAloud(m.body) : "");
   return row;
@@ -781,6 +782,7 @@ async function task(id, fresh) {
       return panel ? h("div", { class: "task-grid" }, main, h("div", { class: "task-side" }, panel)) : main;
     })(),
     t.workspace && codeLink(t, running),
+    (t.branch || String(t.batch || "").startsWith("race-")) ? await raceCard(t) : null,
     t.branch && !running && changesSection(t),
     !t.branch && t.workspace && await snapshotSection(t, running),
     await taskMockups(t.id),

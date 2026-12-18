@@ -4003,3 +4003,86 @@ async fn continue_with_another_carries_on_in_the_same_folder() {
     assert_eq!(code, 200);
     assert!(r["pr"].is_null());
 }
+
+#[tokio::test]
+async fn racing_needs_a_branch_and_lists_its_racers() {
+    use forge_core::store::{NewTask, TaskStatus};
+    let paths = temp_paths("race");
+    let (base, shared) = start(paths.clone()).await;
+    let c = local_client(base, &paths).await;
+    let store = shared.store().unwrap();
+    let t = store
+        .add_task(&NewTask {
+            project: "inbox".into(),
+            title: "Add a dark theme".into(),
+            spec: "Add a dark theme to the settings page".into(),
+            kind: Some("code".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    store.set_task_status(t.id, TaskStatus::Done).unwrap();
+    drop(store);
+    let race = format!("/api/tasks/{}/race", t.id);
+    // No branch: racers would share one folder, so it is refused.
+    let (code, r) = c.post(&race, json!({"racers": [{"model": "m2"}]})).await;
+    assert_eq!(code, 400, "{r}");
+    let folder = paths.data_dir.join("race-folder");
+    std::fs::create_dir_all(&folder).unwrap();
+    shared
+        .store()
+        .unwrap()
+        .set_task_workspace(t.id, &folder.to_string_lossy(), Some("forge/task-1"))
+        .unwrap();
+    let (code, _) = c.post(&race, json!({"racers": []})).await;
+    assert_eq!(code, 400);
+    let (code, r) = c
+        .post(&race, json!({"racers": [{"model": "m2"}, {"model": "m3"}]}))
+        .await;
+    assert_eq!(code, 200, "{r}");
+    let ids: Vec<i64> = r["racers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["task"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    let store = shared.store().unwrap();
+    let racer = store.get_task(ids[0]).unwrap().unwrap();
+    assert_eq!(
+        racer.batch.as_deref(),
+        Some(format!("race-{}", t.id).as_str())
+    );
+    assert_eq!(racer.model.as_deref(), Some("m2"));
+    // Its own folder: not the first task's.
+    assert!(racer.workspace.is_none());
+    assert!(racer.spec.contains("another attempt"));
+    drop(store);
+    // A fourth racer would be one too many.
+    let (code, _) = c
+        .post(&race, json!({"racers": [{"model": "a"}, {"model": "b"}]}))
+        .await;
+    assert_eq!(code, 400);
+    // A racer can't start a race of its own.
+    let (code, _) = c
+        .post(
+            &format!("/api/tasks/{}/race", ids[0]),
+            json!({"racers": [{"model": "x"}]}),
+        )
+        .await;
+    assert_eq!(code, 400);
+    // The race is the same seen from the first task or a racer.
+    let (code, a) = c.get(&race).await;
+    assert_eq!(code, 200);
+    let (_, b) = c.get(&format!("/api/tasks/{}/race", ids[1])).await;
+    assert_eq!(a["racers"].as_array().unwrap().len(), 3);
+    assert_eq!(a["racers"][0]["first"], json!(true));
+    assert_eq!(a, b);
+    // Preview only opens pages on this PC.
+    let (code, r) = c
+        .post("/api/preview/act", json!({"open": "https://example.com"}))
+        .await;
+    assert_eq!(code, 400, "{r}");
+    let (code, r) = c.get("/api/preview/ports").await;
+    assert_eq!(code, 200);
+    assert!(r["ports"].is_array());
+}
