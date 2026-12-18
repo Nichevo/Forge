@@ -107,6 +107,7 @@ async function aiUsePage() {
           d.models.slice(0, 15).map((m) => h("tr", {}, h("td", {}, m.model), h("td", { class: "small" }, m.used_by.map(([n, s]) => n + (m.used_by.length > 1 ? " " + hm(s) : "")).join(", ")),
             h("td", { class: "num" }, hm(m.seconds)), h("td", { class: "num" }, kwh(m.wh)), h("td", { class: "num" }, aiMoney(m.cost)))))))),
     aiLogsSection(d),
+    d.pause ? pauseAppsSection(d.pause) : "",
     h("h2", {}, "Problems with model runs"),
     h("p", { class: "muted small" }, "Driver resets, running out of VRAM or memory, model and app crashes, and containers that stop, from the Windows event log, Ollama's log, InvokeAI and Docker, with what was running at the time. New ones also go to the ", h("a", { href: "#/problems" }, "Problems"), " page."),
     d.patterns.length ? h("div", { class: "card ai-patterns" }, h("h3", { style: "margin-top:0" }, "What they had in common"), h("ul", {}, d.patterns.map((p) => h("li", {}, p)))) : "",
@@ -216,5 +217,83 @@ function aiLogsSection(d) {
     h("h2", {}, "Apps' own AI logs"),
     h("p", { class: "muted small" }, "Apps that keep a log of their own model calls show exactly what they did: each job, model, time, speed and error. Forge watching Ollama can only guess."),
     d.app_logs.map((l) => aiLogCard(l, rangeWords)),
+    add);
+}
+
+// A time today as "3:12 pm", or with the day when it isn't today.
+function pauseWhen(iso) {
+  const t = new Date(iso);
+  const same = t.toDateString() === new Date().toDateString();
+  return (same ? "" : t.toLocaleDateString([], { day: "numeric", month: "short" }) + " ") + t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+// One app Forge may pause: how it is now, and its switch.
+function pauseAppCard(a) {
+  let state;
+  if (!a.found) state = h("span", { class: "pill waiting" }, "folder not found");
+  else if (!a.knows_pausing) state = h("span", { class: "pill waiting" }, "can't be paused yet");
+  else if (a.paused_by_forge) state = h("span", { class: "pill paused" }, "paused by Forge");
+  else if (a.paused_by) state = h("span", { class: "pill paused" }, "paused by " + a.paused_by);
+  else if (!a.running) state = h("span", { class: "pill closed" }, "not running");
+  else if (a.busy) state = h("span", { class: "pill running" }, "at work" + (a.model ? " with " + a.model : ""));
+  else state = h("span", { class: "pill done" }, "idle");
+  const flip = a.from_window ? h("button", { class: "small", onclick: act(async () => {
+    const r = await api("POST", "/api/ai-use/pause-apps", { name: a.name, folder: a.folder, on: !a.on });
+    return r.note;
+  }) }, a.on ? "Never pause it" : "Pause it when the GPU is busy") : "";
+  const remove = a.from_window ? h("button", { class: "small", onclick: act(async () => {
+    await api("POST", "/api/ai-use/pause-apps/remove", { name: a.name });
+    return "Forge won't pause " + a.name + " any more";
+  }) }, "Remove") : "";
+  const why = !a.found ? "Forge keeps looking for the folder."
+    : !a.knows_pausing ? "There is no gpu-state.json in its folder yet, so this version of the app can't be asked to pause. Forge starts once one appears."
+      : !a.on ? "Forge shows how it is but never pauses it."
+        : a.paused_by_forge && a.until ? "If Forge stopped, the app would carry on by itself at " + pauseWhen(a.until) + "."
+          : a.last_seen ? "Last heard from " + ago(a.last_seen) + (a.version ? ", version " + a.version : "") + "." : "";
+  return h("div", { class: "card", style: "margin-top:12px" },
+    h("div", { class: "row spread" },
+      h("div", { class: "row" }, h("b", {}, a.name), state, a.on ? "" : h("span", { class: "muted small" }, "Forge never pauses it")),
+      h("div", { class: "row" }, flip, remove)),
+    h("div", { class: "muted small mono", style: "overflow-wrap:anywhere" }, a.path),
+    why ? h("div", { class: "muted small" }, why) : "");
+}
+
+// Apps Forge pauses while a game or other heavy work keeps the GPU busy.
+function pauseAppsSection(p) {
+  const r = p.rules;
+  const name = h("input", { "data-keep": "pause-app-name", placeholder: "App name" });
+  const folder = h("input", { "data-keep": "pause-app-folder", placeholder: "Folder with its gpu-state.json, e.g. %LOCALAPPDATA%\\App", style: "flex:1;min-width:280px" });
+  const add = h("details", { class: "health-more", open: !p.apps.length },
+    h("summary", {}, h("b", {}, "Add an app Forge may pause")),
+    h("p", { class: "muted small" }, "For an app that runs models by itself and can be asked to wait: it looks for a gpu-pause.json file in its folder and writes a gpu-state.json there. %LOCALAPPDATA% and other variables are filled in."),
+    h("div", { class: "row" }, name, folder),
+    h("button", { class: "small primary", onclick: act(async () => {
+      const res = await api("POST", "/api/ai-use/pause-apps", { name: name.value, folder: folder.value, on: true });
+      name.value = ""; folder.value = "";
+      return res.note;
+    }) }, "Pause this app when the GPU is busy"));
+  let now;
+  if (p.paused) {
+    now = h("div", { class: "card", style: "border-left:4px solid var(--warn, #c80)" },
+      h("b", {}, "Paused " + (p.paused.apps.length ? p.paused.apps.join(", ") : "") + " since " + pauseWhen(p.paused.since)),
+      h("div", {}, "Because " + p.paused.why + "."),
+      h("div", { class: "muted small" }, p.heavy ? "Still going on. Forge lets it carry on " + Math.round(r.resume_after_secs / 60) + " minutes after it stops." : "It has stopped: the app carries on if it stays stopped for " + Math.round(r.resume_after_secs / 60) + " minutes."));
+  } else if (p.heavy) {
+    now = h("div", { class: "card" }, h("b", {}, "Heavy GPU use: " + p.heavy),
+      h("div", { class: "muted small" }, "If it keeps up for " + Math.round(r.after_secs / 60) + " minutes" + (p.heavy_since ? " (seen since " + pauseWhen(p.heavy_since) + ")" : "") + ", Forge pauses the apps below."));
+  } else {
+    now = h("p", { class: "muted small" }, "Nothing heavy on the GPU right now.");
+  }
+  const week = p.week.pauses ? "Paused " + plural(p.week.pauses, "time") + " in the last 7 days, " + hm(p.week.seconds) + " in all." : "No pauses in the last 7 days.";
+  return h("div", {},
+    h("h2", {}, "Pause apps while the GPU is busy"),
+    h("p", { class: "muted small" }, "When a game, a render or a program on your step-aside list keeps the GPU busy for " + Math.round(r.after_secs / 60) + " minutes, Forge asks these apps to hold their AI work and free their VRAM. It lets them carry on " + Math.round(r.resume_after_secs / 60) + " minutes after that stops. Short spikes, videos and model work (theirs, Forge's or Open WebUI's) never pause them."),
+    p.apps.length ? now : "",
+    p.apps.map(pauseAppCard),
+    p.apps.length ? h("p", { class: "muted small" }, week) : "",
+    p.history.length ? h("details", {}, h("summary", { class: "small" }, "Last pauses"),
+      h("div", { class: "table-wrap" }, h("table", { class: "small" },
+        h("tr", {}, h("th", {}, "From"), h("th", { class: "num" }, "For"), h("th", {}, "Apps"), h("th", {}, "Why")),
+        p.history.map((s) => h("tr", {}, h("td", {}, pauseWhen(s.from)), h("td", { class: "num" }, hm(Math.round((new Date(s.to) - new Date(s.from)) / 1000))), h("td", {}, s.apps.join(", ")), h("td", {}, s.why)))))) : "",
     add);
 }

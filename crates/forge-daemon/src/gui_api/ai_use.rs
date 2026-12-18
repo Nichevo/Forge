@@ -252,6 +252,7 @@ pub async fn ai_use(State(shared): State<Arc<Shared>>, Query(q): Query<AiUseRang
         "vram_programs": vram_programs,
         "sources": sources,
         "app_logs": app_logs,
+        "pause": super::pause_apps::pause_section(&shared),
     })))
 }
 

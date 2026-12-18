@@ -321,6 +321,12 @@ const HELP = {
     "**Step aside while it works:** while the log shows a call in the last two minutes, Forge pauses its tasks and frees the VRAM its models hold, even when Forge itself is busy on the GPU (when a busy GPU alone can't say who is at work). Calls to cloud models don't count.",
     "When the app's calls line up with a program Forge saw connected to Ollama, Forge treats them as the same app: that program takes the app's name, and its runs show once, from the log. A call that ran out of memory also goes under Problems.",
   ],
+  "Pause apps while the GPU is busy": [
+    "Some apps run local models by themselves, on a timer: a helper that checks for news every hour, say. While you play a game or run a render, Forge can ask them to hold that work and give back the VRAM their models hold.",
+    "**When:** a full-screen app (a game) holds at least 4 GB of VRAM while you are at the PC, or programs that aren't models hold 6 GB and keep the GPU 40% busy while no model is at work (a render), or a program on your step-aside list is in use, or InvokeAI is making images, and that keeps up for 2 minutes. Short spikes, full-screen videos and model work (the app's own, Forge's, Open WebUI's) don't count.",
+    "**Carrying on:** 5 minutes after the heavy use stops, Forge removes the pause and the app starts again within seconds. Each pause also ends by itself 20 minutes after Forge last renewed it (every 5 minutes), so a pause is never left behind if Forge stops. A pause another program asked for is left alone.",
+    "**How:** Forge writes `gpu-pause.json` in the app's folder and deletes it afterwards; the app reports how it is in `gpu-state.json`. Apps can also go in forge.toml as `[[ai_use.pause_apps]]` with `name`, `folder` and `on`; the times and sizes are under `[ai_use.pause]` (`after_secs`, `resume_after_secs`, `min_other_vram_mb`, `min_fullscreen_vram_mb`, `min_gpu_percent`, `hold_minutes`, `stop_now`, `unload`).",
+  ],
   "By job": ["The app's calls by the kind of job it named in its log, with the total and the average time each took."],
   "Why calls failed": ["The app's failed calls by the error it logged, with the model and when it last happened. Errors that say the GPU ran out of memory also show under Problems with model runs."],
   "Containers with AI work": ["Docker containers that use the GPU or call Ollama, or that Forge knows as AI apps (Open WebUI, InvokeAI, ComfyUI…)."],

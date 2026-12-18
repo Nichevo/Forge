@@ -4086,3 +4086,186 @@ async fn racing_needs_a_branch_and_lists_its_racers() {
     assert_eq!(code, 200);
     assert!(r["ports"].is_array());
 }
+
+/// A reading of this PC with the GPU this busy, other programs holding
+/// this much VRAM, and a full-screen app or not.
+fn gpu_reading(util: u32, other_vram: u64, fullscreen: bool) -> forge_core::resources::Reading {
+    forge_core::resources::Reading {
+        at: chrono::Utc::now(),
+        cpu_percent: 5.0,
+        ram_used_mb: 30_000,
+        ram_total_mb: 96_000,
+        net_down_kbps: 0.0,
+        net_up_kbps: 0.0,
+        disk_free_mb: None,
+        gpus: vec![forge_core::monitor::GpuSnapshot {
+            index: 0,
+            name: "GPU".into(),
+            vram_used_mb: other_vram,
+            vram_total_mb: 32_000,
+            util_percent: Some(util),
+            temperature_c: None,
+            power_w: None,
+        }],
+        forge: Default::default(),
+        model_server: Default::default(),
+        others: forge_core::resources::Others {
+            vram_mb: Some(other_vram),
+            fullscreen: fullscreen.then(|| "a full-screen app".to_string()),
+            idle_secs: Some(3),
+            ..Default::default()
+        },
+    }
+}
+
+#[tokio::test]
+async fn apps_are_paused_during_a_game_and_carry_on_after() {
+    let paths = temp_paths("pause-apps");
+    let (base, shared) = start(paths.clone()).await;
+    let token = read_local_token(&paths.data_dir).unwrap();
+    let c = reqwest::Client::new();
+    let get = |path: &str| c.get(format!("{base}{path}")).bearer_auth(&token).send();
+    let post = |path: &str, body: Value| {
+        c.post(format!("{base}{path}"))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+    };
+    let app = paths.data_dir.join("helper-app");
+    std::fs::create_dir_all(&app).unwrap();
+    let t0 = chrono::Utc::now();
+    std::fs::write(
+        app.join("gpu-state.json"),
+        json!({"v": 1, "helper": "0.19.0", "busy": false, "paused": false, "ts": t0.to_rfc3339()})
+            .to_string(),
+    )
+    .unwrap();
+    // Before an app is added, nothing shows.
+    let d: Value = get("/api/ai-use?range=today")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        d["pause"]["apps"].as_array().unwrap().len(),
+        0,
+        "{}",
+        d["pause"]
+    );
+    let r: Value = post(
+        "/api/ai-use/pause-apps",
+        json!({"name": "Helper", "folder": app.display().to_string()}),
+    )
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert!(
+        r["note"].as_str().unwrap().contains("will be paused"),
+        "{r}"
+    );
+    let pause_file = app.join("gpu-pause.json");
+    let at = |s: i64| t0 + chrono::Duration::seconds(s);
+    // A game starts: a minute and a half isn't enough.
+    let game = gpu_reading(95, 9_000, true);
+    for s in (0..=90).step_by(10) {
+        shared.pause_apps_tick(&game, at(s));
+    }
+    assert!(!pause_file.exists());
+    let d: Value = get("/api/ai-use?range=today")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        d["pause"]["heavy"]
+            .as_str()
+            .unwrap()
+            .contains("full-screen"),
+        "{}",
+        d["pause"]
+    );
+    assert!(d["pause"]["paused"].is_null());
+    // Two minutes: paused, signed by Forge, with an end time.
+    for s in (100..=130).step_by(10) {
+        shared.pause_apps_tick(&game, at(s));
+    }
+    let f: Value = serde_json::from_str(&std::fs::read_to_string(&pause_file).unwrap()).unwrap();
+    assert_eq!(f["by"], "Forge", "{f}");
+    assert_eq!(f["now"], true);
+    assert!(f["until"].as_str().is_some());
+    let d: Value = get("/api/ai-use?range=today")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        d["pause"]["apps"][0]["paused_by_forge"], true,
+        "{}",
+        d["pause"]
+    );
+    assert_eq!(d["pause"]["paused"]["apps"][0], "Helper");
+    // The game ends: a minute later still paused, five minutes later not.
+    let quiet = gpu_reading(3, 2_500, false);
+    for s in (140..=200).step_by(10) {
+        shared.pause_apps_tick(&quiet, at(s));
+    }
+    assert!(pause_file.exists());
+    for s in (210..=450).step_by(10) {
+        shared.pause_apps_tick(&quiet, at(s));
+    }
+    assert!(!pause_file.exists());
+    let d: Value = get("/api/ai-use?range=today")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(d["pause"]["paused"].is_null());
+    assert_eq!(
+        d["pause"]["history"][0]["apps"][0], "Helper",
+        "{}",
+        d["pause"]
+    );
+    assert_eq!(d["pause"]["week"]["pauses"], 1);
+    // The helper's own model work keeping the GPU busy never pauses it.
+    let busy = gpu_reading(98, 7_000, false);
+    for s in (460..=800).step_by(10) {
+        std::fs::write(
+            app.join("gpu-state.json"),
+            json!({"v": 1, "busy": true, "model": "devstral:24b", "ts": at(s).to_rfc3339()})
+                .to_string(),
+        )
+        .unwrap();
+        shared.pause_apps_tick(&busy, at(s));
+    }
+    assert!(!pause_file.exists());
+    // Another program's pause is left alone, game or not.
+    std::fs::write(&pause_file, r#"{"by": "Render tool"}"#).unwrap();
+    for s in (810..=1500).step_by(10) {
+        shared.pause_apps_tick(if s < 1000 { &game } else { &quiet }, at(s));
+    }
+    let f: Value = serde_json::from_str(&std::fs::read_to_string(&pause_file).unwrap()).unwrap();
+    assert_eq!(f["by"], "Render tool");
+    // Turned off: never paused.
+    std::fs::remove_file(&pause_file).unwrap();
+    let r = post(
+        "/api/ai-use/pause-apps",
+        json!({"name": "Helper", "on": false}),
+    )
+    .await
+    .unwrap();
+    assert!(r.status().is_success());
+    for s in (1510..=1800).step_by(10) {
+        shared.pause_apps_tick(&game, at(s));
+    }
+    assert!(!pause_file.exists());
+    let r = post("/api/ai-use/pause-apps/remove", json!({"name": "Helper"}))
+        .await
+        .unwrap();
+    assert!(r.status().is_success());
+}

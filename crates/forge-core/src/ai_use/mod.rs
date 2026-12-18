@@ -9,6 +9,7 @@
 //! anywhere.
 
 pub mod applog;
+pub mod pause;
 pub mod probe;
 pub mod sources;
 pub mod tracker;
@@ -40,6 +41,11 @@ pub struct AiUseConfig {
     /// Apps that keep their own AI activity log (`[[ai_use.app_logs]]`).
     /// More can be added in the window.
     pub app_logs: Vec<applog::AppLogConfig>,
+    /// Apps Forge pauses while a game or other heavy GPU work is going on
+    /// (`[[ai_use.pause_apps]]`). More can be added in the window.
+    pub pause_apps: Vec<pause::PausableApp>,
+    /// When Forge pauses them (`[ai_use.pause]`).
+    pub pause: pause::PauseRules,
 }
 
 impl Default for AiUseConfig {
@@ -51,6 +57,8 @@ impl Default for AiUseConfig {
             event_log: true,
             docker: true,
             app_logs: Vec::new(),
+            pause_apps: Vec::new(),
+            pause: Default::default(),
         }
     }
 }

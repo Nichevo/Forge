@@ -461,6 +461,11 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/ai-use/name", post(gui_api::ai_use_name))
         .route("/api/ai-use/logs", post(gui_api::ai_use_log_add))
         .route("/api/ai-use/logs/remove", post(gui_api::ai_use_log_remove))
+        .route("/api/ai-use/pause-apps", post(gui_api::pause_app_add))
+        .route(
+            "/api/ai-use/pause-apps/remove",
+            post(gui_api::pause_app_remove),
+        )
         .route("/api/ai-use/runs.csv", get(gui_api::ai_use_csv))
         .route("/api/activity", get(gui_api::activity))
         .route("/api/activity/year", get(gui_api::year))
