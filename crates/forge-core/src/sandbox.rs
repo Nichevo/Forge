@@ -612,6 +612,15 @@ pub async fn status(bin: &str) -> DockerStatus {
     }
 }
 
+/// How long Forge waits for Docker Desktop to answer after starting it.
+/// Just after Windows starts, Docker Desktop and its WSL engine can take
+/// several minutes.
+pub const DOCKER_START_WAIT: Duration = Duration::from_secs(6 * 60);
+
+/// One start of Docker Desktop at a time: tasks that need it together
+/// wait for the same start instead of each launching it.
+static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Make sure Docker is running, starting Docker Desktop on Windows if it
 /// is installed but not running.
 pub async fn ensure_docker(bin: &str) -> Result<()> {
@@ -619,23 +628,57 @@ pub async fn ensure_docker(bin: &str) -> Result<()> {
     if s.running {
         return Ok(());
     }
+    let _one = STARTING.lock().await;
+    // Another task may have started it while this one waited.
+    let s = status(bin).await;
+    if s.running {
+        return Ok(());
+    }
     #[cfg(windows)]
     if s.installed {
-        let desktop = std::env::var("ProgramFiles")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(r"C:\Program Files"))
-            .join(r"Docker\Docker\Docker Desktop.exe");
-        if desktop.exists() {
+        if let Some(desktop) = docker_desktop_exe() {
+            crate::log_out!("Docker isn't running: starting Docker Desktop");
             let _ = std::process::Command::new(&desktop).spawn();
-            for _ in 0..45 {
+            let tries = DOCKER_START_WAIT.as_secs() / 4;
+            for _ in 0..tries {
                 tokio::time::sleep(Duration::from_secs(4)).await;
                 if status(bin).await.running {
+                    crate::log_out!("Docker is running");
                     return Ok(());
                 }
             }
+            crate::log_err!(
+                "Docker Desktop was started but Docker still isn't answering after {} minutes",
+                DOCKER_START_WAIT.as_secs() / 60
+            );
         }
     }
     bail!("{}", s.problem.unwrap_or_default())
+}
+
+/// Where Docker Desktop is installed, if it is.
+#[cfg(windows)]
+fn docker_desktop_exe() -> Option<PathBuf> {
+    ["ProgramW6432", "ProgramFiles"]
+        .iter()
+        .filter_map(|v| std::env::var(v).ok())
+        .chain(std::iter::once(r"C:\Program Files".to_string()))
+        .map(|d| PathBuf::from(d).join(r"Docker\Docker\Docker Desktop.exe"))
+        .find(|p| p.exists())
+}
+
+/// When Forge starts (after a restart of Windows, say): start Docker
+/// Desktop if it is installed but not running, so scheduled tasks that
+/// use containers find it ready. Returns what happened, for the log.
+pub async fn start_at_launch(bin: &str) -> Option<String> {
+    let s = status(bin).await;
+    if s.running || !s.installed {
+        return None;
+    }
+    Some(match ensure_docker(bin).await {
+        Ok(()) => "Docker wasn't running when Forge started, so Forge started it".into(),
+        Err(e) => format!("Docker wasn't running when Forge started and didn't start: {e:#}"),
+    })
 }
 
 pub async fn image_exists(bin: &str, image: &str) -> bool {

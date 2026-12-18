@@ -109,31 +109,42 @@ pub(super) async fn try_start(
             return Ok(());
         }
     };
-    let choice = match forge_core::router::pick_model(store, &shared.env, &backend, &task).await {
-        Ok(Some(c)) => c,
-        Ok(None) => {
-            match no_model_why(&backend, &cfg).await {
-                // Ollama is starting, busy or off: stay queued and try
-                // again on the next pass instead of stopping for you.
-                NoModel::Retry(why) => shared.set_waiting_reason(task.id, Some(why)),
+    let choice =
+        match forge_core::router::pick_model_explained(store, &shared.env, &backend, &task).await {
+            Ok(Ok(c)) => {
+                no_pick_cleared(task.id);
+                c
+            }
+            Ok(Err(none)) => match no_pick(store, &task, &cfg, none, std::time::Instant::now())? {
+                NoModel::Retry(why) => {
+                    // Ollama is starting, busy or off, or no model fits just
+                    // now: stay queued and try again on the next pass
+                    // instead of stopping for you.
+                    shared.set_waiting_reason(task.id, Some(why));
+                    return Ok(());
+                }
                 NoModel::AskYou(why) => {
+                    no_pick_cleared(task.id);
                     store.add_note(task.id, "forge", "message", &why)?;
                     store.set_task_status(task.id, TaskStatus::Waiting)?;
+                    return Ok(());
                 }
+                NoModel::Fallback(c) => {
+                    no_pick_cleared(task.id);
+                    c
+                }
+            },
+            Err(e) => {
+                store.add_note(
+                    task.id,
+                    "forge",
+                    "message",
+                    &format!("choosing a model: {e:#}"),
+                )?;
+                store.set_task_status(task.id, TaskStatus::Waiting)?;
+                return Ok(());
             }
-            return Ok(());
-        }
-        Err(e) => {
-            store.add_note(
-                task.id,
-                "forge",
-                "message",
-                &format!("choosing a model: {e:#}"),
-            )?;
-            store.set_task_status(task.id, TaskStatus::Waiting)?;
-            return Ok(());
-        }
-    };
+        };
     if *shared.on_hold.locked() {
         shared.set_waiting_reason(
             task.id,
@@ -274,9 +285,7 @@ pub(super) async fn place_on_workers(
         {
             Ok(Some(c)) => c,
             Ok(None) => {
-                why_not.push(match no_model_why(&backend, cfg).await {
-                    NoModel::Retry(why) | NoModel::AskYou(why) => why,
-                });
+                why_not.push(no_model_why(&backend, cfg).await);
                 continue;
             }
             Err(e) => {
@@ -303,12 +312,134 @@ pub(super) async fn place_on_workers(
     Ok(())
 }
 
-/// Why no model could be picked, in plain words, and whether waiting will fix it.
+/// What to do when no model could be picked.
 pub(super) enum NoModel {
-    /// The model list could not be read: try again on the next pass.
+    /// Wait and try again on the next pass, saying why.
     Retry(String),
-    /// Nothing to pick from: only you can fix it.
+    /// Nothing waiting will fix: only you can.
     AskYou(String),
+    /// Go ahead with this model instead.
+    Fallback(forge_core::router::Choice),
+}
+
+/// How long a task keeps trying when models are installed but none can
+/// take it, before it uses the model that did its last run or asks you.
+/// Long enough for Ollama, the GPU and the rest of the PC to settle after
+/// a restart; short enough that a scheduled task isn't hours late.
+pub(super) const NO_PICK_RETRY: Duration = Duration::from_secs(20 * 60);
+
+/// When each queued task first found no model, so it retries for a while
+/// instead of stopping at once.
+static NO_PICK_SINCE: std::sync::Mutex<Option<std::collections::HashMap<i64, std::time::Instant>>> =
+    std::sync::Mutex::new(None);
+
+pub(super) fn no_pick_cleared(task_id: i64) {
+    if let Some(m) = NO_PICK_SINCE.locked().as_mut() {
+        m.remove(&task_id);
+    }
+}
+
+/// When the task first found no model (now, if this is the first time),
+/// and whether this is the first time.
+fn no_pick_since(task_id: i64, now: std::time::Instant) -> (std::time::Instant, bool) {
+    let mut guard = NO_PICK_SINCE.locked();
+    let map = guard.get_or_insert_with(Default::default);
+    let mut first = false;
+    let at = *map.entry(task_id).or_insert_with(|| {
+        first = true;
+        now
+    });
+    (at, first)
+}
+
+/// Decide what a task does when the router picked no model.
+pub(super) fn no_pick(
+    store: &forge_core::store::Store,
+    task: &Task,
+    cfg: &BackendConfig,
+    none: forge_core::router::NoPick,
+    now: std::time::Instant,
+) -> Result<NoModel> {
+    use forge_core::router::NoPick;
+    let at = where_ollama(cfg);
+    Ok(match none {
+        NoPick::NoList(e) => {
+            let (_, first) = no_pick_since(task.id, now);
+            if first {
+                forge_core::log_out!(
+                    "task {}: Ollama on {at} isn't answering ({e}); trying again shortly",
+                    task.id
+                );
+            }
+            NoModel::Retry(format!(
+                "Ollama on {at} isn't answering (it may be starting or busy); trying again shortly"
+            ))
+        }
+        NoPick::NoModels => NoModel::AskYou(format!(
+            "Ollama on {at} has no models yet. Download one in Models, then press Run."
+        )),
+        NoPick::NothingSet => NoModel::AskYou(
+            "Forge couldn't pick a model for this task: the router is off and no model is set. \
+             Choose one in the Model menu above, then press Run."
+                .to_string(),
+        ),
+        NoPick::NoneUsable(why) => {
+            let (since, first) = no_pick_since(task.id, now);
+            if first {
+                forge_core::log_out!("task {}: no model could take it yet: {why}", task.id);
+            }
+            if now.duration_since(since) < NO_PICK_RETRY {
+                return Ok(NoModel::Retry(format!(
+                    "no model on {at} can take it right now ({why}); trying again for up to {} minutes",
+                    NO_PICK_RETRY.as_secs() / 60
+                )));
+            }
+            match last_good_model(store, task)? {
+                Some(m) => {
+                    forge_core::log_out!(
+                        "task {}: still no model after {} minutes, so it uses {m}, which did its last run",
+                        task.id,
+                        NO_PICK_RETRY.as_secs() / 60
+                    );
+                    NoModel::Fallback(forge_core::router::Choice {
+                        why: format!(
+                            "{m} did this work's last run; the router found none that could take it ({why})"
+                        ),
+                        model: m,
+                        skill: String::new(),
+                        trying: false,
+                        ranking: Vec::new(),
+                    })
+                }
+                None => NoModel::AskYou(format!(
+                    "Forge couldn't pick a model for this task ({why}). Choose one in the Model menu \
+                     above, then press Run."
+                )),
+            }
+        }
+    })
+}
+
+/// The model that last finished work like this task: an earlier run of
+/// the same schedule or batch, or of the task itself.
+fn last_good_model(store: &forge_core::store::Store, task: &Task) -> Result<Option<String>> {
+    let mut tasks = match task.batch.as_deref() {
+        Some(b) => store.tasks_in_batch(b)?,
+        None => Vec::new(),
+    };
+    tasks.retain(|t| t.id != task.id);
+    tasks.sort_by_key(|t| std::cmp::Reverse(t.id));
+    for t in std::iter::once(task).chain(tasks.iter()).take(10) {
+        let runs = store.list_runs(Some(t.id))?;
+        if let Some(r) = runs
+            .iter()
+            .filter(|r| r.status == RunStatus::Succeeded && !r.model.is_empty())
+            .max_by_key(|r| r.id)
+        {
+            return Ok(Some(r.model.clone()));
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn where_ollama(cfg: &BackendConfig) -> String {
@@ -319,19 +450,99 @@ pub(super) fn where_ollama(cfg: &BackendConfig) -> String {
     }
 }
 
-pub(super) async fn no_model_why(backend: &Backend, cfg: &BackendConfig) -> NoModel {
+/// Why a worker had no model for a task, in plain words.
+pub(super) async fn no_model_why(backend: &Backend, cfg: &BackendConfig) -> String {
     match backend.list_models().await {
-        Err(_) => NoModel::Retry(format!(
+        Err(_) => format!(
             "Ollama on {} isn't answering (it may be starting or busy); trying again shortly",
             where_ollama(cfg)
-        )),
-        Ok(list) if list.is_empty() => NoModel::AskYou(format!(
+        ),
+        Ok(list) if list.is_empty() => format!(
             "Ollama on {} has no models yet. Download one in Models, then press Run.",
             where_ollama(cfg)
-        )),
-        Ok(_) => NoModel::AskYou(
-            "Forge couldn't pick a model for this task. Choose one in the Model menu above, then press Run."
-                .to_string(),
         ),
+        Ok(_) => "no model there could take it".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use forge_core::router::NoPick;
+    use forge_core::store::{NewTask, Store};
+
+    fn local() -> BackendConfig {
+        serde_json::from_value(serde_json::json!({
+            "name": "local", "kind": "ollama", "url": "http://127.0.0.1:11434"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn no_usable_model_retries_then_uses_the_last_runs_model() {
+        let store = Store::open_in_memory().unwrap();
+        let batch = Some("schedule:news".to_string());
+        let earlier = store
+            .add_task(&NewTask {
+                project: "p".into(),
+                title: "news".into(),
+                batch: batch.clone(),
+                ..Default::default()
+            })
+            .unwrap();
+        let run = store
+            .start_run(earlier.id, "local", "qwen3.8:27b", None)
+            .unwrap();
+        store
+            .finish_run(run, RunStatus::Succeeded, "done", None, None)
+            .unwrap();
+        let t = store
+            .add_task(&NewTask {
+                project: "p".into(),
+                title: "news".into(),
+                batch,
+                ..Default::default()
+            })
+            .unwrap();
+        let none = || NoPick::NoneUsable("gemma4:31b: cannot use tools".into());
+        let start = std::time::Instant::now();
+        assert!(matches!(
+            no_pick(&store, &t, &local(), none(), start).unwrap(),
+            NoModel::Retry(_)
+        ));
+        match no_pick(&store, &t, &local(), none(), start + NO_PICK_RETRY).unwrap() {
+            NoModel::Fallback(c) => assert_eq!(c.model, "qwen3.8:27b"),
+            _ => panic!("expected the last run's model"),
+        }
+        no_pick_cleared(t.id);
+
+        // Nothing to fall back on: it asks you, with the reasons.
+        let lone = store
+            .add_task(&NewTask {
+                project: "p".into(),
+                title: "lone".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(matches!(
+            no_pick(&store, &lone, &local(), none(), start).unwrap(),
+            NoModel::Retry(_)
+        ));
+        match no_pick(&store, &lone, &local(), none(), start + NO_PICK_RETRY).unwrap() {
+            NoModel::AskYou(why) => assert!(why.contains("cannot use tools"), "{why}"),
+            _ => panic!("expected to ask"),
+        }
+        // Ollama not answering never asks you.
+        assert!(matches!(
+            no_pick(
+                &store,
+                &lone,
+                &local(),
+                NoPick::NoList("refused".into()),
+                start + NO_PICK_RETRY * 9
+            )
+            .unwrap(),
+            NoModel::Retry(_)
+        ));
     }
 }

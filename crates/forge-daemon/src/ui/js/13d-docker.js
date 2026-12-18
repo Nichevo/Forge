@@ -126,12 +126,22 @@ function spaceCard() {
       : h("p", { class: "muted small", style: "margin:6px 0 0" }, "Images, containers, volumes and the build cache: how much each takes and how much could go."));
 }
 
+// Start Docker Desktop when Forge starts (after Windows restarts), so
+// scheduled tasks that use containers find it ready.
+function startAtLaunch(d) {
+  const on = d.start_at_launch !== false;
+  const box = h("input", { type: "checkbox", checked: on ? "checked" : null,
+    onchange: act(() => api("POST", "/api/docker/at-start", { on: !on }), on ? "Forge won't start Docker Desktop" : "Forge starts Docker Desktop when it starts") });
+  return h("label", { class: "row small muted", style: "gap:4px;margin:0 0 6px" }, box,
+    "Start Docker Desktop when Forge starts, if it isn't running (so scheduled tasks find it ready after a restart)");
+}
+
 // The section at the top of This PC › Containers.
 async function allContainersSection() {
   let d;
   try { d = await api("GET", "/api/docker"); }
   catch (e) { if (e instanceof NeedToken) throw e; return h("div", { class: "card" }, h("p", { class: "muted" }, e.message)); }
-  if (d.error) return h("div", { class: "card" }, h("h2", { style: "margin-top:0" }, "Every container on this PC"), h("p", { class: "muted" }, d.error));
+  if (d.error) return h("div", { class: "card" }, h("h2", { style: "margin-top:0" }, "Every container on this PC"), h("p", { class: "muted" }, d.error), startAtLaunch(d));
   const shown = d.containers.filter((c) => dock.showForge || !c.forge);
   const forgeCount = d.containers.length - d.containers.filter((c) => !c.forge).length;
   const toggle = h("input", { type: "checkbox", checked: dock.showForge ? "checked" : null, onchange: () => { dock.showForge = !dock.showForge; render(); } });
@@ -141,6 +151,7 @@ async function allContainersSection() {
     h("div", { class: "row small muted", style: "margin-bottom:6px" },
       h("label", { class: "row", style: "gap:4px;margin:0" }, toggle, "Show Forge's own (" + forgeCount + ")"),
       h("span", {}, "Watch tells you when one stops without you, restarts, or comes back.")),
+    startAtLaunch(d),
     shown.length ? h("div", { class: "table-wrap" }, h("table", { class: "hist" },
       h("tr", {}, h("th", {}, "Container"), h("th", {}, "State"), h("th", {}, "Ports"), h("th", {}, "CPU"), h("th", {}, "Memory"), h("th", {}, ""), h("th", {}, "")),
       shown.map((c) => containerRow(c, d)).flat()))

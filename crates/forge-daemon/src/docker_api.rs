@@ -55,7 +55,53 @@ pub async fn list(State(shared): State<Arc<Shared>>) -> ApiResult {
         "updating": updating,
         "vram_needs": containers::vram_needs(&shared.store()?)?,
         "free_vram_mb": free_vram_mb(&shared),
+        "start_at_launch": starts_docker(&shared.store()?),
     })))
+}
+
+/// The setting: start Docker Desktop when Forge starts, if it isn't
+/// running (on unless you turn it off).
+const START_AT_LAUNCH: &str = "docker_at_start";
+
+fn starts_docker(store: &forge_core::store::Store) -> bool {
+    store
+        .get_setting(START_AT_LAUNCH)
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
+/// Turn starting Docker Desktop with Forge on or off.
+pub async fn set_start_at_launch(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Json(b): Json<WatchBody>,
+) -> ApiResult {
+    require_local(&device)?;
+    shared.store()?.set_setting(START_AT_LAUNCH, &json!(b.on))?;
+    Ok(Json(json!({"start_at_launch": b.on})))
+}
+
+/// Once, soon after Forge starts (after Windows restarts, say): start
+/// Docker Desktop if it is installed but not running, so scheduled tasks
+/// and programs kept running in containers find it ready.
+pub(crate) async fn start_docker_at_launch(shared: Arc<Shared>) {
+    // Let the rest of Windows' start-up settle first.
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    let Ok(store) = shared.store() else {
+        return;
+    };
+    if !starts_docker(&store) {
+        return;
+    }
+    let Ok(bin) = docker_bin(&shared) else {
+        return;
+    };
+    drop(store);
+    if let Some(said) = forge_core::sandbox::start_at_launch(&bin).await {
+        forge_core::log_out!("{said}");
+    }
 }
 
 /// Why a container stopped, with its last lines.

@@ -347,6 +347,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
             post(crate::programs_api::start_now),
         )
         .route("/api/docker/space", get(crate::docker_api::space))
+        .route(
+            "/api/docker/at-start",
+            post(crate::docker_api::set_start_at_launch),
+        )
         .route("/api/docker/free", post(crate::docker_api::free))
         .route("/api/docker/:name/why", get(crate::docker_api::why))
         .route("/api/docker/:name/update", post(crate::docker_api::update))
