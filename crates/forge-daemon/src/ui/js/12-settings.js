@@ -4,10 +4,37 @@
 async function updatesPage() {
   let mine = null;
   try { mine = await api("GET", "/api/changelog"); } catch (e) { if (e instanceof NeedToken) throw e; }
+  const earlier = (mine && mine.earlier) || [];
   return h("div", {}, h("h1", {}, "Updates"), updateCard(status),
     mine && mine.notes && h("div", {},
-      h("h2", {}, "What's new in " + mine.version),
-      h("div", { class: "card changelog" }, markdown(mine.notes))));
+      h("h2", {}, "What's new in " + mine.version, mine.date && h("span", { class: "muted changelog-date" }, releaseDay(mine.date))),
+      h("div", { class: "card changelog" }, markdown(mine.notes))),
+    earlier.length > 0 && h("div", {},
+      h("h2", {}, "Earlier updates"),
+      h("p", { class: "muted small" }, earlier.length + " earlier versions, newest first. Open one to read what it changed."),
+      h("div", { id: "earlier-updates" }, earlierUpdates(earlier, 15))));
+}
+
+// "Sat 19 Dec 2026" from "2026-12-19" (noon, so no time zone moves the day).
+function releaseDay(d) {
+  return new Date(d + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+}
+
+// Each earlier version folded to its date and headlines (the bold start of
+// each line), so a long history can be skimmed and opened where it matters.
+function earlierUpdates(list, shown) {
+  const rows = list.slice(0, shown).map((e) => {
+    const heads = [...e.notes.matchAll(/^- \*\*(.+?)\*\*/gm)].map((m) => m[1].replace(/[.:]$/, ""));
+    return h("details", { class: "card changelog-old", "data-keep": "update-" + e.version },
+      h("summary", {},
+        h("b", {}, e.version), " ",
+        h("span", { class: "muted" }, e.date ? releaseDay(e.date) : ""),
+        heads.length > 0 && h("div", { class: "small changelog-heads" }, heads.join(" · "))),
+      h("div", { class: "changelog" }, markdown(e.notes)));
+  });
+  const more = list.length - shown;
+  return [...rows, more > 0 && h("button", { onclick: () => refill(document.getElementById("earlier-updates"), ...earlierUpdates(list, list.length)) },
+    "Show " + more + " older versions")];
 }
 
 // An update started from this window: { from, to, stage, message, log }.

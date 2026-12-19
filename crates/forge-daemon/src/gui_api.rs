@@ -183,25 +183,96 @@ pub async fn rate(
     Ok(Json(json!({"rated": id, "up": b.up})))
 }
 
-/// This version's part of CHANGELOG.md, for Settings › Updates.
+/// CHANGELOG.md, for Settings › Updates: this version's notes and the
+/// ones before it, each with the day it came out.
 const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 
-pub fn changelog_for(version: &str) -> String {
-    let mut out = Vec::new();
-    let mut on = false;
-    for line in CHANGELOG.lines() {
-        if let Some(head) = line.strip_prefix("## ") {
-            on = head.split_whitespace().next() == Some(version);
-            continue;
+/// One version's section of the changelog. A heading reads
+/// `## 0.91.2 (2026-12-19)`; the date may be left off.
+#[derive(Debug, PartialEq)]
+pub struct ChangelogEntry {
+    pub version: String,
+    pub date: Option<String>,
+    pub notes: String,
+}
+
+pub fn changelog_entries(text: &str) -> Vec<ChangelogEntry> {
+    let mut out: Vec<ChangelogEntry> = Vec::new();
+    let mut lines: Vec<&str> = Vec::new();
+    let flush = |out: &mut Vec<ChangelogEntry>, lines: &mut Vec<&str>| {
+        if let Some(last) = out.last_mut() {
+            last.notes = lines.join("\n").trim().to_string();
         }
-        if on {
-            out.push(line);
+        lines.clear();
+    };
+    for line in text.lines() {
+        if let Some(head) = line.strip_prefix("## ") {
+            flush(&mut out, &mut lines);
+            let mut words = head.split_whitespace();
+            let version = words.next().unwrap_or("").to_string();
+            let date = words
+                .next()
+                .map(|d| d.trim_matches(|c| c == '(' || c == ')').to_string())
+                .filter(|d| d.len() == 10 && d.as_bytes()[4] == b'-');
+            out.push(ChangelogEntry {
+                version,
+                date,
+                notes: String::new(),
+            });
+        } else if !out.is_empty() {
+            lines.push(line);
         }
     }
-    out.join("\n").trim().to_string()
+    flush(&mut out, &mut lines);
+    out
 }
 
 pub async fn changelog() -> ApiResult {
     let v = forge_core::update::CURRENT_VERSION;
-    Ok(Json(json!({"version": v, "notes": changelog_for(v)})))
+    let entries = changelog_entries(CHANGELOG);
+    let mine = entries.iter().find(|e| e.version == v);
+    // Versions newer than this one can't be in its own changelog, so
+    // everything listed after this version is what came before it.
+    let earlier: Vec<_> = entries
+        .iter()
+        .skip_while(|e| e.version != v)
+        .skip(1)
+        .map(|e| json!({"version": e.version, "date": e.date, "notes": e.notes}))
+        .collect();
+    Ok(Json(json!({
+        "version": v,
+        "date": mine.and_then(|e| e.date.clone()),
+        "notes": mine.map(|e| e.notes.clone()).unwrap_or_default(),
+        "earlier": earlier,
+    })))
+}
+
+#[cfg(test)]
+mod changelog_tests {
+    use super::*;
+
+    #[test]
+    fn headings_with_and_without_dates() {
+        let e = changelog_entries(
+            "# Changelog\n\nintro\n\n## 0.2.0 (2026-12-19)\n\n- new\n\n## 0.1.0\n- old\n",
+        );
+        assert_eq!(e.len(), 2);
+        assert_eq!(e[0].version, "0.2.0");
+        assert_eq!(e[0].date.as_deref(), Some("2026-12-19"));
+        assert_eq!(e[0].notes, "- new");
+        assert_eq!(e[1].date, None);
+        assert_eq!(e[1].notes, "- old");
+    }
+
+    #[test]
+    fn every_released_version_has_a_date() {
+        for e in changelog_entries(CHANGELOG) {
+            assert!(
+                e.date.is_some(),
+                "## {} needs its date, like ## {} (2026-12-19)",
+                e.version,
+                e.version
+            );
+        }
+    }
 }
