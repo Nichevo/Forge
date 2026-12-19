@@ -72,6 +72,16 @@ pub(crate) fn all_runs(shared: &Shared, since: DateTime<Utc>) -> anyhow::Result<
             .cloned(),
     );
     drop(now);
+    // Work apps report in their gpu-state.json that Ollama can't see.
+    runs.extend(
+        shared
+            .pausing
+            .locked()
+            .own_runs
+            .values()
+            .filter(|r| r.ended_at >= since)
+            .cloned(),
+    );
     runs.sort_by_key(|r| std::cmp::Reverse(r.started_at));
     Ok(runs)
 }

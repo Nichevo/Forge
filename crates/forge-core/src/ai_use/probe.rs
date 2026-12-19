@@ -76,7 +76,10 @@ impl Connections {
     /// Apps connected to `port` now, leaving out Forge itself. Docker's
     /// relay becomes `docker`, resolved by the caller to a container.
     /// Only on Windows (it reads `netstat -ano`, one program start a look); elsewhere, none.
-    pub async fn callers(&mut self, port: u16) -> Result<Vec<Caller>> {
+    /// `known`: process ids apps gave in their gpu-state.json, with the
+    /// app's name; a caller that is one of them, or started by one, takes
+    /// that name (`app:<name>`) instead of its program's ("python.exe").
+    pub async fn callers(&mut self, port: u16, known: &[(u32, String)]) -> Result<Vec<Caller>> {
         if !cfg!(windows) {
             return Ok(Vec::new());
         }
@@ -131,7 +134,10 @@ impl Connections {
                 .iter()
                 .map(|a| a.to_string_lossy().to_string())
                 .collect();
-            let key = if sources::is_docker_relay(&exe) {
+            let owner = known_owner(&self.sys, c.pid, known);
+            let key = if let Some(name) = owner {
+                format!("app:{name}")
+            } else if sources::is_docker_relay(&exe) {
                 "docker".to_string()
             } else {
                 format!("proc:{}", sources::program_key(&exe, &args))
@@ -145,6 +151,20 @@ impl Connections {
         }
         Ok(out)
     }
+}
+
+/// The app a process belongs to: its own id, or a parent's up to four
+/// levels up, among the ids apps gave.
+fn known_owner(sys: &System, pid: u32, known: &[(u32, String)]) -> Option<String> {
+    let mut at = Some(Pid::from_u32(pid));
+    for _ in 0..5 {
+        let p = at?;
+        if let Some((_, name)) = known.iter().find(|(k, _)| *k == p.as_u32()) {
+            return Some(name.clone());
+        }
+        at = sys.process(p).and_then(|x| x.parent());
+    }
+    None
 }
 
 /// Docker's containers, or an error when Docker isn't there.

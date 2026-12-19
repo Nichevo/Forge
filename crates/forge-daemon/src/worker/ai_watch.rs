@@ -263,7 +263,16 @@ impl Watch {
         let callers = if !worth_looking {
             Vec::new()
         } else {
-            match self.conns.callers(self.port).await {
+            // Apps Forge looks after say their process id.
+            let known: Vec<(u32, String)> = shared
+                .pausing
+                .locked()
+                .apps
+                .iter()
+                .filter(|a| a.running)
+                .filter_map(|a| Some((a.state.as_ref()?.pid?, a.app.name.trim().to_string())))
+                .collect();
+            match self.conns.callers(self.port, &known).await {
                 Ok(c) => {
                     if self.tickn % 30 == 1 {
                         set_source(
@@ -696,6 +705,16 @@ fn links_from(counts: &BTreeMap<String, BTreeMap<String, usize>>) -> BTreeMap<St
     for (log, by) in counts {
         if let Some((caller, n)) = by.iter().max_by_key(|(_, n)| **n) {
             if *n >= 3 {
+                out.insert(caller.clone(), log.clone());
+            }
+        }
+        // An app named by its gpu-state.json that is this log's app.
+        let log_name = log.strip_prefix("log:").unwrap_or(log);
+        for caller in by.keys() {
+            if caller
+                .strip_prefix("app:")
+                .is_some_and(|a| forge_core::ai_use::pause::same_app(a, log_name))
+            {
                 out.insert(caller.clone(), log.clone());
             }
         }

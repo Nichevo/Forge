@@ -4424,8 +4424,8 @@ async fn demo_gpu_sharing_for_screenshots() {
         s["ts"] = json!(Utc::now().to_rfc3339());
         std::fs::write(d.join("gpu-state.json"), s.to_string()).unwrap();
     }
-    unsafe { std::env::set_var("LOCALAPPDATA", &local) };
     let (base, shared) = start(paths.clone()).await;
+    shared.set_apps_root(Some(local.clone()));
     demo_ai_use(&shared);
     let store = shared.store().unwrap();
     let now = Utc::now();
@@ -4542,4 +4542,95 @@ async fn demo_gpu_sharing_for_screenshots() {
         .unwrap();
         tokio::time::sleep(std::time::Duration::from_secs(20)).await;
     }
+}
+
+#[tokio::test]
+async fn apps_found_on_the_pc_are_looked_after_and_named() {
+    use chrono::{Duration, Utc};
+    let paths = temp_paths("gpu-found");
+    let (base, shared) = start(paths.clone()).await;
+    let token = read_local_token(&paths.data_dir).unwrap();
+    let c = reqwest::Client::new();
+    let local = paths.data_dir.join("localappdata");
+    let app = local.join("PodcastPlayer");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::create_dir_all(local.join("SomethingElse")).unwrap();
+    let t0 = Utc::now();
+    let at = |s: i64| t0 + Duration::seconds(s);
+    let state = |s: i64| {
+        std::fs::write(
+            app.join("gpu-state.json"),
+            json!({"v": 1, "app": "1.0.3", "busy": true, "engine": "whisper", "model": "large-v3-turbo", "ts": at(s).to_rfc3339()})
+                .to_string(),
+        )
+        .unwrap();
+    };
+    state(0);
+    shared.set_apps_root(Some(local.clone()));
+    let quiet = gpu_reading(3, 2_500, false);
+    shared.pause_apps_tick(&quiet, at(1));
+    let d: Value = c
+        .get(format!("{base}/api/gpu-sharing"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let apps = d["apps"].as_array().unwrap();
+    assert_eq!(apps.len(), 1, "{apps:?}");
+    assert_eq!(apps[0]["name"], "PodcastPlayer");
+    assert_eq!(apps[0]["first"], "app");
+    assert_eq!(d["found"].as_array().unwrap().len(), 0);
+    // A game: paused without anyone pressing Add.
+    let game = gpu_reading(95, 9_000, true);
+    for s in (10..=140).step_by(10) {
+        state(s);
+        shared.pause_apps_tick(&game, at(s));
+    }
+    assert!(app.join("gpu-pause.json").exists());
+    // Its Whisper work counts in AI use under its own name.
+    let d: Value = c
+        .get(format!("{base}/api/ai-use?range=today"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let pp = d["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "PodcastPlayer")
+        .unwrap_or_else(|| panic!("{}", d["apps"]));
+    assert!(pp["seconds"].as_i64().unwrap() >= 120, "{pp}");
+    // Removed: not added again by itself, and not suggested.
+    c.post(format!("{base}/api/ai-use/pause-apps/remove"))
+        .bearer_auth(&token)
+        .json(&json!({"name": "PodcastPlayer"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(!app.join("gpu-pause.json").exists());
+    shared.set_apps_root(Some(local.clone()));
+    shared.pause_apps_tick(&quiet, at(150));
+    let d: Value = c
+        .get(format!("{base}/api/gpu-sharing"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(d["apps"].as_array().unwrap().len(), 0, "{}", d["apps"]);
+    assert_eq!(d["found"][0]["name"], "PodcastPlayer");
+    assert!(!d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["title"].as_str().unwrap().contains("PodcastPlayer")));
 }

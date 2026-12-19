@@ -219,6 +219,8 @@ pub fn app_name(key: &str, names: &BTreeMap<String, String>) -> String {
         _ => {
             if let Some(l) = key.strip_prefix("log:") {
                 l.to_string()
+            } else if let Some(a) = key.strip_prefix("app:") {
+                a.to_string()
             } else if let Some(p) = key.strip_prefix("proc:") {
                 p.to_string()
             } else if let Some(c) = key.strip_prefix("docker:") {
