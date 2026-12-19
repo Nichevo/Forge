@@ -27,9 +27,9 @@ cron.workspace = true
 sha2.workspace = true
 getrandom.workspace = true
 zip.workspace = true
-base64 = "0.22"
-mail-parser = "0.11"
-tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect"] }
+base64 = "0.23"
+mail-parser = "1.0"
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"] }
 portable-pty = "0.9"
 
 [target.'cfg(windows)'.dependencies]
@@ -37,9 +37,9 @@ keyring.workspace = true
 
 [dev-dependencies]
 # Only to build sample files in tests; the readers themselves are in forge-files.
-lopdf = "0.42"
+lopdf = "0.48"
 flate2 = "1"
-cfb = "0.16"
+cfb = "0.17"
 axum.workspace = true
 
 [lints]
