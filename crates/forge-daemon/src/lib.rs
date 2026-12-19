@@ -241,6 +241,8 @@ pub struct Shared {
     pub(crate) ai_now: Mutex<worker::AiNow>,
     /// Apps Forge pauses while the GPU is in heavy use, and how each is.
     pub(crate) pausing: Mutex<worker::PauseNow>,
+    /// Where apps that can be paused keep their folders (`%LOCALAPPDATA%`).
+    pub(crate) apps_root: Mutex<Option<std::path::PathBuf>>,
     /// The latest readings of this PC, newest last (two hours' worth).
     pub(crate) readings: Mutex<std::collections::VecDeque<forge_core::resources::Reading>>,
     /// Why each queued task has not started yet.
@@ -431,6 +433,7 @@ impl Shared {
             readings: Mutex::new(std::collections::VecDeque::new()),
             ai_now: Mutex::new(Default::default()),
             pausing: Mutex::new(Default::default()),
+            apps_root: Mutex::new(std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)),
             building: Mutex::new(std::collections::HashSet::new()),
             waiting_reasons: Mutex::new(HashMap::new()),
             last_start: Mutex::new(HashMap::new()),
@@ -472,6 +475,13 @@ impl Shared {
         now: chrono::DateTime<chrono::Utc>,
     ) {
         worker::pause_for_heavy_use_at(self, r, false, None, now);
+    }
+
+    /// Look for apps that can be paused under `root` instead of
+    /// `%LOCALAPPDATA%`: for tests.
+    pub fn set_apps_root(&self, root: Option<std::path::PathBuf>) {
+        *self.apps_root.locked() = root;
+        self.pausing.locked().reload = true;
     }
 
     /// [`Shared::pause_apps_tick`] while Forge's tasks want the GPU (`wants`

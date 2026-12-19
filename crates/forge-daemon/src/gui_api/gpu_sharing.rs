@@ -61,11 +61,10 @@ fn aside_tone(kind: &str) -> &'static str {
 
 /// Apps on this PC that can be paused (a folder in `%LOCALAPPDATA%` with
 /// a gpu-state.json) and aren't added: (name, folder).
-fn found_on_pc(added: &[String]) -> Vec<(String, String)> {
-    let Some(root) = std::env::var_os("LOCALAPPDATA") else {
+fn found_on_pc(shared: &Shared, added: &[String]) -> Vec<(String, String)> {
+    let Some(root) = crate::worker::apps_root(shared) else {
         return Vec::new();
     };
-    let root = std::path::PathBuf::from(root);
     pause::find_apps(&root)
         .into_iter()
         .filter(|(name, path, _)| {
@@ -73,13 +72,7 @@ fn found_on_pc(added: &[String]) -> Vec<(String, String)> {
             !added.iter().any(|a| a.to_ascii_lowercase() == p)
                 && !added.iter().any(|a| pause::same_app(a, name))
         })
-        .map(|(name, path, _)| {
-            let leaf = path
-                .file_name()
-                .map(|f| f.to_string_lossy().to_string())
-                .unwrap_or_default();
-            (name, format!("%LOCALAPPDATA%\\{leaf}"))
-        })
+        .map(|(name, path, _)| (name, path.display().to_string()))
         .collect()
 }
 
@@ -152,7 +145,7 @@ pub async fn gpu_sharing(
         .iter()
         .flat_map(|(a, _)| [a.name.clone(), a.path().display().to_string()])
         .collect();
-    let found = found_on_pc(&added);
+    let found = found_on_pc(&shared, &added);
 
     // The record.
     let aside_log = forge_core::aside::load(&store);
@@ -295,8 +288,15 @@ pub async fn gpu_sharing(
         .iter()
         .map(|(a, _)| (a.name.clone(), a.first == First::Forge && a.on))
         .collect();
+    // Apps you removed aren't suggested again.
+    let removed = crate::worker::removed_apps(&shared);
+    let suggest: Vec<(String, String)> = found
+        .iter()
+        .filter(|(_, f)| !removed.contains(&f.to_ascii_lowercase()))
+        .cloned()
+        .collect();
     let findings = sharing::findings(
-        &aside_log, &pauses, &misses, &limits, &app_list, &found, now,
+        &aside_log, &pauses, &misses, &limits, &app_list, &suggest, now,
     );
 
     Ok(Json(json!({

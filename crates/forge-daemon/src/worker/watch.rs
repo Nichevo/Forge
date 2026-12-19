@@ -357,6 +357,21 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                     (Some(a), _) => Some(a),
                     (None, l) => l,
                 };
+                // A busy GPU or VRAM that an app Forge looks after says is
+                // its own work: name it rather than "other programs".
+                let why = why.map(|a| {
+                    if a.firm {
+                        return a;
+                    }
+                    let busy = shared.pausing.locked().busy_app();
+                    match busy.filter(|(n, _)| !forge_core::aside::matches(n, &never)) {
+                        Some((name, what)) => forge_core::resources::AsideWhy {
+                            why: format!("{name} is at work{what}, as its gpu-state.json says"),
+                            ..a
+                        },
+                        None => a,
+                    }
+                });
                 // Already stepped aside and unloaded: wait until what was
                 // freed fits again, rather than overfill the GPU.
                 let why = why.or_else(|| {
