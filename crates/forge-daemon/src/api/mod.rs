@@ -471,6 +471,9 @@ pub fn router(shared: Arc<Shared>) -> Router {
             post(gui_api::pause_app_remove),
         )
         .route("/api/ai-use/runs.csv", get(gui_api::ai_use_csv))
+        .route("/api/gpu-sharing", get(gui_api::gpu_sharing))
+        .route("/api/gpu-sharing/rules", post(gui_api::gpu_sharing_rules))
+        .route("/api/gpu-sharing/turn", post(gui_api::gpu_sharing_turn))
         .route("/api/activity", get(gui_api::activity))
         .route("/api/activity/year", get(gui_api::year))
         .route("/api/inbox/read", post(gui_api::inbox_read))

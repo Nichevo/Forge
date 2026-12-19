@@ -21,6 +21,7 @@ use crate::Shared;
 
 mod activity;
 mod ai_use;
+mod gpu_sharing;
 mod inbox;
 mod memory;
 mod pause_apps;
@@ -29,6 +30,7 @@ mod rules;
 mod upkeep;
 pub use activity::*;
 pub use ai_use::*;
+pub use gpu_sharing::*;
 pub use inbox::*;
 pub use memory::*;
 pub use pause_apps::*;
