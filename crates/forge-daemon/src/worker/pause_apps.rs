@@ -49,6 +49,9 @@ pub(crate) struct PauseNow {
     pub wants_gone: Option<DateTime<Utc>>,
     /// What Forge saw at the last reading, for the window's Right now.
     pub seen: Seen,
+    /// Model work apps report in their gpu-state.json that Ollama doesn't
+    /// see (Whisper inside the app), going on now, by key.
+    pub own_runs: HashMap<String, forge_core::ai_use::AiRun>,
 }
 
 /// An app waiting for Forge's tasks.
@@ -81,6 +84,24 @@ pub(crate) const HOLD_WHY: &str = "Forge's tasks need the GPU";
 const WANTS_GONE_SECS: i64 = 60;
 
 impl PauseNow {
+    /// An app Forge looks after that says it is at work now (and isn't
+    /// waiting for Forge): its name, and what it runs.
+    pub fn busy_app(&self) -> Option<(String, String)> {
+        self.apps
+            .iter()
+            .filter(|a| a.running && !self.holds.contains_key(&a.app.key()))
+            .find_map(|a| {
+                let s = a.state.as_ref().filter(|s| s.busy)?;
+                let what = match (&s.model, s.engine.as_ref().or(s.provider.as_ref())) {
+                    (Some(m), Some(e)) => format!(" with {m} ({e})"),
+                    (Some(m), None) => format!(" with {m}"),
+                    (None, Some(e)) => format!(" ({e})"),
+                    (None, None) => String::new(),
+                };
+                Some((a.app.name.trim().to_string(), what))
+            })
+    }
+
     /// The names of apps held for Forge now: Forge doesn't step aside for
     /// the step they are finishing.
     pub fn held_names(&self) -> Vec<String> {
@@ -144,6 +165,85 @@ pub(crate) fn pause_apps(shared: &Shared) -> Vec<(PausableApp, bool)> {
         }
     }
     out
+}
+
+/// The store setting with the folders of apps you removed: Forge doesn't
+/// add them again by itself.
+pub(crate) const PAUSE_APPS_REMOVED_KEY: &str = "ai_use_pause_apps_removed";
+
+/// Where apps that can be paused keep their folder.
+pub(crate) fn apps_root(shared: &Shared) -> Option<std::path::PathBuf> {
+    shared.apps_root.locked().clone()
+}
+
+/// The folders of apps you removed, in lower case.
+pub(crate) fn removed_apps(shared: &Shared) -> Vec<String> {
+    shared
+        .store()
+        .ok()
+        .and_then(|s| s.get_setting(PAUSE_APPS_REMOVED_KEY).ok().flatten())
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
+/// Look after every app on this PC that can be paused (a folder in
+/// `%LOCALAPPDATA%` with a gpu-state.json) without being asked: added as
+/// "App goes first", so it is paused for games and renders and Forge
+/// steps aside while it works. Apps you removed stay removed.
+fn adopt_found(shared: &Shared) {
+    let Some(root) = apps_root(shared) else {
+        return;
+    };
+    let found = pause::find_apps(&root);
+    if found.is_empty() {
+        return;
+    }
+    let known = pause_apps(shared);
+    let removed = removed_apps(shared);
+    let mut list = window_pause_apps(shared);
+    let mut added = Vec::new();
+    for (name, path, state) in found {
+        if state.is_none() {
+            continue;
+        }
+        let folder = path.display().to_string();
+        let here = folder.to_ascii_lowercase();
+        if removed.iter().any(|r| *r == folder.to_ascii_lowercase())
+            || known.iter().any(|(a, _)| {
+                pause::same_app(&a.name, &name)
+                    || a.path().display().to_string().to_ascii_lowercase() == here
+            })
+        {
+            continue;
+        }
+        list.push(PausableApp {
+            name: name.clone(),
+            folder,
+            on: true,
+            first: First::App,
+        });
+        added.push(name);
+    }
+    if added.is_empty() {
+        return;
+    }
+    let saved = shared
+        .store()
+        .and_then(|s| s.set_setting(PAUSE_APPS_KEY, &serde_json::json!(list)));
+    if let Err(e) = saved {
+        forge_core::log_err!("could not add {}: {e:#}", added.join(", "));
+        return;
+    }
+    forge_core::log_err!(
+        "looking after {}: found its gpu-state.json",
+        added.join(", ")
+    );
+    shared.add_notice_as(
+        &format!("GPU: Forge now looks after {}", added.join(", ")),
+        "Found on this PC by its gpu-state.json. It is paused during games and renders, and Forge's tasks step aside while it works. Change who goes first under Settings › GPU sharing.",
+        "swap_horiz",
+        None,
+    );
 }
 
 pub(crate) fn window_pause_apps(shared: &Shared) -> Vec<PausableApp> {
@@ -219,6 +319,7 @@ pub(crate) fn pause_for_heavy_use_at(
     // The list from the store every minute, or at once after a change.
     if p.reload || !p.started || p.ticks.is_multiple_of(30) {
         p.reload = false;
+        adopt_found(shared);
         let list = pause_apps(shared);
         p.apps = list.iter().map(|(a, w)| look(a, *w, now)).collect();
     } else {
@@ -328,7 +429,81 @@ pub(crate) fn pause_for_heavy_use_at(
         }
     }
     forge_first(shared, p, wants.as_deref(), &rules, now);
+    keep_own_runs(shared, p, r, now);
     tidy_expired(&p.apps, now);
+}
+
+/// A run is kept in pieces of at most this long, so a long one shows in
+/// AI use while it goes on.
+const OWN_RUN_PIECE_SECS: i64 = 600;
+
+/// Count the model work an app says it is doing in its gpu-state.json
+/// when Ollama can't see it (PodcastPlayer's Whisper runs inside the app):
+/// kept as AI use runs under the app's name, with the GPU's power.
+fn keep_own_runs(shared: &Shared, p: &mut PauseNow, r: &Reading, now: DateTime<Utc>) {
+    let watts: f64 = r.gpus.iter().filter_map(|g| g.power_w).sum();
+    let mut done = Vec::new();
+    let mut busy_keys = Vec::new();
+    for a in &p.apps {
+        let Some(s) = a.state.as_ref().filter(|s| a.running && s.busy) else {
+            continue;
+        };
+        let engine = s
+            .engine
+            .clone()
+            .or_else(|| s.provider.clone())
+            .unwrap_or_default();
+        // Ollama's calls are seen through Ollama already.
+        if engine.is_empty() || engine.eq_ignore_ascii_case("ollama") {
+            continue;
+        }
+        let key = a.app.key();
+        busy_keys.push(key.clone());
+        let model = s.model.clone().unwrap_or_default();
+        let run = p
+            .own_runs
+            .entry(key.clone())
+            .or_insert_with(|| forge_core::ai_use::AiRun {
+                app: format!("app:{}", a.app.name.trim()),
+                model: model.clone(),
+                source: engine.clone(),
+                started_at: now,
+                ended_at: now,
+                requests: 1,
+                what: format!("{engine} in {}", a.app.name.trim()),
+                outcome: "running".into(),
+                ..Default::default()
+            });
+        let step = (now - run.ended_at).num_milliseconds().clamp(0, 10_000) as f64 / 1000.0;
+        run.energy_wh += watts * step / 3600.0;
+        run.ended_at = now;
+        if !model.is_empty() && !run.model.split(", ").any(|m| m == model) {
+            run.model = format!("{}, {model}", run.model)
+                .trim_start_matches(", ")
+                .into();
+        }
+        if (now - run.started_at).num_seconds() >= OWN_RUN_PIECE_SECS {
+            done.push(key);
+        }
+    }
+    for key in p.own_runs.keys() {
+        if !busy_keys.contains(key) {
+            done.push(key.clone());
+        }
+    }
+    for key in done {
+        let Some(mut run) = p.own_runs.remove(&key) else {
+            continue;
+        };
+        if run.seconds() < 5 {
+            continue;
+        }
+        run.outcome = "done".into();
+        run.ext_key = Some(format!("{}@{}", run.app, run.started_at.timestamp()));
+        if let Err(e) = shared.store().and_then(|s| s.add_ai_run(&run)) {
+            forge_core::log_err!("could not keep {}'s model work: {e:#}", run.app);
+        }
+    }
 }
 
 /// Apps set to "Forge goes first": while Forge's tasks want the GPU, the

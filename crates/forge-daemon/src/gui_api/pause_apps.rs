@@ -161,6 +161,13 @@ pub async fn pause_app_add(
     } else {
         format!("Forge won't pause {}.", app.name)
     };
+    let mut removed = crate::worker::removed_apps(&shared);
+    if removed.contains(&app.folder.trim().to_ascii_lowercase()) {
+        removed.retain(|r| *r != app.folder.trim().to_ascii_lowercase());
+        shared
+            .store()?
+            .set_setting(crate::worker::PAUSE_APPS_REMOVED_KEY, &json!(removed))?;
+    }
     list.push(app);
     shared
         .store()?
@@ -183,6 +190,15 @@ pub async fn pause_app_remove(
     };
     let _ = pause::clear_pause(&app.path());
     list.retain(|a| a.key() != key);
+    // Found on this PC: don't add it again by itself.
+    let mut removed = crate::worker::removed_apps(&shared);
+    let folder = app.folder.trim().to_ascii_lowercase();
+    if !removed.contains(&folder) {
+        removed.push(folder);
+        shared
+            .store()?
+            .set_setting(crate::worker::PAUSE_APPS_REMOVED_KEY, &json!(removed))?;
+    }
     shared
         .store()?
         .set_setting(crate::worker::PAUSE_APPS_KEY, &json!(list))?;

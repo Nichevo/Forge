@@ -6,6 +6,13 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 0.92.2 (2026-12-19)
+
+- **Forge looks after apps it finds without being asked.** An app with a `gpu-state.json` in its own folder under `%LOCALAPPDATA%` (PodcastPlayer, Newsdesk, the newsletter helper) used to wait under **Found on this PC** until you pressed Add, so Forge never paused it. Now Forge adds it by itself as *App goes first*: it is paused during games and renders, and Forge's tasks step aside while it works. A notice says so, and you can change who goes first or remove it under Settings › GPU sharing. An app you remove isn't added again.
+- **Stepping aside names the app.** When a busy GPU or VRAM is the work of an app Forge looks after, Forge says so ("PodcastPlayer is at work with large-v3-turbo (whisper)") instead of "other programs hold 4.8 GB of VRAM".
+- **AI use counts work Ollama can't see.** PodcastPlayer's Whisper runs inside the app, so it never showed in This PC › AI use. Its busy time from gpu-state.json now counts under its own name, with the GPU's power, in pieces of up to 10 minutes so a long run shows while it goes on.
+- **"python.exe" gets its app's name.** An app that gives its process id in gpu-state.json (Newsdesk, the newsletter helper) is named by it when it calls Ollama, including from a child process, rather than shown as python.exe. Its runs before this update keep the old name.
+
 ## 0.92.1 (2026-12-19)
 
 - **Settings › Updates shows every earlier update, with its date.** Below What's new for the version you have, **Earlier updates** lists each version before it, newest first, with the day it came out and its headlines. Open one to read all it changed. The latest 15 show, and **Show older versions** brings the rest. Each heading in the changelog now carries its date, so the GitHub release notes have it too.
