@@ -1,0 +1,434 @@
+//! Settings › GPU sharing: every decision about who may use the GPU, in
+//! one place. Right now (Forge's tasks and each app, with each check as
+//! the reading against its limit), who goes first, a timeline and list of
+//! decisions with the near misses, what a week of them says, and the
+//! limits, changeable here. The decisions are made in
+//! `crate::worker::watch` (Forge stepping aside) and
+//! `crate::worker::pause_apps` (pausing apps).
+
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Duration, Utc};
+use forge_core::ai_use::pause::{self, First, PauseRules};
+use forge_core::ai_use::sharing::{self, AsideTuning};
+use forge_core::ai_use::{self as ai, AiRun};
+use forge_core::resources::fmt_mb;
+
+use super::*;
+
+#[derive(Deserialize)]
+pub struct SharingRange {
+    /// 24h or 7d.
+    #[serde(default)]
+    range: String,
+}
+
+/// One coloured stretch on the timeline.
+fn span(from: DateTime<Utc>, to: DateTime<Utc>, label: &str, tone: &str) -> Value {
+    json!({"from": from, "to": to, "label": label, "tone": tone})
+}
+
+/// Runs merged into stretches: calls less than two minutes apart are one.
+fn stretches(runs: &[&AiRun], tone: &str) -> Vec<Value> {
+    let mut list: Vec<(DateTime<Utc>, DateTime<Utc>, Vec<String>)> = Vec::new();
+    let mut sorted: Vec<&&AiRun> = runs.iter().collect();
+    sorted.sort_by_key(|r| r.started_at);
+    for r in sorted {
+        let end = r.ended_at.max(r.started_at + Duration::seconds(20));
+        match list.last_mut() {
+            Some(l) if r.started_at <= l.1 + Duration::minutes(2) => {
+                l.1 = l.1.max(end);
+                if !r.model.is_empty() && !l.2.contains(&r.model) {
+                    l.2.push(r.model.clone());
+                }
+            }
+            _ => list.push((r.started_at, end, vec![r.model.clone()])),
+        }
+    }
+    list.into_iter()
+        .map(|(f, t, m)| span(f, t, &m.join(", "), tone))
+        .collect()
+}
+
+/// The tone of a step-aside reason: you (a game, your list) or apps.
+fn aside_tone(kind: &str) -> &'static str {
+    match kind {
+        "full-screen" | "listed" | "battery" => "you",
+        "other" | "gpu" => "app",
+        _ => "busy",
+    }
+}
+
+/// Apps on this PC that can be paused (a folder in `%LOCALAPPDATA%` with
+/// a gpu-state.json) and aren't added: (name, folder).
+fn found_on_pc(added: &[String]) -> Vec<(String, String)> {
+    let Some(root) = std::env::var_os("LOCALAPPDATA") else {
+        return Vec::new();
+    };
+    let root = std::path::PathBuf::from(root);
+    pause::find_apps(&root)
+        .into_iter()
+        .filter(|(name, path, _)| {
+            let p = path.display().to_string().to_ascii_lowercase();
+            !added.iter().any(|a| a.to_ascii_lowercase() == p)
+                && !added.iter().any(|a| pause::same_app(a, name))
+        })
+        .map(|(name, path, _)| {
+            let leaf = path
+                .file_name()
+                .map(|f| f.to_string_lossy().to_string())
+                .unwrap_or_default();
+            (name, format!("%LOCALAPPDATA%\\{leaf}"))
+        })
+        .collect()
+}
+
+/// The page.
+pub async fn gpu_sharing(
+    State(shared): State<Arc<Shared>>,
+    Query(q): Query<SharingRange>,
+) -> ApiResult {
+    let now = Utc::now();
+    let hours = if q.range == "7d" { 24 * 7 } else { 24 };
+    let since = now - Duration::hours(hours);
+    let store = shared.store()?;
+    let rules = crate::worker::pause_rules(&shared);
+    let tuning = crate::worker::aside_tuning(&shared);
+    let limits = tuning.apply(&shared.env.config.limits);
+    let section = super::pause_apps::pause_section(&shared);
+
+    // Right now.
+    let reading = shared.readings.locked().back().cloned();
+    let (seen, holds, turns) = {
+        let p = shared.pausing.locked();
+        (p.seen.clone(), p.holds.clone(), p.turns.clone())
+    };
+    let aside_now = shared.stepping_aside.locked().clone();
+    let paused_tasks = shared
+        .running
+        .locked()
+        .values()
+        .filter(|(t, _)| t.paused.is_some())
+        .count();
+    let right_now = reading.as_ref().map(|r| {
+        let g = r.gpus.first();
+        json!({
+            "at": r.at,
+            "gpu_percent": g.and_then(|g| g.util_percent),
+            "vram_used": g.map(|g| fmt_mb(g.vram_used_mb)),
+            "vram_total": g.map(|g| fmt_mb(g.vram_total_mb)),
+            "others_vram": r.others.vram_mb.map(fmt_mb),
+            "models_vram": shared.ai_now.locked().ollama_vram_mb.map(fmt_mb),
+            "fullscreen": r.others.fullscreen,
+            "here": r.others.idle_secs.is_none_or(|s| s < limits.away_minutes.max(1) * 60),
+            "forge": {
+                "stepping_aside": aside_now,
+                "generating": seen.generating,
+                "wants": seen.wants,
+                "paused_tasks": paused_tasks,
+                "checks": sharing::forge_checks(r, &limits, seen.generating, seen.app_work.as_deref()),
+                "after_secs": tuning.after_secs(),
+                "on": limits.step_aside,
+            },
+            "apps_checks": sharing::app_checks(r, &limits, &rules, seen.model_work, seen.making_images),
+        })
+    });
+
+    // The apps, with who goes first and any hold.
+    let all = crate::worker::pause_apps(&shared);
+    let mut apps: Vec<Value> = section["apps"].as_array().cloned().unwrap_or_default();
+    for a in &mut apps {
+        let name = a["name"].as_str().unwrap_or_default().to_string();
+        let key = name.trim().to_ascii_lowercase();
+        let first = all
+            .iter()
+            .find(|(p, _)| p.key() == key)
+            .map_or(First::App, |(p, _)| p.first);
+        a["first"] = json!(first);
+        a["held"] = json!(holds.get(&key));
+        a["turn_until"] = json!(turns.get(&key));
+    }
+    let added: Vec<String> = all
+        .iter()
+        .flat_map(|(a, _)| [a.name.clone(), a.path().display().to_string()])
+        .collect();
+    let found = found_on_pc(&added);
+
+    // The record.
+    let aside_log = forge_core::aside::load(&store);
+    let mut aside_spans: Vec<forge_core::aside::Span> = aside_log.clone();
+    if let Some(open) = shared.aside.locked().so_far(now) {
+        aside_spans.push(open);
+    }
+    let mut pauses = pause::load_log(&store);
+    {
+        let p = shared.pausing.locked();
+        if let Some((why, from)) = &p.open {
+            pauses.push(pause::PauseSpan {
+                from: *from,
+                to: now,
+                why: why.clone(),
+                apps: p.paused_apps.clone(),
+                kind: "heavy".into(),
+            });
+        }
+        for h in p.holds.values() {
+            pauses.push(pause::PauseSpan {
+                from: h.since,
+                to: now,
+                why: h.why.clone(),
+                apps: vec![h.name.clone()],
+                kind: "forge".into(),
+            });
+        }
+    }
+    let misses = pause::load_misses(&store);
+
+    // Timeline lanes.
+    let runs = super::ai_use::all_runs(&shared, since).unwrap_or_default();
+    let names = store.caller_names().unwrap_or_default();
+    let mut lanes: Vec<Value> = Vec::new();
+    let forge_runs: Vec<&AiRun> = runs.iter().filter(|r| r.app == "forge").collect();
+    lanes.push(
+        json!({"name": "Forge's tasks", "kind": "work", "spans": stretches(&forge_runs, "forge")}),
+    );
+    lanes.push(json!({
+        "name": "Forge stepped aside", "kind": "aside",
+        "spans": aside_spans.iter().filter(|s| s.to >= since)
+            .map(|s| span(s.from, s.to, &s.why, aside_tone(&s.kind))).collect::<Vec<_>>(),
+    }));
+    let mut other: BTreeMap<String, Vec<&AiRun>> = BTreeMap::new();
+    for r in runs.iter().filter(|r| r.app != "forge") {
+        other
+            .entry(ai::app_name(&r.app, &names))
+            .or_default()
+            .push(r);
+    }
+    let mut other: Vec<(String, Vec<&AiRun>)> = other.into_iter().collect();
+    other.sort_by_key(|(_, l)| std::cmp::Reverse(l.iter().map(|r| r.seconds()).sum::<i64>()));
+    for (name, list) in other.iter().take(6) {
+        let paused: Vec<Value> = pauses
+            .iter()
+            .filter(|p| p.to >= since && p.apps.iter().any(|a| pause::same_app(a, name)))
+            .map(|p| {
+                span(
+                    p.from,
+                    p.to,
+                    &p.why,
+                    if p.kind == "forge" { "held" } else { "paused" },
+                )
+            })
+            .collect();
+        let mut spans = stretches(list, "app");
+        spans.extend(paused);
+        lanes.push(json!({"name": name, "kind": "app", "spans": spans}));
+    }
+    // Managed apps with no runs in range still get a lane for their pauses.
+    for (a, _) in &all {
+        if other
+            .iter()
+            .take(6)
+            .any(|(n, _)| pause::same_app(n, &a.name))
+        {
+            continue;
+        }
+        let spans: Vec<Value> = pauses
+            .iter()
+            .filter(|p| p.to >= since && p.apps.iter().any(|n| pause::same_app(n, &a.name)))
+            .map(|p| {
+                span(
+                    p.from,
+                    p.to,
+                    &p.why,
+                    if p.kind == "forge" { "held" } else { "paused" },
+                )
+            })
+            .collect();
+        lanes.push(json!({"name": a.name, "kind": "app", "spans": spans}));
+    }
+
+    // Decisions, newest first.
+    let mut decisions: Vec<(DateTime<Utc>, Value)> = Vec::new();
+    for s in aside_spans.iter().filter(|s| s.to >= since) {
+        decisions.push((
+            s.from,
+            json!({
+                "at": s.from, "seconds": s.seconds(), "who": "Forge's tasks",
+                "did": "stepped aside", "why": s.why, "tone": aside_tone(&s.kind),
+                "note": if s.work_waited { "A task waited." } else { "" },
+            }),
+        ));
+    }
+    for p in pauses.iter().filter(|p| p.to >= since) {
+        let forge = p.kind == "forge";
+        decisions.push((
+            p.from,
+            json!({
+                "at": p.from, "seconds": (p.to - p.from).num_seconds().max(0),
+                "who": p.apps.join(", "),
+                "did": if forge { "waited for Forge" } else { "paused" },
+                "why": p.why, "tone": if forge { "held" } else { "paused" }, "note": "",
+            }),
+        ));
+    }
+    for m in misses.iter().filter(|m| m.at >= since) {
+        decisions.push((m.at, json!({
+            "at": m.at, "seconds": m.seconds, "who": "Apps",
+            "did": "not paused", "why": m.why, "tone": "miss",
+            "note": format!("It stopped before the {} it must keep up.", mins(rules.after_secs)),
+        })));
+    }
+    decisions.sort_by_key(|d| std::cmp::Reverse(d.0));
+    let decisions: Vec<Value> = decisions.into_iter().take(300).map(|d| d.1).collect();
+
+    // The week.
+    let week = now - Duration::days(7);
+    let wk_aside: Vec<_> = aside_spans.iter().filter(|s| s.to >= week).collect();
+    let sum = |kind: &str| -> i64 {
+        pauses
+            .iter()
+            .filter(|p| p.to >= week && p.kind == kind)
+            .map(|p| (p.to - p.from).num_seconds().max(0))
+            .sum()
+    };
+    let app_list: Vec<(String, bool)> = all
+        .iter()
+        .map(|(a, _)| (a.name.clone(), a.first == First::Forge && a.on))
+        .collect();
+    let findings = sharing::findings(
+        &aside_log, &pauses, &misses, &limits, &app_list, &found, now,
+    );
+
+    Ok(Json(json!({
+        "now": right_now,
+        "apps": apps,
+        "found": found.iter().map(|(n, f)| json!({"name": n, "folder": f})).collect::<Vec<_>>(),
+        "heavy": section["heavy"], "heavy_since": section["heavy_since"], "paused": section["paused"],
+        "range": {"from": since, "to": now},
+        "lanes": lanes,
+        "decisions": decisions,
+        "week": {
+            "aside_seconds": wk_aside.iter().map(|s| s.seconds()).sum::<i64>(),
+            "aside_times": wk_aside.len(),
+            "aside_waited": wk_aside.iter().filter(|s| s.work_waited).count(),
+            "paused_seconds": sum("heavy"),
+            "held_seconds": sum("forge"),
+            "near_misses": misses.iter().filter(|m| m.at >= week).count(),
+        },
+        "findings": findings,
+        "rules": rules,
+        "rules_default": shared.env.config.ai_use.pause,
+        "limits": {
+            "max_other_vram_mb": limits.max_other_vram_mb,
+            "max_other_gpu_percent": limits.max_other_gpu_percent,
+            "max_other_cpu_percent": limits.max_other_cpu_percent,
+            "aside_after_secs": tuning.after_secs(),
+            "step_aside": limits.step_aside,
+        },
+        "limits_default": {
+            "max_other_vram_mb": shared.env.config.limits.max_other_vram_mb,
+            "max_other_gpu_percent": shared.env.config.limits.max_other_gpu_percent,
+            "max_other_cpu_percent": shared.env.config.limits.max_other_cpu_percent,
+            "aside_after_secs": sharing::ASIDE_AFTER_SECS,
+        },
+    })))
+}
+
+fn mins(secs: u64) -> String {
+    if secs < 120 {
+        format!("{secs} seconds")
+    } else {
+        format!("{} minutes", secs / 60)
+    }
+}
+
+#[derive(Deserialize)]
+pub struct RulesBody {
+    /// Changes to the pause rules (`[ai_use.pause]` names).
+    #[serde(default)]
+    rules: serde_json::Map<String, Value>,
+    /// Changes to Forge's step-aside limits ([`AsideTuning`] names).
+    #[serde(default)]
+    limits: serde_json::Map<String, Value>,
+    /// Go back to forge.toml's values.
+    #[serde(default)]
+    reset: bool,
+}
+
+/// Change the rules from the window. Checked by reading them back.
+pub async fn gpu_sharing_rules(
+    State(shared): State<Arc<Shared>>,
+    Json(b): Json<RulesBody>,
+) -> ApiResult {
+    let store = shared.store()?;
+    if b.reset {
+        store.set_setting(pause::RULES_KEY, &json!({}))?;
+        store.set_setting(sharing::TUNING_KEY, &json!({}))?;
+    } else {
+        if !b.rules.is_empty() {
+            let mut over = store
+                .get_setting(pause::RULES_KEY)?
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            over.extend(b.rules);
+            let over = Value::Object(over);
+            // Must read as rules.
+            let mut base = serde_json::to_value(&shared.env.config.ai_use.pause)
+                .map_err(anyhow::Error::from)?;
+            if let (Some(m), Some(o)) = (base.as_object_mut(), over.as_object()) {
+                for (k, v) in o {
+                    if !m.contains_key(k) {
+                        return Err(anyhow::anyhow!("There is no rule called {k}").into());
+                    }
+                    m.insert(k.clone(), v.clone());
+                }
+            }
+            serde_json::from_value::<PauseRules>(base)
+                .map_err(|e| anyhow::anyhow!("That value doesn't fit: {e}"))?;
+            store.set_setting(pause::RULES_KEY, &over)?;
+        }
+        if !b.limits.is_empty() {
+            let mut over =
+                serde_json::to_value(AsideTuning::load(&store)).map_err(anyhow::Error::from)?;
+            if let Some(m) = over.as_object_mut() {
+                for (k, v) in b.limits {
+                    if !m.contains_key(&k) {
+                        return Err(anyhow::anyhow!("There is no limit called {k}").into());
+                    }
+                    m.insert(k, v);
+                }
+            }
+            let t: AsideTuning = serde_json::from_value(over)
+                .map_err(|e| anyhow::anyhow!("That value doesn't fit: {e}"))?;
+            store.set_setting(
+                sharing::TUNING_KEY,
+                &serde_json::to_value(t).map_err(anyhow::Error::from)?,
+            )?;
+        }
+    }
+    let mut p = shared.pausing.locked();
+    p.rules = None;
+    p.tuning = None;
+    p.reload = true;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+pub struct TurnBody {
+    name: String,
+}
+
+/// Let an app waiting for Forge have its turn now.
+pub async fn gpu_sharing_turn(
+    State(shared): State<Arc<Shared>>,
+    Json(b): Json<TurnBody>,
+) -> ApiResult {
+    let key = b.name.trim().to_ascii_lowercase();
+    let rules = crate::worker::pause_rules(&shared);
+    let mut p = shared.pausing.locked();
+    let until = Utc::now() + Duration::minutes(rules.turn_minutes.max(5) as i64);
+    p.turns.insert(key, until);
+    Ok(Json(
+        json!({"ok": true, "note": format!("{} has the GPU for {} minutes; Forge steps aside while it works.", b.name.trim(), rules.turn_minutes.max(5))}),
+    ))
+}

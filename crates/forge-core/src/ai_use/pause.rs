@@ -53,6 +53,22 @@ pub struct PausableApp {
     /// Pause it while the GPU is in heavy use. Off keeps it listed (and
     /// its state shown) without Forge ever pausing it.
     pub on: bool,
+    /// Who goes first when the app and Forge's tasks both want the GPU.
+    pub first: First,
+}
+
+/// Who goes first when an app and Forge's tasks both want the GPU. You
+/// (a game, a render) always come before both.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum First {
+    /// The app: Forge steps aside while it works (as before).
+    #[default]
+    App,
+    /// Forge: while Forge's tasks run, the app finishes the step it is on
+    /// and then waits, though never longer than
+    /// [`PauseRules::forge_first_max_minutes`] in one go.
+    Forge,
 }
 
 impl Default for PausableApp {
@@ -61,6 +77,7 @@ impl Default for PausableApp {
             name: String::new(),
             folder: String::new(),
             on: true,
+            first: First::App,
         }
     }
 }
@@ -102,6 +119,12 @@ pub struct PauseRules {
     pub stop_now: bool,
     /// Ask the app to unload its models so their VRAM is free.
     pub unload: bool,
+    /// An app set to "Forge goes first" waits at most this long in one go
+    /// while Forge's tasks run...
+    pub forge_first_max_minutes: u64,
+    /// ...then gets this long to catch up, with Forge stepping aside for
+    /// it, before Forge may hold it again.
+    pub turn_minutes: u64,
 }
 
 impl Default for PauseRules {
@@ -115,6 +138,8 @@ impl Default for PauseRules {
             hold_minutes: 20,
             stop_now: true,
             unload: true,
+            forge_first_max_minutes: 120,
+            turn_minutes: 30,
         }
     }
 }
@@ -200,11 +225,18 @@ pub struct Pauser {
     pub paused: Option<(String, DateTime<Utc>)>,
     /// When Forge last wrote the pause files.
     pub written: Option<DateTime<Utc>>,
+    /// The reason last seen, for a stretch that ends too soon.
+    pub last_why: Option<String>,
+    /// A stretch of heavy use that ended before it paused anything: what
+    /// it was and how long it lasted. The caller takes it.
+    pub missed: Option<(String, DateTime<Utc>, i64)>,
 }
 
 /// A gap in heavy use shorter than this (a loading screen, a menu) keeps
 /// the stretch going.
 const GAP_SECS: i64 = 20;
+/// Heavy use shorter than this isn't kept as a near miss: a moment.
+const MISS_SECS: i64 = 20;
 
 impl Pauser {
     pub fn step(&mut self, now: DateTime<Utc>, why: Option<&str>, rules: &PauseRules) -> Step {
@@ -215,9 +247,11 @@ impl Pauser {
                     .last_seen
                     .is_none_or(|l| (now - l).num_seconds() > GAP_SECS)
                 {
+                    self.note_missed();
                     self.seen_since = Some(now);
                 }
                 self.last_seen = Some(now);
+                self.last_why = Some(w.to_string());
                 if self.paused.is_some() {
                     return self.extend(now, rules);
                 }
@@ -234,6 +268,7 @@ impl Pauser {
                     .last_seen
                     .is_some_and(|l| (now - l).num_seconds() > GAP_SECS)
                 {
+                    self.note_missed();
                     self.seen_since = None;
                 }
                 if self.paused.is_none() {
@@ -249,6 +284,19 @@ impl Pauser {
                 self.extend(now, rules)
             }
         }
+    }
+
+    /// The stretch just ended: if it never paused anything and lasted at
+    /// least [`MISS_SECS`], keep it as a near miss.
+    fn note_missed(&mut self) {
+        if let (None, Some(from), Some(to)) = (&self.paused, self.seen_since, self.last_seen) {
+            let secs = (to - from).num_seconds();
+            if secs >= MISS_SECS {
+                let why = self.last_why.clone().unwrap_or_default();
+                self.missed = Some((why, from, secs));
+            }
+        }
+        self.seen_since = None;
     }
 
     /// Push the pause's end on once a quarter of it has gone by.
@@ -293,7 +341,26 @@ pub fn write_pause(
     rules: &PauseRules,
 ) -> anyhow::Result<()> {
     let until = now + Duration::minutes(rules.hold_minutes.max(4) as i64);
-    let body = serde_json::to_vec_pretty(&pause_body(reason, until, rules))?;
+    write_body(folder, &pause_body(reason, until, rules))
+}
+
+/// Pause an app for Forge's own tasks: it finishes the step it is on
+/// first (`now: false`), then frees its VRAM.
+pub fn write_hold(
+    folder: &Path,
+    reason: &str,
+    now: DateTime<Utc>,
+    rules: &PauseRules,
+) -> anyhow::Result<()> {
+    let until = now + Duration::minutes(rules.hold_minutes.max(4) as i64);
+    let mut body = pause_body(reason, until, rules);
+    body["now"] = json!(false);
+    body["unload"] = json!(true);
+    write_body(folder, &body)
+}
+
+fn write_body(folder: &Path, body: &Value) -> anyhow::Result<()> {
+    let body = serde_json::to_vec_pretty(body)?;
     let tmp = folder.join(format!("{PAUSE_FILE}.forge-tmp"));
     std::fs::write(&tmp, body)?;
     std::fs::rename(&tmp, folder.join(PAUSE_FILE))?;
@@ -367,10 +434,14 @@ pub fn clear_pause(folder: &Path) -> anyhow::Result<bool> {
 pub struct AppState {
     pub v: u32,
     pub helper: Option<String>,
+    /// The app's name (Newsdesk) or its version (PodcastPlayer).
+    pub app: Option<String>,
     pub pid: Option<u32>,
     pub busy: bool,
     pub busy_since: Option<String>,
     pub provider: Option<String>,
+    /// What runs: `whisper` or `ollama` (PodcastPlayer).
+    pub engine: Option<String>,
     pub model: Option<String>,
     pub paused: bool,
     pub paused_by: Option<String>,
@@ -387,6 +458,22 @@ impl AppState {
             .as_deref()
             .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
             .map(|t| t.with_timezone(&Utc))
+    }
+
+    /// The app's version: `helper`, or `app` when that is a version.
+    pub fn version(&self) -> Option<String> {
+        self.helper.clone().or_else(|| {
+            self.app
+                .clone()
+                .filter(|a| a.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        })
+    }
+
+    /// The app's own name for itself, when `app` is a name.
+    pub fn name(&self) -> Option<String> {
+        self.app
+            .clone()
+            .filter(|a| !a.chars().next().is_some_and(|c| c.is_ascii_digit()))
     }
 
     /// The app is running: it rewrites the file at least once a minute.
@@ -410,6 +497,95 @@ pub struct PauseSpan {
     pub why: String,
     /// The apps paused.
     pub apps: Vec<String>,
+    /// `heavy` (a game, a render: you came first) or `forge` (the app was
+    /// set to let Forge's tasks go first).
+    #[serde(default = "heavy")]
+    pub kind: String,
+}
+
+fn heavy() -> String {
+    "heavy".into()
+}
+
+/// Heavy GPU use that stopped before it paused anything, for the window:
+/// so you can see what Forge chose not to act on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NearMiss {
+    pub at: DateTime<Utc>,
+    pub seconds: i64,
+    pub why: String,
+}
+
+/// Settings key of the near misses.
+pub const MISS_KEY: &str = "app_pause_near_misses";
+
+pub fn load_misses(store: &crate::store::Store) -> Vec<NearMiss> {
+    store
+        .get_setting(MISS_KEY)
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
+pub fn keep_miss(store: &crate::store::Store, m: NearMiss) -> anyhow::Result<()> {
+    let mut log = load_misses(store);
+    log.push(m);
+    let over = log.len().saturating_sub(KEEP);
+    log.drain(..over);
+    store.set_setting(MISS_KEY, &serde_json::to_value(&log)?)
+}
+
+/// Settings key of the rules changed in the window (over `[ai_use.pause]`).
+pub const RULES_KEY: &str = "gpu_sharing_rules";
+
+/// The rules in force: forge.toml's, with the window's changes on top.
+pub fn rules_in_force(store: Option<&crate::store::Store>, config: &PauseRules) -> PauseRules {
+    let Some(over) = store.and_then(|s| s.get_setting(RULES_KEY).ok().flatten()) else {
+        return config.clone();
+    };
+    let mut v = serde_json::to_value(config).unwrap_or(Value::Null);
+    if let (Some(base), Some(over)) = (v.as_object_mut(), over.as_object()) {
+        for (k, x) in over {
+            if base.contains_key(k) {
+                base.insert(k.clone(), x.clone());
+            }
+        }
+    }
+    serde_json::from_value(v).unwrap_or_else(|_| config.clone())
+}
+
+/// Two names for one app ("Newsletter helper", "Newsletterhelper",
+/// "newsletter-helper.exe"): letters and digits only, one inside the other.
+pub fn same_app(a: &str, b: &str) -> bool {
+    let norm = |s: &str| -> String {
+        let s = s.trim().to_ascii_lowercase();
+        let s = s.strip_suffix(".exe").unwrap_or(&s).to_string();
+        s.chars().filter(|c| c.is_ascii_alphanumeric()).collect()
+    };
+    let (a, b) = (norm(a), norm(b));
+    a.len() >= 3 && b.len() >= 3 && (a.contains(&b) || b.contains(&a))
+}
+
+/// Folders under `root` (one level down) with a `gpu-state.json`: apps
+/// that can be paused, found without being told where they are.
+pub fn find_apps(root: &Path) -> Vec<(String, PathBuf, Option<AppState>)> {
+    let Ok(dir) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for e in dir.flatten() {
+        let path = e.path();
+        if !path.join(STATE_FILE).is_file() {
+            continue;
+        }
+        let state = read_state(&path);
+        // The folder's name: the app's own is often a lower-case id.
+        let name = e.file_name().to_string_lossy().to_string();
+        out.push((name, path, state));
+    }
+    out.sort_by_key(|a| a.0.to_ascii_lowercase());
+    out
 }
 
 /// Settings key of the history.

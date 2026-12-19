@@ -471,7 +471,18 @@ impl Shared {
         r: &forge_core::resources::Reading,
         now: chrono::DateTime<chrono::Utc>,
     ) {
-        worker::pause_for_heavy_use_at(self, r, false, now);
+        worker::pause_for_heavy_use_at(self, r, false, None, now);
+    }
+
+    /// [`Shared::pause_apps_tick`] while Forge's tasks want the GPU (`wants`
+    /// names them): for tests.
+    pub fn pause_apps_tick_wanting(
+        &self,
+        r: &forge_core::resources::Reading,
+        wants: Option<&str>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) {
+        worker::pause_for_heavy_use_at(self, r, false, wants.map(str::to_string), now);
     }
 
     /// Add a reading of this PC, as the sampler does: for tests and the

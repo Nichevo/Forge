@@ -11,6 +11,7 @@
 pub mod applog;
 pub mod pause;
 pub mod probe;
+pub mod sharing;
 pub mod sources;
 pub mod tracker;
 

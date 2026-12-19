@@ -4,6 +4,16 @@ What changed in each version of Forge, newest first. Each release's notes on
 GitHub, and the **What's new** section in Settings › Updates, come from this
 file, so every pull request adds its lines under the version it will ship in.
 
+## 0.92.0
+
+- **Settings › GPU sharing: every decision about the graphics card in one place.** Forge decides every 2 seconds whether its own tasks step aside and whether apps that can wait should pause. The new tab shows it all so you can check each decision was the right one:
+  - **Right now**: you, Forge's tasks and each app, each with what it is doing and why. **Why** opens every check Forge makes, as the reading now against its limit, with the ones that are met marked.
+  - **Who goes first**: you always come first (games, renders, InvokeAI images, your step-aside list). For each app, pick **App goes first** (as before: Forge steps aside while it works), **Forge goes first** or **Never pause it**. With Forge goes first, while Forge's tasks run the app finishes the step it is on (`"now": false`), then waits and frees its VRAM. It carries on a minute after they finish. It never waits longer than 2 hours in one go, then gets a 30-minute turn, and **Let it run now** gives it one at once. Forge doesn't step aside for the step a held app is finishing.
+  - **Decisions**: a 24-hour or 7-day timeline with a lane for Forge's tasks, Forge stepping aside and each app (its model work, its pauses, its waits for Forge), and a list of every decision with its reason and length. It also lists the near misses: heavy use that stopped before it was long enough to pause anything.
+  - **Worth a look**: what the last week says. Examples: time lost stepping aside for a few GB of VRAM that is likely just the desktop and a browser, many short stretches of stepping aside, an app Forge kept waiting for, or apps found on the PC but not added. Each comes with a one-press change.
+  - **Sharing limits**: the limits behind each decision, changeable here, with forge.toml's value shown beside any you change and a button to go back. This adds how long a busy GPU, VRAM or another app's model call must keep up before Forge steps aside (20 seconds, as before).
+- **Apps are found by their files.** A folder in `%LOCALAPPDATA%` with a `gpu-state.json` shows under **Found on this PC** with an Add button. Apps whose state file uses `app` and `engine` (a podcast player running Whisper, say) show their version and what they run.
+
 ## 0.91.2
 
 - **Forge no longer starts its own Ollama ahead of the Ollama app after a restart.** With Ollama on This PC › Programs, Forge looked 15 seconds after it started and, not seeing Ollama yet, ran a bare `ollama serve`. That can beat the Ollama app, which starts at sign-in and passes on its settings: where your models are kept, who may connect, the context length. A server without them can see few or none of your models, or be unreachable to other apps such as a newsletter helper. Now, for the first 3 minutes after Windows starts, Forge leaves programs to start by themselves and only then starts the ones still missing. When it does start Ollama on Windows, it starts the Ollama app, not a bare server.
