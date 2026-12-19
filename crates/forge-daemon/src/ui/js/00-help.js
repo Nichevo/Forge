@@ -6,6 +6,26 @@
 // do and when to use them.
 
 const HELP = {
+  // Settings › GPU sharing
+  "GPU sharing": [
+    "One place for every decision about who may use the graphics card. Forge looks every 2 seconds: it steps its own tasks aside for you and for apps that go first, and asks apps that can wait (they keep a **gpu-state.json** and read a **gpu-pause.json**) to pause.",
+  ],
+  "Right now": [
+    "What each party is doing this moment: you, Forge's tasks and each app Forge looks after. **Why** opens every check Forge makes, the reading now against its limit; a **yes** is a check that is met. One met check is enough, once it has kept up long enough.",
+  ],
+  "Who goes first": [
+    "You always come first: a game, a render or a program on your step-aside list pauses every app that is on, and Forge's tasks step aside. For each app, pick **App goes first** (Forge's tasks step aside while it works), **Forge goes first** (it finishes the step it is on, then waits while Forge's tasks run, and gets a turn after waiting the longest time you set) or **Never pause it**.",
+    "**Let it run now** gives an app that is waiting for Forge its turn at once.",
+  ],
+  "Decisions": [
+    "Every time Forge stepped aside, paused an app or held one for its own tasks, with why and for how long. **Not paused** is heavy GPU use that stopped before it had kept up long enough: proof that short spikes are left alone. Point at the timeline for details.",
+  ],
+  "Worth a look": [
+    "What the last 7 days of decisions say about the limits: time lost to everyday VRAM use, lots of short stretches, an app Forge kept waiting for. A button makes the suggested change; you can always change it back under Sharing limits.",
+  ],
+  "Sharing limits": [
+    "The limits behind each decision. They start as forge.toml's ([limits] and [ai_use.pause]); a change here is kept on this PC and takes effect at the next reading. **Back to forge.toml's values** undoes every change made here.",
+  ],
   // Projects
   "Project summary": [
     "A short living page for this project: **Key facts** (how it runs, where things are, what it is for), **What's been learned** and **Open questions**. A local model rewrites it after work in the project finishes, when the folder's git history or its docs packs change, and only while the PC is quiet. Every task in the project reads it first, before memory facts and past tasks.",
