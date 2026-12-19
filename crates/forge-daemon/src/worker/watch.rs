@@ -94,10 +94,24 @@ pub(crate) fn models_others_use(shared: &Shared) -> Vec<String> {
         .collect()
 }
 
-/// Readings in a row (two seconds apart) a busy CPU or GPU must keep up
-/// before Forge steps aside for it: a moment's spike (a page loading, a
-/// model warming up, a quick question in another app) is not a reason.
-const BUSY_HITS: u32 = 10;
+/// Forge's tasks on this PC that want the GPU now (running, or paused to
+/// step aside; not waiting for your answer): the first, in words.
+fn forge_wants(shared: &Shared) -> Option<String> {
+    let config = &shared.env.config;
+    let running = shared.running.locked();
+    let mut list: Vec<&RunningTask> = running
+        .values()
+        .map(|(t, _)| t)
+        .filter(|t| !t.waiting && config.find(&t.backend).is_none_or(|b| b.is_local()))
+        .collect();
+    list.sort_by_key(|t| t.task_id);
+    let first = list.first()?;
+    let more = match list.len() {
+        1 => String::new(),
+        n => format!(" and {} more", n - 1),
+    };
+    Some(format!("#{} \"{}\"{more}", first.task_id, first.title))
+}
 
 /// When the GPU is busy with another app's model work that Forge can name
 /// (Open WebUI through Ollama, InvokeAI), say so instead of "something
@@ -154,13 +168,21 @@ fn name_gpu_users(shared: &Shared, a: &forge_core::resources::AsideWhy) -> Strin
 /// An app whose own AI activity log shows it at work, when you let Forge
 /// step aside for it: a firm reason, even while Forge itself is using the
 /// GPU (when a busy GPU can't tell who is at work).
-fn log_aside(shared: &Shared) -> Option<forge_core::resources::AsideWhy> {
+fn log_aside(shared: &Shared, held: &[String]) -> Option<forge_core::resources::AsideWhy> {
     let now = Utc::now();
     let busy = shared.ai_now.locked().log_busy.clone();
-    let (r, _) = busy.iter().find(|(r, step)| {
-        *step && (now - r.ended_at).num_seconds() < crate::worker::LOG_BUSY_SECS
+    let is_held = |name: &str| {
+        held.iter()
+            .any(|h| forge_core::ai_use::pause::same_app(h, name))
+    };
+    let (r, name) = busy.iter().find_map(|(r, step)| {
+        let name = forge_core::ai_use::app_name(&r.app, &Default::default());
+        (*step
+            && (now - r.ended_at).num_seconds() < crate::worker::LOG_BUSY_SECS
+            && !is_held(&name)
+            && !is_held(&r.app))
+        .then(|| (r.clone(), name))
     })?;
-    let name = forge_core::ai_use::app_name(&r.app, &Default::default());
     Some(forge_core::resources::AsideWhy {
         why: format!(
             "{name} is at work with {} (seen in its AI activity log)",
@@ -178,8 +200,12 @@ fn log_aside(shared: &Shared) -> Option<forge_core::resources::AsideWhy> {
 /// sharing the GPU with it slows both to a crawl), or an app asking Ollama
 /// for a model that isn't Forge's in the last 15 s (once it keeps up, like
 /// a busy GPU). Apps on the never-step-aside list are left out.
-fn apps_aside(shared: &Shared, never: &[String]) -> Option<forge_core::resources::AsideWhy> {
-    if let Some(l) = log_aside(shared) {
+fn apps_aside(
+    shared: &Shared,
+    never: &[String],
+    held: &[String],
+) -> Option<forge_core::resources::AsideWhy> {
+    if let Some(l) = log_aside(shared, held) {
         return Some(l);
     }
     let recent = Utc::now() - chrono::Duration::seconds(15);
@@ -202,6 +228,12 @@ fn apps_aside(shared: &Shared, never: &[String]) -> Option<forge_core::resources
     for r in &runs {
         let name = forge_core::ai_use::app_name(&r.app, &names);
         if forge_core::aside::matches(&name, never) || forge_core::aside::matches(&r.app, never) {
+            continue;
+        }
+        if held.iter().any(|h| {
+            forge_core::ai_use::pause::same_app(h, &name)
+                || forge_core::ai_use::pause::same_app(h, &r.app)
+        }) {
             continue;
         }
         let with = if r.model.is_empty() {
@@ -290,7 +322,8 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
             // Readings since the last minute was kept (This PC > Over time).
             let mut minute: Vec<forge_core::resources::Reading> = Vec::new();
             loop {
-                let limits = &shared.env.config.limits;
+                let tuning = aside_tuning(&shared);
+                let limits = &tuning.apply(&shared.env.config.limits);
                 let mut list = limits.step_aside_for.clone();
                 list.extend(shared.step_aside_list.locked().iter().cloned());
                 let mut r = sampler.read(&list, limits.lower_model_priority);
@@ -312,7 +345,12 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                     .values()
                     .any(|(t, _)| t.paused.is_none())
                     || forge_core::backend::own_model_work(Duration::from_secs(6));
-                let apps = apps_aside(&shared, &never).filter(|_| limits.step_aside);
+                // Apps waiting for Forge finish the step they are on: not
+                // a reason to step aside for them.
+                let held = shared.pausing.locked().held_names();
+                let apps = apps_aside(&shared, &never, &held).filter(|_| limits.step_aside);
+                shared.pausing.locked().seen.app_work = apps.as_ref().map(|a| a.why.clone());
+                let wants = forge_wants(&shared);
                 let why = match (r.step_aside_why(limits, generating), apps) {
                     (Some(a), _) if a.firm => Some(a),
                     (_, Some(l)) if l.firm => Some(l),
@@ -335,7 +373,7 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                 });
                 // Apps that run models on a timer: pause them while a game
                 // or a render keeps the GPU busy.
-                pause_for_heavy_use(&shared, &r, generating);
+                pause_for_heavy_use(&shared, &r, generating, wants);
                 let named = why.as_ref().map(|a| name_gpu_users(&shared, a));
                 {
                     let mut now = shared.stepping_aside.locked();
@@ -343,7 +381,11 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                         Some(a) => {
                             clear = 0;
                             hits += 1;
-                            let need = if a.firm { 2 } else { BUSY_HITS };
+                            let need = if a.firm {
+                                2
+                            } else {
+                                (tuning.after_secs() / 2).max(2) as u32
+                            };
                             if hits >= need || now.is_some() {
                                 *now = named;
                             }

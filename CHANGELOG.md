@@ -6,9 +6,19 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
-## 0.91.3 (2026-12-19)
+## 0.92.1 (2026-12-19)
 
 - **Settings › Updates shows every earlier update, with its date.** Below What's new for the version you have, **Earlier updates** lists each version before it, newest first, with the day it came out and its headlines. Open one to read all it changed. The latest 15 show, and **Show older versions** brings the rest. Each heading in the changelog now carries its date, so the GitHub release notes have it too.
+
+## 0.92.0 (2026-12-19)
+
+- **Settings › GPU sharing: every decision about the graphics card in one place.** Forge decides every 2 seconds whether its own tasks step aside and whether apps that can wait should pause. The new tab shows it all so you can check each decision was the right one:
+  - **Right now**: you, Forge's tasks and each app, each with what it is doing and why. **Why** opens every check Forge makes, as the reading now against its limit, with the ones that are met marked.
+  - **Who goes first**: you always come first (games, renders, InvokeAI images, your step-aside list). For each app, pick **App goes first** (as before: Forge steps aside while it works), **Forge goes first** or **Never pause it**. With Forge goes first, while Forge's tasks run the app finishes the step it is on (`"now": false`), then waits and frees its VRAM. It carries on a minute after they finish. It never waits longer than 2 hours in one go, then gets a 30-minute turn, and **Let it run now** gives it one at once. Forge doesn't step aside for the step a held app is finishing.
+  - **Decisions**: a 24-hour or 7-day timeline with a lane for Forge's tasks, Forge stepping aside and each app (its model work, its pauses, its waits for Forge), and a list of every decision with its reason and length. It also lists the near misses: heavy use that stopped before it was long enough to pause anything.
+  - **Worth a look**: what the last week says. Examples: time lost stepping aside for a few GB of VRAM that is likely just the desktop and a browser, many short stretches of stepping aside, an app Forge kept waiting for, or apps found on the PC but not added. Each comes with a one-press change.
+  - **Sharing limits**: the limits behind each decision, changeable here, with forge.toml's value shown beside any you change and a button to go back. This adds how long a busy GPU, VRAM or another app's model call must keep up before Forge steps aside (20 seconds, as before).
+- **Apps are found by their files.** A folder in `%LOCALAPPDATA%` with a `gpu-state.json` shows under **Found on this PC** with an Add button. Apps whose state file uses `app` and `engine` (a podcast player running Whisper, say) show their version and what they run.
 
 ## 0.91.2 (2026-12-19)
 

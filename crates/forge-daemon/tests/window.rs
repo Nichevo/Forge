@@ -4269,3 +4269,277 @@ async fn apps_are_paused_during_a_game_and_carry_on_after() {
         .unwrap();
     assert!(r.status().is_success());
 }
+
+#[tokio::test]
+async fn forge_goes_first_holds_an_app_and_gives_it_a_turn() {
+    let paths = temp_paths("gpu-sharing");
+    let (base, shared) = start(paths.clone()).await;
+    let token = read_local_token(&paths.data_dir).unwrap();
+    let c = reqwest::Client::new();
+    let get = |path: &str| c.get(format!("{base}{path}")).bearer_auth(&token).send();
+    let post = |path: &str, body: Value| {
+        c.post(format!("{base}{path}"))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+    };
+    // A podcast-style app: `app` is its version, `engine` what it runs.
+    let app = paths.data_dir.join("podcast-app");
+    std::fs::create_dir_all(&app).unwrap();
+    let t0 = chrono::Utc::now();
+    let at = |s: i64| t0 + chrono::Duration::seconds(s);
+    let state = |s: i64| {
+        std::fs::write(
+            app.join("gpu-state.json"),
+            json!({"v": 1, "app": "1.0.0", "busy": true, "engine": "whisper", "model": "large-v3-turbo", "paused": false, "ts": at(s).to_rfc3339()})
+                .to_string(),
+        )
+        .unwrap();
+    };
+    state(0);
+    let r = post(
+        "/api/ai-use/pause-apps",
+        json!({"name": "Podcasts", "folder": app.display().to_string(), "first": "forge"}),
+    )
+    .await
+    .unwrap();
+    assert!(r.status().is_success());
+    // Shorter limits from the window.
+    let r = post(
+        "/api/gpu-sharing/rules",
+        json!({"rules": {"forge_first_max_minutes": 10, "turn_minutes": 5}, "limits": {"max_other_vram_mb": 6144}}),
+    )
+    .await
+    .unwrap();
+    assert!(r.status().is_success());
+    let bad = post("/api/gpu-sharing/rules", json!({"rules": {"nonsense": 1}}))
+        .await
+        .unwrap();
+    assert!(!bad.status().is_success());
+    let pause_file = app.join("gpu-pause.json");
+    let quiet = gpu_reading(3, 2_500, false);
+    // Forge's task wants the GPU: the app finishes its step, then waits.
+    shared.pause_apps_tick_wanting(&quiet, Some("#7 \"Sum up\""), at(2));
+    let f: Value = serde_json::from_str(&std::fs::read_to_string(&pause_file).unwrap()).unwrap();
+    assert_eq!(f["by"], "Forge");
+    assert_eq!(f["now"], false, "{f}");
+    assert!(f["reason"].as_str().unwrap().contains("#7"), "{f}");
+    let d: Value = get("/api/gpu-sharing").await.unwrap().json().await.unwrap();
+    assert_eq!(d["apps"][0]["first"], "forge", "{}", d["apps"]);
+    assert!(d["apps"][0]["held"]["since"].is_string(), "{}", d["apps"]);
+    assert_eq!(d["apps"][0]["version"], "1.0.0");
+    assert_eq!(d["limits"]["max_other_vram_mb"], 6144);
+    assert_eq!(d["rules"]["turn_minutes"], 5);
+    assert!(d["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x["did"] == "waited for Forge"));
+    // Ten minutes on: its turn, and Forge doesn't hold it during the turn.
+    for s in (10..=610).step_by(10) {
+        state(s);
+        shared.pause_apps_tick_wanting(&quiet, Some("#7 \"Sum up\""), at(s));
+    }
+    assert!(!pause_file.exists(), "a turn after waiting 10 minutes");
+    for s in (620..=880).step_by(10) {
+        state(s);
+        shared.pause_apps_tick_wanting(&quiet, Some("#7 \"Sum up\""), at(s));
+    }
+    assert!(!pause_file.exists(), "no hold during the turn");
+    // After the turn, held again; when Forge is done, a minute later free.
+    for s in (890..=920).step_by(10) {
+        state(s);
+        shared.pause_apps_tick_wanting(&quiet, Some("#7 \"Sum up\""), at(s));
+    }
+    assert!(pause_file.exists());
+    for s in (930..=960).step_by(10) {
+        state(s);
+        shared.pause_apps_tick_wanting(&quiet, None, at(s));
+    }
+    assert!(pause_file.exists(), "waits a minute after Forge is done");
+    for s in (970..=1000).step_by(10) {
+        state(s);
+        shared.pause_apps_tick_wanting(&quiet, None, at(s));
+    }
+    assert!(!pause_file.exists());
+    let d: Value = get("/api/gpu-sharing?range=7d")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let held = d["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["did"] == "waited for Forge")
+        .count();
+    assert_eq!(held, 2, "{}", d["decisions"]);
+    assert!(d["week"]["held_seconds"].as_i64().unwrap() >= 600);
+    // A short burst of heavy use is kept as a near miss.
+    let game = gpu_reading(95, 9_000, true);
+    for s in (1010..=1060).step_by(10) {
+        shared.pause_apps_tick(&game, at(s));
+    }
+    for s in (1070..=1120).step_by(10) {
+        shared.pause_apps_tick(&quiet, at(s));
+    }
+    let d: Value = get("/api/gpu-sharing").await.unwrap().json().await.unwrap();
+    assert_eq!(d["week"]["near_misses"], 1, "{}", d["week"]);
+    // Back to forge.toml's values.
+    post("/api/gpu-sharing/rules", json!({"reset": true}))
+        .await
+        .unwrap();
+    let d: Value = get("/api/gpu-sharing").await.unwrap().json().await.unwrap();
+    assert_eq!(d["rules"]["turn_minutes"], 30);
+}
+
+/// Settings › GPU sharing, for screenshots: a week of stepping aside like
+/// a real PC's, an app paused for a game, one waiting for Forge, two more
+/// found on the PC, and a game running now. Run with
+/// `FORGE_DEMO_SECS=600 cargo test --test window demo_gpu -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore]
+async fn demo_gpu_sharing_for_screenshots() {
+    use chrono::{Duration, Utc};
+    let paths = temp_paths("demo-gpu");
+    let local = paths.data_dir.join("localappdata");
+    for (dir, state) in [
+        (
+            "Newsdesk",
+            json!({"v": 1, "helper": "0.3.1", "app": "newsdesk", "busy": false, "paused": false}),
+        ),
+        (
+            "PodcastPlayer",
+            json!({"v": 1, "app": "1.0.0", "busy": true, "engine": "whisper", "model": "large-v3-turbo", "paused": false}),
+        ),
+        (
+            "NewsletterHelper",
+            json!({"v": 1, "helper": "0.19.0", "busy": false, "paused": false}),
+        ),
+    ] {
+        let d = local.join(dir);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut s = state;
+        s["ts"] = json!(Utc::now().to_rfc3339());
+        std::fs::write(d.join("gpu-state.json"), s.to_string()).unwrap();
+    }
+    unsafe { std::env::set_var("LOCALAPPDATA", &local) };
+    let (base, shared) = start(paths.clone()).await;
+    demo_ai_use(&shared);
+    let store = shared.store().unwrap();
+    let now = Utc::now();
+    let mut aside = Vec::new();
+    let mut add = |ago: i64, mins: i64, why: &str, kind: &str, waited: bool| {
+        aside.push(forge_core::aside::Span {
+            from: now - Duration::minutes(ago),
+            to: now - Duration::minutes(ago - mins),
+            why: why.into(),
+            kind: kind.into(),
+            program: None,
+            work_waited: waited,
+        });
+    };
+    for day in 0..7 {
+        let d = day * 1440;
+        add(
+            d + 1300,
+            95,
+            "a full-screen app is running",
+            "full-screen",
+            false,
+        );
+        for i in 0..9 {
+            add(d + 900 - i * 55, 2, "other programs hold about 4.7 GB of VRAM and are using the GPU ([limits] max_other_vram_mb is 4.0 GB)", "vram", false);
+            add(
+                d + 880 - i * 55,
+                6,
+                "Newsletterhelper is at work with devstral:24b through Ollama",
+                "other",
+                i % 4 == 0,
+            );
+        }
+        add(
+            d + 200,
+            12,
+            "InvokeAI is making an image with lustify",
+            "other",
+            false,
+        );
+    }
+    aside.sort_by_key(|s| s.from);
+    store
+        .set_setting(
+            forge_core::aside::LOG_KEY,
+            &serde_json::to_value(&aside).unwrap(),
+        )
+        .unwrap();
+    let pauses = vec![
+        forge_core::ai_use::pause::PauseSpan {
+            from: now - Duration::minutes(1298),
+            to: now - Duration::minutes(1210),
+            why: "a full-screen app is running and holds about 5.1 GB of VRAM".into(),
+            apps: vec!["Newsletter helper".into()],
+            kind: "heavy".into(),
+        },
+        forge_core::ai_use::pause::PauseSpan {
+            from: now - Duration::minutes(400),
+            to: now - Duration::minutes(372),
+            why: "Forge's tasks need the GPU (#418 \"Weekly model scout\")".into(),
+            apps: vec!["Newsletter helper".into()],
+            kind: "forge".into(),
+        },
+    ];
+    store
+        .set_setting(
+            forge_core::ai_use::pause::LOG_KEY,
+            &serde_json::to_value(&pauses).unwrap(),
+        )
+        .unwrap();
+    let misses: Vec<forge_core::ai_use::pause::NearMiss> = (0..6)
+        .map(|i| forge_core::ai_use::pause::NearMiss {
+            at: now - Duration::minutes(100 + i * 170),
+            seconds: 40 + i * 9,
+            why: "a full-screen app is running and holds about 4.4 GB of VRAM".into(),
+        })
+        .collect();
+    store
+        .set_setting(
+            forge_core::ai_use::pause::MISS_KEY,
+            &serde_json::to_value(&misses).unwrap(),
+        )
+        .unwrap();
+    drop(store);
+    let token = read_local_token(&paths.data_dir).unwrap();
+    let c = reqwest::Client::new();
+    c.post(format!("{base}/api/ai-use/pause-apps"))
+        .bearer_auth(&token)
+        .json(&json!({"name": "Newsletter helper", "folder": local.join("NewsletterHelper").display().to_string(), "first": "forge"}))
+        .send()
+        .await
+        .unwrap();
+    // Forge's task wants the GPU: the helper waits for it.
+    let quiet = gpu_reading(64, 3_100, false);
+    shared.pause_apps_tick_wanting(
+        &quiet,
+        Some("#421 \"Summarise the Dec invoices\""),
+        now - Duration::minutes(6),
+    );
+    shared.add_reading(quiet);
+    println!("DEMO {base}/#token={token}");
+    let secs: u64 = std::env::var("FORGE_DEMO_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
+    // Keep the helper's state fresh while the window is open.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while std::time::Instant::now() < end {
+        let d = local.join("NewsletterHelper");
+        std::fs::write(
+            d.join("gpu-state.json"),
+            json!({"v": 1, "helper": "0.19.0", "busy": false, "paused": true, "pausedBy": "Forge", "ts": Utc::now().to_rfc3339()}).to_string(),
+        )
+        .unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+    }
+}

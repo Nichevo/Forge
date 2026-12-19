@@ -3,7 +3,7 @@
 //! and the pauses so far. See `crate::worker::pause_apps`.
 
 use chrono::{Duration, Utc};
-use forge_core::ai_use::pause::{self, PausableApp};
+use forge_core::ai_use::pause::{self, First, PausableApp};
 
 use super::*;
 
@@ -31,7 +31,8 @@ pub(crate) fn pause_section(shared: &Shared) -> Value {
                 "from_window": a.from_window, "found": a.found,
                 "running": a.running,
                 "knows_pausing": state.is_some(),
-                "version": state.and_then(|s| s.helper.clone()),
+                "version": state.and_then(|s| s.version()),
+                "engine": state.and_then(|s| s.engine.clone().or_else(|| s.provider.clone())),
                 "busy": a.running && state.is_some_and(|s| s.busy),
                 "model": state.and_then(|s| s.model.clone()),
                 "paused": state.is_some_and(|s| s.paused) || mine || other.is_some(),
@@ -77,6 +78,9 @@ pub struct PauseAppBody {
     folder: String,
     #[serde(default = "on")]
     on: bool,
+    /// Who goes first; unchanged when not given.
+    #[serde(default)]
+    first: Option<First>,
 }
 
 fn on() -> bool {
@@ -120,10 +124,15 @@ pub async fn pause_app_add(
         .into());
     }
     list.retain(|a| a.key() != key);
+    let first = b
+        .first
+        .or_else(|| old.as_ref().map(|a| a.first))
+        .unwrap_or_default();
     let app = PausableApp {
         name,
         folder,
         on: b.on,
+        first,
     };
     let path = app.path();
     if !app.on {

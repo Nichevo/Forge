@@ -1714,3 +1714,16 @@ td.nowrap { white-space: nowrap; }
 .preview-shot { display: block; width: 100%; height: auto; cursor: pointer; }
 .preview-shot.picking { cursor: crosshair; outline: 2px dashed #ea6c00; outline-offset: -2px; }
 .preview-outline { width: 360px; max-width: 100%; border: 1px solid var(--line, #ddd); border-radius: 6px; }
+
+/* Settings › GPU sharing */
+.gpu-who-grid { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+.gpu-who { margin: 0; }
+.gpu-who .row { margin-bottom: 4px; }
+.gpu-checks tr.met td { background: #b7791f14; }
+.gpu-order { padding-left: 34px; }
+.gpu-rank { padding: 8px 0; border-bottom: 1px solid var(--line, #8882); }
+.gpu-rank:last-child { border-bottom: 0; }
+.gpu-rank select { width: auto; }
+.gpu-rule { padding: 4px 0; gap: 10px; }
+.gpu-miss { background: #b7791f; width: 2px; }
+.gpu-decisions td { vertical-align: top; }
