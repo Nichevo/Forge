@@ -40,8 +40,11 @@ function miniLink(page, attrs, ...children) {
   return h("a", Object.assign({ href: "#" + page, onclick: (e) => { e.preventDefault(); miniAsk("open:" + page, page); } }, attrs), ...children);
 }
 
-function miniSpark(values, top) {
-  const W = 132, H = 26;
+// Each graph's line, sized by the Graph size and Width choices.
+const MINI_SPARK_H = { small: 18, medium: 26, large: 56 };
+const MINI_SPARK_W = { narrow: 110, normal: 132, wide: 220 };
+function miniSpark(values, top, prefs) {
+  const W = MINI_SPARK_W[prefs.width] || 132, H = MINI_SPARK_H[prefs.graph_size] || 26;
   const vals = values.map((v) => (v === null || v === undefined ? null : Number(v)));
   const max = Math.max(top || 0, ...vals.filter((v) => v !== null), 1);
   const n = Math.max(vals.length - 1, 1);
@@ -54,25 +57,26 @@ function miniGraphs(prefs) {
   if (!prefs.graphs.length) return "";
   if (!miniRes || !miniRes.now) return h("div", { class: "muted small" }, "The first reading comes a few seconds after Forge starts.");
   const r = miniRes.now, hist = miniRes.history || [];
-  return h("div", { class: "mini-graphs" }, prefs.graphs.map((k) => {
+  const span = prefs.minutes >= 60 ? "last hour" : "last " + prefs.minutes + " minutes";
+  return h("div", { class: "mini-graphs g-" + (prefs.graph_size || "medium") }, prefs.graphs.map((k) => {
     const d = MINI_GRAPH_DEFS[k];
     if (!d) return "";
     const values = hist.map((x) => x[d[1]]);
     const last = [...values].reverse().find((v) => v !== null && v !== undefined);
-    return miniLink("/system", { class: "mini-graph", title: d[0] + ", last 10 minutes. Opens This PC." },
+    return miniLink("/system", { class: "mini-graph", title: d[0] + ", " + span + ". Opens This PC." },
       h("span", { class: "mini-graph-label" }, d[0]),
       h("b", {}, last === undefined ? "–" : d[2](last)),
-      miniSpark(values, d[3](r)));
+      miniSpark(values, d[3](r), prefs));
   }));
 }
 
-function miniSummary() {
+function miniSummary(prefs) {
   const s = status;
   const approvals = s.pending_approvals || [];
   const asking = new Set(approvals.map((a) => a.task_id));
   const needs = approvals.length + (s.waiting || []).filter((t) => !asking.has(t.id)).length + (s.epic_reviews || []).length;
   const running = s.running || [];
-  const toRead = (s.to_read || []).slice(0, 2);
+  const toRead = (s.to_read || []).slice(0, prefs.results === undefined ? 2 : prefs.results);
   return h("div", { class: "mini-summary" },
     needs ? miniLink("/inbox", { class: "mini-needs" }, h("b", {}, needs === 1 ? "1 thing waits for you" : needs + " things wait for you"), h("span", { class: "muted small" }, "Open")) : "",
     running.length ? running.slice(0, 2).map((x) => miniLink("/tasks/" + x.task_id, { class: "mini-row" },
@@ -106,13 +110,14 @@ function miniAskBox() {
 async function mini() {
   document.body.classList.add("mini-mode");
   if (!document.title.startsWith("Forge mini")) document.title = "Forge mini";
-  if (!miniPrefs || Date.now() - miniPrefsAt > 30000) {
+  // Looked at again every few seconds, so a change in Settings shows soon.
+  if (!miniPrefs || Date.now() - miniPrefsAt > 5000) {
     miniPrefs = (await api("GET", "/api/window/minimize")).prefs;
     miniPrefsAt = Date.now();
   }
   const prefs = miniPrefs;
   if (prefs.graphs.length && Date.now() - miniResAt > 3500) {
-    miniRes = await api("GET", "/api/resources?minutes=10").catch(() => miniRes);
+    miniRes = await api("GET", "/api/resources?minutes=" + (prefs.minutes || 10)).catch(() => miniRes);
     miniResAt = Date.now();
   }
   const working = (status.running || []).length;
@@ -124,7 +129,7 @@ async function mini() {
       h("button", { type: "button", class: "small", title: "Bring the Forge window back", onclick: () => miniAsk("open:/", "/") }, "Open Forge"),
       h("button", { type: "button", class: "small", title: "Close this too: Forge stays in the tray. Click the tray icon to bring it back.", onclick: () => miniAsk("hide") }, "Hide")),
     miniGraphs(prefs),
-    prefs.summary ? miniSummary() : "",
+    prefs.summary ? miniSummary(prefs) : "",
     prefs.ask ? miniAskBox() : "");
 }
 
@@ -156,6 +161,13 @@ function minimizeSettingsBody(d) {
   const corner = select([["bottom-right", "Bottom right"], ["bottom-left", "Bottom left"], ["top-right", "Top right"], ["top-left", "Top left"]], p.corner);
   corner.style.width = "auto";
   corner.onchange = () => save({ corner: corner.value }).catch(handleError);
+  const pick = (options, value, key, num) => {
+    const el = select(options, String(value));
+    el.style.width = "auto";
+    el.onchange = () => save({ [key]: num ? Number(el.value) : el.value }).catch(handleError);
+    return el;
+  };
+  const labelled = (text, el) => h("label", { class: "row small", style: "gap:6px;margin:0" }, text, el);
   const show = (open) => h("button", { type: "button", class: "small", onclick: act(() => api("POST", "/api/window/mini", { open }), open ? "The tray shows it within a few seconds." : "Closing it.") }, open ? "Show the mini view now" : "Close it");
   return [
     h("h3", { style: "margin-top:0" }, "When you minimize Forge"),
@@ -170,8 +182,14 @@ function minimizeSettingsBody(d) {
         tick(p.ask, "A small ask box", (on) => save({ ask: on }))),
       h("div", { class: "row", style: "gap:14px;flex-wrap:wrap;margin-top:8px;align-items:center" },
         h("label", { class: "row small", style: "gap:6px;margin:0" }, "Corner", corner),
-        tick(p.on_top, "Keep it above other windows", (on) => save({ on_top: on })),
-        show(true), show(false))),
+        tick(p.on_top, "Keep it above other windows", (on) => save({ on_top: on }))),
+      h("div", { class: "row", style: "gap:14px;flex-wrap:wrap;margin-top:8px;align-items:center" },
+        labelled("Graph size", pick([["small", "Small"], ["medium", "Medium"], ["large", "Large"]], p.graph_size, "graph_size")),
+        labelled("Width", pick([["narrow", "Narrow"], ["normal", "Normal"], ["wide", "Wide"]], p.width, "width")),
+        labelled("Graphs show the", pick([["5", "last 5 minutes"], ["10", "last 10 minutes"], ["30", "last 30 minutes"], ["60", "last hour"]], p.minutes, "minutes", true)),
+        labelled("Latest results", pick([["0", "None"], ["1", "1"], ["2", "2"], ["3", "3"], ["5", "5"]], p.results, "results", true))),
+      h("div", { class: "row", style: "gap:10px;flex-wrap:wrap;margin-top:8px" }, show(true), show(false),
+        h("span", { class: "muted small" }, "An open mini view changes size and place within a few seconds of a change here."))),
     h("div", { class: "muted small", style: "margin-top:8px" }, d.tray
       ? "The tray's menu also has Show the mini view, whatever you pick here."
       : h("span", { class: "warn-text" }, "The Forge icon in the taskbar tray is not running, and it is what hides the window and shows the mini view. Open Forge from the Start menu to start it.")),

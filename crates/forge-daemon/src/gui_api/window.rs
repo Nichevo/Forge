@@ -13,6 +13,10 @@ use std::sync::Mutex;
 pub const MINI_GRAPHS: &[&str] = &["gpu", "vram", "power", "cpu", "ram", "net"];
 const CORNERS: &[&str] = &["bottom-right", "bottom-left", "top-right", "top-left"];
 const MODES: &[&str] = &["taskbar", "tray", "mini"];
+const GRAPH_SIZES: &[&str] = &["small", "medium", "large"];
+const WIDTHS: &[&str] = &["narrow", "normal", "wide"];
+/// How far back the graphs go, in minutes.
+const SPANS: &[u32] = &[5, 10, 30, 60];
 
 /// Saved in the setting `window_minimize`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -31,6 +35,14 @@ pub struct WindowPrefs {
     pub corner: String,
     /// Stay above other windows.
     pub on_top: bool,
+    /// How tall each graph is: `small`, `medium` or `large`.
+    pub graph_size: String,
+    /// How wide the mini view is: `narrow`, `normal` or `wide`.
+    pub width: String,
+    /// How far back the graphs go, in minutes (5, 10, 30 or 60).
+    pub minutes: u32,
+    /// How many of the latest results it lists (0 to 5).
+    pub results: u32,
 }
 
 impl Default for WindowPrefs {
@@ -42,6 +54,10 @@ impl Default for WindowPrefs {
             ask: true,
             corner: "bottom-right".into(),
             on_top: true,
+            graph_size: "medium".into(),
+            width: "normal".into(),
+            minutes: 10,
+            results: 2,
         }
     }
 }
@@ -66,6 +82,16 @@ impl WindowPrefs {
         if !CORNERS.contains(&self.corner.as_str()) {
             self.corner = d.corner;
         }
+        if !GRAPH_SIZES.contains(&self.graph_size.as_str()) {
+            self.graph_size = d.graph_size;
+        }
+        if !WIDTHS.contains(&self.width.as_str()) {
+            self.width = d.width;
+        }
+        if !SPANS.contains(&self.minutes) {
+            self.minutes = d.minutes;
+        }
+        self.results = self.results.min(5);
         self.graphs = MINI_GRAPHS
             .iter()
             .filter(|g| self.graphs.iter().any(|x| x == *g))
@@ -77,21 +103,31 @@ impl WindowPrefs {
     /// The mini view's size in CSS pixels (the tray scales it for the
     /// screen), title bar included, so it fits what it shows.
     pub fn mini_size(&self) -> (u32, u32) {
-        const WIDTH: u32 = 340;
         const TITLE_BAR: u32 = 34;
         const HEAD: u32 = 44;
-        const GRAPH: u32 = 46;
-        const SUMMARY: u32 = 150;
+        // What waits for you and what is running, then each result.
+        const SUMMARY: u32 = 58;
+        const RESULT: u32 = 46;
         const ASK: u32 = 56;
+        let width = match self.width.as_str() {
+            "narrow" => 290,
+            "wide" => 440,
+            _ => 340,
+        };
+        let graph = match self.graph_size.as_str() {
+            "small" => 32,
+            "large" => 76,
+            _ => 46,
+        };
         let mut h = TITLE_BAR + HEAD + 12;
-        h += GRAPH * self.graphs.len() as u32;
+        h += graph * self.graphs.len() as u32;
         if self.summary {
-            h += SUMMARY;
+            h += SUMMARY + RESULT * self.results;
         }
         if self.ask {
             h += ASK;
         }
-        (WIDTH, h.max(160))
+        (width, h.max(160))
     }
 
     /// What the tray icon needs to know.
@@ -164,11 +200,15 @@ mod tests {
             mode: "float".into(),
             graphs: vec!["cpu".into(), "disk".into(), "gpu".into()],
             corner: "middle".into(),
+            minutes: 7,
+            results: 9,
             ..WindowPrefs::default()
         }
         .tidy();
         assert_eq!(p.mode, "taskbar");
         assert_eq!(p.corner, "bottom-right");
+        assert_eq!(p.minutes, 10);
+        assert_eq!(p.results, 5);
         assert_eq!(p.graphs, vec!["gpu".to_string(), "cpu".to_string()]);
     }
 
@@ -183,5 +223,12 @@ mod tests {
         let (_, bare) = p.mini_size();
         assert!(bare < full);
         assert!(bare >= 160);
+        let big = WindowPrefs {
+            graph_size: "large".into(),
+            width: "wide".into(),
+            ..WindowPrefs::default()
+        };
+        let (bw, bh) = big.mini_size();
+        assert!(bw > w && bh > full, "{bw}x{bh}");
     }
 }

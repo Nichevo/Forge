@@ -31,7 +31,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::{send, Command, STATE};
 
 /// What minimizing does, from the service (`window` in its news).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Prefs {
     pub mode: String,
     pub corner: String,
@@ -225,6 +225,20 @@ pub fn restore_main() -> bool {
         }
     }
     false
+}
+
+/// Whether Forge's window is open: hidden to the tray, minimized to the
+/// taskbar or on screen.
+pub fn main_open() -> bool {
+    let mut hidden = HIDDEN.locked();
+    // SAFETY: IsWindow only checks a handle.
+    hidden.retain(|h| unsafe { IsWindow(*h as HWND) } != 0);
+    if !hidden.is_empty() {
+        return true;
+    }
+    drop(hidden);
+    // SAFETY: as above.
+    !all_windows(|h| (unsafe { IsWindowVisible(h) != 0 }) && is_main(h)).is_empty()
 }
 
 /// Close the windows hidden to the tray (a new one opens on another page).
