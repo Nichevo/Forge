@@ -1315,3 +1315,45 @@ async fn a_task_keeps_its_thinking_level_and_a_snip_goes_with_it() {
         .await;
     assert_eq!(code, 200, "{r2}");
 }
+
+#[tokio::test]
+async fn minimizing_to_the_tray_and_the_mini_view_are_saved_for_the_tray() {
+    let paths = temp_paths("minimize");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    // As Windows does it, until you choose otherwise.
+    let (_, d) = c.get("/api/window/minimize").await;
+    assert_eq!(d["prefs"]["mode"], "taskbar", "{d}");
+    let (_, news) = c.get("/api/notices?tray=true").await;
+    assert_eq!(news["window"]["mode"], "taskbar", "{news}");
+
+    let (code, saved) = c
+        .post(
+            "/api/window/minimize",
+            json!({"mode": "mini", "graphs": ["cpu", "bogus", "gpu"], "summary": false,
+                   "ask": true, "corner": "top-left", "on_top": false}),
+        )
+        .await;
+    assert_eq!(code, 200, "{saved}");
+    assert_eq!(saved["prefs"]["graphs"], json!(["gpu", "cpu"]));
+    let (_, news) = c.get("/api/notices?tray=true").await;
+    assert_eq!(news["window"]["mode"], "mini");
+    assert_eq!(news["window"]["corner"], "top-left");
+    assert_eq!(news["window"]["on_top"], false);
+    assert_eq!(news["window"]["width"], 340);
+
+    // Show it now: the tray (and only the tray) gets the ask, once.
+    let (code, _) = c.post("/api/window/mini", json!({"open": true})).await;
+    assert_eq!(code, 200);
+    let (_, window) = c.get("/api/notices").await;
+    assert_eq!(window["tray_ask"], Value::Null);
+    let (_, news) = c.get("/api/notices?tray=true").await;
+    assert_eq!(news["tray_ask"], "open_mini", "{news}");
+    let (_, news) = c.get("/api/notices?tray=true").await;
+    assert_eq!(news["tray_ask"], Value::Null);
+}

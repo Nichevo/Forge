@@ -376,6 +376,7 @@ pub async fn notices(
     // The tray shows nothing when its notifications are turned off.
     let quiet = q.tray && !tray_notify(&shared.store()?)?;
     let needs_you = needs_you(&shared.store()?).unwrap_or(0);
+    let tray_ask = if q.tray { take_tray_ask() } else { None };
     let list = shared.notices.locked();
     let latest = list.back().map_or(0, |n| n.id);
     let new: Vec<_> = match q.after {
@@ -396,6 +397,10 @@ pub async fn notices(
         // tray icon's dot.
         "needs_you": needs_you,
         "stepping_aside": *shared.stepping_aside.locked(),
+        // What minimizing the window does, and an ask from the window to
+        // open or close the mini view (only the tray takes it).
+        "window": WindowPrefs::load(&shared.store()?).for_tray(),
+        "tray_ask": tray_ask,
         // The bench round now running, for the tray's Stop.
         "bench_batch": shared
             .store()
