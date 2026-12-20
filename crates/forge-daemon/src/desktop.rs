@@ -126,6 +126,21 @@ pub async fn open_window(paths: &Paths, cfg: &ForgeConfig) -> Result<()> {
 
 /// Open the window on one of its pages, e.g. `/tasks/12`.
 pub async fn open_window_at(paths: &Paths, cfg: &ForgeConfig, page: &str) -> Result<()> {
+    open_app_window(paths, cfg, page, (1280, 860)).await
+}
+
+/// Open the mini view: a small window of its own (the tray moves it to
+/// its corner once it shows).
+pub async fn open_mini(paths: &Paths, cfg: &ForgeConfig, size: (u32, u32)) -> Result<()> {
+    open_app_window(paths, cfg, "/mini", size).await
+}
+
+async fn open_app_window(
+    paths: &Paths,
+    cfg: &ForgeConfig,
+    page: &str,
+    (width, height): (u32, u32),
+) -> Result<()> {
     ensure_service(paths, cfg).await?;
     let token = crate::read_local_token(&paths.data_dir)
         .context("the service started but its token is missing; try again in a moment")?;
@@ -149,10 +164,10 @@ pub async fn open_window_at(paths: &Paths, cfg: &ForgeConfig, page: &str) -> Res
             std::process::Command::new(browser)
                 .arg(format!("--app={url}"))
                 .arg(format!("--user-data-dir={}", profile.display()))
+                .arg(format!("--window-size={width},{height}"))
                 .args([
                     "--guest",
                     "--disable-sync",
-                    "--window-size=1280,860",
                     "--no-first-run",
                     "--no-default-browser-check",
                 ])
