@@ -1724,6 +1724,12 @@ td.nowrap { white-space: nowrap; }
 .gpu-rank { padding: 8px 0; border-bottom: 1px solid var(--line, #8882); }
 .gpu-rank:last-child { border-bottom: 0; }
 .gpu-rank select { width: auto; }
+.gpu-rank.off b { opacity: .6; }
+.gpu-forge-rank { background: color-mix(in srgb, #2f6fb0 8%, transparent); margin: 0 -10px; padding: 8px 10px; border-radius: 6px; }
+.gpu-fair-bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--line, #8882); }
+.gpu-fair-bar .use { background: #2f6fb0; }
+.gpu-fair-bar .wait { background: #1d9a8a; }
+.gpu-fair-bar .you { background: #8e5bd6; }
 .gpu-rule { padding: 4px 0; gap: 10px; }
 .gpu-miss { background: #b7791f; width: 2px; }
 .gpu-decisions td { vertical-align: top; }

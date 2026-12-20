@@ -11,6 +11,13 @@ Settings › Updates lists the earlier versions with their dates too.
 - **The mini view comes back when you close Forge's window.** With *Hide it to the tray and show the mini view* picked, closing the window (after opening it from the mini view, the tray or the Start menu) now brings the mini view back in its corner, as minimizing does. Its **Hide** button still closes everything.
 - **More ways to set up the mini view.** Settings › General › When you minimize Forge now has **Graph size** (small, medium, large), **Width** (narrow, normal, wide), how far back the graphs go (5, 10 or 30 minutes, or the last hour) and how many **latest results** it lists (none to 5). An open mini view changes size within a few seconds of a change.
 
+## 0.95.0 (2026-12-21)
+
+- **Settings › GPU sharing: one order you set, so every GPU user gets a fair go.** Who goes first is now one list, top first: You (always), then Forge's tasks and each app Forge can pause, moved up or down with arrows. Forge's tasks step aside for apps above them; apps below them finish the step they are on and wait while Forge's tasks run.
+- **Apps take turns with each other too.** When two apps Forge looks after are both at work for 30 seconds, the one lower in your order finishes its step and waits, and carries on a minute after the higher one stops. Nobody waits longer than the most you set (2 hours) in one go: then it gets its turn (30 minutes) with nobody holding it. **Never pause it** keeps an app running whatever happens.
+- **Fair go table.** For each one in your order, over the last 7 days: time on the GPU, time spent waiting for others, the longest wait and time paused for you, with a bar to compare them.
+- Sharing limits gains how long two apps must both be at work before one is asked to wait (`clash_secs` under `[ai_use.pause]`).
+
 ## 0.94.1 (2026-12-21)
 
 - **Windows events now reads the logs.** Windows refused Forge's filter for being too long (it says "This operator is unsupported", which hides the real reason), so 0.94.0 read nothing. The filter is shorter now, and a test keeps it under Windows' limit.
