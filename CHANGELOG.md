@@ -6,6 +6,11 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 0.93.0 (2026-12-21)
+
+- **Choose what minimizing Forge does.** Settings › General › Window › **When you minimize Forge**: *Keep it in the taskbar* (as before), *Hide it to the tray* (the window leaves the taskbar; click the Forge icon in the tray to bring it back), or *Hide it to the tray and show the mini view*.
+- **The mini view.** A small window in a corner of the screen with the graphs you tick (GPU busy, VRAM, GPU power, CPU, RAM, network, over the last 10 minutes), what is running, what waits for you, the latest results and a small ask box. Click anything on it to bring Forge back on that page; **Hide** closes it too and leaves Forge in the tray. Pick the corner and whether it stays above other windows. The tray icon's menu has **Show the mini view** whatever you pick, and so does the settings card.
+
 ## 0.92.2 (2026-12-19)
 
 - **Forge looks after apps it finds without being asked.** An app with a `gpu-state.json` in its own folder under `%LOCALAPPDATA%` (PodcastPlayer, Newsdesk, the newsletter helper) used to wait under **Found on this PC** until you pressed Add, so Forge never paused it. Now Forge adds it by itself as *App goes first*: it is paused during games and renders, and Forge's tasks step aside while it works. A notice says so, and you can change who goes first or remove it under Settings › GPU sharing. An app you remove isn't added again.

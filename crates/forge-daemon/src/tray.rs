@@ -48,6 +48,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::{desktop, Paths};
 
+mod views;
+
 /// The icon's messages to its window.
 const WM_TRAY: u32 = WM_APP + 1;
 /// The poller has news for the icon.
@@ -70,6 +72,7 @@ const MENU_QUIT: usize = 3;
 const MENU_STOP_BENCH: usize = 4;
 const MENU_SKIP_BENCH: usize = 5;
 const MENU_SNIP: usize = 6;
+const MENU_MINI: usize = 7;
 
 /// What the icon asks the poller to do.
 enum Command {
@@ -81,6 +84,9 @@ enum Command {
     SkipBench,
     /// Snip part of the screen and ask about it.
     Snip,
+    /// Show the mini view in its corner.
+    OpenMini,
+    CloseMini,
     Quit,
 }
 
@@ -100,6 +106,8 @@ struct State {
     news: VecDeque<(String, String, String, String)>,
     /// Where the last notification leads.
     last_link: String,
+    /// What minimizing the window does.
+    window: views::Prefs,
     /// How the last notification went, for the service: (shown, what
     /// Windows is doing, title, error).
     delivered: Option<(bool, String, String, String)>,
@@ -169,6 +177,7 @@ pub fn run(paths: Paths, cfg: ForgeConfig) -> Result<()> {
     let hwnd = create_window()?;
     WINDOW.store(hwnd as isize, Ordering::SeqCst);
     add_icon(hwnd, NIM_ADD);
+    views::hook_minimize();
     // Another program may own Ctrl+Alt+F already; the window's own
     // shortcut (the N key) still works then.
     // SAFETY: the window belongs to this thread.
@@ -396,12 +405,19 @@ fn show_menu(hwnd: HWND) {
     let chosen = unsafe {
         let menu = CreatePopupMenu();
         let open = wide("Open Forge");
+        let mini_open = views::mini().is_some();
+        let mini = wide(if mini_open {
+            "Close the mini view"
+        } else {
+            "Show the mini view"
+        });
         let snip = wide("Snip and ask\tCtrl+Alt+S");
         let hold = wide("Hold new tasks");
         let quit = wide("Close this icon");
         let stop_bench = wide("Stop the bench round");
         let skip_bench = wide("Skip tonight's bench");
         AppendMenuW(menu, MF_STRING, MENU_OPEN, open.as_ptr());
+        AppendMenuW(menu, MF_STRING, MENU_MINI, mini.as_ptr());
         AppendMenuW(menu, MF_STRING, MENU_SNIP, snip.as_ptr());
         AppendMenuW(
             menu,
@@ -429,11 +445,14 @@ fn show_menu(hwnd: HWND) {
             std::ptr::null(),
         );
         DestroyMenu(menu);
-        chosen as usize
+        (chosen as usize, mini_open)
     };
+    let (chosen, mini_open) = chosen;
     match chosen {
         MENU_OPEN => send(Command::Open("/".into())),
         MENU_SNIP => send(Command::Snip),
+        MENU_MINI if mini_open => send(Command::CloseMini),
+        MENU_MINI => send(Command::OpenMini),
         MENU_HOLD => send(Command::Hold(!on_hold)),
         MENU_STOP_BENCH => {
             if let Some(b) = bench {
@@ -524,6 +543,10 @@ async fn poll(paths: Paths, cfg: ForgeConfig, mut rx: mpsc::UnboundedReceiver<Co
     let http = reqwest::Client::new();
     let mut after: Option<u64> = None;
     let mut tick = tokio::time::interval(Duration::from_secs(4));
+    // The mini view's buttons, read from its title while it is open.
+    let mut watch = tokio::time::interval(Duration::from_millis(400));
+    watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    views::per_monitor_dpi();
     loop {
         tokio::select! {
             _ = tick.tick() => {
@@ -562,6 +585,14 @@ async fn poll(paths: Paths, cfg: ForgeConfig, mut rx: mpsc::UnboundedReceiver<Co
                                 s.news.push_back((text("title"), text("body"), text("kind"), text("link")));
                             }
                             after = v["latest"].as_u64().or(after);
+                            if let Some(p) = views::Prefs::from_json(&v["window"]) {
+                                s.window = p;
+                            }
+                            match v["tray_ask"].as_str() {
+                                Some("open_mini") => send(Command::OpenMini),
+                                Some("close_mini") => send(Command::CloseMini),
+                                _ => {}
+                            }
                         }
                         None => s.reachable = false,
                     }
@@ -585,14 +616,23 @@ async fn poll(paths: Paths, cfg: ForgeConfig, mut rx: mpsc::UnboundedReceiver<Co
                         .await;
                 }
             }
+            _ = watch.tick() => {
+                let ask = views::mini_title().and_then(|t| views::mini_ask(&t));
+                match ask {
+                    Some(Some(page)) => {
+                        views::close_mini();
+                        open_page(&paths, &cfg, &page).await;
+                    }
+                    // Hide it all: the window stays in the tray.
+                    Some(None) => views::close_mini(),
+                    None => {}
+                }
+            }
             cmd = rx.recv() => match cmd {
                 None | Some(Command::Quit) => break,
-                Some(Command::Open(page)) => {
-                    let page = if page.is_empty() { "/".to_string() } else { page };
-                    if let Err(e) = desktop::open_window_at(&paths, &cfg, &page).await {
-                        eprintln!("opening the window: {e:#}");
-                    }
-                }
+                Some(Command::Open(page)) => open_page(&paths, &cfg, &page).await,
+                Some(Command::OpenMini) => open_mini(&paths, &cfg).await,
+                Some(Command::CloseMini) => views::close_mini(),
                 Some(Command::StopBench(batch)) => {
                     let token = crate::read_local_token(&paths.data_dir).unwrap_or_default();
                     let _ = http
@@ -655,6 +695,49 @@ async fn poll(paths: Paths, cfg: ForgeConfig, mut rx: mpsc::UnboundedReceiver<Co
                     tick.reset_immediately();
                 }
             }
+        }
+    }
+}
+
+/// Open the window on a page: Forge's own window comes back from the tray
+/// (or to the front) for its first page; another page opens a fresh one.
+/// The mini view goes either way, as the window is back.
+async fn open_page(paths: &Paths, cfg: &ForgeConfig, page: &str) {
+    let page = if page.is_empty() { "/" } else { page };
+    views::close_mini();
+    if page == "/" {
+        if views::restore_main() {
+            return;
+        }
+    } else {
+        views::close_hidden();
+    }
+    if let Err(e) = desktop::open_window_at(paths, cfg, page).await {
+        eprintln!("opening the window: {e:#}");
+    }
+}
+
+/// Show the mini view in its corner: move it there if it is open, else
+/// open it and wait for it to show (up to 15 seconds).
+async fn open_mini(paths: &Paths, cfg: &ForgeConfig) {
+    let prefs = STATE
+        .locked()
+        .as_ref()
+        .map(|s| s.window.clone())
+        .unwrap_or_default();
+    if let Some(h) = views::mini() {
+        views::place_mini(h, &prefs);
+        return;
+    }
+    if let Err(e) = desktop::open_mini(paths, cfg, (prefs.width, prefs.height)).await {
+        eprintln!("opening the mini view: {e:#}");
+        return;
+    }
+    for _ in 0..60 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        if let Some(h) = views::mini() {
+            views::place_mini(h, &prefs);
+            return;
         }
     }
 }

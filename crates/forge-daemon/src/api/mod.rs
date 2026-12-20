@@ -612,6 +612,11 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/hold", post(gui_api::set_hold))
         .route("/api/notify", post(gui_api::set_notify))
         .route(
+            "/api/window/minimize",
+            get(gui_api::window_prefs).post(gui_api::set_window_prefs),
+        )
+        .route("/api/window/mini", post(gui_api::mini_now))
+        .route(
             "/api/command-rules",
             get(gui_api::command_rules).post(gui_api::set_command_rules),
         )

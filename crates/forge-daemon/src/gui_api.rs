@@ -28,6 +28,7 @@ mod pause_apps;
 mod resources;
 mod rules;
 mod upkeep;
+mod window;
 pub use activity::*;
 pub use ai_use::*;
 pub use gpu_sharing::*;
@@ -37,6 +38,7 @@ pub use pause_apps::*;
 pub use resources::*;
 pub use rules::*;
 pub use upkeep::*;
+pub use window::*;
 
 pub async fn scores(State(shared): State<Arc<Shared>>) -> ApiResult {
     let scores: Vec<Value> = shared

@@ -1727,3 +1727,29 @@ td.nowrap { white-space: nowrap; }
 .gpu-rule { padding: 4px 0; gap: 10px; }
 .gpu-miss { background: #b7791f; width: 2px; }
 .gpu-decisions td { vertical-align: top; }
+/* The mini view (#/mini): a small window in a corner of the screen. */
+body.mini-mode #nav, body.mini-mode #terminal, body.mini-mode #page-new { display: none !important; }
+body.mini-mode #app { min-height: 0; }
+body.mini-mode #main { padding: 0; max-width: none; }
+.mini { padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.mini-head { display: flex; align-items: center; gap: 6px; }
+.mini-head img { width: 18px; height: 18px; }
+.mini-head button { padding: 2px 8px; }
+.mini-state { font-weight: 600; }
+.mini-graphs { display: flex; flex-direction: column; gap: 2px; }
+.mini-graph { display: grid; grid-template-columns: 76px 1fr auto; align-items: center; gap: 8px; color: var(--text); text-decoration: none; padding: 3px 6px; border-radius: 6px; height: 40px; }
+.mini-graph:hover, .mini-row:hover, .mini-needs:hover { background: var(--nav-hover); }
+.mini-graph-label { color: var(--muted); font-size: 12px; }
+.mini-graph b { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.mini-spark { color: var(--accent); display: block; }
+.mini-summary { display: flex; flex-direction: column; gap: 2px; border-top: 1px solid var(--line); padding-top: 6px; }
+.mini-needs { display: flex; justify-content: space-between; align-items: center; padding: 4px 6px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); text-decoration: none; }
+.mini-row { display: flex; gap: 8px; align-items: flex-start; padding: 3px 6px; border-radius: 6px; color: var(--text); text-decoration: none; min-width: 0; }
+.mini-text { display: flex; flex-direction: column; min-width: 0; }
+.mini-text b, .mini-text span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mini-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); flex: none; margin-top: 6px; }
+.mini-dot.run { background: var(--accent); }
+.mini-dot.ok { background: var(--ok, #2f8a4c); }
+.mini-dot.bad { background: var(--bad); }
+.mini-ask input { width: 100%; }
+.mini-settings.muted b { color: var(--muted); }

@@ -517,6 +517,8 @@ async function settings() {
     await commandRulesCard(),
     h("h2", {}, "Notifications"),
     notificationSettings(),
+    h("h2", {}, "Window"),
+    minimizeSettings(),
     h("h2", {}, "Try Forge"),
     await trySettings(),
     h("h2", {}, "Backups"),
