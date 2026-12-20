@@ -6,6 +6,14 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 0.94.0 (2026-12-21)
+
+- **This PC › Windows events: the Windows event logs in plain words.** Forge reads the System, Programs, Defender, Windows Update, start-up and Setup logs every five minutes and sums them up: a verdict at the top (all calm, worth a look, or needs your attention), each part of the PC (crashes and restarts, graphics card, disks, hardware and heat, programs, services, updates, security, network) with its count against the time before, and a chart of problems a day over 7 days, 30 days, 90 days or a year.
+- **Each kind of event says what it means and what to do.** Driver resets, blue screens, unclean restarts, bad disk blocks, file system damage, hardware errors, low memory, ports running out, programs and services that crash, failed updates, Defender finds and more. Repeats close together count once, and a program that fills the log (a **flood**) shows as one line with its count, so it doesn't bury everything else. Each kind shows **New**, **Rising**, **Falling** or **Steady**, and **Gone quiet** lists what stopped happening.
+- **Ask about this** starts a task with the events so a model can look up anything Forge has no words for yet. **Hide this kind** moves it to **Hidden as routine**, where Windows' everyday noise (DCOM warnings, licensing checks and the like) already sits.
+- **Trends outlast Windows.** Forge keeps a year of events in its own store, so history stays when a full log overwrites its oldest events. **Where Forge reads** shows each log's state: reading, full and overwriting, switched off, or needing admin.
+- **A notification when something needs you**, such as a blue screen, a disk with bad blocks or Defender finding a threat. Quiet them from the bell like any other kind.
+
 ## 0.93.0 (2026-12-21)
 
 - **Choose what minimizing Forge does.** Settings › General › Window › **When you minimize Forge**: *Keep it in the taskbar* (as before), *Hide it to the tray* (the window leaves the taskbar; click the Forge icon in the tray to bring it back), or *Hide it to the tray and show the mini view*.
