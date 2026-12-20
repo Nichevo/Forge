@@ -547,6 +547,11 @@ async fn poll(paths: Paths, cfg: ForgeConfig, mut rx: mpsc::UnboundedReceiver<Co
     let mut watch = tokio::time::interval(Duration::from_millis(400));
     watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     views::per_monitor_dpi();
+    // Whether Forge's window was open at the last look, and until when to
+    // let a window that is opening or changing pages settle first.
+    let mut had_main = false;
+    let mut settle = std::time::Instant::now();
+    let mut looks = 0u32;
     loop {
         tokio::select! {
             _ = tick.tick() => {
@@ -586,6 +591,13 @@ async fn poll(paths: Paths, cfg: ForgeConfig, mut rx: mpsc::UnboundedReceiver<Co
                             }
                             after = v["latest"].as_u64().or(after);
                             if let Some(p) = views::Prefs::from_json(&v["window"]) {
+                                // A change of size, corner or on-top moves an
+                                // open mini view to match.
+                                if p != s.window {
+                                    if let Some(h) = views::mini() {
+                                        views::place_mini(h, &p);
+                                    }
+                                }
                                 s.window = p;
                             }
                             match v["tray_ask"].as_str() {
@@ -618,10 +630,23 @@ async fn poll(paths: Paths, cfg: ForgeConfig, mut rx: mpsc::UnboundedReceiver<Co
             }
             _ = watch.tick() => {
                 let ask = views::mini_title().and_then(|t| views::mini_ask(&t));
+                // Once a second: the window closed while the mini view is
+                // your choice brings the mini view back.
+                looks += 1;
+                if looks.is_multiple_of(3) && std::time::Instant::now() >= settle {
+                    let open = views::main_open();
+                    let mini_mode = STATE.locked().as_ref().is_some_and(|s| s.window.mode == "mini");
+                    if had_main && !open && mini_mode && views::mini().is_none() {
+                        open_mini(&paths, &cfg).await;
+                    }
+                    had_main = open;
+                }
                 match ask {
                     Some(Some(page)) => {
                         views::close_mini();
+                        settle = std::time::Instant::now() + Duration::from_secs(15);
                         open_page(&paths, &cfg, &page).await;
+                        had_main = true;
                     }
                     // Hide it all: the window stays in the tray.
                     Some(None) => views::close_mini(),
@@ -630,7 +655,11 @@ async fn poll(paths: Paths, cfg: ForgeConfig, mut rx: mpsc::UnboundedReceiver<Co
             }
             cmd = rx.recv() => match cmd {
                 None | Some(Command::Quit) => break,
-                Some(Command::Open(page)) => open_page(&paths, &cfg, &page).await,
+                Some(Command::Open(page)) => {
+                    settle = std::time::Instant::now() + Duration::from_secs(15);
+                    open_page(&paths, &cfg, &page).await;
+                    had_main = true;
+                }
                 Some(Command::OpenMini) => open_mini(&paths, &cfg).await,
                 Some(Command::CloseMini) => views::close_mini(),
                 Some(Command::StopBench(batch)) => {
