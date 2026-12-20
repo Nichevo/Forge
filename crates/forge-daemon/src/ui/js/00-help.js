@@ -14,8 +14,13 @@ const HELP = {
     "What each party is doing this moment: you, Forge's tasks and each app Forge looks after. **Why** opens every check Forge makes, the reading now against its limit; a **yes** is a check that is met. One met check is enough, once it has kept up long enough.",
   ],
   "Who goes first": [
-    "You always come first: a game, a render or a program on your step-aside list pauses every app that is on, and Forge's tasks step aside. For each app, pick **App goes first** (Forge's tasks step aside while it works), **Forge goes first** (it finishes the step it is on, then waits while Forge's tasks run, and gets a turn after waiting the longest time you set) or **Never pause it**.",
-    "**Let it run now** gives an app that is waiting for Forge its turn at once.",
+    "One order you set, top first. **You** always come first: a game, a render or a program on your step-aside list pauses every app that can be asked to wait, and Forge's tasks step aside.",
+    "Move **Forge's tasks** and each app up or down. Forge's tasks step aside for apps above them; apps below them finish the step they are on, then wait while Forge's tasks run. When two apps are at work at once, the lower one finishes its step and waits until the higher one has been idle for a minute.",
+    "Nobody waits longer than the most you set under Sharing limits in one go: then it gets a turn with nobody holding it. **Let it run now** gives a waiting app its turn at once. **Never pause it** keeps an app running whatever happens.",
+  ],
+  "Fair go": [
+    "Over the last 7 days, for each one in your order: time on the GPU, time spent waiting for Forge or an app higher up, the longest single wait, and time paused for you. For Forge's tasks, waiting is time spent stepping aside.",
+    "If something low in the order waits a lot and gets little GPU time, move it up, or lower the longest wait under Sharing limits.",
   ],
   "Decisions": [
     "Every time Forge stepped aside, paused an app or held one for its own tasks, with why and for how long. **Not paused** is heavy GPU use that stopped before it had kept up long enough: proof that short spikes are left alone. Point at the timeline for details.",

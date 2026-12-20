@@ -168,10 +168,24 @@ pub async fn pause_app_add(
             .store()?
             .set_setting(crate::worker::PAUSE_APPS_REMOVED_KEY, &json!(removed))?;
     }
+    let key = app.key();
     list.push(app);
     shared
         .store()?
         .set_setting(crate::worker::PAUSE_APPS_KEY, &json!(list))?;
+    // Your order follows "who goes first": just above or below Forge.
+    if let Some(first) = b.first {
+        let all: Vec<PausableApp> = crate::worker::pause_apps(&shared)
+            .into_iter()
+            .map(|(a, _)| a)
+            .collect();
+        let stored = pause::load_order(&shared.store()?);
+        let mut order = pause::effective_order(&all, &stored);
+        if pause::first_in(&order, &key) != first {
+            pause::place(&mut order, &key, first);
+        }
+        super::gpu_sharing::save_order(&shared, order)?;
+    }
     shared.pausing.locked().reload = true;
     Ok(Json(json!({"ok": true, "note": note})))
 }

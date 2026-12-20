@@ -119,12 +119,15 @@ pub struct PauseRules {
     pub stop_now: bool,
     /// Ask the app to unload its models so their VRAM is free.
     pub unload: bool,
-    /// An app set to "Forge goes first" waits at most this long in one go
-    /// while Forge's tasks run...
+    /// An app asked to wait (for Forge's tasks or for an app higher in
+    /// your order) waits at most this long in one go...
     pub forge_first_max_minutes: u64,
     /// ...then gets this long to catch up, with Forge stepping aside for
     /// it, before Forge may hold it again.
     pub turn_minutes: u64,
+    /// Two apps Forge looks after must both be at work this long before
+    /// the one lower in your order is asked to wait.
+    pub clash_secs: u64,
 }
 
 impl Default for PauseRules {
@@ -140,6 +143,7 @@ impl Default for PauseRules {
             unload: true,
             forge_first_max_minutes: 120,
             turn_minutes: 30,
+            clash_secs: 30,
         }
     }
 }
@@ -555,6 +559,83 @@ pub fn rules_in_force(store: Option<&crate::store::Store>, config: &PauseRules) 
     serde_json::from_value(v).unwrap_or_else(|_| config.clone())
 }
 
+/// Settings key of your order: app keys and [`FORGE_KEY`], first first.
+pub const ORDER_KEY: &str = "gpu_sharing_order";
+/// Forge's tasks in the order.
+pub const FORGE_KEY: &str = "forge";
+
+/// Everyone in order, first first: the order you set, with apps it
+/// doesn't name yet placed by their own setting (App goes first: just
+/// above Forge; Forge goes first: at the end). Apps no longer there are
+/// left out.
+pub fn effective_order(apps: &[PausableApp], stored: &[String]) -> Vec<String> {
+    let keys: Vec<String> = apps.iter().map(PausableApp::key).collect();
+    let mut out: Vec<String> = stored
+        .iter()
+        .filter(|k| *k == FORGE_KEY || keys.contains(k))
+        .cloned()
+        .collect();
+    out.dedup();
+    if !out.iter().any(|k| k == FORGE_KEY) {
+        out.push(FORGE_KEY.into());
+    }
+    for a in apps {
+        let k = a.key();
+        if out.contains(&k) {
+            continue;
+        }
+        if a.first == First::App {
+            let at = out.iter().position(|x| x == FORGE_KEY).unwrap_or(out.len());
+            out.insert(at, k);
+        } else {
+            out.push(k);
+        }
+    }
+    out
+}
+
+/// Who goes first between an app and Forge, by the order.
+pub fn first_in(order: &[String], key: &str) -> First {
+    let at = |k: &str| order.iter().position(|x| x == k);
+    match (at(key), at(FORGE_KEY)) {
+        (Some(a), Some(f)) if a > f => First::Forge,
+        _ => First::App,
+    }
+}
+
+/// Your order as saved (keys, first first); empty when never set.
+pub fn load_order(store: &crate::store::Store) -> Vec<String> {
+    store
+        .get_setting(ORDER_KEY)
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
+/// Move an app just above Forge's tasks ([`First::App`]) or just below
+/// them ([`First::Forge`]), keeping the rest of the order.
+pub fn place(order: &mut Vec<String>, key: &str, first: First) {
+    order.retain(|k| k != key);
+    let f = order
+        .iter()
+        .position(|k| k == FORGE_KEY)
+        .unwrap_or_else(|| {
+            order.push(FORGE_KEY.into());
+            order.len() - 1
+        });
+    let at = match first {
+        First::App => f,
+        First::Forge => f + 1,
+    };
+    order.insert(at, key.to_string());
+}
+
+/// Where an app stands in the order: 0 is first.
+pub fn rank_in(order: &[String], key: &str) -> usize {
+    order.iter().position(|x| x == key).unwrap_or(order.len())
+}
+
 /// Two names for one app ("Newsletter helper", "Newsletterhelper",
 /// "newsletter-helper.exe"): letters and digits only, one inside the other.
 pub fn same_app(a: &str, b: &str) -> bool {
@@ -771,6 +852,45 @@ mod tests {
         }
         assert_eq!(resumed, Some(1570 + 300));
         assert!(x.paused.is_none());
+    }
+
+    #[test]
+    fn place_moves_an_app_either_side_of_forge() {
+        let mut o: Vec<String> = ["a", "forge", "b"].iter().map(|s| s.to_string()).collect();
+        place(&mut o, "b", First::App);
+        assert_eq!(o, ["a", "b", "forge"]);
+        place(&mut o, "a", First::Forge);
+        assert_eq!(o, ["b", "forge", "a"]);
+        let mut e = Vec::new();
+        place(&mut e, "x", First::Forge);
+        assert_eq!(e, ["forge", "x"]);
+    }
+
+    #[test]
+    fn the_order_places_new_apps_by_their_setting() {
+        let app = |n: &str, first: First| PausableApp {
+            name: n.into(),
+            folder: "x".into(),
+            on: true,
+            first,
+        };
+        let apps = vec![
+            app("Podcasts", First::App),
+            app("Newsdesk", First::Forge),
+            app("Helper", First::App),
+        ];
+        let o = effective_order(&apps, &[]);
+        assert_eq!(o, ["podcasts", "helper", "forge", "newsdesk"]);
+        assert_eq!(first_in(&o, "newsdesk"), First::Forge);
+        assert_eq!(first_in(&o, "helper"), First::App);
+        // Your order wins; a gone app drops out; a new one is placed.
+        let o = effective_order(
+            &apps[..2],
+            &["newsdesk".into(), "gone".into(), "forge".into()],
+        );
+        assert_eq!(o, ["newsdesk", "podcasts", "forge"]);
+        assert_eq!(first_in(&o, "newsdesk"), First::App);
+        assert!(rank_in(&o, "newsdesk") < rank_in(&o, "podcasts"));
     }
 
     #[test]

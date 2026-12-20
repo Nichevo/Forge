@@ -129,15 +129,16 @@ pub async fn gpu_sharing(
 
     // The apps, with who goes first and any hold.
     let all = crate::worker::pause_apps(&shared);
+    let order = pause::effective_order(
+        &all.iter().map(|(a, _)| a.clone()).collect::<Vec<_>>(),
+        &pause::load_order(&store),
+    );
     let mut apps: Vec<Value> = section["apps"].as_array().cloned().unwrap_or_default();
     for a in &mut apps {
         let name = a["name"].as_str().unwrap_or_default().to_string();
         let key = name.trim().to_ascii_lowercase();
-        let first = all
-            .iter()
-            .find(|(p, _)| p.key() == key)
-            .map_or(First::App, |(p, _)| p.first);
-        a["first"] = json!(first);
+        a["first"] = json!(pause::first_in(&order, &key));
+        a["rank"] = json!(pause::rank_in(&order, &key));
         a["held"] = json!(holds.get(&key));
         a["turn_until"] = json!(turns.get(&key));
     }
@@ -171,7 +172,7 @@ pub async fn gpu_sharing(
                 to: now,
                 why: h.why.clone(),
                 apps: vec![h.name.clone()],
-                kind: "forge".into(),
+                kind: if h.behind.is_some() { "app" } else { "forge" }.into(),
             });
         }
     }
@@ -208,7 +209,7 @@ pub async fn gpu_sharing(
                     p.from,
                     p.to,
                     &p.why,
-                    if p.kind == "forge" { "held" } else { "paused" },
+                    if p.kind == "heavy" { "paused" } else { "held" },
                 )
             })
             .collect();
@@ -233,7 +234,7 @@ pub async fn gpu_sharing(
                     p.from,
                     p.to,
                     &p.why,
-                    if p.kind == "forge" { "held" } else { "paused" },
+                    if p.kind == "heavy" { "paused" } else { "held" },
                 )
             })
             .collect();
@@ -253,14 +254,21 @@ pub async fn gpu_sharing(
         ));
     }
     for p in pauses.iter().filter(|p| p.to >= since) {
-        let forge = p.kind == "forge";
+        let did = match p.kind.as_str() {
+            "forge" => "waited for Forge".to_string(),
+            "app" => format!(
+                "waited for {}",
+                p.why.split(" goes first").next().unwrap_or("an app")
+            ),
+            _ => "paused".to_string(),
+        };
         decisions.push((
             p.from,
             json!({
                 "at": p.from, "seconds": (p.to - p.from).num_seconds().max(0),
                 "who": p.apps.join(", "),
-                "did": if forge { "waited for Forge" } else { "paused" },
-                "why": p.why, "tone": if forge { "held" } else { "paused" }, "note": "",
+                "did": did,
+                "why": p.why, "tone": if p.kind == "heavy" { "paused" } else { "held" }, "note": "",
             }),
         ));
     }
@@ -286,7 +294,12 @@ pub async fn gpu_sharing(
     };
     let app_list: Vec<(String, bool)> = all
         .iter()
-        .map(|(a, _)| (a.name.clone(), a.first == First::Forge && a.on))
+        .map(|(a, _)| {
+            (
+                a.name.clone(),
+                pause::first_in(&order, &a.key()) == First::Forge && a.on,
+            )
+        })
         .collect();
     // Apps you removed aren't suggested again.
     let removed = crate::worker::removed_apps(&shared);
@@ -299,8 +312,31 @@ pub async fn gpu_sharing(
         &aside_log, &pauses, &misses, &limits, &app_list, &suggest, now,
     );
 
+    // A fair go: each one's GPU time and waiting over the week.
+    let week_runs = if hours >= 24 * 7 {
+        runs.clone()
+    } else {
+        super::ai_use::all_runs(&shared, week).unwrap_or_default()
+    };
+    let fair = fair_go(&order, &all, &week_runs, &names, &pauses, &wk_aside, week);
+    let order_list: Vec<Value> = order
+        .iter()
+        .map(|k| {
+            let name = if k == pause::FORGE_KEY {
+                "Forge's tasks".to_string()
+            } else {
+                all.iter()
+                    .find(|(a, _)| a.key() == *k)
+                    .map_or_else(|| k.clone(), |(a, _)| a.name.trim().to_string())
+            };
+            json!({"key": k, "name": name, "forge": k == pause::FORGE_KEY})
+        })
+        .collect();
+
     Ok(Json(json!({
         "now": right_now,
+        "order": order_list,
+        "fair": fair,
         "apps": apps,
         "found": found.iter().map(|(n, f)| json!({"name": n, "folder": f})).collect::<Vec<_>>(),
         "heavy": section["heavy"], "heavy_since": section["heavy_since"], "paused": section["paused"],
@@ -312,7 +348,7 @@ pub async fn gpu_sharing(
             "aside_times": wk_aside.len(),
             "aside_waited": wk_aside.iter().filter(|s| s.work_waited).count(),
             "paused_seconds": sum("heavy"),
-            "held_seconds": sum("forge"),
+            "held_seconds": sum("forge") + sum("app"),
             "near_misses": misses.iter().filter(|m| m.at >= week).count(),
         },
         "findings": findings,
@@ -332,6 +368,74 @@ pub async fn gpu_sharing(
             "aside_after_secs": sharing::ASIDE_AFTER_SECS,
         },
     })))
+}
+
+/// One row per app in your order (and Forge's tasks): GPU time, how long
+/// it waited for others and for you, and its longest wait, over the week.
+#[allow(clippy::too_many_arguments)]
+fn fair_go(
+    order: &[String],
+    all: &[(pause::PausableApp, bool)],
+    runs: &[AiRun],
+    names: &BTreeMap<String, String>,
+    pauses: &[pause::PauseSpan],
+    aside: &[&forge_core::aside::Span],
+    week: DateTime<Utc>,
+) -> Vec<Value> {
+    let clip = |from: DateTime<Utc>, to: DateTime<Utc>| (to - from.max(week)).num_seconds().max(0);
+    order
+        .iter()
+        .map(|k| {
+            if k == pause::FORGE_KEY {
+                let gpu: i64 = runs
+                    .iter()
+                    .filter(|r| r.app == "forge" && r.ended_at >= week)
+                    .map(|r| r.seconds())
+                    .sum();
+                let waits: Vec<i64> = aside.iter().map(|s| clip(s.from, s.to)).collect();
+                return json!({
+                    "key": k, "name": "Forge's tasks", "forge": true,
+                    "gpu_seconds": gpu,
+                    "waited_seconds": waits.iter().sum::<i64>(),
+                    "waits": waits.len(),
+                    "longest_seconds": waits.iter().max().copied().unwrap_or(0),
+                    "for_you_seconds": 0,
+                });
+            }
+            let name = all
+                .iter()
+                .find(|(a, _)| a.key() == *k)
+                .map_or_else(|| k.clone(), |(a, _)| a.name.trim().to_string());
+            let gpu: i64 = runs
+                .iter()
+                .filter(|r| r.app != "forge" && r.ended_at >= week)
+                .filter(|r| pause::same_app(&ai::app_name(&r.app, names), &name))
+                .map(|r| r.seconds())
+                .sum();
+            let mine: Vec<&pause::PauseSpan> = pauses
+                .iter()
+                .filter(|p| p.to >= week && p.apps.iter().any(|a| pause::same_app(a, &name)))
+                .collect();
+            let waits: Vec<i64> = mine
+                .iter()
+                .filter(|p| p.kind != "heavy")
+                .map(|p| clip(p.from, p.to))
+                .collect();
+            let for_you: i64 = mine
+                .iter()
+                .filter(|p| p.kind == "heavy")
+                .map(|p| clip(p.from, p.to))
+                .sum();
+            json!({
+                "key": k, "name": name, "forge": false,
+                "gpu_seconds": gpu,
+                "waited_seconds": waits.iter().sum::<i64>(),
+                "waits": waits.len(),
+                "longest_seconds": waits.iter().max().copied().unwrap_or(0),
+                "for_you_seconds": for_you,
+            })
+        })
+        .collect()
 }
 
 fn mins(secs: u64) -> String {
@@ -431,4 +535,52 @@ pub async fn gpu_sharing_turn(
     Ok(Json(
         json!({"ok": true, "note": format!("{} has the GPU for {} minutes; Forge steps aside while it works.", b.name.trim(), rules.turn_minutes.max(5))}),
     ))
+}
+
+#[derive(Deserialize)]
+pub struct OrderBody {
+    /// App keys and "forge", first first.
+    order: Vec<String>,
+}
+
+/// Save your order. Apps below Forge's tasks wait for them; above, Forge
+/// steps aside for them. Between apps, the higher one goes first.
+pub async fn gpu_sharing_order(
+    State(shared): State<Arc<Shared>>,
+    Json(b): Json<OrderBody>,
+) -> ApiResult {
+    let mut order: Vec<String> = Vec::new();
+    for k in b.order {
+        let k = k.trim().to_ascii_lowercase();
+        if !k.is_empty() && !order.contains(&k) {
+            order.push(k);
+        }
+    }
+    if !order.iter().any(|k| k == pause::FORGE_KEY) {
+        return Err(anyhow::anyhow!("The order must have Forge's tasks in it").into());
+    }
+    save_order(&shared, order)?;
+    Ok(Json(
+        json!({"ok": true, "note": "Saved. Forge goes by the new order from the next reading."}),
+    ))
+}
+
+/// Keep the order, and each app's "who goes first" in step with it.
+pub(crate) fn save_order(shared: &Shared, order: Vec<String>) -> anyhow::Result<()> {
+    let store = shared.store()?;
+    store.set_setting(pause::ORDER_KEY, &json!(order))?;
+    let mut list = crate::worker::window_pause_apps(shared);
+    let mut changed = false;
+    for a in &mut list {
+        let first = pause::first_in(&order, &a.key());
+        if order.contains(&a.key()) && a.first != first {
+            a.first = first;
+            changed = true;
+        }
+    }
+    if changed {
+        store.set_setting(crate::worker::PAUSE_APPS_KEY, &json!(list))?;
+    }
+    shared.pausing.locked().reload = true;
+    Ok(())
 }
