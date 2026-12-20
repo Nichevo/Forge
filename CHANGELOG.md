@@ -6,6 +6,12 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 0.94.1 (2026-12-21)
+
+- **Windows events now reads the logs.** Windows refused Forge's filter for being too long (it says "This operator is unsupported", which hides the real reason), so 0.94.0 read nothing. The filter is shorter now, and a test keeps it under Windows' limit.
+- **The page says when it can't read.** Instead of "All calm" with nothing read, it says the logs haven't been read yet, that the first look is reading now (with how many events so far), or that Windows refused, with Windows' own words. Read errors also go to forged.log.
+- **A long first look keeps its place.** Forge saves where it is in each log after every batch of 500 events, so a first look that's stopped part way carries on instead of starting over. Keeping a flood of events is quicker too.
+
 ## 0.94.0 (2026-12-21)
 
 - **This PC › Windows events: the Windows event logs in plain words.** Forge reads the System, Programs, Defender, Windows Update, start-up and Setup logs every five minutes and sums them up: a verdict at the top (all calm, worth a look, or needs your attention), each part of the PC (crashes and restarts, graphics card, disks, hardware and heat, programs, services, updates, security, network) with its count against the time before, and a chart of problems a day over 7 days, 30 days, 90 days or a year.
