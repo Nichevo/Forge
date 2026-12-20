@@ -26,26 +26,25 @@ pub const LOGS: &[(&str, &str)] = &[
 ];
 
 /// Information events worth keeping (starts, restarts, sleep, updates
-/// installed, start-up times); every warning, error and critical is read.
-const INFO_IDS: &[u32] = &[
-    1, 12, 13, 19, 42, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 200, 201, 202, 203,
-    1074, 6005, 6006,
-];
+/// installed, start-up times), as single IDs and ranges; every warning,
+/// error and critical is read. Windows refuses a filter with too many
+/// terms (26 failed on a real PC with a misleading "This operator is
+/// unsupported" error; 15 worked), so keep this short.
+const INFO_IDS: &str = "EventID=1 or EventID=12 or EventID=13 or EventID=19 or EventID=42 or EventID=1074 or EventID=6005 or EventID=6006 or (EventID>=100 and EventID<=110) or (EventID>=200 and EventID<=203)";
+
+/// Most terms Forge puts in one filter.
+pub const MAX_TERMS: usize = 20;
 
 /// On the first look, how far back to read.
 pub const FIRST_LOOK_DAYS: i64 = 90;
 
 /// Most events read from one log in one call.
-pub const BATCH: usize = 2000;
+pub const BATCH: usize = 500;
 
 /// The query for events after record `after` (0: the first look, which
 /// reads `FIRST_LOOK_DAYS` back), oldest first.
 pub fn query(after: u64) -> String {
-    let ids = INFO_IDS
-        .iter()
-        .map(|i| format!("EventID={i}"))
-        .collect::<Vec<_>>()
-        .join(" or ");
+    let ids = INFO_IDS;
     let when = if after == 0 {
         format!(
             " and TimeCreated[timediff(@SystemTime) <= {}]",
@@ -55,6 +54,13 @@ pub fn query(after: u64) -> String {
         format!(" and EventRecordID > {after}")
     };
     format!("*[System[(Level=1 or Level=2 or Level=3 or {ids}){when}]]")
+}
+
+/// How many terms a filter has: each comparison counts once.
+pub fn terms(query: &str) -> usize {
+    query.matches(['=', '>', '<']).count()
+        - query.matches(">=").count()
+        - query.matches("<=").count()
 }
 
 /// Each event in wevtutil's XML with its data fields (for events whose
@@ -156,7 +162,7 @@ async fn wevtutil(args: &[&str]) -> Result<String> {
         bail!("The Windows event log is only on Windows");
     }
     let out = tokio::time::timeout(
-        std::time::Duration::from_secs(60),
+        std::time::Duration::from_secs(180),
         tokio::process::Command::new("wevtutil")
             .args(args)
             .no_window()
@@ -243,6 +249,10 @@ mod tests {
         assert!(q.contains("timediff(@SystemTime) <= 7776000000"));
         assert!(q.contains("EventID=1074"));
         assert!(query(55).contains("EventRecordID > 55"));
+        // Windows refuses long filters.
+        assert!(terms(&query(0)) <= MAX_TERMS, "{}", terms(&query(0)));
+        assert!(terms(&query(55)) <= MAX_TERMS);
+        assert_eq!(terms("Level=1 or (EventID>=100 and EventID<=110)"), 3);
         let gl = "name: Application\nenabled: true\ntype: Admin\nlogging:\n  logFileName: x\n  retention: false\n  autoBackup: false\n  maxSize: 20971520\n";
         let gli = "creationTime: 2026-01-01\nfileSize: 20975616\nnumberOfLogRecords: 12631\noldestRecordNumber: 100\n";
         assert_eq!(newest_record(gli), 12730);
