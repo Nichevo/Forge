@@ -4271,6 +4271,179 @@ async fn apps_are_paused_during_a_game_and_carry_on_after() {
 }
 
 #[tokio::test]
+async fn the_lower_app_in_your_order_waits_its_turn() {
+    let paths = temp_paths("gpu-order");
+    let (base, shared) = start(paths.clone()).await;
+    let token = read_local_token(&paths.data_dir).unwrap();
+    let c = reqwest::Client::new();
+    let get = |path: &str| c.get(format!("{base}{path}")).bearer_auth(&token).send();
+    let post = |path: &str, body: Value| {
+        c.post(format!("{base}{path}"))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+    };
+    let t0 = chrono::Utc::now();
+    let at = |s: i64| t0 + chrono::Duration::seconds(s);
+    let dir = |n: &str| {
+        let d = paths.data_dir.join(n);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    };
+    let (pod, news) = (dir("pod"), dir("news"));
+    let state = |d: &std::path::Path, s: i64, busy: bool| {
+        std::fs::write(
+            d.join("gpu-state.json"),
+            json!({"v": 1, "busy": busy, "engine": "ollama", "paused": false, "ts": at(s).to_rfc3339()})
+                .to_string(),
+        )
+        .unwrap();
+    };
+    state(&pod, 0, true);
+    state(&news, 0, true);
+    for (n, d) in [("Podcasts", &pod), ("Newsdesk", &news)] {
+        let r = post(
+            "/api/ai-use/pause-apps",
+            json!({"name": n, "folder": d.display().to_string()}),
+        )
+        .await
+        .unwrap();
+        assert!(r.status().is_success());
+    }
+    let r = post(
+        "/api/gpu-sharing/rules",
+        json!({"rules": {"clash_secs": 20, "forge_first_max_minutes": 10, "turn_minutes": 5}}),
+    )
+    .await
+    .unwrap();
+    assert!(r.status().is_success());
+    let quiet = gpu_reading(3, 2_500, false);
+    let tick = |s: i64, p: bool, n: bool| {
+        state(&pod, s, p);
+        state(&news, s, n);
+        shared.pause_apps_tick_wanting(&quiet, None, at(s));
+    };
+    let held = |d: &std::path::Path| -> Option<Value> {
+        let t = std::fs::read_to_string(d.join("gpu-pause.json")).ok()?;
+        serde_json::from_str(&t).ok()
+    };
+    // Both at work: added first goes first, so Newsdesk waits after 20 s.
+    for s in (2..=10).step_by(2) {
+        tick(s, true, true);
+    }
+    assert!(held(&news).is_none(), "not before clash_secs");
+    for s in (12..=30).step_by(2) {
+        tick(s, true, true);
+    }
+    let f = held(&news).expect("Newsdesk waits");
+    assert_eq!(f["now"], false, "finishes its step: {f}");
+    assert!(
+        f["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Podcasts goes first"),
+        "{f}"
+    );
+    assert!(held(&pod).is_none());
+    let d: Value = get("/api/gpu-sharing").await.unwrap().json().await.unwrap();
+    let keys: Vec<&str> = d["order"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["podcasts", "newsdesk", "forge"]);
+    let nd = d["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "Newsdesk")
+        .unwrap();
+    assert_eq!(nd["held"]["behind"], "Podcasts", "{nd}");
+    assert_eq!(d["fair"].as_array().unwrap().len(), 3, "{}", d["fair"]);
+    // Podcasts stops: Newsdesk carries on a minute later.
+    for s in (32..=80).step_by(4) {
+        tick(s, false, true);
+    }
+    assert!(
+        held(&news).is_some(),
+        "waits a minute after the higher app stops"
+    );
+    for s in (84..=100).step_by(4) {
+        tick(s, false, true);
+    }
+    assert!(held(&news).is_none());
+    // Your new order: Newsdesk first. Now Podcasts waits.
+    let r = post(
+        "/api/gpu-sharing/order",
+        json!({"order": ["newsdesk", "podcasts", "forge"]}),
+    )
+    .await
+    .unwrap();
+    assert!(r.status().is_success());
+    for s in (102..=130).step_by(2) {
+        tick(s, true, true);
+    }
+    assert!(held(&news).is_none());
+    assert!(held(&pod).is_some(), "Podcasts waits under the new order");
+    // Nobody waits past the limit: Podcasts gets its turn, and with it
+    // goes first, so Newsdesk waits instead.
+    for s in (140..=760).step_by(10) {
+        tick(s, true, true);
+    }
+    assert!(held(&pod).is_none(), "a turn after 10 minutes");
+    for s in (770..=800).step_by(10) {
+        tick(s, true, true);
+    }
+    assert!(held(&news).is_some(), "the app on its turn goes first");
+    let d: Value = get("/api/gpu-sharing").await.unwrap().json().await.unwrap();
+    let waits: Vec<&Value> = d["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["did"].as_str().unwrap_or("").starts_with("waited for "))
+        .collect();
+    assert!(
+        waits.iter().any(|x| x["did"] == "waited for Podcasts")
+            && waits.iter().any(|x| x["did"] == "waited for Newsdesk"),
+        "{}",
+        d["decisions"]
+    );
+    let pod_row = d["fair"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "Podcasts")
+        .unwrap();
+    assert!(
+        pod_row["longest_seconds"].as_i64().unwrap() >= 600,
+        "{pod_row}"
+    );
+    // Forge's tasks to the top: both apps now wait for them.
+    let r = post(
+        "/api/gpu-sharing/order",
+        json!({"order": ["forge", "newsdesk", "podcasts"]}),
+    )
+    .await
+    .unwrap();
+    assert!(r.status().is_success());
+    let d: Value = get("/api/gpu-sharing").await.unwrap().json().await.unwrap();
+    assert!(
+        d["apps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["first"] == "forge"),
+        "{}",
+        d["apps"]
+    );
+    let bad = post("/api/gpu-sharing/order", json!({"order": ["newsdesk"]}))
+        .await
+        .unwrap();
+    assert!(!bad.status().is_success());
+}
+
+#[tokio::test]
 async fn forge_goes_first_holds_an_app_and_gives_it_a_turn() {
     let paths = temp_paths("gpu-sharing");
     let (base, shared) = start(paths.clone()).await;
@@ -4407,7 +4580,7 @@ async fn demo_gpu_sharing_for_screenshots() {
     for (dir, state) in [
         (
             "Newsdesk",
-            json!({"v": 1, "helper": "0.3.1", "app": "newsdesk", "busy": false, "paused": false}),
+            json!({"v": 1, "helper": "0.3.1", "app": "newsdesk", "busy": true, "engine": "ollama", "model": "qwen3.8:14b", "paused": false}),
         ),
         (
             "PodcastPlayer",
@@ -4489,6 +4662,13 @@ async fn demo_gpu_sharing_for_screenshots() {
             apps: vec!["Newsletter helper".into()],
             kind: "forge".into(),
         },
+        forge_core::ai_use::pause::PauseSpan {
+            from: now - Duration::minutes(2900),
+            to: now - Duration::minutes(2884),
+            why: "PodcastPlayer goes first (your order under Settings › GPU sharing)".into(),
+            apps: vec!["Newsdesk".into()],
+            kind: "app".into(),
+        },
     ];
     store
         .set_setting(
@@ -4518,13 +4698,25 @@ async fn demo_gpu_sharing_for_screenshots() {
         .send()
         .await
         .unwrap();
-    // Forge's task wants the GPU: the helper waits for it.
+    // Your order: PodcastPlayer, then Newsdesk, then Forge's tasks, then
+    // the helper.
+    shared.pause_apps_tick(&gpu_reading(3, 2_500, false), now - Duration::minutes(7));
+    c.post(format!("{base}/api/gpu-sharing/order"))
+        .bearer_auth(&token)
+        .json(&json!({"order": ["podcastplayer", "newsdesk", "forge", "newsletter helper"]}))
+        .send()
+        .await
+        .unwrap();
+    // Forge's task wants the GPU: the helper waits for it. PodcastPlayer
+    // and Newsdesk both work: Newsdesk waits for PodcastPlayer.
     let quiet = gpu_reading(64, 3_100, false);
-    shared.pause_apps_tick_wanting(
-        &quiet,
-        Some("#421 \"Summarise the Dec invoices\""),
-        now - Duration::minutes(6),
-    );
+    for s in (0..=60).step_by(4) {
+        shared.pause_apps_tick_wanting(
+            &quiet,
+            Some("#421 \"Summarise the Dec invoices\""),
+            now - Duration::seconds(60 - s),
+        );
+    }
     shared.add_reading(quiet);
     println!("DEMO {base}/#token={token}");
     let secs: u64 = std::env::var("FORGE_DEMO_SECS")
