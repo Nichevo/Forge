@@ -185,7 +185,7 @@ async function tick() {
   try {
     await refreshStatus();
     if (busyOnPage()) return;
-    if (view.name === "home" || view.name === "activity" || view.name === "board" || view.name === "system" || (view.name === "ai-use" && ++aiTicks % 10 === 0) || (view.name === "gpu-sharing" && ++gpuTicks % 5 === 0) || (view.name === "task" && (isLive(view.arg) || pairWatch === String(view.arg)))) render();
+    if (view.name === "mini" || view.name === "home" || view.name === "activity" || view.name === "board" || view.name === "system" || (view.name === "ai-use" && ++aiTicks % 10 === 0) || (view.name === "gpu-sharing" && ++gpuTicks % 5 === 0) || (view.name === "task" && (isLive(view.arg) || pairWatch === String(view.arg)))) render();
     else if (view.name === "noticed" && noticedLooking) render();
     else if (view.name === "epic" && (status.running || []).length) render();
   } catch (e) {
@@ -465,7 +465,8 @@ function drawSidebar() {
   const working = (status.running || []).length;
   const tasksLink = document.querySelector('#nav a[data-view="tasks"]');
   if (tasksLink) refill(tasksLink, "Tasks", working ? h("span", { class: "count quiet", title: working + " running" }, working + " running") : "");
-  document.title = waiting ? `(${waiting}) Forge` : "Forge";
+  // The mini view keeps its own title: the tray finds it by that.
+  if (view.name !== "mini") document.title = waiting ? `(${waiting}) Forge` : "Forge";
   const bell = document.getElementById("bell");
   if (bell) {
     const seen = Number(readStore("forge-bell-seen") || 0);
@@ -578,6 +579,7 @@ function route() {
   const detail = { research: "research", tasks: "task", epics: "epic", projects: "projectSettings", mockups: "studio", code: "codeView", compare: "compareView", codelog: "codeLog" };
   view = { name: parts[1] && detail[name] ? detail[name] : name, arg: parts[1] || null };
   if (view.arg) view.arg = decodeURIComponent(view.arg);
+  document.body.classList.toggle("mini-mode", view.name === "mini");
   if (view.name === "task" && status) markRead([Number(view.arg)]).catch(() => {});
   // Which pages get opened, for Health › Tool and feature use.
   if (token) api("POST", "/api/use", { page: view.name }).catch(() => {});
@@ -593,7 +595,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { research, oldchats: oldChatsPage, home, inbox, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, reports: reportsPage, playbooks, models, memory, docs: docsPage, containers, terminal: terminalPage, tools: toolsPage, runbooks: runbooksPage, history: historyPage, environments: environmentsPage, programs: programsPage, health, system, "ai-use": aiUsePage, problems, settings, updates: updatesPage, "gpu-sharing": gpuSharingPage, schedules, editor: codePage, preview: previewPage, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
+  const views = { mini, research, oldchats: oldChatsPage, home, inbox, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, reports: reportsPage, playbooks, models, memory, docs: docsPage, containers, terminal: terminalPage, tools: toolsPage, runbooks: runbooksPage, history: historyPage, environments: environmentsPage, programs: programsPage, health, system, "ai-use": aiUsePage, problems, settings, updates: updatesPage, "gpu-sharing": gpuSharingPage, schedules, editor: codePage, preview: previewPage, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
   const fn = views[view.name] || home;
   try {
     let node = await fn(view.arg, fresh);

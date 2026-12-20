@@ -178,6 +178,9 @@ const HELP = {
   "Notifications": [
     "Which kinds of notice pop up and which only go to the history behind the bell. Mark a notice **Didn't need this** or **Unclear** and Forge learns which ones to quieten or reword.",
   ],
+  "When you minimize Forge": [
+    "What the minimize button on Forge's window does. **Keep it in the taskbar** is how Windows does it. **Hide it to the tray** takes it off the taskbar; click the Forge icon in the tray (by the clock) to bring it back. **Hide it to the tray and show the mini view** also opens a small window in the corner you pick, with the graphs you tick, what is running, what waits for you and a small ask box. Click anything on it to bring Forge back on that page; its **Hide** button closes it too. The tray icon does the hiding, so it needs to be running.",
+  ],
   "Container profiles": [
     "Ready-made Docker setups that Python in tasks runs inside, so it can't touch the rest of your PC. Each profile lists the packages it has; the built-in `files` one can read scans, PDFs and Office files.",
   ],

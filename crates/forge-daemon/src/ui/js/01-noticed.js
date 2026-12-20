@@ -468,7 +468,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key !== "n" || e.ctrlKey || e.metaKey || e.altKey) return;
   const t = e.target;
   if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
-  if (!token || view.name === "capture") return;
+  if (!token || view.name === "capture" || view.name === "mini") return;
   e.preventDefault();
   goNewAsk();
 });
