@@ -15,7 +15,7 @@ const GPU_TONES = {
   busy: ["#8a8f98", "A busy GPU, VRAM or CPU"],
   forge: ["#2f6fb0", "Forge's tasks working"],
   paused: ["#c0392b", "App paused for you"],
-  held: ["#1d9a8a", "App waiting for Forge"],
+  held: ["#1d9a8a", "App waiting its turn"],
   miss: ["#b7791f", "Heavy use, too short to pause"],
 };
 
@@ -44,7 +44,7 @@ function gpuAppState(a) {
   if (!a.found) return ["folder not found", "paused", ["Forge keeps looking in " + a.path + "."]];
   if (!a.knows_pausing) return ["can't be paused yet", "waiting", ["There is no gpu-state.json in its folder yet."]];
   const work = a.busy ? "Busy now" + (a.model ? " with " + a.model : "") + "." : a.running ? "Idle." : "Not running (no word from it for over 2 minutes).";
-  if (a.held) return ["waiting for Forge", "running", ["Since " + gpuWhen(a.held.since) + ": " + a.held.why + ".", "It finished the step it was on first.", work]];
+  if (a.held) return ["waiting for " + (a.held.behind || "Forge"), "running", ["Since " + gpuWhen(a.held.since) + ": " + a.held.why + ".", "It finished the step it was on first.", work]];
   if (a.paused_by_forge) return ["paused for you", "failed", ["Paused by Forge" + (a.until ? ", ends by itself at " + gpuWhen(a.until) + " if Forge stops" : "") + ".", work]];
   if (a.paused_by) return ["paused by " + a.paused_by, "paused", [work]];
   if (!a.on) return ["never paused", "paused", [work]];
@@ -94,45 +94,66 @@ function gpuRightNow(d) {
           "It must keep up for " + Math.round(d.rules.after_secs / 60) + " minutes before Forge pauses the apps that are on, and be gone for " + Math.round(d.rules.resume_after_secs / 60) + " minutes before they carry on. Model work (theirs, Forge's, Open WebUI's) is never a reason."))));
 }
 
-// Who goes first, with a choice for each app.
+// Who goes first: one order you set, You at the top. Apps above Forge's
+// tasks make them step aside; apps below wait for them. Between two apps
+// at work at once, the lower one finishes its step and waits.
 function gpuOrder(d) {
   const r = d.rules;
-  const choice = (a) => {
-    const now = !a.on ? "never" : a.first;
-    const sel = h("select", { "aria-label": "Who goes first: " + a.name },
-      [["app", a.name + " goes first"], ["forge", "Forge goes first"], ["never", "Never pause it"]].map(([v, label]) => h("option", { value: v, selected: v === now }, label)));
-    sel.addEventListener("change", gact(async () => {
-      const v = sel.value;
-      const res = await api("POST", "/api/ai-use/pause-apps", { name: a.name, folder: a.folder, on: v !== "never", first: v === "never" ? a.first : v });
-      return res.note || "Saved";
-    }));
+  const keys = d.order.map((o) => o.key);
+  const byKey = {};
+  for (const a of d.apps) byKey[a.name.trim().toLowerCase()] = a;
+  const forgeAt = keys.indexOf("forge");
+  const move = (i, by) => gact(async () => {
+    const next = keys.slice();
+    const j = i + by;
+    if (j < 0 || j >= next.length) return "Already there";
+    [next[i], next[j]] = [next[j], next[i]];
+    return (await api("POST", "/api/gpu-sharing/order", { order: next })).note;
+  });
+  const arrows = (i, name) => h("span", { class: "row", style: "flex-wrap:nowrap;gap:4px" },
+    h("button", { class: "small", title: "Move " + name + " up", "aria-label": "Move " + name + " up", disabled: i === 0, onclick: move(i, -1) }, "↑"),
+    h("button", { class: "small", title: "Move " + name + " down", "aria-label": "Move " + name + " down", disabled: i === keys.length - 1, onclick: move(i, 1) }, "↓"));
+  const lower = (i) => keys.slice(i + 1).filter((k) => k !== "forge" && byKey[k]).map((k) => byKey[k].name);
+  const words = (a, i) => {
+    if (!a.on) return "Forge never pauses it, not even for a game or for another app. Forge's tasks step aside while it works.";
+    const below = lower(i);
+    const ahead = below.length ? " If " + below.join(" or ") + " works at the same time, it finishes the step it is on and waits." : "";
+    if (i < forgeAt) return "Forge's tasks step aside while it works." + ahead + " Paused for games, renders and your list.";
+    return "While Forge's tasks run, it finishes the step it is on, then waits and frees its VRAM; it carries on a minute after they finish." + ahead + " Paused for games too.";
+  };
+  const onOff = (a) => {
+    const sel = h("select", { "aria-label": "Pausing " + a.name },
+      [["on", "Can be asked to wait"], ["never", "Never pause it"]].map(([v, label]) => h("option", { value: v, selected: (a.on ? "on" : "never") === v }, label)));
+    sel.addEventListener("change", gact(async () => (await api("POST", "/api/ai-use/pause-apps", { name: a.name, folder: a.folder, on: sel.value === "on" })).note || "Saved"));
     return sel;
   };
-  const words = (a) => !a.on ? "Forge never pauses it, not even for a game. Forge's tasks step aside while it works."
-    : a.first === "forge" ? "While Forge's tasks run, it finishes the step it is on, then waits and frees its VRAM. It carries on a minute after they finish. After waiting " + gpuLong(r.forge_first_max_minutes * 60) + " in one go it gets " + r.turn_minutes + " minutes to catch up. Paused for games too."
-      : "Forge's tasks step aside while it works. Paused only for games, renders and your list.";
-  const row = (a, i) => h("li", { class: "gpu-rank" },
-    h("div", { class: "row spread" },
-      h("div", {}, h("b", {}, a.name), h("div", { class: "muted small" }, words(a))),
+  const row = (o, i) => {
+    if (o.forge) {
+      return h("li", { class: "gpu-rank gpu-forge-rank" }, h("div", { class: "row spread" },
+        h("div", {}, h("b", {}, "Forge's tasks"), h("div", { class: "muted small" },
+          lower(i).length ? "Ahead of " + lower(i).join(", ") + ". Steps aside for everything above." : "Steps aside for everything above. Apps that can't be asked to wait (Open WebUI, a script using Ollama) also go first.")),
+        arrows(i, "Forge's tasks")));
+    }
+    const a = byKey[o.key];
+    if (!a) return "";
+    return h("li", { class: "gpu-rank" + (a.on ? "" : " off") }, h("div", { class: "row spread" },
+      h("div", {}, h("b", {}, a.name), h("div", { class: "muted small" }, words(a, i))),
       h("div", { class: "row", style: "flex-wrap:nowrap" },
         a.held ? h("button", { class: "small", onclick: gact(async () => (await api("POST", "/api/gpu-sharing/turn", { name: a.name })).note) }, "Let it run now") : "",
-        a.from_window ? choice(a) : h("span", { class: "muted small" }, "set in forge.toml"),
+        arrows(i, a.name),
+        a.from_window ? onOff(a) : h("span", { class: "muted small" }, "on/off in forge.toml"),
         a.from_window ? h("button", { class: "small danger", title: "Stop managing " + a.name, onclick: gact(async () => {
           await api("POST", "/api/ai-use/pause-apps/remove", { name: a.name });
           return "Forge won't pause " + a.name + " any more";
-        }) }, "Remove") : "")),
-    i === 0 ? "" : "");
-  const forgeFirst = d.apps.filter((a) => a.on && a.first === "forge");
-  const appFirst = d.apps.filter((a) => !(a.on && a.first === "forge"));
+        }) }, "Remove") : "")));
+  };
   const name = h("input", { "data-keep": "gpu-add-name", placeholder: "App name" });
   const folder = h("input", { "data-keep": "gpu-add-folder", placeholder: "Folder with its gpu-state.json, e.g. %LOCALAPPDATA%\\App", style: "flex:1;min-width:260px" });
   return h("div", {},
     h("ol", { class: "card gpu-order" },
-      h("li", { class: "gpu-rank" }, h("b", {}, "You"), h("div", { class: "muted small" }, "Games, full-screen apps, renders, InvokeAI making images and programs on your step-aside list. Forge's tasks step aside, and every app that is on is paused.")),
-      forgeFirst.length ? h("li", { class: "gpu-rank" }, h("b", {}, "Forge's tasks"), h("div", { class: "muted small" }, "Ahead of " + forgeFirst.map((a) => a.name).join(", ") + ".")) : "",
-      forgeFirst.map(row),
-      appFirst.map(row),
-      forgeFirst.length ? "" : h("li", { class: "gpu-rank" }, h("b", {}, "Forge's tasks"), h("div", { class: "muted small" }, "After everything above. Apps that can't be asked to wait (Open WebUI, a script using Ollama) also go first: Forge steps aside while they work."))),
+      h("li", { class: "gpu-rank" }, h("b", {}, "You"), h("div", { class: "muted small" }, "Always first. Games, full-screen apps, renders, InvokeAI making images and programs on your step-aside list: Forge's tasks step aside, and every app that can be asked to wait is paused.")),
+      d.order.map(row)),
+    h("p", { class: "muted small" }, "Move a row up or down to change who goes first. Nobody waits more than " + gpuLong(r.forge_first_max_minutes * 60) + " in one go: then it gets " + r.turn_minutes + " minutes with nobody holding it. Two apps must both be at work for " + r.clash_secs + " seconds before the lower one is asked to wait."),
     d.found.length ? h("div", { class: "card" },
       h("h3", { style: "margin-top:0" }, "Found on this PC"),
       h("p", { class: "muted small" }, "These keep a gpu-state.json, so Forge can ask them to wait."),
@@ -146,6 +167,28 @@ function gpuOrder(d) {
         name.value = ""; folder.value = "";
         return res.note;
       }) }, "Add"))));
+}
+
+// A fair go: over the week, each one's GPU time against its waiting.
+function gpuFair(d) {
+  if (!d.fair || !d.fair.length) return empty("Nothing to compare yet.");
+  const most = Math.max(1, ...d.fair.map((f) => f.gpu_seconds + f.waited_seconds + f.for_you_seconds));
+  const bar = (f) => h("div", { class: "gpu-fair-bar", title: hm(f.gpu_seconds) + " on the GPU, " + hm(f.waited_seconds) + " waiting" },
+    h("span", { class: "use", style: "width:" + (f.gpu_seconds / most * 100) + "%" }),
+    h("span", { class: "wait", style: "width:" + (f.waited_seconds / most * 100) + "%" }),
+    h("span", { class: "you", style: "width:" + (f.for_you_seconds / most * 100) + "%" }));
+  return h("div", { class: "card" },
+    h("div", { class: "table-wrap" }, h("table", { class: "gpu-fair" },
+      h("tr", {}, h("th", {}, "#"), h("th", {}, "Who"), h("th", {}, "On the GPU"), h("th", {}, "Waited for others"), h("th", {}, "Longest wait"), h("th", {}, "Paused for you"), h("th", {}, "")),
+      d.fair.map((f, i) => h("tr", {},
+        h("td", { class: "muted small" }, String(i + 1)),
+        h("td", {}, h("b", {}, f.name)),
+        h("td", {}, hm(f.gpu_seconds)),
+        h("td", {}, f.waits ? hm(f.waited_seconds) + " (" + plural(f.waits, "time") + ")" : h("span", { class: "muted small" }, "never")),
+        h("td", {}, f.longest_seconds ? hm(f.longest_seconds) : "—"),
+        h("td", {}, f.forge ? h("span", { class: "muted small" }, "in Waited") : f.for_you_seconds ? hm(f.for_you_seconds) : "—"),
+        h("td", { style: "width:30%" }, bar(f)))))),
+    h("p", { class: "muted small", style: "margin-bottom:0" }, "Last 7 days, in your order. Blue is time on the GPU, teal time spent waiting for Forge or an app higher up (for Forge's tasks: stepping aside), purple time paused for you. Apps that run models inside themselves count from their gpu-state.json."));
 }
 
 // The timeline: a lane for Forge, one for stepping aside, one per app.
@@ -259,7 +302,8 @@ function gpuRules(d) {
         line("They carry on once it has gone for", num("rules", "resume_after_secs", r.resume_after_secs, "minutes", 60, rd.resume_after_secs)),
         tick("stop_now", r.stop_now, "Stop the model call they are on (off: let it finish first)"),
         tick("unload", r.unload, "Ask them to unload their models so the VRAM is free"),
-        h("h3", {}, "Apps set to Forge goes first"),
+        h("h3", {}, "Apps waiting their turn"),
+        line("Ask the lower app to wait once two are at work for", num("rules", "clash_secs", r.clash_secs, "seconds", 1, rd.clash_secs)),
         line("Wait at most, in one go", num("rules", "forge_first_max_minutes", r.forge_first_max_minutes, "minutes", 1, rd.forge_first_max_minutes)),
         line("Then get a turn of", num("rules", "turn_minutes", r.turn_minutes, "minutes", 1, rd.turn_minutes)))),
     h("div", { class: "row" }, h("button", { class: "primary", onclick: save }, "Save the limits"),
@@ -279,6 +323,8 @@ async function gpuSharingPage() {
     gpuRightNow(d),
     h("h2", {}, "Who goes first"),
     gpuOrder(d),
+    h("h2", {}, "Fair go"),
+    gpuFair(d),
     h("div", { class: "row spread" }, h("h2", {}, "Decisions"), chips),
     h("div", { class: "grid tiles" },
       tile("Forge stood aside, 7 days", hm(w.aside_seconds), plural(w.aside_times, "time") + (w.aside_waited ? ", " + w.aside_waited + " with a task waiting" : ", no task waiting")),
