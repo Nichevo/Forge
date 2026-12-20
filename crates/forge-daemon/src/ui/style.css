@@ -1753,3 +1753,22 @@ body.mini-mode #main { padding: 0; max-width: none; }
 .mini-dot.bad { background: var(--bad); }
 .mini-ask input { width: 100%; }
 .mini-settings.muted b { color: var(--muted); }
+
+/* This PC › Windows events */
+.win-verdict { margin-top: 12px; border-left: 5px solid var(--ok); }
+.win-verdict.v-look { border-left-color: var(--warn); }
+.win-verdict.v-act { border-left-color: var(--bad); }
+.win-headline { font-size: 20px; font-weight: 600; margin-bottom: 2px; }
+.win-tile.act { border-color: var(--bad); }
+.win-tile .spark { margin-top: 4px; }
+.win-card { margin-top: 10px; border-left: 4px solid var(--line); }
+.win-card.sev-act { border-left-color: var(--bad); }
+.win-card.sev-look { border-left-color: var(--warn); }
+.win-card.sev-fyi { border-left-color: var(--info); }
+.win-chart { width: 100%; height: auto; display: block; }
+.win-axis { font-size: 10px; fill: var(--muted); }
+.win-base { stroke: var(--line); }
+.win-msg { max-height: 7.5em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.win-sample { max-height: 12em; overflow: auto; white-space: pre-wrap; font-size: 12px; }
+.win-events td { vertical-align: top; }
+.grid.tiles.win-tiles { grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); }
