@@ -11,6 +11,12 @@ Settings › Updates lists the earlier versions with their dates too.
 - **The mini view comes back when you close Forge's window.** With *Hide it to the tray and show the mini view* picked, closing the window (after opening it from the mini view, the tray or the Start menu) now brings the mini view back in its corner, as minimizing does. Its **Hide** button still closes everything.
 - **More ways to set up the mini view.** Settings › General › When you minimize Forge now has **Graph size** (small, medium, large), **Width** (narrow, normal, wide), how far back the graphs go (5, 10 or 30 minutes, or the last hour) and how many **latest results** it lists (none to 5). An open mini view changes size within a few seconds of a change.
 
+## 0.94.1 (2026-12-21)
+
+- **Windows events now reads the logs.** Windows refused Forge's filter for being too long (it says "This operator is unsupported", which hides the real reason), so 0.94.0 read nothing. The filter is shorter now, and a test keeps it under Windows' limit.
+- **The page says when it can't read.** Instead of "All calm" with nothing read, it says the logs haven't been read yet, that the first look is reading now (with how many events so far), or that Windows refused, with Windows' own words. Read errors also go to forged.log.
+- **A long first look keeps its place.** Forge saves where it is in each log after every batch of 500 events, so a first look that's stopped part way carries on instead of starting over. Keeping a flood of events is quicker too.
+
 ## 0.94.0 (2026-12-21)
 
 - **This PC › Windows events: the Windows event logs in plain words.** Forge reads the System, Programs, Defender, Windows Update, start-up and Setup logs every five minutes and sums them up: a verdict at the top (all calm, worth a look, or needs your attention), each part of the PC (crashes and restarts, graphics card, disks, hardware and heat, programs, services, updates, security, network) with its count against the time before, and a chart of problems a day over 7 days, 30 days, 90 days or a year.
