@@ -168,7 +168,7 @@ function winBoots(s) {
 }
 
 function winLogsTable(logs) {
-  const words = { ok: ["reading", "ok"], no_access: ["needs admin", "off"], off: ["switched off", "off"], missing: ["not on this PC", "off"], error: ["couldn't read", "off"] };
+  const words = { ok: ["read", "ok"], reading: ["reading now", "ok"], waiting: ["waiting its turn", "off"], no_access: ["needs admin", "off"], off: ["switched off", "off"], missing: ["not on this PC", "off"], error: ["couldn't read", "off"] };
   return h("div", { class: "table-wrap" }, h("table", { class: "small" },
     h("tr", {}, h("th", {}, "Log"), h("th", {}, "State"), h("th", {}, "Goes back to"), h("th", {}, "Size"), h("th", {}, "Note")),
     logs.map((l) => {
@@ -200,15 +200,28 @@ async function winlogPage() {
   const active = s.areas.filter((a) => a.incidents > 0 || a.prev_incidents > 0);
   const calm = s.areas.filter((a) => a.incidents === 0 && a.prev_incidents === 0 && a.area !== "other").map((a) => a.label);
   const fullLog = (d.logs || []).find((l) => l.full);
+  const logs = d.logs || [];
+  const readOk = logs.filter((l) => l.status === "ok");
+  const reading = logs.find((l) => l.status === "reading" || l.status === "waiting");
+  const failed = logs.filter((l) => l.status === "error");
+  // Say plainly when nothing could be read, instead of "All calm".
+  const blocked = d.windows && d.on && !d.kept && (logs.length === 0 || reading || readOk.length === 0);
+  const blockedCard = !blocked ? "" : logs.length === 0
+    ? h("div", { class: "card attention", style: "margin-top:12px" }, h("b", {}, "Forge hasn't read the event logs yet. "), "The first look starts two minutes after Forge starts. Press Look now to read them straight away.")
+    : reading
+      ? h("div", { class: "card attention", style: "margin-top:12px" }, h("b", {}, "Reading the event logs now. "), "The first look reads 90 days back and can take a few minutes. " + (reading.label + ": " + reading.note))
+      : h("div", { class: "card problem", style: "margin-top:12px" }, h("b", {}, "Forge couldn't read the event logs. "),
+        failed.length ? "Windows said: " + failed[0].note : "Every log is switched off or needs admin.", " Details are under Where Forge reads, below.");
   return h("div", {},
     h("div", { class: "row spread" }, h("h1", { style: "margin:0" }, "Windows events"), chips),
     h("p", { class: "muted" }, "What Windows wrote in its event logs, in plain words: crashes, driver resets, disk and hardware warnings, updates, security and more. Repeats count once, routine noise is hidden, and Forge keeps its own copy so trends reach back further than Windows does."),
     !d.windows ? h("div", { class: "card attention" }, "The Windows event log is only on Windows. This page fills in on the Forge that runs on your Windows PC.") : "",
     d.windows && !d.on ? h("div", { class: "card attention" }, "Reading the event logs is off. Turn it on under Where Forge reads, below.") : "",
-    h("div", { class: "card win-verdict v-" + s.verdict },
+    blocked ? blockedCard : h("div", { class: "card win-verdict v-" + s.verdict },
       h("div", { class: "win-headline" }, s.headline),
       h("div", {}, s.compared),
       h("div", { class: "muted small" }, facts.join(" · "))),
+    !blocked && failed.length ? h("p", { class: "small bad-text" }, "⚠ Couldn't read " + failed.map((l) => l.label).join(", ") + ": " + failed[0].note) : "",
     fullLog ? h("p", { class: "small muted" }, "⚠ " + fullLog.label + " log: " + fullLog.note) : "",
     active.length ? h("div", { class: "grid tiles win-tiles", style: "margin-top:12px" }, active.map(winAreaTile)) : "",
     calm.length ? h("p", { class: "muted small" }, "Quiet in this range and the one before: " + calm.join(", ") + ".") : "",
@@ -237,7 +250,7 @@ async function winlogPage() {
         s.routine.map((i) => h("tr", {}, h("td", {}, i.title, h("div", { class: "muted mono" }, i.sources.slice(0, 2).join(" · "))), h("td", { class: "num" }, i.events.toLocaleString()),
           h("td", {}, i.hidden ? h("button", { class: "small", onclick: act(async () => { await api("POST", "/api/winlog/hide", { key: i.key, hidden: false }); return "Showing " + i.title + " again"; }, (r) => r) }, "Show again") : h("span", { class: "muted" }, "routine"))))))
         : h("p", { class: "muted small" }, "None.")),
-    h("details", { class: "health-more", style: "margin-top:8px" },
+    h("details", { class: "health-more", style: "margin-top:8px", open: blocked && logs.length ? "" : null },
       h("summary", {}, h("b", {}, "Where Forge reads"), " · " + (d.logs || []).filter((l) => l.status === "ok").length + " of " + (d.logs || []).length + " logs"),
       h("p", { class: "muted small" }, "Forge reads these every five minutes with wevtutil and keeps a year of events in its own store. Nothing leaves this PC. Logs that need admin are skipped, as Forge runs as you."),
       d.logs && d.logs.length ? winLogsTable(d.logs) : h("p", { class: "muted small" }, "Not read yet: the first look is two minutes after Forge starts."),

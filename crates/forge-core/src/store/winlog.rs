@@ -32,13 +32,26 @@ impl Store {
     pub fn add_win_events(&self, events: &[LogEvent]) -> Result<Vec<LogEvent>> {
         let tx = self.conn.unchecked_transaction()?;
         let mut new = Vec::new();
+        // Kept so far per kind, thing and UTC day, counted once each.
+        let mut kept: std::collections::HashMap<(String, String, String), i64> =
+            std::collections::HashMap::new();
         for e in events {
             let day = e.at.format("%Y-%m-%d").to_string();
-            let same: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM win_events WHERE kind = ?1 AND subject = ?2 AND substr(at, 1, 10) = ?3",
-                params![e.kind, e.subject, day],
-                |r| r.get(0),
-            )?;
+            let from = format!("{day}T00:00:00");
+            let to = format!("{day}T23:59:59.999999999+99:99");
+            let key = (e.kind.clone(), e.subject.clone(), day.clone());
+            let same = match kept.get(&key) {
+                Some(n) => *n,
+                None => {
+                    let n: i64 = tx.query_row(
+                        "SELECT COUNT(*) FROM win_events WHERE kind = ?1 AND subject = ?2 AND at >= ?3 AND at <= ?4",
+                        params![e.kind, e.subject, from, to],
+                        |r| r.get(0),
+                    )?;
+                    kept.insert(key.clone(), n);
+                    n
+                }
+            };
             if same >= WIN_EVENTS_PER_DAY {
                 let known: i64 = tx.query_row(
                     "SELECT COUNT(*) FROM win_events WHERE log = ?1 AND record = ?2 AND at = ?3",
@@ -48,9 +61,9 @@ impl Store {
                 if known == 0 {
                     tx.execute(
                         "UPDATE win_events SET repeats = repeats + 1 WHERE id = (
-                           SELECT id FROM win_events WHERE kind = ?1 AND subject = ?2 AND substr(at, 1, 10) = ?3
+                           SELECT id FROM win_events WHERE kind = ?1 AND subject = ?2 AND at >= ?3 AND at <= ?4
                            ORDER BY at DESC LIMIT 1)",
-                        params![e.kind, e.subject, day],
+                        params![e.kind, e.subject, from, to],
                     )?;
                 }
                 continue;
@@ -72,6 +85,7 @@ impl Store {
                 ],
             )?;
             if n > 0 {
+                *kept.entry(key).or_insert(0) += 1;
                 new.push(e.clone());
             }
         }

@@ -32,7 +32,7 @@ const EVERY: Duration = Duration::from_secs(300);
 /// Wait after start, so reading 90 days of logs doesn't slow sign-in.
 const FIRST_WAIT: Duration = Duration::from_secs(120);
 /// Most batches read from one log in one look.
-const MAX_BATCHES: usize = 25;
+const MAX_BATCHES: usize = 100;
 /// Only events this recent can pop up a notification.
 const ALERT_HOURS: i64 = 24;
 
@@ -66,54 +66,32 @@ pub(crate) async fn look(shared: &Shared, alerts: bool) -> anyhow::Result<usize>
         .get_setting(CURSOR_KEY)?
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
-    let mut states = Vec::new();
+    // Each log shows as waiting until its turn, then reading, then how it
+    // went, saved as Forge goes so the page shows a long first look.
+    let mut states: Vec<read::LogState> = read::LOGS
+        .iter()
+        .map(|(log, label)| read::LogState {
+            log: (*log).to_string(),
+            label: (*label).to_string(),
+            status: "waiting".into(),
+            note: "Waiting for its turn in this look.".into(),
+            ..Default::default()
+        })
+        .collect();
     let mut all_new: Vec<LogEvent> = Vec::new();
-    for (log, label) in read::LOGS {
+    for (i, (log, label)) in read::LOGS.iter().enumerate() {
+        states[i].status = "reading".into();
+        states[i].note = "Reading now.".into();
+        save(shared, &states, &cursor);
         let mut state = read::state(log, label).await;
         state.last_look = Some(Utc::now());
-        if state.status != "ok" {
-            states.push(state);
-            continue;
-        }
-        let mut at = cursor.get(*log).copied().unwrap_or(0);
-        // Cleared since the last look: start again (kept events aren't
-        // kept twice).
-        if state.newest_record > 0 && at > state.newest_record {
-            at = 0;
-        }
-        for _ in 0..MAX_BATCHES {
-            let batch = match read::read_after(log, at).await {
-                Ok(b) => b,
-                Err(e) => {
-                    let (st, note) = read::error_state(&e.to_string());
-                    state.status = st.into();
-                    state.note = note;
-                    break;
-                }
-            };
-            let n = batch.len();
-            at = batch
-                .iter()
-                .map(|(e, _)| e.record)
-                .max()
-                .unwrap_or(at)
-                .max(at);
-            let kept: Vec<LogEvent> = batch
-                .iter()
-                .filter_map(|(e, data)| winlog::keep(log, e, data))
-                .collect();
-            let new = store.add_win_events(&kept)?;
-            state.new_events += new.len();
+        if state.status == "ok" {
+            let new = read_log(shared, log, &mut state, &mut cursor, &states, i).await;
             all_new.extend(new);
-            if n < read::BATCH {
-                break;
-            }
         }
-        cursor.insert((*log).to_string(), at);
-        states.push(state);
+        states[i] = state;
+        save(shared, &states, &cursor);
     }
-    store.set_setting(CURSOR_KEY, &json!(cursor))?;
-    store.set_setting(STATE_KEY, &json!(states))?;
     if alerts {
         let since = Utc::now() - chrono::Duration::hours(ALERT_HOURS);
         let recent: Vec<LogEvent> = all_new.iter().filter(|e| e.at >= since).cloned().collect();
@@ -127,6 +105,76 @@ pub(crate) async fn look(shared: &Shared, alerts: bool) -> anyhow::Result<usize>
         }
     }
     Ok(all_new.len())
+}
+
+/// Read one log's new events into the store, saving Forge's place after
+/// each batch so a long first look isn't lost if Forge stops.
+fn save(shared: &Shared, states: &[read::LogState], cursor: &BTreeMap<String, u64>) {
+    if let Ok(store) = shared.store() {
+        let _ = store.set_setting(STATE_KEY, &json!(states));
+        let _ = store.set_setting(CURSOR_KEY, &json!(cursor));
+    }
+}
+
+async fn read_log(
+    shared: &Shared,
+    log: &str,
+    state: &mut read::LogState,
+    cursor: &mut BTreeMap<String, u64>,
+    states: &[read::LogState],
+    index: usize,
+) -> Vec<LogEvent> {
+    let mut all_new = Vec::new();
+    let mut at = cursor.get(log).copied().unwrap_or(0);
+    // Cleared since the last look: start again (kept events aren't kept
+    // twice).
+    if state.newest_record > 0 && at > state.newest_record {
+        at = 0;
+    }
+    for _ in 0..MAX_BATCHES {
+        let batch = match read::read_after(log, at).await {
+            Ok(b) => b,
+            Err(e) => {
+                let (st, note) = read::error_state(&e.to_string());
+                state.status = st.into();
+                state.note = note;
+                eprintln!("Windows events: reading {log}: {e:#}");
+                break;
+            }
+        };
+        let n = batch.len();
+        let kept: Vec<LogEvent> = batch
+            .iter()
+            .filter_map(|(e, data)| winlog::keep(log, e, data))
+            .collect();
+        let added = shared.store().and_then(|s| s.add_win_events(&kept));
+        match added {
+            Ok(new) => {
+                state.new_events += new.len();
+                all_new.extend(new);
+            }
+            Err(e) => {
+                state.status = "error".into();
+                state.note = format!("Couldn't keep its events: {e:#}");
+                eprintln!("Windows events: keeping {log}: {e:#}");
+                break;
+            }
+        }
+        at = batch
+            .iter()
+            .map(|(e, _)| e.record)
+            .max()
+            .unwrap_or(at)
+            .max(at);
+        cursor.insert(log.to_string(), at);
+        let mut shown = states.to_vec();
+        shown[index].note = format!("Reading now: {} kept so far.", state.new_events);
+        save(shared, &shown, cursor);
+        if n < read::BATCH {
+            break;
+        }
+    }
+    all_new
 }
 
 /// Read the logs every five minutes. The first look reads 90 days back
