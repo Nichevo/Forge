@@ -52,16 +52,27 @@ pub(crate) struct PauseNow {
     /// Model work apps report in their gpu-state.json that Ollama doesn't
     /// see (Whisper inside the app), going on now, by key.
     pub own_runs: HashMap<String, forge_core::ai_use::AiRun>,
+    /// Your order (app keys and Forge's tasks, first first), read again
+    /// with the list.
+    pub order: Vec<String>,
+    /// Since when each app has been at work next to one higher in your
+    /// order, by key.
+    pub clash_since: HashMap<String, DateTime<Utc>>,
 }
 
-/// An app waiting for Forge's tasks.
+/// An app waiting for Forge's tasks, or for an app higher in your order.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct Hold {
     pub name: String,
     pub since: DateTime<Utc>,
     pub why: String,
+    /// The app it waits for (its name), or none for Forge's tasks.
+    pub behind: Option<String>,
     #[serde(skip)]
     pub written: DateTime<Utc>,
+    /// The app it waits for stopped working at.
+    #[serde(skip)]
+    pub ahead_idle: Option<DateTime<Utc>>,
 }
 
 /// What the sampler saw at the last reading.
@@ -82,6 +93,10 @@ pub(crate) struct Seen {
 pub(crate) const HOLD_WHY: &str = "Forge's tasks need the GPU";
 /// Forge's tasks must have stopped this long before a held app carries on.
 const WANTS_GONE_SECS: i64 = 60;
+/// The app a held app waits for must have stopped this long too.
+const AHEAD_GONE_SECS: i64 = 60;
+/// The end of the reason Forge gives an app it holds for a higher one.
+pub(crate) const ORDER_WHY: &str = "(your order under Settings › GPU sharing)";
 
 impl PauseNow {
     /// An app Forge looks after that says it is at work now (and isn't
@@ -322,6 +337,12 @@ pub(crate) fn pause_for_heavy_use_at(
         adopt_found(shared);
         let list = pause_apps(shared);
         p.apps = list.iter().map(|(a, w)| look(a, *w, now)).collect();
+        let stored = shared
+            .store()
+            .map(|s| pause::load_order(&s))
+            .unwrap_or_default();
+        let apps: Vec<PausableApp> = list.into_iter().map(|(a, _)| a).collect();
+        p.order = pause::effective_order(&apps, &stored);
     } else {
         let apps: Vec<(PausableApp, bool)> = p
             .apps
@@ -429,6 +450,7 @@ pub(crate) fn pause_for_heavy_use_at(
         }
     }
     forge_first(shared, p, wants.as_deref(), &rules, now);
+    app_priority(shared, p, &rules, now);
     keep_own_runs(shared, p, r, now);
     tidy_expired(&p.apps, now);
 }
@@ -533,12 +555,19 @@ fn forge_first(
     let mut ended: Vec<(Hold, bool)> = Vec::new();
     for a in &p.apps {
         let key = a.app.key();
-        let wanted = a.app.on && a.app.first == First::Forge && a.found && a.state.is_some();
+        let wanted = a.app.on
+            && pause::first_in(&p.order, &key) == First::Forge
+            && a.found
+            && a.state.is_some();
         let theirs = a
             .pause
             .as_ref()
             .is_some_and(|f| !f.is_forges() && !f.expired(now));
         let held = p.holds.get(&key).cloned();
+        if held.as_ref().is_some_and(|h| h.behind.is_some()) {
+            // Waiting for another app: see app_priority.
+            continue;
+        }
         let given = p.turns.contains_key(&key);
         match (held, wants) {
             (Some(h), _)
@@ -583,7 +612,9 @@ fn forge_first(
                         name: a.app.name.trim().to_string(),
                         since: now,
                         why,
+                        behind: None,
                         written: now,
+                        ahead_idle: None,
                     },
                 );
             }
@@ -615,6 +646,167 @@ fn forge_first(
             );
         } else {
             forge_core::log_err!("{} carries on: Forge's tasks are done with the GPU", h.name);
+        }
+    }
+}
+
+/// Apps against each other, by your order: when two apps Forge looks
+/// after are both at work for `clash_secs`, the one lower down finishes
+/// the step it is on and waits. It carries on a minute after the higher
+/// one stops, and after waiting `forge_first_max_minutes` in one go it
+/// gets `turn_minutes` with nobody holding it.
+fn app_priority(shared: &Shared, p: &mut PauseNow, rules: &PauseRules, now: DateTime<Utc>) {
+    let heavy = p.pauser.paused.is_some();
+    let every = (rules.hold_minutes.max(4) * 60 / 4) as i64;
+    let max = rules.forge_first_max_minutes.max(5) as i64 * 60;
+    let theirs = |a: &AppNow| {
+        a.pause
+            .as_ref()
+            .is_some_and(|f| !f.is_forges() && !f.expired(now))
+    };
+    // At work now and not waiting for anyone.
+    let busy: Vec<String> = p
+        .apps
+        .iter()
+        .filter(|a| {
+            a.app.on
+                && a.found
+                && a.running
+                && a.state.as_ref().is_some_and(|s| s.busy)
+                && !theirs(a)
+                && !p.holds.contains_key(&a.app.key())
+        })
+        .map(|a| a.app.key())
+        .collect();
+    // Apps on their turn come first.
+    fn rank(p: &PauseNow, k: &str) -> i64 {
+        if p.turns.contains_key(k) {
+            -1
+        } else {
+            pause::rank_in(&p.order, k) as i64
+        }
+    }
+    let name_of = |k: &str| {
+        p.apps
+            .iter()
+            .find(|a| a.app.key() == k)
+            .map(|a| a.app.name.trim().to_string())
+            .unwrap_or_else(|| k.to_string())
+    };
+    // Holds that end or carry on.
+    let mut ended: Vec<(Hold, bool)> = Vec::new();
+    for a in &p.apps {
+        let key = a.app.key();
+        let Some(mut h) = p.holds.get(&key).cloned() else {
+            continue;
+        };
+        let Some(ahead) = h.behind.clone() else {
+            continue;
+        };
+        let ahead_key = ahead.trim().to_ascii_lowercase();
+        if busy.contains(&ahead_key) {
+            h.ahead_idle = None;
+        } else {
+            h.ahead_idle.get_or_insert(now);
+        }
+        let ahead_gone = h
+            .ahead_idle
+            .is_some_and(|t| (now - t).num_seconds() >= AHEAD_GONE_SECS);
+        let wanted = a.app.on && a.found && a.state.is_some();
+        let given = p.turns.contains_key(&key);
+        let moved = rank(p, &ahead_key) >= rank(p, &key);
+        let long = (now - h.since).num_seconds() >= max;
+        if !wanted || theirs(a) || ahead_gone || given || moved || long {
+            let turn = long && wanted && !theirs(a) && !given && !ahead_gone && !moved;
+            if !heavy && !theirs(a) {
+                let _ = pause::clear_pause(std::path::Path::new(&a.path));
+            }
+            if turn {
+                let until = now + chrono::Duration::minutes(rules.turn_minutes.max(5) as i64);
+                p.turns.insert(key.clone(), until);
+            }
+            p.holds.remove(&key);
+            ended.push((h, turn));
+            continue;
+        }
+        if !heavy && (now - h.written).num_seconds() >= every {
+            if let Err(e) = pause::write_hold(std::path::Path::new(&a.path), &h.why, now, rules) {
+                forge_core::log_err!("could not hold {}: {e:#}", a.app.name);
+            }
+            h.written = now;
+        }
+        p.holds.insert(key, h);
+    }
+    // New clashes: a busy app with a busier, higher one.
+    let mut clashing = Vec::new();
+    if !heavy {
+        for k in &busy {
+            if p.turns.contains_key(k) || p.holds.contains_key(k) {
+                continue;
+            }
+            let Some(top) = busy
+                .iter()
+                .filter(|o| *o != k && !p.holds.contains_key(*o) && rank(p, o) < rank(p, k))
+                .min_by_key(|o| rank(p, o))
+                .cloned()
+            else {
+                continue;
+            };
+            clashing.push(k.clone());
+            let since = *p.clash_since.entry(k.clone()).or_insert(now);
+            if (now - since).num_seconds() < rules.clash_secs as i64 {
+                continue;
+            }
+            let Some(a) = p.apps.iter().find(|a| a.app.key() == *k) else {
+                continue;
+            };
+            let higher = name_of(&top);
+            let why = format!("{higher} goes first {ORDER_WHY}");
+            if let Err(e) = pause::write_hold(std::path::Path::new(&a.path), &why, now, rules) {
+                forge_core::log_err!("could not hold {}: {e:#}", a.app.name);
+                continue;
+            }
+            forge_core::log_err!("{} waits for {higher}: both were at work", a.app.name);
+            p.holds.insert(
+                k.clone(),
+                Hold {
+                    name: a.app.name.trim().to_string(),
+                    since: now,
+                    why,
+                    behind: Some(higher),
+                    written: now,
+                    ahead_idle: None,
+                },
+            );
+        }
+    }
+    p.clash_since.retain(|k, _| clashing.contains(k));
+    for (h, turn) in ended {
+        let ahead = h.behind.clone().unwrap_or_default();
+        let span = PauseSpan {
+            from: h.since,
+            to: now,
+            why: h.why.clone(),
+            apps: vec![h.name.clone()],
+            kind: "app".into(),
+        };
+        if let Err(e) = shared.store().and_then(|s| pause::keep(&s, span)) {
+            forge_core::log_err!("could not keep the hold: {e:#}");
+        }
+        if turn {
+            forge_core::log_err!("{} gets its turn after waiting for {ahead}", h.name);
+            shared.add_notice_as(
+                &format!("GPU: {}'s turn", h.name),
+                &format!(
+                    "It waited {} minutes for {ahead}, so it gets {} minutes now with nobody holding it.",
+                    (now - h.since).num_minutes(),
+                    rules.turn_minutes
+                ),
+                "swap_horiz",
+                None,
+            );
+        } else {
+            forge_core::log_err!("{} carries on: {ahead} is done with the GPU", h.name);
         }
     }
 }
@@ -653,7 +845,10 @@ fn adopt_or_tidy(p: &mut PauseNow, now: DateTime<Utc>) {
         let Some(f) = a.pause.as_ref().filter(|f| f.is_forges()) else {
             continue;
         };
-        let hold = f.reason.as_deref().is_some_and(|r| r.starts_with(HOLD_WHY));
+        let hold = f
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.starts_with(HOLD_WHY) || r.ends_with(ORDER_WHY));
         if f.expired(now) || !a.app.on || hold {
             let _ = pause::clear_pause(std::path::Path::new(&a.path));
             continue;
