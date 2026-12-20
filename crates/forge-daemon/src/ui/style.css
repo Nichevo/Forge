@@ -1740,6 +1740,9 @@ body.mini-mode #main { padding: 0; max-width: none; }
 .mini-graph { display: grid; grid-template-columns: 76px 1fr auto; align-items: center; gap: 8px; color: var(--text); text-decoration: none; padding: 3px 6px; border-radius: 6px; height: 40px; }
 .mini-graph:hover, .mini-row:hover, .mini-needs:hover { background: var(--nav-hover); }
 .mini-graph-label { color: var(--muted); font-size: 12px; }
+.mini-graphs.g-small .mini-graph { height: 28px; }
+.mini-graphs.g-large .mini-graph { height: 70px; }
+.mini-graphs.g-large .mini-graph b { font-size: 16px; }
 .mini-graph b { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .mini-spark { color: var(--accent); display: block; }
 .mini-summary { display: flex; flex-direction: column; gap: 2px; border-top: 1px solid var(--line); padding-top: 6px; }
