@@ -124,6 +124,7 @@ pub mod vocab;
 pub mod waiting;
 pub mod walkthrough;
 pub mod web_searches;
+pub mod winlog;
 pub mod workspace;
 
 pub use backend::{Backend, BackendConfig, ForgeConfig};

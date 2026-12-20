@@ -439,6 +439,9 @@ pub struct WinEvent {
     pub provider: String,
     pub id: u32,
     pub record: u64,
+    /// 1 critical, 2 error, 3 warning, 4 information (0 also means
+    /// information).
+    pub level: u8,
     pub message: String,
 }
 
@@ -502,11 +505,15 @@ pub fn parse_events_xml(text: &str) -> Vec<WinEvent> {
                     (!data.is_empty()).then(|| data.join(" · "))
                 })
                 .unwrap_or_default();
+            let level = between(&e, "<Level>", "</Level>")
+                .and_then(|l| l.trim().parse().ok())
+                .unwrap_or(4);
             Some(WinEvent {
                 at,
                 provider,
                 id,
                 record,
+                level,
                 message: message.trim().chars().take(1500).collect(),
             })
         })

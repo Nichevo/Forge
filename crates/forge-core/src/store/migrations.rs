@@ -748,9 +748,29 @@ CREATE TABLE old_chats (
 CREATE INDEX old_chats_project ON old_chats(project);
 "#;
 
+/// This PC › Windows events: events kept from the Windows event logs.
+pub(super) const MIGRATION_39: &str = r#"
+CREATE TABLE win_events (
+    id       INTEGER PRIMARY KEY,
+    log      TEXT NOT NULL,
+    record   INTEGER NOT NULL,
+    at       TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    event_id INTEGER NOT NULL,
+    level    INTEGER NOT NULL,
+    kind     TEXT NOT NULL,
+    subject  TEXT NOT NULL DEFAULT '',
+    message  TEXT NOT NULL DEFAULT '',
+    repeats  INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (log, record, at)
+);
+CREATE INDEX idx_win_events_at ON win_events(at);
+CREATE INDEX idx_win_events_kind ON win_events(kind, subject, at);
+"#;
+
 /// Every migration in order; the schema version is how many have run.
 /// Add a new one at the end.
-pub(super) const MIGRATIONS: [&str; 38] = [
+pub(super) const MIGRATIONS: [&str; 39] = [
     MIGRATION_1,
     MIGRATION_2,
     MIGRATION_3,
@@ -789,4 +809,5 @@ pub(super) const MIGRATIONS: [&str; 38] = [
     MIGRATION_36,
     MIGRATION_37,
     MIGRATION_38,
+    MIGRATION_39,
 ];
