@@ -68,6 +68,7 @@ mod ui;
 mod variety_api;
 mod vocab_api;
 mod voice_api;
+mod winlog_api;
 mod worker;
 
 use forge_core::Locked;
@@ -327,6 +328,8 @@ pub(crate) fn notice_topic(title: &str, tags: &str) -> String {
         "memory"
     } else if t.starts_with("gpu: ") {
         "app-pause"
+    } else if t.starts_with("windows: ") {
+        "windows-events"
     } else if t.contains("is available") {
         "update"
     } else if tags == "test" {
@@ -379,6 +382,9 @@ fn notice_link(title: &str) -> String {
     }
     if lower.starts_with("gpu: ") {
         return "#/ai-use".into();
+    }
+    if lower.starts_with("windows: ") {
+        return "#/events".into();
     }
     "#/".into()
 }
@@ -687,6 +693,7 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
         tokio::spawn(docker_api::watch_containers(shared.clone())),
         tokio::spawn(docker_api::start_docker_at_launch(shared.clone())),
         tokio::spawn(programs_api::watch_programs(shared.clone())),
+        tokio::spawn(winlog_api::watch(shared.clone())),
         tokio::spawn(runbooks_api::run_runbooks(shared.clone())),
         tokio::spawn(timetable_api::run_timetable(shared.clone())),
         tokio::spawn(docs_api::embed_loop(shared.clone())),

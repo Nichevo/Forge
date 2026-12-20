@@ -461,6 +461,11 @@ pub fn router(shared: Arc<Shared>) -> Router {
             "/api/terminal/:id/close-input",
             post(crate::terminal_api::close_input),
         )
+        .route("/api/winlog", get(crate::winlog_api::summary))
+        .route("/api/winlog/kind", get(crate::winlog_api::kind_events))
+        .route("/api/winlog/hide", post(crate::winlog_api::hide))
+        .route("/api/winlog/on", post(crate::winlog_api::set_on))
+        .route("/api/winlog/look", post(crate::winlog_api::look_now))
         .route("/api/ai-use", get(gui_api::ai_use))
         .route("/api/ai-use/name", post(gui_api::ai_use_name))
         .route("/api/ai-use/logs", post(gui_api::ai_use_log_add))

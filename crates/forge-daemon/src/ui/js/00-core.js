@@ -313,7 +313,7 @@ function chime(kind) {
 // The sort of notification in plain words (the service says the same).
 const NOTICE_TOPICS = { approval: "Approvals", "task-waiting": "Tasks waiting for you", "task-done": "Tasks done", "task-important": "Important results", "task-failed": "Tasks that failed", "your-step": "Steps for you",
   "epic-done": "Epics done", "epic-stuck": "Epics stuck", "epic-review": "Epic plans to approve", "epic-milestone": "Epic milestones", "epic-budget": "Epic budgets", bench: "Bench rounds", scout: "Model scout",
-  "model-trial": "Model trials", report: "Morning report", memory: "Memory tidying", update: "Forge updates" };
+  "model-trial": "Model trials", "windows-events": "Windows events that need you", report: "Morning report", memory: "Memory tidying", update: "Forge updates" };
 function noticeTopicWords(t) { return NOTICE_TOPICS[t] || t; }
 
 // A bell drawn as a line icon, for the notification history button.
@@ -488,7 +488,7 @@ const PAGE_GROUPS = [
   // Shown in the sidebar only once a schedule is set to Report.
   { nav: "reports", tabs: [] },
   { nav: "library", tabs: [["memory", "#/memory", "Memory"], ["docs", "#/docs", "Docs"], ["mockups", "#/mockups", "Mockups"], ["playbooks", "#/playbooks", "Playbooks"], ["tools", "#/tools", "Tools"], ["runbooks", "#/runbooks", "Runbooks"], ["oldchats", "#/oldchats", "Old chats"], ["research", "#/research", "Why Forge does this"]] },
-  { nav: "system", tabs: [["system", "#/system", "Live use"], ["ai-use", "#/ai-use", "AI use"], ["models", "#/models", "Models"], ["health", "#/health", "Health"], ["containers", "#/containers", "Containers"], ["programs", "#/programs", "Programs"], ["environments", "#/environments", "Environments"], ["terminal", "#/terminal", "Terminal"], ["history", "#/history", "History"]] },
+  { nav: "system", tabs: [["system", "#/system", "Live use"], ["ai-use", "#/ai-use", "AI use"], ["events", "#/events", "Windows events"], ["models", "#/models", "Models"], ["health", "#/health", "Health"], ["containers", "#/containers", "Containers"], ["programs", "#/programs", "Programs"], ["environments", "#/environments", "Environments"], ["terminal", "#/terminal", "Terminal"], ["history", "#/history", "History"]] },
   { nav: "settings", tabs: [["settings", "#/settings", "General"], ["updates", "#/updates", "Updates"], ["gpu-sharing", "#/gpu-sharing", "GPU sharing"], ["connections", "#/connections", "Connections"], ["lookback", "#/lookback", "Look back"], ["problems", "#/problems", "Problems"]] },
 ];
 // Detail pages and the tab they belong under.
@@ -514,7 +514,7 @@ const JUMP_PAGES = [
   ["Code", "#/editor", "Edit and run your own code: Python, Rust and more"], ["Preview", "#/preview", "Code: your dev server's page; click a part to change it"],
   ["Schedules", "#/schedules", "Day, week and list"], ["Quiet hours", "#/schedules", "Schedules"], ["Reports", "#/reports", "Schedules set to Report, read like news"],
   ["Memory", "#/memory", "Library"], ["Docs", "#/docs", "Library"], ["Mockups", "#/mockups", "Library"], ["Playbooks", "#/playbooks", "Library"], ["Tools", "#/tools", "Library: ready-made commands for Docker, Git, Ollama, uv, WSL, the GPU and conda, and My tools"], ["Runbooks", "#/runbooks", "Library: jobs done in steps, saved to do again"], ["Old chats", "#/oldchats", "Library: chats brought in from Open WebUI, ChatGPT and Claude"], ["Why Forge does this", "#/research", "Library: the research behind Forge's choices"],
-  ["This PC", "#/system", "Live use"], ["AI use", "#/ai-use", "This PC: every app's model use, driver resets and crashes"], ["Models", "#/models", "This PC"], ["Health", "#/health", "This PC: how Forge is doing, tool use"], ["Containers", "#/containers", "This PC"], ["Programs", "#/programs", "This PC: programs Forge starts again after a crash or a reboot"], ["Terminal", "#/terminal", "This PC: every command as it runs, and your own shells (Ctrl+`)"], ["Command history", "#/history", "This PC: every command run, 90 days: rerun or save as a tool"], ["Environments", "#/environments", "This PC: your conda environments"],
+  ["This PC", "#/system", "Live use"], ["AI use", "#/ai-use", "This PC: every app's model use, driver resets and crashes"], ["Windows events", "#/events", "This PC: the Windows event logs in plain words, with trends"], ["Event log", "#/events", "This PC: Windows events"], ["Models", "#/models", "This PC"], ["Health", "#/health", "This PC: how Forge is doing, tool use"], ["Containers", "#/containers", "This PC"], ["Programs", "#/programs", "This PC: programs Forge starts again after a crash or a reboot"], ["Terminal", "#/terminal", "This PC: every command as it runs, and your own shells (Ctrl+`)"], ["Command history", "#/history", "This PC: every command run, 90 days: rerun or save as a tool"], ["Environments", "#/environments", "This PC: your conda environments"],
   ["Settings", "#/settings", "General"], ["Updates", "#/updates", "Settings"], ["Check for updates", "#/updates", "Settings"], ["GPU sharing", "#/gpu-sharing", "Settings"], ["Pause apps for games", "#/gpu-sharing", "Settings"], ["Connections", "#/connections", "Settings"], ["Look back", "#/lookback", "Settings"], ["Problems", "#/problems", "Settings"],
   ["Morning report", "#/report", "Home"], ["New project", "#/projects/new", "Projects"], ["Quick capture", "#/capture", "Press N"],
 ];
@@ -595,7 +595,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { mini, research, oldchats: oldChatsPage, home, inbox, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, reports: reportsPage, playbooks, models, memory, docs: docsPage, containers, terminal: terminalPage, tools: toolsPage, runbooks: runbooksPage, history: historyPage, environments: environmentsPage, programs: programsPage, health, system, "ai-use": aiUsePage, problems, settings, updates: updatesPage, "gpu-sharing": gpuSharingPage, schedules, editor: codePage, preview: previewPage, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
+  const views = { mini, research, oldchats: oldChatsPage, home, inbox, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, reports: reportsPage, playbooks, models, memory, docs: docsPage, containers, terminal: terminalPage, tools: toolsPage, runbooks: runbooksPage, history: historyPage, environments: environmentsPage, programs: programsPage, health, system, "ai-use": aiUsePage, events: winlogPage, problems, settings, updates: updatesPage, "gpu-sharing": gpuSharingPage, schedules, editor: codePage, preview: previewPage, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
   const fn = views[view.name] || home;
   try {
     let node = await fn(view.arg, fresh);

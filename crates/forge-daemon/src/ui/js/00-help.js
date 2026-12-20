@@ -314,6 +314,31 @@ const HELP = {
     "Builds, test runs and servers that tasks started in the background. The task keeps working meanwhile, and the output goes back to it at its next step when the command ends, so it never has to sit and wait.",
     "**Stop** ends the command and every program it started (on Windows, the whole tree under cmd.exe). A task's commands also stop when its run ends, and any command stops after an hour. Ended commands stay listed for a day.",
   ],
+  // This PC › Windows events
+  "Trend": [
+    "What Windows wrote in its event logs (System, Programs, Defender, Windows Update, start-up times and Setup), read every five minutes and put in plain words. Forge keeps a year of them in its own store, so trends survive Windows overwriting a full log.",
+    "Events of the same kind close together (within two minutes) count as one **incident**: a driver that writes five lines for one reset counts once. A **flood** is one kind written hundreds of times a day, usually a program failing over and over.",
+    "The chart shows problems a day across the range, by part of the PC. Only **Needs you** and **Worth a look** kinds count; good-to-know and routine messages don't. Each tile above compares the range with the same length of time before it.",
+  ],
+  "Needs your attention": [
+    "Kinds that can mean lost data or an unsafe PC: unclean restarts and blue screens, bad disk blocks and file system damage, serious hardware errors, threats Defender found, protection turned off. New ones pop up a notification (quiet them from the bell like any other kind).",
+  ],
+  "Keep an eye on": [
+    "Not urgent, but worth knowing about, especially when **Rising**: graphics driver resets, programs and services that crash, failed updates, disks slow to answer, corrected hardware errors, running low on memory or network ports.",
+    "**Ask about this** starts a task with the events, so a model can look up the event ID and say what to do. **Hide this kind** moves it to Hidden as routine.",
+  ],
+  "Good to know": [
+    "Things that happened and need nothing from you: restarts you or Windows Update asked for, updates installed, sleep and wake, programs that slowed start-up.",
+  ],
+  "Gone quiet": [
+    "Kinds that showed up in the time before this range and not in it: something that stopped happening, often after a driver update or a fix.",
+  ],
+  "Restarts": [
+    "Every restart and shutdown in the range: who asked for it (you, Windows Update or a program), and the ones that weren't asked for (in red).",
+  ],
+  "Start-up time": [
+    "How long Windows took to start each time, from Windows' own measurement, and the average against the time before. Windows keeps this in a log that only administrators can read on some PCs.",
+  ],
   // This PC › AI use
   "Share of AI time": [
     "How the time the GPU spent on AI work splits between apps. Time two apps overlapped counts for each.",
