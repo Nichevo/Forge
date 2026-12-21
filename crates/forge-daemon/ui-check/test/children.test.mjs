@@ -41,3 +41,17 @@ test("the window's pages use refill(), never replaceChildren() with children", (
     });
   }
 });
+
+test("a count is never used on its own to show or hide a part", () => {
+  // `list.length && h(...)` shows a stray "0" when the count is 0 (as beside
+  // Update now in Settings › Updates). Compare it: `list.length > 0 && h(...)`.
+  const bare = /(?:^|[,(?:]\s*)(?:[\w.]+\.length|working\([^)]*\)) && h\(/;
+  for (const name of scriptFiles()) {
+    const lines = readFileSync(join(jsDir, name), "utf8").split("\n");
+    lines.forEach((line, i) => {
+      if (line.trim().startsWith("//")) return;
+      if (bare.test(line.trim()))
+        assert.fail(`${name}:${i + 1} shows a part when a count is non-zero; write "> 0 &&" so a 0 doesn't appear as text`);
+    });
+  }
+});

@@ -705,7 +705,7 @@ function epicReads(id, reads, skipped) {
     (r) => (r.reads && r.reads.length ? "Its container can read " + r.reads.join(", ") : "Its container reads only its own folder") + "; running steps get it from their next command");
   return h("details", { class: "space-change", open: reads.length ? "open" : null },
     h("summary", {}, reads.length ? "Can also read: " + reads.join(", ") : "Let it read other folders or drives"),
-    skipped.length && h("p", { class: "warn-text small" }, "Left out last time: " + skipped.join(", ") +
+    skipped.length > 0 && h("p", { class: "warn-text small" }, "Left out last time: " + skipped.join(", ") +
       ". Docker can't see " + (skipped.length > 1 ? "them" : "it") + " (a drive Docker Desktop doesn't share, or a cloud or network drive), so steps ran without " +
       (skipped.length > 1 ? "them" : "it") + ". Remove " + (skipped.length > 1 ? "them" : "it") + " here, or restart Docker Desktop and run a step again."),
     h("p", { class: "muted small" }, "One folder or drive per line, like C:\\ or D:\\Media. They appear read-only inside the container under /read (C:\\ is /read/C), and steps are told where. Nothing there can be changed or deleted."),
