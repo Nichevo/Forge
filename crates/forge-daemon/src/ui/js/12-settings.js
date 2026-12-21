@@ -67,7 +67,7 @@ function updateCard(s) {
         working(s) ? h("button", { class: "primary", disabled: !!updateWatch, title: "Nothing new starts; Forge updates as soon as no task is working",
           onclick: act(() => api("POST", "/api/update/install", { when_quiet: true }), "Forge updates when the running tasks finish") }, "Update when tasks finish")
           : h("button", { class: "primary", disabled: !!updateWatch, onclick: act(() => startUpdate(false)) }, "Update now"),
-        working(s) && h("button", { disabled: !!updateWatch, onclick: act(() => startUpdate(true)) }, "Stop them and update now"),
+        working(s) > 0 && h("button", { disabled: !!updateWatch, onclick: act(() => startUpdate(true)) }, "Stop them and update now"),
         checkBtn,
         h("a", { href: u.page, target: "_blank", rel: "noopener" }, "What's new")))
     : h("div", { class: "row spread" },

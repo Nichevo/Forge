@@ -6,6 +6,10 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 0.95.3 (2026-12-21)
+
+- **No more stray 0 beside Update now.** Settings › Updates showed a lone "0" next to the Update now button when no task was working. The same slip could put a "0" under an epic's *Let it read other folders or drives*. Both are fixed, and a check now stops a count of 0 being shown as text again.
+
 ## 0.95.2 (2026-12-21)
 
 - **A schedule a task makes now runs like that task.** Before, a schedule kept only the ask: each run lost the task's role (so it could not run commands) and its folder (so it worked in an empty folder of its own). A weekly disk check made by a coder task in D:\HDSpaceReview got "running commands is off for this task" and could not find its script. Schedules now keep the role and the folder (when it's one of yours, not one Forge made), and every run starts there.
