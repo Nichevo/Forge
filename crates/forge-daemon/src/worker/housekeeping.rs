@@ -383,6 +383,7 @@ pub(crate) async fn fire_due(shared: &Arc<Shared>) -> Result<Vec<i64>> {
                 now,
                 min_gap,
                 shared.env.config.default_profile.as_deref(),
+                &shared.env.data_dir,
             ) {
                 Ok(f) => f,
                 Err(e) => {

@@ -184,18 +184,74 @@ pub struct Fired {
     pub missed: Option<crate::schedule::Due>,
 }
 
+/// A folder of the person's own for a schedule's runs to work in: one
+/// that is there and is not one Forge made in its data folder (scratch,
+/// task folders, worktrees). Only for a project with no folder, since a
+/// project's folder already says where its tasks work.
+pub fn own_folder(
+    store: &crate::store::Store,
+    project: &str,
+    path: &std::path::Path,
+    data_dir: &std::path::Path,
+) -> Option<String> {
+    let has_root = store
+        .get_project(project)
+        .ok()
+        .flatten()
+        .is_some_and(|p| p.root.is_some());
+    (!has_root && path.is_absolute() && path.is_dir() && !path.starts_with(data_dir))
+        .then(|| path.to_string_lossy().to_string())
+}
+
+/// Schedules made before 0.95.2 kept only the ask: each run lost the
+/// role (so its commands) and the folder of the task that made it. Take
+/// them from that task, once, and keep them on the schedule. True when
+/// the schedule changed.
+pub fn fill_from_maker(
+    store: &crate::store::Store,
+    s: &mut crate::store::Schedule,
+    data_dir: &std::path::Path,
+) -> Result<bool> {
+    let t = &s.template;
+    if t.role.is_some() || t.folder.is_some() || t.profile.is_some() {
+        return Ok(false);
+    }
+    let Some(maker) = s
+        .plan
+        .made_by_task
+        .and_then(|id| store.get_task(id).ok().flatten())
+    else {
+        return Ok(false);
+    };
+    if maker.project != t.project {
+        return Ok(false);
+    }
+    let folder = maker
+        .workspace
+        .as_deref()
+        .and_then(|w| own_folder(store, &t.project, std::path::Path::new(w), data_dir));
+    if maker.role.is_none() && folder.is_none() {
+        return Ok(false);
+    }
+    s.template.role = maker.role.clone();
+    s.template.folder = folder;
+    store.set_schedule_template(s.id, &s.template)?;
+    Ok(true)
+}
+
 /// Start the schedule's next run if it is due: make its task with the
 /// brief for where it is up to, and a row of history. A skipped run is
 /// recorded and not started. `min_gap` keeps timetables from firing too
 /// often. A template with no profile whose words need the web (news,
 /// look-ups) runs with the research profile, unless `default_profile` is
-/// set.
+/// set. Each run gets the template's role, and works in its folder.
 pub fn fire(
     store: &crate::store::Store,
     s: &mut crate::store::Schedule,
     now: DateTime<Utc>,
     min_gap: Duration,
     default_profile: Option<&str>,
+    data_dir: &std::path::Path,
 ) -> Result<Option<Fired>> {
     use crate::store::TaskStatus;
     // Paused until a time: it resumes by itself.
@@ -267,6 +323,7 @@ pub fn fire(
         _ if s.state.tries > 0 => "retry",
         _ => "run",
     };
+    fill_from_maker(store, s, data_dir)?;
     let t = &s.template;
     let mut spec = run_spec(&s.plan, &s.state, &t.spec);
     if let Some(b) = brief(&s.name, &s.plan, &s.state, n) {
@@ -283,17 +340,33 @@ pub fn fire(
             crate::permissions::web_profile_for(
                 &t.title,
                 &t.spec,
-                None,
+                t.role.as_deref(),
                 t.kind.as_deref(),
                 default_profile,
             )
             .map(|(p, _)| p.to_string())
         }),
+        role: t.role.clone(),
         reviewer: None,
         queued: true,
         batch: Some(batch),
         ..Default::default()
     })?;
+    if let Some(f) = t.folder.as_deref() {
+        if std::path::Path::new(f).is_dir() {
+            store.set_task_workspace(task.id, f, None)?;
+        } else {
+            store.add_note(
+                task.id,
+                "forge",
+                "message",
+                &format!(
+                    "This schedule works in {f}, which is not there now, so this run has a folder of its own."
+                ),
+            )?;
+        }
+    }
+    let task = store.get_task(task.id)?.unwrap_or(task);
     store.add_note(
         task.id,
         "forge",

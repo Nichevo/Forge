@@ -187,6 +187,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
             post(crate::schedule_api::set_web),
         )
         .route(
+            "/api/schedules/:name/folder",
+            post(crate::schedule_api::set_folder),
+        )
+        .route(
             "/api/schedules/:name/show-as",
             post(crate::reports_api::set_show_as),
         )

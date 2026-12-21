@@ -657,6 +657,7 @@ pub fn schedule(store: &Store, cfg: &ForgeConfig, cmd: ScheduleCommand) -> Resul
                 model,
                 backend: on,
                 profile,
+                ..Default::default()
             };
             let cron = forge_core::schedule::from_words(&cron)?;
             store.add_schedule(&name, &cron, &tpl)?;

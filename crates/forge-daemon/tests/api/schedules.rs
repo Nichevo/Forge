@@ -545,6 +545,41 @@ async fn web_for_a_schedule_and_the_search_engine_are_yours_to_pick() {
     assert_eq!(r["web"]["on"], true);
     assert_eq!(r["web"]["profile"], "research");
 
+    // Where it works: a new folder each run until you give it one.
+    assert_eq!(
+        list[0]["works"]["folder"],
+        Value::Null,
+        "{}",
+        list[0]["works"]
+    );
+    assert_eq!(list[0]["works"]["commands"], "off");
+    let mine = data.join("..").join("sched-web-mine");
+    std::fs::create_dir_all(&mine).unwrap();
+    let mine = mine.canonicalize().unwrap();
+    let (code, r) = c
+        .post(
+            &format!("/api/schedules/{name}/folder"),
+            json!({"folder": mine.to_string_lossy()}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["works"]["folder"], json!(mine.to_string_lossy()));
+    assert_eq!(r["works"]["from"], "kept on this schedule");
+    let (code, _) = c
+        .post(
+            &format!("/api/schedules/{name}/folder"),
+            json!({"folder": "relative/path"}),
+        )
+        .await;
+    assert_eq!(code, 400);
+    let (_, r) = c
+        .post(
+            &format!("/api/schedules/{name}/folder"),
+            json!({"folder": ""}),
+        )
+        .await;
+    assert_eq!(r["works"]["folder"], Value::Null);
+
     // The search engine: forge.toml's until you pick one in the window.
     let (_, t) = c.get("/api/task-tools").await;
     assert_eq!(t["web_search"]["provider"], "brave", "{t}");

@@ -89,6 +89,25 @@ function webSwitch(name, w, after) {
     h("span", { class: "small muted" }, (w.on ? "Runs can search and read the web" : "Runs have no web") + " · " + w.why + "."));
 }
 
+// Where the schedule's runs work and whether they may run commands, with
+// the folder kept on it to change.
+function worksCard(name, w, after) {
+  const id = "sched-folder-" + name;
+  const save = (folder, msg) => act(async () => {
+    await api("POST", schedPath(name, "/folder"), { folder });
+    if (after) after();
+  }, msg);
+  const cmd = { allow: "Runs can run commands without asking", ask: "Runs can run commands; each new kind asks you first (Always allow keeps it)", off: "Runs can't run commands" }[w.commands] || "";
+  return h("div", {},
+    h("div", {}, w.folder ? h("span", {}, "Works in ", h("code", {}, w.folder), " · " + w.from + ".") : h("span", {}, "Works in " + w.from + ".")),
+    w.folder && w.there === false ? h("div", { class: "small warn-text" }, "That folder isn't there now, so runs get a folder of their own.") : null,
+    h("div", { class: "small muted", style: "margin-top:4px" }, cmd + " · permissions: " + w.profile + (w.role ? " (role " + w.role + ")" : "") + "."),
+    h("div", { class: "row", style: "margin-top:8px;gap:6px" },
+      h("input", { id, "data-keep": id, type: "text", placeholder: "A folder on this PC, e.g. D:\\Work\\reports", value: w.own || "", style: "flex:1" }),
+      h("button", { class: "small", onclick: (ev) => save(document.getElementById(id).value, "Its runs work there from the next one")(ev) }, "Use this folder"),
+      w.own ? h("button", { class: "small", onclick: save("", "Its runs use the project's folder again") }, "Clear") : null));
+}
+
 function schedRow(sc) {
   return h("div", { class: "card sched-row" + (sc.status.key === "needs-you" ? " attention" : "") + (sc.enabled || sc.status.key === "needs-you" ? "" : " off") },
     schedGlyph(sc.kind),
@@ -576,6 +595,9 @@ async function scheduleDetail(name) {
       h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "Show results as"),
         sc.show_as.report && h("a", { class: "small", href: "#/reports/" + encodeURIComponent(name) }, "Read its issues ›")),
       showAsSwitch(name, sc.show_as, () => render(true))),
+    sc.works && h("div", { class: "card show-as-card" },
+      h("h3", { style: "margin:0 0 6px" }, "Where it works"),
+      worksCard(name, sc.works, () => render(true))),
     sc.web && h("div", { class: "card show-as-card" },
       h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, "Can it use the web?"),
         h("a", { class: "small", href: "#/settings" }, "Search engine: Settings › Tools inside tasks ›")),

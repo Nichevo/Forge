@@ -253,6 +253,7 @@ pub(super) fn add_schedule_from_call(
     model: &str,
     call: &ToolCall,
     default_profile: Option<&str>,
+    folder: Option<String>,
 ) -> Result<String> {
     let ask = call
         .arguments
@@ -295,6 +296,10 @@ pub(super) fn add_schedule_from_call(
                 )
                 .map(|(p, _)| p.to_string())
             }),
+            // Each run works as this task did: with its role (so the
+            // commands it may run) and in its folder.
+            role: task.role.clone(),
+            folder,
             ..Default::default()
         },
         &plan,

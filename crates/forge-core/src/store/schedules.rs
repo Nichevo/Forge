@@ -295,6 +295,15 @@ impl Store {
         Ok(())
     }
 
+    /// Replace what each run of the schedule is made from.
+    pub fn set_schedule_template(&self, id: i64, template: &TaskTemplate) -> Result<()> {
+        self.conn.execute(
+            "UPDATE schedules SET template = ?2 WHERE id = ?1",
+            params![id, serde_json::to_string(template)?],
+        )?;
+        Ok(())
+    }
+
     pub fn set_schedule_fired(&self, id: i64, at: DateTime<Utc>) -> Result<()> {
         self.conn.execute(
             "UPDATE schedules SET last_fired_at = ?2 WHERE id = ?1",
