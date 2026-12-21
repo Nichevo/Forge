@@ -6,6 +6,12 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 0.95.2 (2026-12-21)
+
+- **A schedule a task makes now runs like that task.** Before, a schedule kept only the ask: each run lost the task's role (so it could not run commands) and its folder (so it worked in an empty folder of its own). A weekly disk check made by a coder task in D:\HDSpaceReview got "running commands is off for this task" and could not find its script. Schedules now keep the role and the folder (when it's one of yours, not one Forge made), and every run starts there.
+- **Schedules made before this are put right on their next run**, from the task that made them, when that task is still there.
+- **Where it works card on each schedule's page:** the folder its runs work in and why, whether they can run commands, and a box to give it a folder or clear it.
+
 ## 0.95.1 (2026-12-21)
 
 - **The mini view comes back when you close Forge's window.** With *Hide it to the tray and show the mini view* picked, closing the window (after opening it from the mini view, the tray or the Start menu) now brings the mini view back in its corner, as minimizing does. Its **Hide** button still closes everything.

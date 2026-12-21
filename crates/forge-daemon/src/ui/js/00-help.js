@@ -62,6 +62,10 @@ const HELP = {
     "**Search with** picks where every task's web searches go. **Brave** uses your key and finds the most; past the daily paid limit (This PC › Health › Web searches) Forge searches free instead. **Browser on this PC** searches DuckDuckGo in Forge's own signed-out browser: free, no key. **DuckDuckGo** asks DuckDuckGo directly: free, quickest, finds the least.",
     "This only chooses the search engine. Whether a task may use the web at all comes from its permissions: research can, chat can't. Asks that need the web (a link, \"look up\", the news) get research by themselves.",
   ],
+  "Where it works": [
+    "The folder each run of this schedule works in. A schedule made by a task keeps that task's folder (when it's one of yours, not one Forge made) and its role, so its runs can do what that task could, such as run your script. Give it a folder here, or clear it to use the project's folder (or a new folder each run when the project has none).",
+    "**Commands:** whether runs may run commands comes from their permissions. With **ask**, a new kind of command waits for you on an approval card; press **Always allow** there once and later runs go ahead. Turning the web **On** below gives runs the research permissions, which have no commands.",
+  ],
   "Can it use the web?": [
     "**On** gives each run of this schedule the research permissions: it can search and read web pages, and write notes in its own folder. **Off** gives it chat permissions: no web, it answers from what it is given and what Forge remembers.",
     "Until you pick, Forge guesses from what the schedule asks: news, headlines, links or \"look up\" mean On. Which search engine it uses is set in Settings › Tools inside tasks › Web search.",

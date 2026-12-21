@@ -1094,9 +1094,16 @@ mod tests {
         let later = Utc::now() + Duration::days(2);
         let profile = |name: &str, default: Option<&str>| {
             let mut s = store.get_schedule(name).unwrap().unwrap();
-            let f = fire(&store, &mut s, later, Duration::zero(), default)
-                .unwrap()
-                .expect("due");
+            let f = fire(
+                &store,
+                &mut s,
+                later,
+                Duration::zero(),
+                default,
+                std::path::Path::new("/no-data"),
+            )
+            .unwrap()
+            .expect("due");
             store
                 .set_task_status(f.task.id, crate::store::TaskStatus::Done)
                 .unwrap();
@@ -1111,5 +1118,66 @@ mod tests {
         store.set_schedule_profile("brief", Some("chat")).unwrap();
         store.set_schedule_fired(1, Utc::now()).unwrap();
         assert_eq!(profile("brief", None).as_deref(), Some("chat"));
+    }
+
+    #[test]
+    fn runs_keep_the_role_and_folder_of_the_task_that_made_the_schedule() {
+        let store = crate::store::Store::open_in_memory().unwrap();
+        let base = std::env::temp_dir().join(format!("forge-sched-folder-{}", std::process::id()));
+        let data = base.join("data");
+        let mine = base.join("HDSpaceReview");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&mine).unwrap();
+        let mine_s = mine.to_string_lossy().to_string();
+        // The task that made it: a coder in a folder of yours, in a
+        // project with no folder (as the ask box makes them).
+        let maker = store
+            .add_task(&crate::store::NewTask {
+                project: "disks".into(),
+                title: "Make a weekly disk check".into(),
+                role: Some("coder".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        store.set_task_workspace(maker.id, &mine_s, None).unwrap();
+        // Made before 0.95.2: only the ask was kept.
+        let plan = Plan {
+            made_by_task: Some(maker.id),
+            ..Default::default()
+        };
+        store
+            .add_schedule_with(
+                "disk",
+                "0 18 * * SUN",
+                &crate::store::TaskTemplate {
+                    project: "disks".into(),
+                    title: "Run the disk check".into(),
+                    spec: "Run `python disk_check/tool.py`.".into(),
+                    ..Default::default()
+                },
+                &plan,
+            )
+            .unwrap();
+        let mut s = store.get_schedule("disk").unwrap().unwrap();
+        let later = Utc::now() + Duration::days(8);
+        let f = fire(&store, &mut s, later, Duration::zero(), None, &data)
+            .unwrap()
+            .expect("due");
+        assert_eq!(f.task.role.as_deref(), Some("coder"));
+        assert_eq!(f.task.workspace.as_deref(), Some(mine_s.as_str()));
+        // Kept on the schedule, so the Schedules page and later runs see it.
+        let kept = store.get_schedule("disk").unwrap().unwrap().template;
+        assert_eq!(kept.role.as_deref(), Some("coder"));
+        assert_eq!(kept.folder.as_deref(), Some(mine_s.as_str()));
+
+        // A folder Forge made for a task is not one to keep.
+        let scratch = data.join("workspaces").join("disks-task-1");
+        std::fs::create_dir_all(&scratch).unwrap();
+        assert_eq!(own_folder(&store, "disks", &scratch, &data), None);
+        assert!(own_folder(&store, "disks", &mine, &data).is_some());
+        // Nor is one when the project has its own folder.
+        store.set_project("disks", Some(&mine_s), None).unwrap();
+        assert_eq!(own_folder(&store, "disks", &mine, &data), None);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

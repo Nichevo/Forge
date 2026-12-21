@@ -302,6 +302,14 @@ pub struct TaskTemplate {
     pub backend: Option<String>,
     #[serde(default)]
     pub profile: Option<String>,
+    /// The role each run is handed to (its profile follows the role's
+    /// unless `profile` is set), as in the task that made the schedule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// A folder of the person's own that each run works in, when the
+    /// project has none: the folder the task that made it worked in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 impl Store {

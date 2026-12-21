@@ -32,36 +32,128 @@ pub async fn list(State(shared): State<Arc<Shared>>) -> ApiResult {
         // Report or Task, why, and Forge's suggestion.
         v["show_as"] = json!(forge_core::reports::choice(&picks, &s));
         v["web"] = web_of(&shared, &s);
+        v["works"] = works_of(&shared, &store, &s);
         out.push(v);
     }
     Ok(Json(json!(out)))
 }
 
-/// Whether the schedule's runs may search and read the web, and why: the
-/// permission profile it was given, or the one its words get.
-fn web_of(shared: &Shared, s: &forge_core::store::Schedule) -> Value {
+/// The permission profile each run of the schedule gets, and why: the one
+/// set on it, its role's, Forge's guess from its words, or the usual one.
+fn run_profile(shared: &Shared, s: &Schedule) -> (String, String) {
     let cfg = &shared.env.config;
     let t = &s.template;
-    let (name, why) = match t.profile.as_deref() {
-        Some(p) => (p.to_string(), "set on this schedule".to_string()),
-        None => match forge_core::permissions::web_profile_for(
-            &t.title,
-            &t.spec,
-            None,
-            t.kind.as_deref(),
-            cfg.default_profile.as_deref(),
-        ) {
-            Some((p, why)) => (p.to_string(), format!("Forge's guess: {why}")),
-            None => (
-                cfg.default_profile.clone().unwrap_or_else(|| "chat".into()),
-                "the usual permissions".to_string(),
-            ),
-        },
-    };
-    let on = forge_core::permissions::find_profile(&cfg.profiles, &name)
+    if let Some(p) = t.profile.as_deref() {
+        return (p.to_string(), "set on this schedule".to_string());
+    }
+    if let Some(r) = t
+        .role
+        .as_deref()
+        .and_then(|r| forge_core::roles::find_role(&cfg.roles, r).ok())
+    {
+        return (
+            r.profile.clone(),
+            format!("from its role, {}, as in the task that made it", r.name),
+        );
+    }
+    match forge_core::permissions::web_profile_for(
+        &t.title,
+        &t.spec,
+        None,
+        t.kind.as_deref(),
+        cfg.default_profile.as_deref(),
+    ) {
+        Some((p, why)) => (p.to_string(), format!("Forge's guess: {why}")),
+        None => (
+            cfg.default_profile.clone().unwrap_or_else(|| "chat".into()),
+            "the usual permissions".to_string(),
+        ),
+    }
+}
+
+/// Whether the schedule's runs may search and read the web, and why: the
+/// permission profile it was given, or the one its words get.
+fn web_of(shared: &Shared, s: &Schedule) -> Value {
+    let (name, why) = run_profile(shared, s);
+    let on = forge_core::permissions::find_profile(&shared.env.config.profiles, &name)
         .map(|p| forge_core::permissions::reaches_web(&p))
         .unwrap_or(false);
     json!({"on": on, "profile": name, "why": why})
+}
+
+/// Where the schedule's runs work and whether they may run commands: the
+/// folder kept on it, else its project's, else a new folder each run.
+fn works_of(shared: &Shared, store: &forge_core::store::Store, s: &Schedule) -> Value {
+    use forge_core::permissions::Mode;
+    let t = &s.template;
+    let project_folder = store
+        .get_project(&t.project)
+        .ok()
+        .flatten()
+        .and_then(|p| p.root);
+    let (folder, from) = match (&t.folder, &project_folder) {
+        (Some(f), _) => (Some(f.clone()), "kept on this schedule"),
+        (None, Some(f)) => (Some(f.clone()), "the project's folder"),
+        (None, None) => (None, "a new folder of its own each run"),
+    };
+    let there = folder.as_deref().map(|f| std::path::Path::new(f).is_dir());
+    let (profile, _) = run_profile(shared, s);
+    let commands =
+        match forge_core::permissions::find_profile(&shared.env.config.profiles, &profile)
+            .map(|p| p.shell)
+        {
+            Ok(Mode::Allow) => "allow",
+            Ok(Mode::Ask) => "ask",
+            _ => "off",
+        };
+    json!({
+        "folder": folder, "from": from, "there": there,
+        "own": t.folder, "role": t.role, "profile": profile, "commands": commands,
+    })
+}
+
+#[derive(serde::Deserialize)]
+pub struct FolderPick {
+    /// A folder on this PC, or empty to clear it.
+    #[serde(default)]
+    pub folder: Option<String>,
+}
+
+/// The folder each run of the schedule works in, or none (the project's
+/// folder, else a new one each run).
+pub async fn set_folder(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(name): Path<String>,
+    Json(b): Json<FolderPick>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let mut s = found(&store, &name)?;
+    let folder = b
+        .folder
+        .as_deref()
+        .map(str::trim)
+        .map(|f| f.trim_matches('"'))
+        .filter(|f| !f.is_empty());
+    if let Some(f) = folder {
+        let p = std::path::Path::new(f);
+        if !p.is_absolute() {
+            return Err(crate::api::ApiError(
+                axum::http::StatusCode::BAD_REQUEST,
+                "give the folder's full path, e.g. D:\\HDSpaceReview".into(),
+            ));
+        }
+        if !p.is_dir() {
+            return Err(crate::api::ApiError(
+                axum::http::StatusCode::BAD_REQUEST,
+                format!("there is no folder {f} on this PC"),
+            ));
+        }
+    }
+    s.template.folder = folder.map(str::to_string);
+    store.set_schedule_template(s.id, &s.template)?;
+    Ok(Json(json!({"works": works_of(&shared, &store, &s)})))
 }
 
 #[derive(serde::Deserialize)]
@@ -481,6 +573,7 @@ pub async fn runs(State(shared): State<Arc<Shared>>, Path(name): Path<String>) -
         &s
     ));
     v["web"] = web_of(&shared, &s);
+    v["works"] = works_of(&shared, &store, &s);
     // The brief its next run gets, for drilling in.
     v["next_brief"] = json!(schedule_plan::brief(
         &s.name,
@@ -681,6 +774,7 @@ pub async fn run_now(
         now,
         chrono::Duration::zero(),
         shared.env.config.default_profile.as_deref(),
+        &shared.env.data_dir,
     )?
     .ok_or_else(|| anyhow::anyhow!("the schedule could not start; look at its history"))?;
     // A timetable keeps its regular time: this run was extra.

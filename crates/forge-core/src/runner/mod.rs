@@ -1905,6 +1905,12 @@ pub async fn run_task<H: RunHooks>(
                                 &opts.model,
                                 &call,
                                 env.config.default_profile.as_deref(),
+                                crate::schedule_plan::own_folder(
+                                    store,
+                                    &task.project,
+                                    &ws_path,
+                                    &env.data_dir,
+                                ),
                             )
                             .unwrap_or_else(|e| format!("Error: {e:#}")),
                             Ok(()) if call.name == "update_checklist" => {
