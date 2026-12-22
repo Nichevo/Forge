@@ -20,6 +20,7 @@ mod housekeeping;
 mod pause_apps;
 mod placing;
 mod room;
+mod slowdowns;
 mod updates;
 mod watch;
 pub(crate) use ai_watch::*;
@@ -28,6 +29,7 @@ pub(crate) use housekeeping::*;
 pub(crate) use pause_apps::*;
 use placing::*;
 pub(crate) use room::*;
+pub(crate) use slowdowns::*;
 pub(crate) use updates::*;
 pub(crate) use watch::*;
 

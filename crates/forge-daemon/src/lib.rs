@@ -58,6 +58,7 @@ mod sandbox_api;
 mod schedule_api;
 mod schedule_tools_api;
 mod scout_api;
+pub mod slowdowns_api;
 mod snips_api;
 mod terminal_api;
 mod timetable_api;
@@ -244,6 +245,8 @@ pub struct Shared {
     pub(crate) ai_now: Mutex<worker::AiNow>,
     /// Apps Forge pauses while the GPU is in heavy use, and how each is.
     pub(crate) pausing: Mutex<worker::PauseNow>,
+    /// Slowdowns you felt: the one going on, frame times, PresentMon.
+    pub(crate) slow: Mutex<worker::SlowNow>,
     /// Where apps that can be paused keep their folders (`%LOCALAPPDATA%`).
     pub(crate) apps_root: Mutex<Option<std::path::PathBuf>>,
     /// The latest readings of this PC, newest last (two hours' worth).
@@ -332,6 +335,8 @@ pub(crate) fn notice_topic(title: &str, tags: &str) -> String {
         "app-pause"
     } else if t.starts_with("windows: ") {
         "windows-events"
+    } else if t.starts_with("slowdown: ") {
+        "slowdowns"
     } else if t.contains("is available") {
         "update"
     } else if tags == "test" {
@@ -441,6 +446,7 @@ impl Shared {
             readings: Mutex::new(std::collections::VecDeque::new()),
             ai_now: Mutex::new(Default::default()),
             pausing: Mutex::new(Default::default()),
+            slow: Mutex::new(Default::default()),
             apps_root: Mutex::new(std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)),
             building: Mutex::new(std::collections::HashSet::new()),
             waiting_reasons: Mutex::new(HashMap::new()),
@@ -685,6 +691,7 @@ pub fn app(shared: Arc<Shared>) -> axum::Router {
 /// Start the queue worker and the scheduler.
 pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
     worker::start_sampler(shared.clone());
+    worker::start_frames(shared.clone());
     if let Ok(store) = shared.store() {
         forge_core::conda::load_choice(&store);
     }
