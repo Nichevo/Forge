@@ -656,7 +656,7 @@ async function benchSection() {
   const backends = [...new Set(modelsCache.map((m) => m.backend).filter(Boolean))].sort();
   const backendBox = backends.length > 1 ? select([["", "where it's installed"], ...backends.map((n) => [n, "on " + n])], "", { "data-keep": "bench-backend", style: "width:auto", "aria-label": "Backend" }) : null;
   const lean = h("input", { type: "checkbox", checked: b.lean.on });
-  lean.addEventListener("change", act(() => api("POST", "/api/bench/lean", { on: lean.checked }), lean.checked ? "Lean tools on" : "Lean tools off: every step sees every tool"));
+  lean.addEventListener("change", act(() => api("POST", "/api/bench/lean", { on: lean.checked }), () => lean.checked ? "Lean tools on" : "Lean tools off: every step sees every tool"));
   const verdictOf = Object.fromEntries((b.verdicts || []).map((v) => [v.model, v]));
   // The newest round of each model gets its answer.
   const newest = {};
@@ -806,7 +806,7 @@ function ownContextInfo() {
 }
 function freehandCloud(f) {
   const on = h("input", { type: "checkbox", checked: f.cloud || null });
-  on.addEventListener("change", act(() => api("POST", "/api/tuning/freehand", { cloud: on.checked }), on.checked ? "Cloud models run freehand" : "Cloud models get full guidance"));
+  on.addEventListener("change", act(() => api("POST", "/api/tuning/freehand", { cloud: on.checked }), () => on.checked ? "Cloud models run freehand" : "Cloud models get full guidance"));
   return h("label", { class: "row small", style: "gap:6px;margin:6px 0" }, on, "Cloud models (Claude, Gemini) run freehand: short prompt, shell only, meter");
 }
 async function tuningSection() {
@@ -820,14 +820,14 @@ async function tuningSection() {
     const free = h("input", { type: "checkbox", checked: t.freehand, disabled: !(m.strong || t.freehand) || null, "aria-label": "Freehand for " + m.model });
     const own = h("input", { type: "checkbox", checked: t.own_context || t.freehand, disabled: !(m.strong || t.own_context) || t.freehand || null, "aria-label": "Manages its own context: " + m.model });
     const save = () => api("POST", "/api/tuning/set", { model: m.model, sampling: pick.value, keep_thinking: keep.checked, freehand: free.checked, own_context: own.checked });
-    own.addEventListener("change", act(save, own.checked ? "It gets my_context: sees and folds its own history" : "No my_context"));
+    own.addEventListener("change", act(save, () => own.checked ? "It gets my_context: sees and folds its own history" : "No my_context"));
     pick.addEventListener("change", act(save, "Saved: trials will leave it as you set it"));
     keep.addEventListener("change", act(save, "Saved: trials will leave it as you set it"));
-    free.addEventListener("change", act(save, free.checked ? "Runs freehand: short prompt, shell only, meter" : "Full guidance again"));
+    free.addEventListener("change", act(save, () => free.checked ? "Runs freehand: short prompt, shell only, meter" : "Full guidance again"));
     const now = h("input", { type: "checkbox", "aria-label": "Start now" });
     // Small-window mode: hold the model to a smaller window so it fits.
     const win = select([["", "Forge sizes it"], ...r.small_windows.filter((w) => !m.context_length || w < m.context_length).map((w) => [String(w), Math.round(w / 1024) + "k"])], m.small_window ? String(m.small_window) : "", { "aria-label": "Window for " + m.model, style: "width:auto" });
-    win.addEventListener("change", act(() => api("POST", "/api/tuning/window", { model: m.model, window: win.value ? Number(win.value) : null }), win.value ? "Held to a smaller window: older steps fold sooner" : "Forge sizes its window again"));
+    win.addEventListener("change", act(() => api("POST", "/api/tuning/window", { model: m.model, window: win.value ? Number(win.value) : null }), () => win.value ? "Held to a smaller window: older steps fold sooner" : "Forge sizes its window again"));
     return h("tr", {},
       h("td", {}, h("b", {}, m.model), h("div", { class: "muted" }, m.family + (m.family_profile ? " · family settings: " + profileText(m.family_profile) : ""))),
       h("td", {}, pick),
@@ -876,7 +876,7 @@ async function scoutSection() {
   const r = await api("GET", "/api/scout");
   const s = r.scout;
   const on = h("input", { type: "checkbox", checked: s.on });
-  on.addEventListener("change", act(() => api("POST", "/api/scout", { on: on.checked }), on.checked ? "The model scout looks once a month" : "Model scout off"));
+  on.addEventListener("change", act(() => api("POST", "/api/scout", { on: on.checked }), () => on.checked ? "The model scout looks once a month" : "Model scout off"));
   const when = (t) => new Date(t).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
   const busy = s.trials.some((t) => ["waiting", "downloading", "on the bench"].includes(t.state));
   return h("div", { class: "card scout" },

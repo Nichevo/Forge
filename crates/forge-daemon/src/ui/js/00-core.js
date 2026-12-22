@@ -378,7 +378,7 @@ document.addEventListener("click", (e) => {
 async function trySettings() {
   const r = await api("GET", "/api/try");
   const on = h("input", { type: "checkbox", checked: r.enabled ? "checked" : null });
-  on.onchange = act(() => { triesCache.at = 0; return api("POST", "/api/try/enabled", { on: on.checked }); }, on.checked ? "Test asks are back on Home" : "Test asks hidden from Home");
+  on.onchange = act(() => { triesCache.at = 0; return api("POST", "/api/try/enabled", { on: on.checked }); }, () => on.checked ? "Test asks are back on Home" : "Test asks hidden from Home");
   return h("div", { class: "card" },
     h("label", { class: "row", style: "gap:8px;margin:0" }, on, "Show one-click test asks on Home"),
     h("div", { class: "muted small", style: "margin-top:6px" }, "Each one shows a feature (the clock, Python, questions, assumptions, approvals, reviewing a change) and says what to expect. Turn this off once you are done testing."));
@@ -788,14 +788,21 @@ document.addEventListener("input", (e) => {
   lastTyped = Date.now();
   if (!e.target.dataset.keep) e.target.dataset.typed = "1";
 }, true);
+// Ticks and picks that wait for a Save or Start button (inside a part marked
+// data-hold) are unsent too, until the page is drawn again.
+document.addEventListener("change", (e) => {
+  const el = e.target;
+  if (el.dataset && !isTextBox(el) && !el.dataset.keep && el.closest("[data-hold]")) el.dataset.typed = "1";
+}, true);
+const isUnsent = (el) => !el.dataset.keep && (!isTextBox(el) || !!el.value.trim());
 document.addEventListener("compositionstart", () => { composing = true; }, true);
 document.addEventListener("compositionend", () => { composing = false; lastTyped = Date.now(); }, true);
 function typingHolds(main, active, now, typed = lastTyped, comp = composing) {
   if (active && main.contains(active) && isTextBox(active) && (comp || now - typed < TYPING_HOLD_MS)) return true;
-  for (const el of main.querySelectorAll("[data-typed]")) if (!el.dataset.keep && el.value.trim()) return true;
+  for (const el of main.querySelectorAll("[data-typed]")) if (isUnsent(el)) return true;
   return false;
 }
-// Unsent text in a box Forge doesn't keep holds the redraw for as long as
+// Unsent text or a pick Forge doesn't keep holds the redraw for as long as
 // it is there, so say so: a small sign at the bottom, with a way to update
 // anyway. Brief holds (a click, a few seconds of typing) show nothing.
 const PAUSED_SIGN_MS = 6000;
@@ -803,7 +810,7 @@ let heldSince = 0;
 function heldByUnsent() {
   const main = document.getElementById("main");
   if (!main) return false;
-  return [...main.querySelectorAll("[data-typed]")].some((el) => !el.dataset.keep && el.value.trim());
+  return [...main.querySelectorAll("[data-typed]")].some(isUnsent);
 }
 function pausedSign(held, now = Date.now()) {
   let el = document.getElementById("paused-sign");
@@ -812,8 +819,8 @@ function pausedSign(held, now = Date.now()) {
   if (now - heldSince < PAUSED_SIGN_MS) return;
   if (!el) {
     el = h("div", { id: "paused-sign", class: "paused-sign", role: "status" },
-      h("span", {}, "Updates to this page are paused while a box has text you haven't sent."),
-      h("button", { type: "button", class: "small", title: "Redraw the page now; text you haven't sent in that box is lost", onclick: () => { document.querySelectorAll("#main [data-typed]").forEach((b) => { delete b.dataset.typed; }); pausedSign(false); render(); } }, "Update anyway"));
+      h("span", {}, "Updates to this page are paused while something you typed or picked here isn't sent."),
+      h("button", { type: "button", class: "small", title: "Redraw the page now; what you typed or picked and haven't sent is lost", onclick: () => { document.querySelectorAll("#main [data-typed]").forEach((b) => { delete b.dataset.typed; }); pausedSign(false); render(); } }, "Update anyway"));
     document.body.append(el);
   }
   el.hidden = false;

@@ -294,7 +294,7 @@ function bestFor(r, lu) {
     const opts = [0, 0.1, 0.2, 0.3, 0.5].map((v) => [String(v), v ? "+" + Math.round(v * 100) + "%" : "None"]);
     const pick = select(opts, String(now), { "aria-label": "Extra share of " + skill + " work for models set to Use more", style: "width:auto" });
     pick.addEventListener("change", act(() => api("POST", "/api/lineup/turn", { skill, share: Number(pick.value) }),
-      Number(pick.value) ? "Up to " + Math.round(Number(pick.value) * 100) + "% more of this work goes to models set to Use more" : "No extra turns for this kind of work"));
+      () => Number(pick.value) ? "Up to " + Math.round(Number(pick.value) * 100) + "% more of this work goes to models set to Use more" : "No extra turns for this kind of work"));
     return pick;
   };
   if (!pcs.length) return null;
