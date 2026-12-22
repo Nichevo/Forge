@@ -8,11 +8,9 @@ Settings › Updates lists the earlier versions with their dates too.
 
 ## 0.95.4 (2026-12-22)
 
-From a review of all of Forge's code.
-
 - **A program a task wrote can no longer slip past approval.** In cmd.exe a `git.bat` or `findstr.cmd` in the folder runs ahead of the real program, so a task could write one and then run `git status`, which goes ahead without asking as a read-only command. Forge now asks whenever a command names a program that is a file in the task's folder (or a folder the command `cd`s into), whatever rule would have let it through.
 - **Windows events name services with accented letters right.** A service name with letters such as İ came out cut in the wrong place (and some could have stopped the events look). The same slip is fixed in reading an *In short:* line in Reports.
-- **"In 99999 days" no longer breaks run later.** A start time more than a year ahead, or in the past, now gets a plain message instead of crashing the request.
+- **A huge "in … days" no longer breaks run later.** A start time more than a year ahead, or in the past, now gets a plain message instead of crashing the request.
 
 ## 0.95.3 (2026-12-21)
 
