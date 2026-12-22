@@ -742,7 +742,7 @@ function toolSees(t) {
 function toolOfferPick(t, alwaysThere) {
   const opts = [["auto", "Auto"], ["always", "Always offer"]];
   if (!alwaysThere.includes(t.name)) opts.push(["never", "Never offer"]);
-  const sel = select(opts, t.offer || "auto", { "aria-label": "Offer " + t.name, title: "Auto: the task's words decide. Always offer: every task sees it from the start. Never offer: tasks don't get it." });
+  const sel = select(opts, t.offer || "auto", { style: "min-width:8.5em", "aria-label": "Offer " + t.name, title: "Auto: the task's words decide. Always offer: every task sees it from the start. Never offer: tasks don't get it." });
   sel.addEventListener("change", act(() => api("POST", "/api/tool-offer", { name: t.name, offer: sel.value }), t.name + ": " + sel.options[sel.selectedIndex].text));
   return sel;
 }
@@ -753,16 +753,23 @@ function toolUseSection(tu) {
   const madeUp = u.tools.filter((t) => t.reason === "made_up");
   const unused = forge.filter((t) => t.calls === 0).length;
   const failing = forge.filter((t) => t.reason === "failing" || t.reason === "some_fail").length;
-  const range = select(TOOL_RANGES, healthToolRange, { "aria-label": "Span of the tool table" });
+  const range = select(TOOL_RANGES, healthToolRange, { style: "width:auto", "aria-label": "Span of the tool table" });
   range.addEventListener("change", () => { healthToolRange = range.value; render(); });
   const pct = (t) => t.error_pct ? " (" + t.error_pct + "%)" : "";
-  const table = h("table", { class: "health-table" },
+  const toolTable = (rows) => h("table", { class: "health-table" },
     h("thead", {}, h("tr", {}, h("th", {}, "Tool"), h("th", { class: "num" }, "Calls"), h("th", { class: "num", title: "The same error in one run counts once" }, "Errors"),
       h("th", { class: "num" }, "Runs offered it"), h("th", {}, "What Forge sees"), h("th", {}, "Offer"), h("th", {}, "Suggestion"))),
-    h("tbody", {}, forge.map((t) => h("tr", {}, h("td", { class: "mono" }, t.name), h("td", { class: "num" }, t.calls),
+    h("tbody", {}, rows.map((t) => h("tr", {}, h("td", { class: "mono" }, t.name), h("td", { class: "num" }, t.calls),
       h("td", { class: "num" + (t.reason === "failing" || t.reason === "some_fail" ? " bad-text" : "") }, t.errors ? t.errors + pct(t) : ""),
       h("td", { class: "num" }, t.offered), h("td", {}, toolSees(t)), h("td", {}, toolOfferPick(t, tu.always_there || [])),
       h("td", { class: "small" }, t.suggest, t.link ? [" ", h("a", { href: t.link }, "Go there")] : "")))));
+  // Tools that were used or offered first; the ones no task had wait below.
+  const seen = forge.filter((t) => t.calls > 0 || t.offered > 0);
+  const quiet = forge.filter((t) => t.calls === 0 && t.offered === 0);
+  const table = h("div", {}, toolTable(seen),
+    quiet.length ? h("details", { class: "health-more" },
+      h("summary", {}, plural(quiet.length, "tool") + " no task had (" + quiet.filter((t) => t.reason === "not_set_up").length + " not set up)"),
+      toolTable(quiet)) : null);
   const madeTable = madeUp.length ? h("div", {},
     h("h3", {}, "Names models made up"),
     h("p", { class: "muted small" }, "Calls to tools Forge doesn't have, often another tool kit's names (grep, glob, edit). Forge now runs the matching Forge tool and tells the model its real name."),
@@ -785,8 +792,8 @@ function toolUseSection(tu) {
 function toolPinsCard(tu, names) {
   const pins = tu.use.pins || {};
   const label = (key) => (tu.places.find((p) => p.key === key) || { label: key }).label;
-  const place = select([["", "Pick a project or schedule"], ...tu.places.map((p) => [p.key, p.label])], "", { "data-keep": "pin-place", "aria-label": "Project or schedule" });
-  const tools = h("input", { type: "text", placeholder: "web_search, web_fetch", list: "pin-tool-names", "data-keep": "pin-tools", "aria-label": "Tools to pin" });
+  const place = select([["", "Pick a project or schedule"], ...tu.places.map((p) => [p.key, p.label])], "", { style: "width:auto", "data-keep": "pin-place", "aria-label": "Project or schedule" });
+  const tools = h("input", { type: "text", style: "width:22em", placeholder: "web_search, web_fetch", list: "pin-tool-names", "data-keep": "pin-tools", "aria-label": "Tools to pin" });
   const save = h("button", {}, "Pin");
   save.addEventListener("click", act(() => {
     if (!place.value) throw new Error("Pick a project or schedule first");

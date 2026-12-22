@@ -424,7 +424,7 @@ pub fn feature_use_with(
                 (
                     Reason::SomeFail,
                     format!("{errors} of {} calls came back with an error", c.calls),
-                    "Read its most common error below: it may be the sites or files it was given".to_string(),
+                    "Read its most common error: the tool, its description or what it was given may need a fix".to_string(),
                     None,
                 )
             } else if c.calls > 0 {
@@ -446,7 +446,10 @@ pub fn feature_use_with(
             } else {
                 (
                     Reason::OfferedButSkipped,
-                    format!("{} runs had it and chose something else", c.offered),
+                    format!(
+                        "{} had it and chose something else",
+                        if c.offered == 1 { "1 run".to_string() } else { format!("{} runs", c.offered) }
+                    ),
                     "Check why it was offered: if those tasks didn't need it, nothing is wrong".to_string(),
                     None,
                 )
