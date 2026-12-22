@@ -23,6 +23,7 @@ mod specs;
 pub use specs::*;
 mod execute;
 mod plan;
+pub mod repair;
 mod scripts;
 pub use scripts::*;
 mod process;

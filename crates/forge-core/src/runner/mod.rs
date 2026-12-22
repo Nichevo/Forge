@@ -1449,7 +1449,17 @@ pub async fn run_task<H: RunHooks>(
             reply.tool_calls
         };
 
-        for call in calls {
+        for mut call in calls {
+            // Small slips put right first: another kit's tool name, a list
+            // sent as text, an argument under a near name.
+            let repaired = crate::tools::repair::fix(&mut call, &all_specs);
+            if !repaired.is_empty() {
+                store.add_event(
+                    run_id,
+                    "repaired",
+                    &json!({"name": call.name, "was": repaired.was, "fixes": repaired.fixes}),
+                )?;
+            }
             hooks.event(
                 "tool-call",
                 &json!({"name": call.name, "arguments": call.arguments}),
@@ -2074,6 +2084,11 @@ pub async fn run_task<H: RunHooks>(
                         }
                     }
                 }
+            };
+            let result = if repaired.is_empty() {
+                result
+            } else {
+                format!("{result}\n\n{}", repaired.note())
             };
             hooks.event(
                 "tool-result",
