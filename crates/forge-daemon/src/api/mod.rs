@@ -484,6 +484,18 @@ pub fn router(shared: Arc<Shared>) -> Router {
             post(crate::terminal_api::close_input),
         )
         .route("/api/winlog", get(crate::winlog_api::summary))
+        .route("/api/pc/overview", get(crate::pccare_api::overview))
+        .route("/api/pc/look", post(crate::pccare_api::look_now))
+        .route("/api/pc/ignore", post(crate::pccare_api::ignore))
+        .route("/api/pc/open", post(crate::pccare_api::open_target))
+        .route("/api/pc/fix", post(crate::pccare_api::fix))
+        .route("/api/pc/drive-check", post(crate::pccare_api::drive_check))
+        .route("/api/pc/games", get(crate::pccare_api::games_page))
+        .route("/api/pc/game-time", post(crate::pccare_api::set_game_time))
+        .route("/api/pc/ping", post(crate::pccare_api::set_ping))
+        .route("/api/pc/hardware", get(crate::pccare_api::hardware))
+        .route("/api/pc/changes", get(crate::pccare_api::changes_page))
+        .route("/api/pc/speed", post(crate::pccare_api::speed_now))
         .route("/api/slowdowns", get(crate::slowdowns_api::page))
         .route(
             "/api/slowdowns/settings",

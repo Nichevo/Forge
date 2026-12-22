@@ -224,6 +224,8 @@ pub async fn act(bin: &str, name: &str, what: &str) -> Result<()> {
         "start" => "start",
         "stop" => "stop",
         "restart" => "restart",
+        "pause" => "pause",
+        "unpause" => "unpause",
         _ => bail!("{what} isn't something Forge does to a container"),
     };
     let name = known(bin, name).await?;

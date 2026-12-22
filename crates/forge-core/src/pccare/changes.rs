@@ -331,7 +331,7 @@ fn version_words(v: &str) -> String {
 /// The changes between two times, for "what changed before it got slower".
 /// Program updates Windows didn't date are counted on the day Forge saw
 /// them.
-pub fn between<'a>(list: &'a [Change], from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<&'a Change> {
+pub fn between(list: &[Change], from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<&Change> {
     let from = from - Duration::hours(12);
     let mut out: Vec<&Change> = list.iter().filter(|c| c.at >= from && c.at <= to).collect();
     // Drivers and Windows updates first: they move game speed most.

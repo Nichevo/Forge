@@ -21,7 +21,7 @@ use serde_json::json;
 use crate::api::{require_local, ApiResult};
 use crate::Shared;
 
-fn docker_bin(shared: &Shared) -> anyhow::Result<String> {
+pub(crate) fn docker_bin(shared: &Shared) -> anyhow::Result<String> {
     let store = shared.store()?;
     Ok(
         forge_core::sandbox::effective(&store, &shared.env.config.sandbox)?

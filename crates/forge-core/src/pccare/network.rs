@@ -128,7 +128,7 @@ pub fn holders(names: impl Fn(u32) -> Option<String>) -> Vec<Holder> {
             waiting: w,
         })
         .collect();
-    list.sort_by(|a, b| b.connections.cmp(&a.connections));
+    list.sort_by_key(|h| std::cmp::Reverse(h.connections));
     list.truncate(8);
     list
 }

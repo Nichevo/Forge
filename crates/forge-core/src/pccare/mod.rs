@@ -132,7 +132,7 @@ pub fn sorted(
     for f in list {
         if f.level == Level::Ok {
             fine.push(f);
-        } else if ignored.iter().any(|k| *k == f.key) {
+        } else if ignored.contains(&f.key) {
             hidden.push(f);
         } else {
             todo.push(f);

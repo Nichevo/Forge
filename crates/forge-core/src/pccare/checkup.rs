@@ -77,7 +77,7 @@ pub fn loops(events: &[LogEvent]) -> Vec<Loop> {
         }
     }
     let mut out: Vec<Loop> = by.into_values().filter(|l| l.count >= LOOP_COUNT).collect();
-    out.sort_by(|a, b| b.count.cmp(&a.count));
+    out.sort_by_key(|l| std::cmp::Reverse(l.count));
     out
 }
 
@@ -226,7 +226,7 @@ fn memory(f: &Facts, out: &mut Vec<Finding>) {
             format!("RAM runs at {runs} MT/s, rated for {rated}"),
             "The modules can run faster than they do. Turning on XMP or EXPO in the BIOS sets their rated speed. Forge can't do this one for you.")
             .with(steps));
-    } else if DEFAULT_SPEEDS.contains(&runs) && runs <= 5600 && runs >= 4800 {
+    } else if DEFAULT_SPEEDS.contains(&runs) && (4800..=5600).contains(&runs) {
         out.push(Finding::new("ram", "memory", Level::Look,
             format!("RAM runs at {runs} MT/s, the safe default for DDR5"),
             format!("Gaming kits are usually rated faster (6000 MT/s or more) but start at the default until XMP or EXPO is turned on in the BIOS. Windows can't see a kit's XMP speed, so check the box or the part number{}. If it says {runs}, all is well.",
