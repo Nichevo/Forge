@@ -18,7 +18,7 @@
 const ed = {
   cm: null, cmLoading: null,
   folder: readStore("forge-code-folder") || "",
-  files: new Map(), active: null, order: [],
+  files: new Map(), active: null, order: [], opening: new Map(),
   tree: new Map(), open: new Set([""]),
   info: null, places: null, host: null, banner: null,
   clients: new Map(), run: null, repl: null,
@@ -228,7 +228,7 @@ function codeTarget() {
 }
 
 async function openCodeFolder(folder) {
-  if (!folder) return;
+  if (!folder || !(await saveOpenFiles())) return;
   for (const f of ed.files.values()) if (f.view) f.view.destroy();
   ed.files.clear(); ed.order = []; ed.active = null;
   ed.tree.clear(); ed.open = new Set([""]);
@@ -317,11 +317,20 @@ function cspNonce() {
 
 async function openCodeFile(rel) {
   if (ed.files.has(rel)) { showCodeFile(rel); return; }
+  // Opening waits for the file and its language server, so a second click
+  // meanwhile waits for the first rather than opening it twice.
+  const key = ed.folder + "|" + rel;
+  if (!ed.opening.has(key)) ed.opening.set(key, loadCodeFile(rel).finally(() => ed.opening.delete(key)));
+  await ed.opening.get(key);
+}
+
+async function loadCodeFile(rel) {
+  const folder = ed.folder;
   const cm = await loadCodeMirror();
   const r = await api("GET", "/api/editor/file?folder=" + encodeURIComponent(ed.folder) + "&path=" + encodeURIComponent(rel));
   const lang = cm.languageFor(rel);
   const uri = fileUri(joinPath(ed.folder, rel));
-  const f = { rel, uri, hash: r.hash, crlf: r.crlf, language: r.language, saved: true, saving: false, changed: null, ruff: [], lsp: null, view: null };
+  const f = { rel, folder, uri, hash: r.hash, crlf: r.crlf, language: r.language, saved: true, saving: false, changed: null, ruff: [], lsp: null, view: null };
   const exts = [
     cm.lineNumbers(), cm.highlightActiveLineGutter(), cm.highlightSpecialChars(), cm.history(), cm.foldGutter(),
     cm.drawSelection(), cm.dropCursor(), cm.EditorState.allowMultipleSelections.of(true), cm.indentOnInput(),
@@ -351,6 +360,7 @@ async function openCodeFile(rel) {
   ];
   if (r.read_only || codeReadOnly()) exts.push(cm.EditorState.readOnly.of(true));
   const entry = codeReadOnly() ? null : await lspClient(r.language);
+  if (ed.folder !== folder) return; // another folder was opened meanwhile
   if (entry && entry.client) { exts.push(entry.client.plugin(uri, lang.id)); f.lsp = entry; }
   f.view = new cm.EditorView({ doc: r.text, extensions: exts });
   ed.files.set(rel, f);
@@ -380,18 +390,25 @@ function showCodeFile(rel) {
   codeFocusSoon();
 }
 
-function closeCodeFile(rel, quiet) {
+async function closeCodeFile(rel, quiet) {
   const f = ed.files.get(rel);
   if (!f) return;
-  if (!f.saved && !quiet && !confirmClose(f)) return;
+  if (!f.saved && !quiet && (!(await savedOrLeft(f)) || ed.files.get(rel) !== f)) return;
+  clearTimeout(ed.saveTimers.get(rel));
   f.view.destroy();
   ed.files.delete(rel);
   ed.order = ed.order.filter((p) => p !== rel);
   if (ed.active === rel) ed.active = ed.order[ed.order.length - 1] || null;
   if (!quiet) { drawCodeEditor(); drawCodeHead(); }
 }
-function confirmClose(f) {
-  saveCodeFile(f.rel, false);
+// Save a file that is about to close. When it can't be saved (it changed on
+// disk, say), closing would lose what you typed, so you decide.
+async function savedOrLeft(f) {
+  await saveCodeFile(f.rel, false);
+  return f.saved || confirm(baseName(f.rel) + " couldn't be saved. Close it anyway and lose your last changes?");
+}
+async function saveOpenFiles() {
+  for (const f of [...ed.files.values()]) if (!f.saved && !(await savedOrLeft(f))) return false;
   return true;
 }
 
@@ -406,15 +423,34 @@ function codeChanged(rel) {
 
 // Save: as you type (after a pause), or Ctrl+S, which tidies Python with
 // ruff first when it's on.
+// One save at a time: one asked for while another is on its way follows it,
+// so what you typed meanwhile is saved too.
 async function saveCodeFile(rel, tidy, force) {
   const f = ed.files.get(rel);
-  if (!f || f.saving) return;
+  if (!f) return;
   clearTimeout(ed.saveTimers.get(rel));
-  f.saving = true;
+  const before = f.wants || {};
+  f.wants = { tidy: tidy || before.tidy, force: force || before.force };
+  if (!f.saving) f.saving = saveAsked(f);
+  await f.saving;
+}
+async function saveAsked(f) {
+  while (f.wants) {
+    const { tidy, force } = f.wants;
+    f.wants = null;
+    await writeCodeFile(f, tidy, force);
+  }
+  f.saving = null;
+  drawCodeTabs();
+  drawCodeBanner();
+}
+
+async function writeCodeFile(f, tidy, force) {
+  const rel = f.rel;
   try {
     if (tidy && f.language === "python" && readStore("forge-code-tidy") !== "off") await tidyCode(rel, true);
     const text = f.view.state.doc.toString();
-    const r = await api("POST", "/api/editor/file", { folder: ed.folder, path: rel, text, base: force ? "" : f.hash, crlf: f.crlf });
+    const r = await api("POST", "/api/editor/file", { folder: f.folder, path: rel, text, base: force ? "" : f.hash, crlf: f.crlf });
     if (r.result === "changed") {
       f.changed = { text: r.text, hash: r.hash };
     } else {
@@ -422,15 +458,11 @@ async function saveCodeFile(rel, tidy, force) {
       f.changed = null;
       f.saved = f.view.state.doc.toString() === text;
       notesMoved(rel);
-      if (f.language === "python") lintCode(rel);
+      if (f.language === "python" && ed.files.get(rel) === f) lintCode(rel);
       if (tidy) toast("Saved");
     }
   } catch (e) {
     toast(e.message, true);
-  } finally {
-    f.saving = false;
-    drawCodeTabs();
-    drawCodeBanner();
   }
 }
 
@@ -452,7 +484,7 @@ function takeTheirs(rel) {
 async function tidyCode(rel, quiet) {
   const f = ed.files.get(rel);
   const text = f.view.state.doc.toString();
-  const r = await api("POST", "/api/editor/ruff", { folder: ed.folder, path: rel, text, target: codeTarget(), action: "format" });
+  const r = await api("POST", "/api/editor/ruff", { folder: f.folder, path: rel, text, target: codeTarget(), action: "format" });
   if (r.missing) { if (!quiet) toast("ruff isn't installed: see Python help on the right", true); return; }
   if (r.error) { if (!quiet) toast("ruff couldn't tidy it: " + r.error, true); return; }
   if (typeof r.text === "string" && r.text !== text && f.view.state.doc.toString() === text) f.view.dispatch({ changes: textChange(text, r.text) });
@@ -462,7 +494,7 @@ async function lintCode(rel) {
   const f = ed.files.get(rel);
   if (!f || f.language !== "python") return;
   try {
-    const r = await api("POST", "/api/editor/ruff", { folder: ed.folder, path: rel, text: f.view.state.doc.toString(), target: codeTarget(), action: "check" });
+    const r = await api("POST", "/api/editor/ruff", { folder: f.folder, path: rel, text: f.view.state.doc.toString(), target: codeTarget(), action: "check" });
     f.ruff = r.diagnostics ? ruffToLsp(r.diagnostics) : [];
   } catch { f.ruff = []; }
   if (f.lsp && f.lsp.transport && !f.lsp.ended) publishMerged(f.lsp, f.uri);
@@ -633,15 +665,17 @@ function drawCodeTree() {
   const el = document.getElementById("code-tree");
   if (!el) return;
   const newThing = (dir) => act(async () => {
-    const name = prompt(dir ? "New folder (a path inside this folder):" : "New file (a path inside this folder, e.g. notes.py):");
+    const said = prompt(dir ? "New folder (a path inside this folder):" : "New file (a path inside this folder, e.g. notes.py):");
+    const name = (said || "").trim().replace(/\\/g, "/");
     if (!name) return;
-    await api("POST", "/api/editor/new", { folder: ed.folder, path: name.trim(), dir });
+    await api("POST", "/api/editor/new", { folder: ed.folder, path: name, dir });
+    toast(dir ? "Folder made" : "File made");
     const parent = name.includes("/") ? name.slice(0, name.lastIndexOf("/")) : "";
     await loadCodeDir(parent).catch(() => {});
     if (parent) ed.open.add(parent);
     drawCodeTree();
-    if (!dir) await openCodeFile(name.trim());
-  }, dir ? "Folder made" : "File made");
+    if (!dir) await openCodeFile(name);
+  });
   refill(el,
     h("div", { class: "code-tree-head" },
       h("b", { title: ed.folder }, baseName(ed.folder)),
