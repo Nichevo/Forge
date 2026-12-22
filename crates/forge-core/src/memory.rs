@@ -206,6 +206,11 @@ fn mentioned_models(body: &str) -> Vec<String> {
         if c[1].chars().all(|ch| ch.is_ascii_digit() || ch == '.') || c[1].starts_with("http") {
             continue;
         }
+        // Nor is a host and its port: "localhost:11434", "nas:8080".
+        let port = c[2].len() >= 4 && c[2].chars().all(|ch| ch.is_ascii_digit());
+        if port || &c[1] == "localhost" {
+            continue;
+        }
         if !out.contains(&m) {
             out.push(m);
         }
@@ -996,8 +1001,16 @@ const STOP: &[&str] = &[
     "have", "has", "can", "will", "into", "about", "what", "when", "how", "use",
 ];
 
+/// A short id from a fact's first words. Ids are plain letters and digits
+/// (see [`valid_id`]), so an accented letter loses its accent and a word in
+/// another script is left out.
 fn slug(body: &str) -> String {
-    let w: Vec<String> = words(body).into_iter().take(6).collect();
+    let w: Vec<String> = words(body)
+        .iter()
+        .map(|w| w.chars().filter_map(plain_letter).collect::<String>())
+        .filter(|w| !w.is_empty())
+        .take(6)
+        .collect();
     let s = w.join("-");
     let s: String = s.chars().take(60).collect();
     if s.is_empty() {
@@ -1005,6 +1018,32 @@ fn slug(body: &str) -> String {
     } else {
         s
     }
+}
+
+/// A letter without its accent, for ids: `ā` is `a`. None for a letter
+/// with no plain form.
+fn plain_letter(c: char) -> Option<char> {
+    if c.is_ascii_alphanumeric() {
+        return Some(c);
+    }
+    Some(match c {
+        'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
+        'ç' | 'ć' | 'č' => 'c',
+        'ď' | 'đ' => 'd',
+        'è'..='ë' | 'ē' | 'ė' | 'ę' | 'ě' => 'e',
+        'ğ' => 'g',
+        'ì'..='ï' | 'ī' | 'į' | 'ı' => 'i',
+        'ł' => 'l',
+        'ñ' | 'ń' | 'ň' => 'n',
+        'ò'..='ö' | 'ø' | 'ō' | 'ő' => 'o',
+        'ř' => 'r',
+        'ś' | 'š' | 'ş' | 'ș' => 's',
+        'ť' | 'ț' => 't',
+        'ù'..='ü' | 'ū' | 'ů' | 'ű' => 'u',
+        'ý' | 'ÿ' => 'y',
+        'ź' | 'ż' | 'ž' => 'z',
+        _ => return None,
+    })
 }
 
 fn valid_id(id: &str) -> bool {
@@ -1137,6 +1176,22 @@ impl Memory {
                 continue;
             }
             let replaced = ids.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(",");
+            // A merged fact stays with the project its facts belong to.
+            // Facts of different projects are not merged: the result would
+            // show one project's facts to another's tasks.
+            let mut projects: Vec<String> = ids
+                .iter()
+                .filter_map(|i| self.get(i).ok().map(|f| f.project))
+                .collect();
+            projects.sort();
+            projects.dedup();
+            if projects.len() > 1 {
+                notes.push(format!(
+                    "skipped a merge of {replaced}: they belong to different projects"
+                ));
+                continue;
+            }
+            let project = projects.pop().unwrap_or_default();
             // A merge keeps the most private of what it merges.
             let privacy = ids
                 .iter()
@@ -1158,6 +1213,7 @@ impl Memory {
                     confidence: "medium".into(),
                     pending: true,
                     privacy,
+                    project,
                     ..Default::default()
                 },
                 secrets,
@@ -1496,6 +1552,63 @@ mod tests {
         let archived = m.approve(&merged.id).unwrap();
         assert_eq!(archived.len(), 2);
         assert_eq!(m.get(&a.id).unwrap().status, Status::Archived);
+    }
+
+    #[test]
+    fn a_merge_keeps_its_project_and_never_mixes_two() {
+        let m = mem("tidy-projects");
+        let s = Secrets::fixed(&[]);
+        let add = |body: &str, project: &str| {
+            let new = NewFact {
+                project: project.into(),
+                ..fact(body)
+            };
+            m.add(&new, &s).unwrap().id
+        };
+        let a = add("Prices live in prices.csv", "shop");
+        let b = add("The price file has two columns", "shop");
+        let c = add("Posts are in Markdown", "blog");
+        let merge = |ids: [&String; 2], into: &str| Merge {
+            ids: ids.iter().map(|i| i.to_string()).collect(),
+            into: into.into(),
+        };
+        let plan = TidyPlan {
+            merge: vec![
+                merge([&a, &b], "Prices live in prices.csv, in two columns"),
+                merge([&a, &c], "Prices are in a file and posts in Markdown"),
+            ],
+            ..Default::default()
+        };
+        let notes = m.apply_tidy(&plan, &s).unwrap();
+        assert!(notes[1].contains("different projects"), "{notes:?}");
+        let made: Vec<Fact> = m
+            .all()
+            .unwrap()
+            .into_iter()
+            .filter(|f| f.status == Status::Pending)
+            .collect();
+        assert_eq!(made.len(), 1);
+        assert_eq!(made[0].project, "shop");
+    }
+
+    #[test]
+    fn facts_can_start_with_any_letters() {
+        let m = mem("letters");
+        let s = Secrets::fixed(&[]);
+        let f = m.add(&fact("Māori place names keep macrons"), &s).unwrap();
+        assert_eq!(f.id, "maori-place-names-keep-macrons");
+        assert_eq!(m.get(&f.id).unwrap().body, "Māori place names keep macrons");
+        // No plain letters at all: an id from the time.
+        let f = m.add(&fact("東京に住んでいる"), &s).unwrap();
+        assert!(f.id.starts_with("fact-"), "{}", f.id);
+        assert!(m.get(&f.id).is_ok());
+    }
+
+    #[test]
+    fn a_port_is_not_a_model() {
+        let body =
+            "Ollama is at localhost:11434 and the NAS at nas:8080; use qwen3:30b, llama3:latest";
+        assert_eq!(mentioned_models(body), vec!["qwen3:30b", "llama3:latest"]);
     }
 
     #[test]
