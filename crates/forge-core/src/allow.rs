@@ -315,11 +315,19 @@ impl CommandRules {
 /// anything installed.
 fn written_here(cmd: &str, workspace: &std::path::Path) -> bool {
     let mut dirs = vec![workspace.to_path_buf()];
-    dirs.extend(
-        crate::explain::cd_targets(cmd)
-            .into_iter()
-            .map(|d| workspace.join(d)),
-    );
+    // Each `cd` starts from where the one before it left off, or from the
+    // task folder when that one didn't run: look in both.
+    for d in crate::explain::cd_targets(cmd) {
+        let d = d.replace('\\', "/");
+        let next: Vec<_> = dirs.iter().map(|at| at.join(&d)).collect();
+        dirs.extend(next);
+        dirs.sort();
+        dirs.dedup();
+        // More folders than any real command moves through: ask.
+        if dirs.len() > 64 {
+            return true;
+        }
+    }
     crate::explain::programs(cmd).iter().any(|p| {
         dirs.iter().any(|dir| {
             ["", ".exe", ".bat", ".cmd", ".ps1", ".com", ".py", ".sh"]
@@ -558,6 +566,16 @@ mod tests {
         std::fs::create_dir_all(ws.path().join("src")).unwrap();
         std::fs::write(ws.path().join("src").join("findstr.cmd"), "@echo off").unwrap();
         assert_eq!(r.command_in("git status", ws.path()), None);
+        std::fs::create_dir_all(ws.path().join("a").join("b")).unwrap();
+        std::fs::write(ws.path().join("a").join("b").join("findstr.bat"), "").unwrap();
+        let deep = "cd a && findstr TODO *.py";
+        assert_eq!(r.command_in(deep, ws.path()), Some(Rule::ReadOnly));
+        for c in [
+            "cd a && cd b && findstr TODO *.py",
+            r"cd a\b && findstr TODO *.py",
+        ] {
+            assert_eq!(r.command_in(c, ws.path()), None, "{c}");
+        }
         assert_eq!(r.command_in("cd src && findstr TODO *.py", ws.path()), None);
         assert_eq!(
             r.command_in("findstr TODO *.py", ws.path()),
