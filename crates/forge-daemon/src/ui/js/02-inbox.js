@@ -4,6 +4,10 @@
 // PC, the other PC, the cloud), with what runs there now and what waits
 // for it; then work queued for wherever has room, what waits for you, and
 // what ended in the last day. Refreshes every two seconds.
+// Ended today shows the newest few; a busy day's long list waits behind
+// Show all, so the column keeps the height of the others.
+const ENDED_SHOWN = 10;
+let endedAll = false;
 async function activity() {
   const a = await api("GET", "/api/activity");
   const mine = (t) => !currentProject || t.project === currentProject;
@@ -56,9 +60,12 @@ async function activity() {
         a.approvals ? h("div", { class: "act-item clickable", onclick: () => (location.hash = "#/inbox") }, a.approvals + " approval" + (a.approvals === 1 ? "" : "s") + " to answer in the Inbox") : "",
         waiting.length ? waiting.map((t) => taskLink(t, [null, t.why ? t.why.why : "Waiting for you"]))
           : !a.approvals && h("div", { class: "muted small" }, "Nothing needs you.")),
-      h("div", { class: "card" }, h("h3", {}, "Ended today"),
-        ended.length ? ended.map((t) => taskLink(t, [pill(t.status), ago(t.updated_at)]))
-          : h("div", { class: "muted small" }, "Nothing has finished in the last day."))),
+      h("div", { class: "card" }, h("h3", {}, "Ended today" + (ended.length > ENDED_SHOWN ? " (" + ended.length + ")" : "")),
+        ended.length ? ended.slice(0, endedAll ? ended.length : ENDED_SHOWN).map((t) => taskLink(t, [pill(t.status), ago(t.updated_at)]))
+          : h("div", { class: "muted small" }, "Nothing has finished in the last day."),
+        ended.length > ENDED_SHOWN && h("button", { type: "button", class: "link small", onclick: () => { endedAll = !endedAll; render(); } },
+          endedAll ? "Show the last " + ENDED_SHOWN : "Show all " + ended.length),
+        ended.length > ENDED_SHOWN && h("a", { class: "small", href: "#/tasks", style: "margin-left:10px" }, "All tasks"))),
     h("h2", {}, "Your year"),
     await yearCard());
 }

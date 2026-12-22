@@ -2,10 +2,11 @@
 
 // Every command a task runs shows here as it prints, with your own shells
 // alongside. The panel sits at the bottom of every page and hides to a
-// thin bar. It opens by itself only when something needs you (a command
-// waiting for an answer), and closes back to the bar when that ends.
-// Simple pages start with it hidden, Deep pages with it open; what you
-// pick is remembered per page. Ctrl+` shows or hides it.
+// thin bar. By itself it opens only on the page of the task whose command
+// waits for an answer (elsewhere the bar lights up, and Home lists it under
+// Needs you), and closes back to the bar when that ends. Every page starts
+// with it hidden; what you pick is remembered per page. Ctrl+` shows or
+// hides it.
 //
 // The screen is xterm.js in a sandboxed frame (/terminal-frame) with no
 // network and no access to this window: output is posted in, keys and
@@ -20,14 +21,15 @@ const term = {
 };
 
 // On a phone the panel would cover half the screen, so there it only lights
-// the bar unless you choose otherwise.
-function termAutoMode() { return readStore("forge-term-auto") || (window.matchMedia && window.matchMedia("(max-width: 760px)").matches ? "light" : "open"); }
+// the bar unless you choose otherwise. On a computer it opens on the task's
+// own page ("task"), or on any page if you pick "open".
+function termAutoMode() { return readStore("forge-term-auto") || (window.matchMedia && window.matchMedia("(max-width: 760px)").matches ? "light" : "task"); }
 function termKey() { return "forge-term:" + (view.name === "task" || view.name === "epic" ? view.name : detailPage(view.name)); }
 function termOpen() {
   if (view.name === "terminal") return true;
   if (term.temp !== null) return term.temp;
   const own = readStore(termKey());
-  return own ? own === "open" : isDeep(view.name);
+  return own === "open";
 }
 function setTermOpen(open) {
   term.temp = null;
@@ -65,7 +67,8 @@ async function terminalTick() {
   const want = termOpen() || t.waiting > 0 || t.running > 0 || term.autoOpened !== null;
   if (want) await loadTerminal();
   const mode = termAutoMode();
-  if (mode === "open") {
+  // Home already lists a waiting command under Needs you.
+  if ((mode === "open" && view.name !== "home") || (mode === "task" && (view.name === "task" || view.name === "epic"))) {
     const ask = termScope(term.list).find((s) => !s.ended && s.waiting && !term.auto.has(s.id));
     if (ask) {
       term.auto.add(ask.id);
@@ -234,7 +237,7 @@ function drawTerminal() {
     h("b", {}, "Terminal"),
     h("div", { class: "term-tabs", role: "tablist" }, tabs.length ? tabs : h("span", { class: "muted small" }, view.name === "epic" ? "This epic has run no commands in the last hour." : "No commands in the last hour.")),
     newShellPicker(),
-    select([["open", "Opens when something needs you"], ["light", "Only lights up the bar"], ["never", "Never opens by itself"]], termAutoMode(),
+    select([["task", "Opens on the task's own page"], ["open", "Opens on any page when something needs you"], ["light", "Only lights up the bar"], ["never", "Never opens by itself"]], termAutoMode(),
       { class: "small term-auto", "aria-label": "When the panel opens by itself", onchange: (e) => { writeStore("forge-term-auto", e.target.value); } }),
     view.name !== "terminal" && h("button", { type: "button", class: "small", title: "Open the Terminal in a window of its own, for a second screen", onclick: () => window.open(location.pathname + "#/terminal", "forge-terminal", "width=1000,height=640") }, "Pop out"),
     view.name !== "terminal" && h("button", { type: "button", class: "small", title: "Hide the panel to a bar (Ctrl+`)", "aria-label": "Hide the Terminal panel", onclick: () => setTermOpen(false) }, "Hide ▾"));
