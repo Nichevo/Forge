@@ -1647,6 +1647,25 @@ pub fn programs(cmd: &str) -> Vec<String> {
         .collect()
 }
 
+/// The folders a command moves into with `cd` or `pushd`, as written.
+pub fn cd_targets(cmd: &str) -> Vec<String> {
+    split(cmd)
+        .iter()
+        .filter_map(|(piece, _)| {
+            let ws = words(&redirect(piece).0);
+            let first = ws.first().map(|w| name_of(w))?;
+            if first != "cd" && first != "pushd" && first != "chdir" {
+                return None;
+            }
+            ws[1..]
+                .iter()
+                .rev()
+                .find(|a| !a.starts_with('/') && !a.starts_with('-'))
+                .cloned()
+        })
+        .collect()
+}
+
 /// A command that only runs Python and its tools (python, pip, uv,
 /// pytest), with echo between: it belongs in the task's container.
 pub fn python_only(cmd: &str) -> bool {
