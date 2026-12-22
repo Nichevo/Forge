@@ -627,7 +627,7 @@ async function scheduleDetail(name) {
         field("What it asks", askEl),
         field(sc.kind === "timetable" || sc.kind === "watch" ? "When (plain words or a cron time)" : "Start", whenEl),
         probeEdit && probeEdit.box,
-        h("button", { class: "primary", onclick: act(() => api("POST", schedPath(name, "/edit"), Object.assign({}, p, { probe: probeEdit ? probeEdit.value() : null, ask: askEl.value, when: whenEl.value, stop: { max_runs: p.max_runs, max_hours: p.max_hours, no_gain: p.no_gain, fail_streak: p.fail_streak, ends: p.ends ? new Date(p.ends).toISOString().slice(0, 10) : undefined } })), "Saved") }, "Save"))),
+        h("button", { class: "primary", onclick: act(() => api("POST", schedPath(name, "/edit"), Object.assign({}, p, { probe: probeEdit ? probeEdit.value() : null, ask: askEl.value, when: whenEl.value, stop: { max_runs: p.max_runs, max_hours: p.max_hours, no_gain: p.no_gain, fail_streak: p.fail_streak, ends: p.ends || undefined } })), "Saved") }, "Save"))),
     h("details", {}, h("summary", {}, "Raw settings (for coders)"),
       h("pre", { class: "brief" }, JSON.stringify({ name: sc.name, cron: sc.cron, plan: p, state: st }, null, 2))));
 }

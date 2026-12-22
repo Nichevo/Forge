@@ -62,7 +62,7 @@ async function spaceChooser(now, folderNow, pythonNow, projectFolder) {
   const usePy = h("input", { type: "checkbox", checked: pythonNow === "off" ? null : "checked", style: "width:auto" });
   const pyProfile = h("select", { style: "width:auto" }, h("option", { value: "" }, "default profile"),
     profiles.map((p) => h("option", { value: p, selected: p === pythonNow ? "selected" : null }, p + " profile")));
-  const el = h("div", { class: "space-choose" },
+  const el = h("div", { class: "space-choose", "data-hold": "" },
     h("h3", {}, "Where it works"),
     own.el, pick.el, proj.el,
     h("div", { class: "row small", style: "margin-top:8px;flex-wrap:wrap" },
@@ -231,7 +231,7 @@ function epicControls(c) {
   const why = h("input", { "data-keep": "epic-back-why-" + id, placeholder: "What to do differently (optional), e.g. \"use the D: drive too\"" });
   const undo = h("input", { type: "checkbox", style: "width:auto" });
   const hasFolder = c.setup && c.setup.folder;
-  return h("div", { class: "card" },
+  return h("div", { class: "card", "data-hold": "" },
     h("div", { class: "row spread" },
       h("h3", { style: "margin:0" }, paused ? "Paused" : "Pause or go back"),
       paused
@@ -620,7 +620,7 @@ async function epicSetup(c, byId, picks) {
           toolCells(t(r)));
       })) : null;
   }
-  return h("div", { class: "card setup" },
+  return h("div", { class: "card setup", "data-hold": "" },
     h("div", { class: "row spread" }, h("h3", {}, "Setup"), h("span", { class: "muted small" }, "Project " + (s.project || "?"))),
     h("div", { class: "row small", style: "gap:6px;flex-wrap:wrap" }, h("span", {}, "Folder:"), ...folder),
     note && h("p", { class: "muted small" }, note, makeRepo ? " " : "", makeRepo || ""),
@@ -642,7 +642,7 @@ async function epicSetup(c, byId, picks) {
 function epicCommandsSwitch(id, s) {
   const box = h("input", { type: "checkbox", checked: s.commands_free || null });
   box.onchange = act(() => api("POST", "/api/epics/" + id + "/commands", { ask: !box.checked }),
-    box.checked ? "Its container commands go ahead without asking" : "Its commands ask first again");
+    () => box.checked ? "Its container commands go ahead without asking" : "Its commands ask first again");
   return h("label", { class: "row small", style: "gap:6px;margin:6px 0 0", title: "Deletes Forge recognises and words on your dangerous list still ask. Every command that goes ahead is logged under Settings › Commands that don't ask." },
     box, h("span", {}, "Commands in its container go ahead without asking",
       h("span", { class: "muted" }, s.commands_free ? " (your check model still looks at each one; deletes still ask)" : s.commands_free_all ? " (off for this epic: each one asks)" : " (off for every epic in Settings; ticking turns it on for this one)")));

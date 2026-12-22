@@ -4,7 +4,8 @@
 import vm from "node:vm";
 import { bundle, scriptFiles } from "../bundle.mjs";
 
-export function load(names) {
+// `extra` is script run after the window's own, to stand in for parts of it.
+export function load(names, extra = "") {
   const listeners = () => ({ addEventListener() {}, removeEventListener() {} });
   const memory = () => {
     const m = new Map();
@@ -22,5 +23,5 @@ export function load(names) {
   };
   vm.createContext(sandbox);
   const files = scriptFiles().filter((n) => !n.endsWith("-start.js"));
-  return vm.runInContext(bundle(files) + `\n;({ ${names.join(", ")} })`, sandbox);
+  return vm.runInContext(bundle(files) + `\n${extra}\n;({ ${names.join(", ")} })`, sandbox);
 }

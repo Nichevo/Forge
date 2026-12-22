@@ -946,6 +946,13 @@ mod tests {
             p.ends.unwrap().date_naive(),
             (now() + Duration::days(10)).date_naive()
         );
+        // Editing a schedule sends its end back as it was, to the minute.
+        let (again, _) = plan_from_args(
+            &json!({"kind": "watch", "when": "hourly", "done_when": "x", "stop": {"ends": p.ends}}),
+            now(),
+        )
+        .unwrap();
+        assert_eq!(again.ends, p.ends);
         assert!(plan_from_args(&json!({"kind": "watch", "when": "hourly"}), now()).is_err());
         assert!(plan_from_args(&json!({"kind": "sometimes"}), now()).is_err());
         let (p, _) = plan_from_args(

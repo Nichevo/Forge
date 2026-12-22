@@ -379,16 +379,15 @@ pub fn percent(text: &str) -> Option<u32> {
             return None;
         }
         let at = lower.find('%')?;
-        let digits: String = lower[..at]
-            .chars()
-            .rev()
-            .skip_while(|c| c.is_whitespace())
-            .take_while(char::is_ascii_digit)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        digits.parse::<u32>().ok().filter(|p| *p <= 100)
+        // The number before the %, which may have a part after the dot.
+        let before = lower[..at].trim_end();
+        let number = before
+            .rfind(|c: char| !c.is_ascii_digit() && c != '.')
+            .map_or(before, |i| {
+                &before[i + before[i..].chars().next().map_or(1, char::len_utf8)..]
+            });
+        let p: f64 = number.trim_start_matches('.').parse().ok()?;
+        (p <= 100.0).then_some(p.round() as u32)
     })
 }
 
@@ -594,7 +593,8 @@ pub fn decide(turns: &[Turn], s: &Settings) -> Next {
 }
 
 /// As `decide`, for a pair given more rounds when it had `from` turns:
-/// the time budget and the no-gain stop count only the turns after that.
+/// the time budget, the no-gain stop and the tries of a turn that didn't
+/// finish count only the turns after that.
 pub fn decide_from(turns: &[Turn], s: &Settings, from: usize) -> Next {
     let Some(last) = turns.last() else {
         return Next::Turn(Who::A, 1);
@@ -602,15 +602,18 @@ pub fn decide_from(turns: &[Turn], s: &Settings, from: usize) -> Next {
     if !ended(last.status) {
         return Next::Wait;
     }
+    let since = turns.get(from.min(turns.len())..).unwrap_or_default();
+    let tries = since
+        .iter()
+        .filter(|t| t.who == last.who && t.round == last.round)
+        .count();
     // A turn that did not finish: what it wrote up, if anything, still
     // counts; with nothing at all it gets one more try, then the rounds
     // stop.
     if last.status != TaskStatus::Done && !last.has_text() {
-        let tries = turns
-            .iter()
-            .filter(|t| t.who == last.who && t.round == last.round)
-            .count();
-        if tries < 2 && last.status == TaskStatus::Failed {
+        // None since you asked for more rounds: that turn is the one to
+        // try again, also when it was cancelled.
+        if tries == 0 || (tries < 2 && last.status == TaskStatus::Failed) {
             return Next::Turn(last.who, last.round);
         }
         let what = if last.who == Who::A {
@@ -627,16 +630,9 @@ pub fn decide_from(turns: &[Turn], s: &Settings, from: usize) -> Next {
     // A turn that finished but is no use (a revision with only its list
     // of changes, a review that could not review): one more try, which
     // does not count as a round.
-    if last.broken.is_some() {
-        let tries = turns
-            .iter()
-            .filter(|t| t.who == last.who && t.round == last.round)
-            .count();
-        if tries < 2 {
-            return Next::Turn(last.who, last.round);
-        }
+    if last.broken.is_some() && tries < 2 {
+        return Next::Turn(last.who, last.round);
     }
-    let since = turns.get(from.min(turns.len())..).unwrap_or_default();
     let minutes: f64 = since.iter().map(|t| t.minutes).sum();
     let all_reviews = reviews(turns);
     let reviews: Vec<&Turn> = counted(since).filter(|t| t.who == Who::B).collect();
@@ -1164,6 +1160,9 @@ mod tests {
         );
         assert_eq!(percent("Up 40% this year"), None);
         assert_eq!(percent("Complete: 140%"), None);
+        assert_eq!(percent("Complete: 87.5% - one gap"), Some(88));
+        assert_eq!(percent("Complete: **70**%"), None);
+        assert_eq!(percent("Complete – 65%"), Some(65));
     }
 
     #[test]
@@ -1262,6 +1261,27 @@ mod tests {
         t.push(turn(Who::A, 6, 84, Done));
         t.push(turn(Who::B, 6, 80, Done));
         assert!(matches!(decide_from(&t, &s, 6), Next::Finish(w) if w.contains("cap of 6")));
+    }
+
+    #[test]
+    fn more_rounds_try_an_unfinished_turn_again() {
+        let s = Settings::default();
+        let mut t = vec![
+            turn(Who::A, 1, 70, Done),
+            turn(Who::B, 1, 0, TaskStatus::Failed),
+            turn(Who::B, 1, 0, TaskStatus::Failed),
+        ];
+        assert!(matches!(decide(&t, &s), Next::Finish(_)));
+        // Go more rounds: the review gets its two tries afresh.
+        assert_eq!(decide_from(&t, &s, 3), Next::Turn(Who::B, 1));
+        t.push(turn(Who::B, 1, 0, TaskStatus::Failed));
+        assert_eq!(decide_from(&t, &s, 3), Next::Turn(Who::B, 1));
+        t.push(turn(Who::B, 1, 0, TaskStatus::Failed));
+        assert!(matches!(decide_from(&t, &s, 3), Next::Finish(w) if w.contains("two tries")));
+        // One you cancelled, too.
+        let t = vec![turn(Who::A, 1, 0, TaskStatus::Cancelled)];
+        assert!(matches!(decide(&t, &s), Next::Finish(_)));
+        assert_eq!(decide_from(&t, &s, 1), Next::Turn(Who::A, 1));
     }
 
     #[test]

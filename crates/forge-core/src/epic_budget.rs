@@ -220,6 +220,16 @@ pub fn carry_on(store: &Store, epic_id: i64) -> Result<Budget> {
     Ok(b)
 }
 
+/// Resume a paused epic. When its budget paused it, that is the same as
+/// Carry on: left as it was, the card would stay and say it is paused.
+pub fn resume(store: &Store, epic_id: i64) -> Result<usize> {
+    let n = crate::epics::resume(store, epic_id)?;
+    if load(store, epic_id)?.paused {
+        carry_on(store, epic_id)?;
+    }
+    Ok(n)
+}
+
 /// Epics with a budget card waiting for you: warned or paused, not yet
 /// answered with Carry on or a new budget.
 pub fn to_decide(store: &Store, cfg: &ForgeConfig) -> Result<Vec<serde_json::Value>> {
@@ -286,5 +296,24 @@ mod tests {
         assert_eq!(check(&store, &cfg, epic).unwrap(), None, "nothing used yet");
         let b = load(&store, epic).unwrap();
         assert!(b.is_set() && !b.warned);
+    }
+
+    #[test]
+    fn resuming_a_budget_pause_answers_its_card() {
+        let store = Store::open_in_memory().unwrap();
+        let cfg = ForgeConfig::default();
+        let epic = store.add_epic("p", "make it", "", false).unwrap();
+        store.set_epic_stage(epic, "running").unwrap();
+        let mut b = set(&store, epic, None, Some(100), None).unwrap();
+        crate::epics::pause(&store, epic).unwrap();
+        b.paused = true;
+        b.warned = true;
+        save(&store, epic, &b).unwrap();
+        assert_eq!(to_decide(&store, &cfg).unwrap().len(), 1);
+        resume(&store, epic).unwrap();
+        assert_eq!(store.get_epic(epic).unwrap().unwrap().stage, "running");
+        assert!(to_decide(&store, &cfg).unwrap().is_empty());
+        let b = load(&store, epic).unwrap();
+        assert!(b.carry_on && !b.paused);
     }
 }

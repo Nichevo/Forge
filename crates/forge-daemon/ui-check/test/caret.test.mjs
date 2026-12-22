@@ -58,3 +58,13 @@ test("an unkept box with unsent text holds the redraw until it is empty or gone"
   edit.value = "  ";
   assert.equal(typingHolds(main, null, 99999, 0, false), false);
 });
+
+test("a tick waiting for its Save button holds the redraw, ticked or not", () => {
+  const { typingHolds } = load(["typingHolds"]);
+  const box = { tagName: "INPUT", type: "checkbox", dataset: { typed: "1" }, value: "on", checked: false };
+  const pick = { tagName: "SELECT", type: "select-one", dataset: { typed: "1" }, value: "" };
+  for (const el of [box, pick]) {
+    const main = { contains: () => true, querySelectorAll: () => [el] };
+    assert.equal(typingHolds(main, null, 99999, 0, false), true);
+  }
+});

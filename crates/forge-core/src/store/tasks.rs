@@ -975,6 +975,13 @@ impl Store {
         Ok(())
     }
 
+    /// A step sent back by you gets its one retry again.
+    pub fn clear_task_retries(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("UPDATE tasks SET retries = 0 WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
     /// Count one more try of an epic step.
     pub fn add_task_retry(&self, id: i64) -> Result<()> {
         self.conn.execute(

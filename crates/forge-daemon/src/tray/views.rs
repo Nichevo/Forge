@@ -24,8 +24,8 @@ use windows_sys::Win32::UI::HiDpi::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowTextW, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
     SetForegroundWindow, SetWindowPos, ShowWindow, EVENT_SYSTEM_MINIMIZESTART, HWND_NOTOPMOST,
-    HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_CLOSE,
+    HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOWMINNOACTIVE,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE,
 };
 
 use super::{send, Command, STATE};
@@ -225,6 +225,19 @@ pub fn restore_main() -> bool {
         }
     }
     false
+}
+
+/// Put the windows hidden to the tray back on the taskbar, minimized (the
+/// tray icon is closing).
+pub fn show_hidden() {
+    for h in std::mem::take(&mut *HIDDEN.locked()) {
+        // SAFETY: the handle is checked with IsWindow before use.
+        unsafe {
+            if IsWindow(h as HWND) != 0 {
+                ShowWindow(h as HWND, SW_SHOWMINNOACTIVE);
+            }
+        }
+    }
 }
 
 /// Whether Forge's window is open: hidden to the tray, minimized to the

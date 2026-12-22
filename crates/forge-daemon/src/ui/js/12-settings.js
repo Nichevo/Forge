@@ -81,7 +81,7 @@ function working(s) { return (s.running || []).filter((t) => !t.waiting).length;
 
 async function startUpdate(force) {
   const busy = working(status);
-  if (force && busy && !confirm(busy + " task(s) are working. Stop them and update now? They run again after the update.")) return;
+  if (force && busy && !confirm(busy + " task(s) are working. Stop them and update now? They run again after the update.")) throw new Error("Not updating.");
   const r = await api("POST", "/api/update/install", { now: true });
   updateWatch = { from: status.version, to: r.to, stage: "starting", message: "Starting the update", started: Date.now() };
   drawUpdatePanel();
@@ -422,7 +422,7 @@ async function commandRulesCard() {
   const toggle = (key, label, hint) => {
     const box = h("input", { type: "checkbox" });
     box.checked = !!r[key];
-    box.onchange = act(() => api("POST", "/api/command-rules", { [key]: box.checked }), box.checked ? "On" : "Off");
+    box.onchange = act(() => api("POST", "/api/command-rules", { [key]: box.checked }), () => box.checked ? "On" : "Off");
     return h("label", { class: "rule-toggle" }, box, h("span", {}, h("strong", {}, label), h("br"), h("span", { class: "muted small" }, hint)));
   };
   return h("div", { class: "card" },

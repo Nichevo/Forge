@@ -817,6 +817,13 @@ async fn an_epic_can_be_paused_resumed_and_sent_back_a_step() {
     let (_, e) = c.get(&format!("/api/epics/{id}")).await;
     assert_eq!(e["status"], "paused", "{e}");
 
+    // Pressing Run on a step doesn't start it while its epic is paused.
+    let (code, r) = c
+        .post(&format!("/api/tasks/{first}/queue"), json!({}))
+        .await;
+    assert_eq!(code, 200, "{r}");
+    wait_for_reason(&c, first, "its epic is paused").await;
+
     let (code, r) = c
         .post(
             &format!("/api/epics/{id}/back"),

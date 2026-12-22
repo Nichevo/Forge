@@ -191,7 +191,7 @@ function pairControls(t, p) {
   const subs = h("input", { type: "checkbox", checked: s.subquestions !== false || null, "aria-label": "Sub-questions", title: PAIR_SUB_HELP });
   const save = () => api("POST", `/api/tasks/${t.id}/pair-style`, { creativity: Number(creative.value), toughness: Number(tough.value), threshold: Number(at.value), max_rounds: Number(rounds.value), subquestions: subs.checked });
   subs.addEventListener("change", act(save, () => subs.checked ? "Sub-questions allowed for this pair" : "No sub-questions for this pair"));
-  at.addEventListener("change", act(save, "Saved: from the next review, both must reach " + at.value + "%"));
+  at.addEventListener("change", act(save, () => "Saved: from the next review, both must reach " + at.value + "%"));
   rounds.addEventListener("change", act(save, "Saved for this task"));
   creative.addEventListener("change", act(save, "The drafter's next turns follow it"));
   tough.addEventListener("change", act(save, "The reviewer's next turns follow it"));
