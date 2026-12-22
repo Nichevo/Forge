@@ -84,6 +84,8 @@ enum Command {
     SkipBench,
     /// Snip part of the screen and ask about it.
     Snip,
+    /// The picture snipped, as an image file's bytes.
+    Snipped(Vec<u8>),
     /// Show the mini view in its corner.
     OpenMini,
     CloseMini,
@@ -117,6 +119,8 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 static COMMANDS: OnceLock<mpsc::UnboundedSender<Command>> = OnceLock::new();
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static TASKBAR_CREATED: AtomicIsize = AtomicIsize::new(0);
+/// Snips started: a new one ends the wait for the one before.
+static SNIPS: AtomicIsize = AtomicIsize::new(0);
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -212,6 +216,9 @@ pub fn run(paths: Paths, cfg: ForgeConfig) -> Result<()> {
             DispatchMessageW(&msg);
         }
     }
+    // Nothing could bring a window hidden to the tray back once this
+    // program has gone.
+    views::show_hidden();
     send(Command::Quit);
     let _ = poller.join();
     Ok(())
@@ -675,9 +682,16 @@ async fn poll(paths: Paths, cfg: ForgeConfig, mut rx: mpsc::UnboundedReceiver<Co
                 }
                 Some(Command::Snip) => {
                     // Windows' own snipping dims the screen for a drag and
-                    // puts the picture on the clipboard; wait for it there.
-                    let picture = tokio::task::spawn_blocking(snip_and_wait).await.ok().flatten();
-                    let Some(bytes) = picture else { continue };
+                    // puts the picture on the clipboard; wait for it there,
+                    // on a thread of its own so the menu keeps working.
+                    let turn = SNIPS.fetch_add(1, Ordering::SeqCst) + 1;
+                    std::thread::spawn(move || {
+                        if let Some(bytes) = snip_and_wait(turn) {
+                            send(Command::Snipped(bytes));
+                        }
+                    });
+                }
+                Some(Command::Snipped(bytes)) => {
                     let token = crate::read_local_token(&paths.data_dir).unwrap_or_default();
                     let sent: Option<Value> = async {
                         http.post(format!("{base}/api/snips"))
@@ -773,8 +787,9 @@ async fn open_mini(paths: &Paths, cfg: &ForgeConfig) {
 
 /// Start Windows' snipping (a drag over the dimmed screen) and wait up to
 /// 90 seconds for a new picture on the clipboard. Esc in the snip, or no
-/// picture in time, gives nothing.
-fn snip_and_wait() -> Option<Vec<u8>> {
+/// picture in time, gives nothing; nor does it once a later snip than
+/// `turn` has started.
+fn snip_and_wait(turn: isize) -> Option<Vec<u8>> {
     // SAFETY: reads a counter Windows keeps for the clipboard.
     let before = unsafe { GetClipboardSequenceNumber() };
     // explorer.exe hands the address to the snipping overlay; it is a
@@ -791,6 +806,9 @@ fn snip_and_wait() -> Option<Vec<u8>> {
     let until = std::time::Instant::now() + Duration::from_secs(90);
     while std::time::Instant::now() < until {
         std::thread::sleep(Duration::from_millis(300));
+        if SNIPS.load(Ordering::SeqCst) != turn {
+            return None;
+        }
         // SAFETY: as above.
         if unsafe { GetClipboardSequenceNumber() } == before {
             continue;
