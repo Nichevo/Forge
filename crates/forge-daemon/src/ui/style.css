@@ -1788,3 +1788,7 @@ body.mini-mode #main { padding: 0; max-width: none; }
 .win-sample { max-height: 12em; overflow: auto; white-space: pre-wrap; font-size: 12px; }
 .win-events td { vertical-align: top; }
 .grid.tiles.win-tiles { grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); }
+
+/* A helper's own steps, folded under its look_into row. */
+.trail-helper { margin: 4px 0 2px 14px; border-left: 2px solid var(--line, #8883); padding-left: 8px; }
+.trail-helper .trail-rows { margin-top: 4px; }

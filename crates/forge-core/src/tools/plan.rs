@@ -141,6 +141,8 @@ impl Toolbox {
             "list_schedules" => Plan::Act(vec![Action::ListSchedules]),
             "forge_activity" => Plan::Act(Vec::new()),
             "use_specialist" => self.plan_specialist(a)?,
+            // Each call the helper makes is checked on its own.
+            "look_into" => Plan::Act(Vec::new()),
             "update_schedule" => {
                 let name = s("name")?;
                 let change = crate::schedule::Change::from_args(a)?;

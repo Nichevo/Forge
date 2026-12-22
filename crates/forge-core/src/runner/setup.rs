@@ -244,6 +244,7 @@ pub(super) async fn set_up_tools(
     }
     // Specialists from the line-up the task may hand a job to.
     toolbox.specialists = crate::specialist::helpers(store, &env.config, &env.secrets, &opts.model);
+    toolbox.look_helper = look_helper(store, env, backend, task, &opts.model);
     toolbox.vision = store
         .list_models(Some(backend.name()))?
         .iter()
@@ -430,4 +431,25 @@ fn saved_for(store: &Store, env: &Env, project: &str) -> Vec<crate::commands::Sa
         }
     }
     saved
+}
+
+/// The helper for look_into: set per kind of work, else the task's own
+/// model on its own backend (never a cloud model).
+fn look_helper(
+    store: &Store,
+    env: &Env,
+    backend: &Backend,
+    task: &Task,
+    model: &str,
+) -> Option<crate::helpers::Pick> {
+    let own = Backend::connect_with(backend.config(), Some(&env.secrets)).ok()?;
+    let skill =
+        crate::reputation::skill_for(task.role.as_deref(), &task.kind, &task.title, &task.spec);
+    crate::helpers::pick(
+        store,
+        &env.config,
+        &env.secrets,
+        skill,
+        (std::sync::Arc::new(own), model),
+    )
 }

@@ -33,6 +33,7 @@ pub use web::*;
 mod files;
 use files::*;
 mod edit;
+mod lookinto;
 mod specialist;
 #[cfg(test)]
 mod tests;
@@ -50,6 +51,7 @@ pub fn source_of(call: &ToolCall) -> String {
         "get_repo" => format!("the repository {}", arg("url")),
         "http_request" => format!("the web reply from {}", arg("url")),
         "use_specialist" => format!("a {} specialist", arg("kind")),
+        "look_into" => "a helper".to_string(),
         "read_connection" | "change_connection" => format!("the connection {}", arg("name")),
         other => format!("the tool {other}"),
     }
@@ -229,6 +231,10 @@ pub struct Toolbox {
     kept_outputs: usize,
     /// Models in the Specialist group this task may call (see specialist.rs).
     pub specialists: Vec<crate::specialist::Helper>,
+    /// The model `look_into` helpers run on (see helpers.rs).
+    pub look_helper: Option<crate::helpers::Pick>,
+    /// Each helper's work, for the runner to log and count.
+    pub helper_runs: Arc<std::sync::Mutex<Vec<crate::helpers::Run>>>,
     pub guard: Guard,
     secrets: Arc<Secrets>,
     search: SearchConfig,
@@ -391,6 +397,8 @@ impl Toolbox {
             connection_log: Arc::default(),
             container_down: None,
             specialists: Vec::new(),
+            look_helper: None,
+            helper_runs: Arc::default(),
             kept_outputs: 0,
             searches: None,
         })

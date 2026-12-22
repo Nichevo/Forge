@@ -58,6 +58,8 @@ const CORE: &[&str] = &[
     "run_saved",
     "git",
     "run_python",
+    // A helper with a fresh window: keeps look-ups out of the step's own.
+    "look_into",
     "run_check",
     "ask_human",
     "hand_back",

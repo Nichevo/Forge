@@ -510,6 +510,8 @@ async function settings() {
     await voiceSettings(),
     h("h2", {}, "Tasks"),
     await splitSettings(),
+    h("h2", {}, "Helpers"),
+    await helperSettings(),
     h("h2", {}, "Research pair"),
     await pairSettings(),
     h("h2", {}, "Commands that don't ask"),
@@ -767,4 +769,20 @@ function textDiff(x, y) {
   }
   if (x === y) return h("p", { class: "muted small" }, "The two versions are the same.");
   return h("pre", { class: "diff", style: "margin-top:8px;white-space:pre-wrap" }, rows);
+}
+
+// Which model look_into helpers use, per kind of work. A small, fast
+// model (or one on your other PC) leaves the task's own model loaded and
+// its window clear.
+async function helperSettings() {
+  const r = await api("GET", "/api/helper-models");
+  const set = Object.assign({}, r.set || {});
+  const opts = [["", "The task's own model"], ...(r.choices || []).map((c) => [c.value, c.label])];
+  const save = act(() => api("POST", "/api/helper-models", set), "Saved");
+  return h("div", { class: "card" },
+    h("p", { class: "muted small", style: "margin-top:0" }, "A task can hand a look-up to a helper with a fresh window (look_into): the helper reads and searches, then gives back a short report, so the task's own window stays clear. Pick the model helpers use; a model on your other PC runs beside the task instead of taking turns with it."),
+    (r.kinds || []).map((k) => h("div", { class: "row spread small", style: "gap:10px;margin:4px 0" },
+      h("span", {}, k.label),
+      select(k.key === "default" ? opts : [["", "Same as every kind of work"], ...opts.slice(1)], set[k.key] || "",
+        { "aria-label": "Helper model for " + k.label, onchange: (e) => { if (e.target.value) set[k.key] = e.target.value; else delete set[k.key]; save(); } }))));
 }

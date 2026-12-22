@@ -6,6 +6,12 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 0.97.0 (2026-12-22)
+
+- **Helpers inside a run.** Tasks get a new tool, `look_into`: they hand a question to a helper with a fresh, empty context window. The helper reads files, searches and fetches pages with the task's own reading tools, then gives back a short report with where each fact came from, and the task carries on with its window clear. It is aimed at small local models, which do worse as their window fills with search results. A helper can only read. Each thing it does goes through the task's permissions, and anything that would need your OK is skipped and noted in its report. Helpers can't start helpers of their own.
+- **Pick the helper's model per kind of work.** Settings › General › Helpers has one choice for every kind of work, and one for each kind (coding, research, writing and so on). Use the task's own model, a small fast one, or one on your other PC so the helper runs beside the task. Cloud models are never helpers.
+- **Helpers show as folded steps.** Under a step that asked a helper, **How the helper looked** gives its model, tool calls, time and tokens, with what each call found. **Its report** shows what came back. The helper's tokens count to the task.
+
 ## 0.96.0 (2026-12-22)
 
 - **Connect your other AI tools in one press.** Settings › Other AI tools finds Claude Code, Claude Desktop, Gemini CLI, Codex and Cursor on this PC and adds Forge to each as an MCP server, so they can hand Forge jobs for your local models and run your saved tools. Forge copies each settings file to its data folder (connect-backups) before changing it, and **Disconnect** takes out only what Forge added.

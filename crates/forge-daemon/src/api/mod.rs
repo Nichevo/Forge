@@ -291,6 +291,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
             get(crate::outside_api::tools).post(crate::outside_api::add),
         )
         .route("/api/connect/remove", post(crate::outside_api::remove))
+        .route(
+            "/api/helper-models",
+            get(crate::helpers_api::get).post(crate::helpers_api::set),
+        )
         .route("/api/tasks/:id/split", post(plan_api::split_task))
         .route(
             "/api/tasks/:id/split-decision",

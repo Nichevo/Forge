@@ -107,15 +107,21 @@ pub(crate) fn conversation(
     let mut tool_calls: Vec<(chrono::DateTime<chrono::Utc>, Value)> = Vec::new();
     for r in store.list_runs(Some(task.id))? {
         let events = store.list_events(r.id)?;
+        // Each helper's work goes with its look_into call, in order.
+        let mut helpers = events.iter().filter(|e| e.kind == "helper");
         for e in events.iter().filter(|e| e.kind == "tool-result") {
             let name = e.data["name"].as_str().unwrap_or("");
             if name == "update_checklist" {
                 continue;
             }
-            tool_calls.push((
-                e.at,
-                json!({"name": name, "args": e.data["args"], "result": e.data["result"]}),
-            ));
+            let mut call =
+                json!({"name": name, "args": e.data["args"], "result": e.data["result"]});
+            if name == "look_into" {
+                if let Some(h) = helpers.next() {
+                    call["helper"] = h.data.clone();
+                }
+            }
+            tool_calls.push((e.at, call));
         }
         for e in events.iter().filter(|e| e.kind == "question") {
             if let (Some(q), Some(a)) = (e.data["question"].as_str(), e.data.get("asked")) {

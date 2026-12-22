@@ -44,6 +44,7 @@ pub mod grading;
 pub mod guardrails;
 pub mod handoff;
 pub mod health;
+pub mod helpers;
 pub mod history;
 pub mod holdout;
 pub mod house_rules;

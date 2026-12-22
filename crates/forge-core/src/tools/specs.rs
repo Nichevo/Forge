@@ -367,6 +367,9 @@ impl Toolbox {
         if let Some(s) = self.specialist_spec() {
             out.push(s);
         }
+        if let Some(s) = self.look_into_spec() {
+            out.push(s);
+        }
         if p.image != Mode::Off && self.images.is_some() {
             let names = self
                 .images

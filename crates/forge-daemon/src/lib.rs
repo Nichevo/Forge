@@ -30,6 +30,7 @@ mod grading_api;
 mod guardrails_api;
 mod gui_api;
 mod health_api;
+mod helpers_api;
 mod home_api;
 mod lineup_api;
 pub mod mcp;

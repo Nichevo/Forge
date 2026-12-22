@@ -2046,6 +2046,16 @@ pub async fn run_task<H: RunHooks>(
                                 for f in &found {
                                     store.add_event(run_id, "note", &json!({"docs_search": f}))?;
                                 }
+                                // Helpers' work: logged for the folded step,
+                                // and their tokens count to this task.
+                                let helped: Vec<_> =
+                                    toolbox.helper_runs.locked().drain(..).collect();
+                                for h in &helped {
+                                    stats.add(&h.stats);
+                                    meter.tokens += h.tokens;
+                                    store.add_event(run_id, "helper", &json!(h))?;
+                                    hooks.event("helper", &json!({"model": h.model, "calls": h.calls.len(), "secs": h.secs}));
+                                }
                                 let used: Vec<_> =
                                     toolbox.connection_log.locked().drain(..).collect();
                                 for (name, what, r) in used {
