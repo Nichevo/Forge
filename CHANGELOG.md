@@ -6,7 +6,7 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
-## 0.100.0 (2026-12-23)
+## 1.0.0 (2026-12-23)
 
 - **This PC becomes the place to keep your PC healthy and your games fast.** It opens on a new **Overview**: a checkup every six hours of the settings that quietly hold a PC back, with what to press for each. It checks your main screen runs at its top refresh rate, the power plan, memory running below its rated speed (or at the plain DDR5 default, which usually means XMP or EXPO is off), Game Mode, hardware-accelerated GPU scheduling, background game recording, how long since a restart, TRIM for SSDs, event logs too small to keep history, how many apps start with Windows, an old graphics driver, Resizable BAR, the graphics card's PCIe link, heat and power brakes, drives nearly full, programs that crash over and over (with the missing .NET runtime named, when that's why), and programs holding thousands of connections. **Open** goes to the Windows page; **Fix** runs one command, shown first, and Windows asks you to OK it. Nothing changes without your press, and **Ignore** hides one for good.
 - **Games**: each game you play gets a report card from PresentMon's frame times: hours played, frames a second, the 1% low, hitches an hour and a line per session. When a game gets slower, Forge lists what changed on the PC just before. **Game time** steps Forge aside while you play and can also unload every model in Ollama, pause OneDrive and pause Docker containers that use the GPU, putting everything back a minute after.
