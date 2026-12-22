@@ -2399,6 +2399,9 @@ pub async fn run_task<H: RunHooks>(
                         store.add_event(run_id, "plan", &json!({"proposed": true}))?;
                         hooks.event("plan", &json!({"proposed": true}));
                     }
+                    Ok(crate::planner::Accepted::Dropped) => {
+                        store.add_event(run_id, "plan", &json!({"dropped": true}))?;
+                    }
                     Err(why) => outcome = Outcome::HandedBack(why),
                 }
             }

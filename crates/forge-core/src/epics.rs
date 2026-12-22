@@ -123,10 +123,10 @@ pub fn supervise(store: &Store, custom_roles: &[Role], epic_id: i64) -> Result<(
         })
         .collect();
     if !lost.is_empty() {
-        // Wait for the other lanes, and for steps being tried again.
-        if steps
-            .iter()
-            .any(|s| ACTIVE.contains(&s.status) || (s.retries > 0 && !finished(s.status)))
+        // Wait for the other lanes (a research pair's turns too), and for
+        // steps being tried again.
+        if tasks.iter().any(|t| ACTIVE.contains(&t.status))
+            || steps.iter().any(|s| s.retries > 0 && !finished(s.status))
         {
             return Ok(());
         }
@@ -629,6 +629,17 @@ struct Verdict {
     unmet: Vec<Unmet>,
 }
 
+/// Whether the epic is at its final check, or was when you paused it.
+fn is_checking(store: &Store, epic: &Epic) -> Result<bool> {
+    Ok(match epic.stage.as_str() {
+        "checking" => true,
+        "paused" => store
+            .get_setting(&paused_from_key(epic.id))?
+            .is_some_and(|v| v == "checking"),
+        _ => false,
+    })
+}
+
 /// Read the final check's answer. `Err` says what to fix, and the check is
 /// handed back with it.
 pub fn on_verify(
@@ -642,6 +653,11 @@ pub fn on_verify(
         .get_epic(epic_id)
         .map_err(|e| format!("{e:#}"))?
         .ok_or_else(|| format!("epic {epic_id} is gone"))?;
+    // You stopped the epic, or went back a step, while it was checked: the
+    // answer is about work that no longer stands.
+    if !is_checking(store, &epic).map_err(|e| format!("{e:#}"))? {
+        return Ok(());
+    }
     let (Some(a), Some(b)) = (answer.find('{'), answer.rfind('}')) else {
         return Err("reply with only the JSON object asked for".into());
     };
@@ -971,7 +987,14 @@ pub fn redo_from(store: &Store, epic_id: i64, step_id: i64, why: &str) -> Result
         anyhow::bail!("task {step_id} is not a step of this epic");
     };
     let again: Vec<&Task> = steps[at..].to_vec();
-    if let Some(t) = again.iter().find(|t| ACTIVE.contains(&t.status)) {
+    // A step that is a research pair runs through its turns.
+    let runs = |t: &Task| {
+        ACTIVE.contains(&t.status)
+            || tasks.iter().any(|c| {
+                c.parent_id == Some(t.id) && crate::pair::is_turn(c) && ACTIVE.contains(&c.status)
+            })
+    };
+    if let Some(t) = again.iter().find(|t| runs(t)) {
         anyhow::bail!(
             "step #{} {} is running: pause the epic first, then go back",
             t.id,
@@ -998,7 +1021,19 @@ pub fn redo_from(store: &Store, epic_id: i64, step_id: i64, why: &str) -> Result
     for t in &again {
         store.add_note(t.id, "you", "message", &note)?;
         store.set_task_resume(t.id, None)?;
+        store.clear_task_retries(t.id)?;
         store.set_task_status(t.id, status)?;
+    }
+    // A final check still to come was of the old work: the steps are
+    // checked again once they are done.
+    for t in tasks
+        .iter()
+        .filter(|t| t.kind == "verify" && !finished(t.status) && !ACTIVE.contains(&t.status))
+    {
+        store.set_task_status(t.id, TaskStatus::Cancelled)?;
+    }
+    if epic.stage == "paused" {
+        store.set_setting(&paused_from_key(epic_id), &serde_json::json!("running"))?;
     }
     if matches!(
         epic.stage.as_str(),
@@ -1441,5 +1476,140 @@ mod tests {
         pause(&store, epic.id).unwrap();
         supervise(&store, &[], epic.id).unwrap();
         assert_eq!(status(steps[1].id), TaskStatus::Paused);
+    }
+
+    /// An epic with its two steps started.
+    fn started(store: &Store) -> (i64, Vec<Task>) {
+        let (epic, plan) = start(store, &[], "p", "Shopping", "", None, None, true, false).unwrap();
+        let Accepted::Started(steps) = accept(store, &[], &plan, PLAN).unwrap() else {
+            panic!()
+        };
+        store.set_task_status(plan.id, TaskStatus::Done).unwrap();
+        (epic.id, steps)
+    }
+
+    /// The same, with both done and the final check made.
+    fn checking(store: &Store) -> (i64, Vec<Task>, Task) {
+        let (epic, steps) = started(store);
+        for s in &steps {
+            store.set_task_status(s.id, TaskStatus::Done).unwrap();
+        }
+        supervise(store, &[], epic).unwrap();
+        let check = store
+            .tasks_for_epic(epic)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.kind == "verify")
+            .unwrap();
+        (epic, steps, check)
+    }
+
+    fn stage(store: &Store, epic: i64) -> String {
+        store.get_epic(epic).unwrap().unwrap().stage
+    }
+
+    const ALL_MET: &str = r#"{"met": ["R1", "R2"], "unmet": []}"#;
+    const ONE_UNMET: &str = r#"{"met": ["R1"], "unmet": [{"id": "R2", "why": "no total"}]}"#;
+
+    #[test]
+    fn a_stopped_epic_stays_stopped() {
+        // Its first plan arrives after you stopped it.
+        let store = Store::open_in_memory().unwrap();
+        let (epic, plan) =
+            start(&store, &[], "p", "Shopping", "", None, None, true, false).unwrap();
+        store.set_task_status(plan.id, TaskStatus::Running).unwrap();
+        stop(&store, epic.id).unwrap();
+        assert!(matches!(
+            accept(&store, &[], &plan, PLAN).unwrap(),
+            Accepted::Dropped
+        ));
+        assert_eq!(stage(&store, epic.id), "stopped");
+        assert_eq!(store.tasks_for_epic(epic.id).unwrap().len(), 1);
+
+        // Its final check answers after you stopped it.
+        let (epic, _, check) = checking(&store);
+        store
+            .set_task_status(check.id, TaskStatus::Running)
+            .unwrap();
+        stop(&store, epic).unwrap();
+        on_verify(&store, &[], &check, ONE_UNMET).unwrap();
+        assert_eq!(stage(&store, epic), "stopped", "no re-plan");
+        on_verify(&store, &[], &check, ALL_MET).unwrap();
+        assert_eq!(stage(&store, epic), "stopped", "not done either");
+    }
+
+    #[test]
+    fn going_back_sets_the_final_check_aside() {
+        let store = Store::open_in_memory().unwrap();
+        // The check is running: its answer no longer counts.
+        let (epic, steps, check) = checking(&store);
+        store
+            .set_task_status(check.id, TaskStatus::Running)
+            .unwrap();
+        redo_from(&store, epic, steps[1].id, "").unwrap();
+        on_verify(&store, &[], &check, ALL_MET).unwrap();
+        assert_eq!(stage(&store, epic), "running");
+
+        // Paused first: the held check is cancelled, and resuming runs the
+        // step rather than the check.
+        let (epic, steps, check) = checking(&store);
+        pause(&store, epic).unwrap();
+        redo_from(&store, epic, steps[1].id, "").unwrap();
+        resume(&store, epic).unwrap();
+        assert_eq!(stage(&store, epic), "running");
+        let status = |id| store.get_task(id).unwrap().unwrap().status;
+        assert_eq!(status(check.id), TaskStatus::Cancelled);
+        assert_eq!(status(steps[1].id), TaskStatus::Queued);
+    }
+
+    #[test]
+    fn a_step_you_send_back_gets_its_retry_again() {
+        let store = Store::open_in_memory().unwrap();
+        let (epic, steps) = started(&store);
+        store.add_task_retry(steps[0].id).unwrap();
+        store
+            .set_task_status(steps[0].id, TaskStatus::Done)
+            .unwrap();
+        redo_from(&store, epic, steps[0].id, "").unwrap();
+        store
+            .set_task_status(steps[0].id, TaskStatus::Failed)
+            .unwrap();
+        supervise(&store, &[], epic).unwrap();
+        let t = store.get_task(steps[0].id).unwrap().unwrap();
+        assert_eq!((t.status, t.retries), (TaskStatus::Queued, 1));
+        assert_eq!(stage(&store, epic), "running", "no re-plan yet");
+    }
+
+    #[test]
+    fn a_research_pairs_failed_turn_is_the_pairs_to_handle() {
+        use crate::pair;
+        let store = Store::open_in_memory().unwrap();
+        let (epic, steps) = started(&store);
+        let step = store.get_task(steps[0].id).unwrap().unwrap();
+        pair::start(&store, &step, "a", "b", "test").unwrap();
+        let turn = |store: &Store| {
+            store
+                .tasks_for_epic(epic)
+                .unwrap()
+                .into_iter()
+                .rfind(pair::is_turn)
+                .unwrap()
+        };
+        let t = turn(&store);
+        assert_eq!(t.parent_id, Some(step.id));
+        // Running: the step can't be sent back under it.
+        store.set_task_status(t.id, TaskStatus::Running).unwrap();
+        assert!(redo_from(&store, epic, step.id, "").is_err());
+        // Failed: no retry and no re-plan from the epic.
+        store.set_task_status(t.id, TaskStatus::Failed).unwrap();
+        supervise(&store, &[], epic).unwrap();
+        assert_eq!(turn(&store).status, TaskStatus::Failed);
+        assert_eq!(stage(&store, epic), "running");
+        // The rest done: it goes to the final check all the same.
+        for s in &steps {
+            store.set_task_status(s.id, TaskStatus::Done).unwrap();
+        }
+        supervise(&store, &[], epic).unwrap();
+        assert_eq!(stage(&store, epic), "checking");
     }
 }

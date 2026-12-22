@@ -1451,7 +1451,7 @@ pub async fn carry_on_budget(State(shared): State<Arc<Shared>>, Path(id): Path<i
 
 /// Carry a paused epic on.
 pub async fn resume_epic(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
-    let n = forge_core::epics::resume(&shared.store()?, id)
+    let n = forge_core::epic_budget::resume(&shared.store()?, id)
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
     shared.wake.notify_one();
     Ok(Json(json!({"epic": id, "resumed": n})))

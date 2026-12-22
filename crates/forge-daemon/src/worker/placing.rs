@@ -208,6 +208,17 @@ pub(super) fn held_back(
     if pending {
         return Ok(true);
     }
+    // You paused its epic: nothing starts until you resume it, also when
+    // you answer a step's question or press Run on it.
+    if let Some(epic) = task.epic_id {
+        if store.get_epic(epic)?.is_some_and(|e| e.stage == "paused") {
+            shared.set_waiting_reason(
+                task.id,
+                Some("its epic is paused; it runs when you resume the epic".into()),
+            );
+            return Ok(true);
+        }
+    }
     // "Run later": a task with a start time waits until then.
     if let Some(at) = task.not_before {
         if at > Utc::now() {

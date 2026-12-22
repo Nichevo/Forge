@@ -202,8 +202,9 @@ impl Store {
     pub fn replace_task(&self, id: i64) -> Result<()> {
         self.conn.execute(
             "UPDATE tasks SET kind = 'replaced', status = 'cancelled', updated_at = ?2
-             WHERE id = ?1 AND status NOT IN ('done', 'running', 'checking')",
-            params![id, now()],
+             WHERE (id = ?1 OR (parent_id = ?1 AND minds = ?3))
+               AND status NOT IN ('done', 'running', 'checking')",
+            params![id, now(), crate::pair::ROUND],
         )?;
         Ok(())
     }

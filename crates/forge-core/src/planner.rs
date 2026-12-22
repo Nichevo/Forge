@@ -299,10 +299,10 @@ fn tidy_plan_json(v: &mut Value) {
                 other => other.clone(),
             };
         }
-        if let Some(a) = t.get_mut("after") {
+        // A null "after" was left out: the step waits for the one before.
+        if let Some(a) = t.get_mut("after").filter(|a| !a.is_null()) {
             let items = match a.take() {
                 Value::Array(items) => items,
-                Value::Null => Vec::new(),
                 one => vec![one],
             };
             let numbers: Vec<Value> = items
@@ -313,7 +313,13 @@ fn tidy_plan_json(v: &mut Value) {
                 })
                 .map(Value::from)
                 .collect();
-            *a = Value::Array(numbers);
+            // It named steps, but none that exist: waiting for the step
+            // before is safer than starting beside it.
+            *a = if numbers.is_empty() && !items.is_empty() {
+                Value::Null
+            } else {
+                Value::Array(numbers)
+            };
         }
         if let Some(c) = t.get_mut("covers") {
             if let Value::String(s) = &*c {
@@ -641,6 +647,8 @@ pub enum Accepted {
     Started(Vec<Task>),
     /// The plan waits for you to approve it.
     Proposed,
+    /// You stopped the epic while the plan was being written: not used.
+    Dropped,
 }
 
 /// Turn a planning (or re-planning) task's answer into the epic's tasks, or
@@ -659,6 +667,9 @@ pub fn accept(
         .get_epic(epic_id)
         .map_err(|e| format!("{e:#}"))?
         .ok_or_else(|| format!("epic {epic_id} is gone"))?;
+    if epic.stage == "stopped" {
+        return Ok(Accepted::Dropped);
+    }
     let mut plan =
         parse_plan(answer).map_err(|e| format!("{e:#}. Reply with only the JSON object."))?;
     fold_decision_steps(&mut plan);
@@ -803,13 +814,15 @@ fn reason_of(t: &Task) -> String {
 }
 
 /// The epic's own steps: not the planning, re-planning, checking or
-/// replaced tasks.
+/// replaced tasks, nor the turns of a step that is a research pair (the
+/// pair retries those itself, and carries on without one that failed).
 pub fn steps(tasks: &[Task]) -> impl Iterator<Item = &Task> {
     tasks.iter().filter(|t| is_step(t))
 }
 
 pub fn is_step(t: &Task) -> bool {
     !matches!(t.kind.as_str(), "plan" | "replan" | "verify" | "replaced")
+        && !crate::pair::is_turn(t)
 }
 
 /// Make the proposal's steps, replacing any it replaces. `first_after` is
@@ -1352,6 +1365,19 @@ mod tests {
         assert_eq!(plan.tasks[1].after, Some(vec![1]));
         // By title: "Test it" is step 2, whatever the numbers count from.
         assert_eq!(plan.tasks[2].after, Some(vec![2]));
+    }
+
+    #[test]
+    fn an_after_that_says_nothing_waits_for_the_step_before() {
+        let reply = r#"{"requirements": [{"id": "R1", "text": "a"}], "tasks": [
+           {"title": "One", "spec": "x", "covers": ["R1"], "after": []},
+           {"title": "Two", "spec": "x", "after": null},
+           {"title": "Three", "spec": "x", "after": ["No such step"]}
+         ]}"#;
+        let plan = parse_plan(reply).unwrap();
+        assert_eq!(plan.tasks[0].after, Some(vec![]), "asked to start at once");
+        assert_eq!(plan.tasks[1].after, None);
+        assert_eq!(plan.tasks[2].after, None);
     }
 
     #[test]
