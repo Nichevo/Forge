@@ -1190,6 +1190,7 @@ mod tests {
             cpu_percent: 40.0,
             ram_mb: 100,
             vram_mb: None,
+            ..Default::default()
         });
         let today = Utc::now().date_naive();
         for day in [today - Duration::days(1), today] {

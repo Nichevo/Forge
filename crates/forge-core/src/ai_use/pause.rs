@@ -316,6 +316,15 @@ impl Pauser {
         Step::Stay
     }
 
+    /// Pause at the next step rather than wait for heavy use to keep up:
+    /// for a slowdown you already felt.
+    pub fn hurry(&mut self, now: DateTime<Utc>, rules: &PauseRules) {
+        if self.paused.is_none() {
+            self.seen_since = Some(now - Duration::seconds(rules.after_secs as i64 + 1));
+            self.last_seen = Some(now);
+        }
+    }
+
     /// Carry on a pause Forge wrote before it restarted, rather than let
     /// the app start and stop again.
     pub fn adopt(&mut self, reason: String, since: DateTime<Utc>, now: DateTime<Utc>) {

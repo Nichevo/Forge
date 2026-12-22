@@ -108,6 +108,7 @@ pub mod secrets;
 pub mod selfview;
 pub mod service;
 pub mod sessions;
+pub mod slowdown;
 pub mod snapshot;
 pub mod space;
 pub mod specialist;
