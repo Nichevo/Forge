@@ -6,6 +6,11 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 0.98.2 (2026-12-22)
+
+- **Hiding to the tray works again.** Edge names Forge's window "Forge - [Guest]", and the tray icon looked for exactly "Forge", so it never knew its own window. Minimizing to the tray or the mini view did nothing, each click on the icon opened another window, and the mini view's buttons to open a page or hide didn't work.
+- **An update no longer strands a hidden window.** The tray icon that starts after an update picks up a window the old one had hidden, so a click brings it back.
+
 ## 0.98.1 (2026-12-22)
 
 - **What you type in the code editor is always saved.** Text typed while a save was on its way could stay unsaved, and typing then opening another folder straight away lost the last second or so. Closing a file that can't be saved (it changed on disk, say) now asks first. A double click no longer opens a file twice.

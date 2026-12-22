@@ -182,6 +182,7 @@ pub fn run(paths: Paths, cfg: ForgeConfig) -> Result<()> {
     WINDOW.store(hwnd as isize, Ordering::SeqCst);
     add_icon(hwnd, NIM_ADD);
     views::hook_minimize();
+    views::adopt_hidden();
     // Another program may own Ctrl+Alt+F already; the window's own
     // shortcut (the N key) still works then.
     // SAFETY: the window belongs to this thread.
