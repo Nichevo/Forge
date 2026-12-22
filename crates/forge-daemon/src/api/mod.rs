@@ -277,6 +277,20 @@ pub fn router(shared: Arc<Shared>) -> Router {
             "/api/rules",
             get(crate::projects_api::rules).post(crate::projects_api::save_rule),
         )
+        .route(
+            "/api/outside",
+            get(crate::outside_api::board).post(crate::outside_api::report),
+        )
+        .route("/api/outside/dismiss", post(crate::outside_api::dismiss))
+        .route(
+            "/api/house-rules",
+            get(crate::outside_api::house).post(crate::outside_api::set_house),
+        )
+        .route(
+            "/api/connect",
+            get(crate::outside_api::tools).post(crate::outside_api::add),
+        )
+        .route("/api/connect/remove", post(crate::outside_api::remove))
         .route("/api/tasks/:id/split", post(plan_api::split_task))
         .route(
             "/api/tasks/:id/split-decision",

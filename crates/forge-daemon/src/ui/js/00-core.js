@@ -184,10 +184,12 @@ async function tick() {
   lastPoll = Date.now();
   try {
     await refreshStatus();
-    if (busyOnPage()) return;
-    if (view.name === "mini" || view.name === "home" || view.name === "activity" || view.name === "board" || view.name === "system" || (view.name === "ai-use" && ++aiTicks % 10 === 0) || (view.name === "gpu-sharing" && ++gpuTicks % 5 === 0) || (view.name === "task" && (isLive(view.arg) || pairWatch === String(view.arg)))) render();
-    else if (view.name === "noticed" && noticedLooking) render();
-    else if (view.name === "epic" && (status.running || []).length) render();
+    const want = view.name === "mini" || view.name === "home" || view.name === "activity" || view.name === "board" || view.name === "system" || (view.name === "ai-use" && ++aiTicks % 10 === 0) || (view.name === "gpu-sharing" && ++gpuTicks % 5 === 0) || (view.name === "task" && (isLive(view.arg) || pairWatch === String(view.arg)))
+      || (view.name === "noticed" && noticedLooking) || (view.name === "epic" && (status.running || []).length > 0);
+    if (!want) { pausedSign(false); return; }
+    if (busyOnPage()) { pausedSign(heldByUnsent()); return; }
+    pausedSign(false);
+    render();
   } catch (e) {
     if (e instanceof NeedToken) handleError(e);
   }
@@ -489,7 +491,7 @@ const PAGE_GROUPS = [
   { nav: "reports", tabs: [] },
   { nav: "library", tabs: [["memory", "#/memory", "Memory"], ["docs", "#/docs", "Docs"], ["mockups", "#/mockups", "Mockups"], ["playbooks", "#/playbooks", "Playbooks"], ["tools", "#/tools", "Tools"], ["runbooks", "#/runbooks", "Runbooks"], ["oldchats", "#/oldchats", "Old chats"], ["research", "#/research", "Why Forge does this"]] },
   { nav: "system", tabs: [["system", "#/system", "Live use"], ["ai-use", "#/ai-use", "AI use"], ["events", "#/events", "Windows events"], ["models", "#/models", "Models"], ["health", "#/health", "Health"], ["containers", "#/containers", "Containers"], ["programs", "#/programs", "Programs"], ["environments", "#/environments", "Environments"], ["terminal", "#/terminal", "Terminal"], ["history", "#/history", "History"]] },
-  { nav: "settings", tabs: [["settings", "#/settings", "General"], ["updates", "#/updates", "Updates"], ["gpu-sharing", "#/gpu-sharing", "GPU sharing"], ["connections", "#/connections", "Connections"], ["lookback", "#/lookback", "Look back"], ["problems", "#/problems", "Problems"]] },
+  { nav: "settings", tabs: [["settings", "#/settings", "General"], ["updates", "#/updates", "Updates"], ["gpu-sharing", "#/gpu-sharing", "GPU sharing"], ["connections", "#/connections", "Connections"], ["ai-tools", "#/ai-tools", "Other AI tools"], ["lookback", "#/lookback", "Look back"], ["problems", "#/problems", "Problems"]] },
 ];
 // Detail pages and the tab they belong under.
 const PAGE_OF = { task: "tasks", codeView: "tasks", compareView: "tasks", codeLog: "epics", epic: "epics", report: "home", projectSettings: "home", studio: "mockups", capture: "home" };
@@ -515,7 +517,7 @@ const JUMP_PAGES = [
   ["Schedules", "#/schedules", "Day, week and list"], ["Quiet hours", "#/schedules", "Schedules"], ["Reports", "#/reports", "Schedules set to Report, read like news"],
   ["Memory", "#/memory", "Library"], ["Docs", "#/docs", "Library"], ["Mockups", "#/mockups", "Library"], ["Playbooks", "#/playbooks", "Library"], ["Tools", "#/tools", "Library: ready-made commands for Docker, Git, Ollama, uv, WSL, the GPU and conda, and My tools"], ["Runbooks", "#/runbooks", "Library: jobs done in steps, saved to do again"], ["Old chats", "#/oldchats", "Library: chats brought in from Open WebUI, ChatGPT and Claude"], ["Why Forge does this", "#/research", "Library: the research behind Forge's choices"],
   ["This PC", "#/system", "Live use"], ["AI use", "#/ai-use", "This PC: every app's model use, driver resets and crashes"], ["Windows events", "#/events", "This PC: the Windows event logs in plain words, with trends"], ["Event log", "#/events", "This PC: Windows events"], ["Models", "#/models", "This PC"], ["Health", "#/health", "This PC: how Forge is doing, tool use"], ["Containers", "#/containers", "This PC"], ["Programs", "#/programs", "This PC: programs Forge starts again after a crash or a reboot"], ["Terminal", "#/terminal", "This PC: every command as it runs, and your own shells (Ctrl+`)"], ["Command history", "#/history", "This PC: every command run, 90 days: rerun or save as a tool"], ["Environments", "#/environments", "This PC: your conda environments"],
-  ["Settings", "#/settings", "General"], ["Updates", "#/updates", "Settings"], ["Check for updates", "#/updates", "Settings"], ["GPU sharing", "#/gpu-sharing", "Settings"], ["Pause apps for games", "#/gpu-sharing", "Settings"], ["Connections", "#/connections", "Settings"], ["Look back", "#/lookback", "Settings"], ["Problems", "#/problems", "Settings"],
+  ["Settings", "#/settings", "General"], ["Updates", "#/updates", "Settings"], ["Check for updates", "#/updates", "Settings"], ["GPU sharing", "#/gpu-sharing", "Settings"], ["Pause apps for games", "#/gpu-sharing", "Settings"], ["Connections", "#/connections", "Settings"], ["Other AI tools", "#/ai-tools", "Settings: connect Claude Code, Gemini, Codex, Cursor; house rules"], ["Connect Claude Code", "#/ai-tools", "Settings"], ["House rules", "#/ai-tools", "Settings: rules every connected tool gets"], ["Look back", "#/lookback", "Settings"], ["Problems", "#/problems", "Settings"],
   ["Morning report", "#/report", "Home"], ["New project", "#/projects/new", "Projects"], ["Quick capture", "#/capture", "Press N"],
 ];
 let jumpTasks = null;
@@ -595,7 +597,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { mini, research, oldchats: oldChatsPage, home, inbox, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, reports: reportsPage, playbooks, models, memory, docs: docsPage, containers, terminal: terminalPage, tools: toolsPage, runbooks: runbooksPage, history: historyPage, environments: environmentsPage, programs: programsPage, health, system, "ai-use": aiUsePage, events: winlogPage, problems, settings, updates: updatesPage, "gpu-sharing": gpuSharingPage, schedules, editor: codePage, preview: previewPage, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
+  const views = { mini, research, oldchats: oldChatsPage, home, inbox, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, reports: reportsPage, playbooks, models, memory, docs: docsPage, containers, terminal: terminalPage, tools: toolsPage, runbooks: runbooksPage, history: historyPage, environments: environmentsPage, programs: programsPage, health, system, "ai-use": aiUsePage, events: winlogPage, problems, settings, updates: updatesPage, "gpu-sharing": gpuSharingPage, "ai-tools": aiToolsPage, schedules, editor: codePage, preview: previewPage, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
   const fn = views[view.name] || home;
   try {
     let node = await fn(view.arg, fresh);
@@ -761,6 +763,7 @@ window.addEventListener("scroll", () => {
 });
 function hidePageNew() { pageNew = false; const b = document.getElementById("page-new"); if (b) b.hidden = true; }
 window.addEventListener("hashchange", hidePageNew);
+window.addEventListener("hashchange", () => pausedSign(false));
 
 // While you are using the page (a list is open, you are typing, picking,
 // or selecting text), the 2-second redraw waits so nothing closes or moves
@@ -792,6 +795,30 @@ function typingHolds(main, active, now, typed = lastTyped, comp = composing) {
   for (const el of main.querySelectorAll("[data-typed]")) if (!el.dataset.keep && el.value.trim()) return true;
   return false;
 }
+// Unsent text in a box Forge doesn't keep holds the redraw for as long as
+// it is there, so say so: a small sign at the bottom, with a way to update
+// anyway. Brief holds (a click, a few seconds of typing) show nothing.
+const PAUSED_SIGN_MS = 6000;
+let heldSince = 0;
+function heldByUnsent() {
+  const main = document.getElementById("main");
+  if (!main) return false;
+  return [...main.querySelectorAll("[data-typed]")].some((el) => !el.dataset.keep && el.value.trim());
+}
+function pausedSign(held, now = Date.now()) {
+  let el = document.getElementById("paused-sign");
+  if (!held) { heldSince = 0; if (el) el.hidden = true; return; }
+  if (!heldSince) heldSince = now;
+  if (now - heldSince < PAUSED_SIGN_MS) return;
+  if (!el) {
+    el = h("div", { id: "paused-sign", class: "paused-sign", role: "status" },
+      h("span", {}, "Updates to this page are paused while a box has text you haven't sent."),
+      h("button", { type: "button", class: "small", title: "Redraw the page now; text you haven't sent in that box is lost", onclick: () => { document.querySelectorAll("#main [data-typed]").forEach((b) => { delete b.dataset.typed; }); pausedSign(false); render(); } }, "Update anyway"));
+    document.body.append(el);
+  }
+  el.hidden = false;
+}
+
 function busyOnPage() {
   const main = document.getElementById("main");
   if (!main) return false;

@@ -191,6 +191,14 @@ async fn real_main() -> Result<()> {
             command,
         } => commands::notify(&cfg, message, title, done, failed, command).await,
         Command::Mcp => commands::mcp(&cfg).await,
+        Command::Outside {
+            state,
+            tool,
+            note,
+            folder,
+            session,
+            stdin,
+        } => commands::outside(&cfg, &state, &tool, note, folder, session, stdin).await,
         Command::Undo { task } => commands::undo(&cfg, task).await,
         Command::Sessions { days } => commands::sessions(&open_store()?, &cfg, days),
         Command::Rate { run, verdict, note } => {

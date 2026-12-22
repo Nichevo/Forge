@@ -6,6 +6,15 @@
 // do and when to use them.
 
 const HELP = {
+  // Settings › Other AI tools
+  "Other AI tools": [
+    "**Connect** adds Forge to a tool's list of MCP servers, so it can hand Forge jobs for your local models (`forge_run`), run your saved tools and read your house rules. Forge copies the tool's settings file to its data folder (connect-backups) first, and **Disconnect** takes out only what Forge added.",
+    "For Claude Code, Connect can also add three hooks: when you send a prompt it reports **working**, when it stops to ask you **waiting**, and when it finishes **done**. A waiting tool shows on Home under Needs you, rings the chime and lights the tray dot.",
+    "Any script can report too: `forge outside waiting --tool \"Backup\" --note \"Plug in the drive\"`, then `forge outside done --tool \"Backup\"`.",
+  ],
+  "What they said lately": [
+    "Each outside tool's last word: waiting first, then working, then done. Done goes after two hours, and a tool not heard from for twelve hours is taken off. **Clear** takes one off now. The list starts empty after Forge restarts.",
+  ],
   // Settings › GPU sharing
   "GPU sharing": [
     "One place for every decision about who may use the graphics card. Forge looks every 2 seconds: it steps its own tasks aside for you and for apps that go first, and asks apps that can wait (they keep a **gpu-state.json** and read a **gpu-pause.json**) to pause.",
@@ -304,9 +313,9 @@ const HELP = {
   ],
   "Terminal": [
     "Every command tasks run shows in the Terminal panel as it prints: on this PC or in a container, waited for or in the background. Your own shells open there too (New shell), in the task's or project's folder, or inside an epic's container.",
-    "When a command on this PC stops on a question, the panel opens by itself (you can change that in its header) and you can answer it. If nobody answers, after about 20 quiet seconds it gets its default answer, as it always did. Forge never types a password: a command that asks for one is handed to you.",
+    "When a command on this PC stops on a question, the panel opens by itself on that task's page, and elsewhere the bar lights up (you can change that in its header), so you can answer it. If nobody answers, after about 20 quiet seconds it gets its default answer, as it always did. Forge never types a password: a command that asks for one is handed to you.",
     "Your shells, the Code page's runs and its Python prompt keep running when Forge restarts (an update, or Quit and start again): each runs under a small keeper of its own, and Forge picks it up again with what it printed meanwhile. A task's own commands still stop; the task is told which. A kept shell nobody comes back to for a day is closed.",
-    "Typing and shells work only on this PC, never from a paired phone. Ctrl+` shows or hides the panel; Simple pages start with it hidden, Deep pages with it open, and each page remembers what you pick.",
+    "Typing and shells work only on this PC, never from a paired phone. Ctrl+` shows or hides the panel; every page starts with it hidden, and each page remembers what you pick.",
   ],
   "Code": [
     "A calm editor for your own code: open a project's folder, an epic's folder, any folder on this PC, or Forge's scratch folder. Files save by themselves a moment after you stop typing, and each save keeps the text it replaced for 30 days (Deep view › Earlier versions › Bring back).",

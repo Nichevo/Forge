@@ -443,7 +443,7 @@ pub async fn stop_background_command(Path(id): Path<u64>) -> ApiResult {
 }
 
 /// How many things wait for you: tasks waiting on an answer, actions to
-/// approve and epic plans to OK.
+/// approve, epic plans to OK and outside tools waiting for you.
 pub(crate) fn needs_you(store: &forge_core::store::Store) -> anyhow::Result<usize> {
     let waiting = store
         .tasks_with_status(forge_core::store::TaskStatus::Waiting)?
@@ -456,5 +456,5 @@ pub(crate) fn needs_you(store: &forge_core::store::Store) -> anyhow::Result<usiz
         .iter()
         .filter(|e| !e.archived && e.stage == "review" && e.proposal.is_some())
         .count();
-    Ok(waiting + approvals + plans)
+    Ok(waiting + approvals + plans + crate::outside_api::waiting())
 }
