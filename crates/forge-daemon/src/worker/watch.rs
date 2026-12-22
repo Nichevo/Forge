@@ -353,6 +353,8 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                 let wants = forge_wants(&shared);
                 // Stutters and strain you felt, what was busy, and Forge's
                 // reaction (stepping aside, pausing its apps).
+                // Games and Game time (This PC › Games).
+                crate::pccare_api::on_reading(&shared, &r);
                 check_slowdowns(&shared, &r, generating);
                 let slow = limits
                     .step_aside

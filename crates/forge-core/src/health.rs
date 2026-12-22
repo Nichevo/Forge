@@ -494,7 +494,7 @@ pub enum ToolRange {
     Version,
 }
 
-/// The tool table on its own, for This PC › Health: rows, wishes for tools
+/// The tool table on its own, for Settings › Forge health: rows, wishes for tools
 /// Forge lacks, and your Offer settings and pins.
 #[derive(Debug, Clone, Serialize)]
 pub struct ToolUse {

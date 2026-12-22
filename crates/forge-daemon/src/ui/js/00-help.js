@@ -73,7 +73,7 @@ const HELP = {
     "Asks Forge couldn't place in a project when you asked them. Beside each is where Forge would put it now; **Move the N Forge is sure of** moves the clear ones in one go. Each task you move teaches the guess under the ask box.",
   ],
   "Web search": [
-    "**Search with** picks where every task's web searches go. **Brave** uses your key and finds the most; past the daily paid limit (This PC › Health › Web searches) Forge searches free instead. **Browser on this PC** searches DuckDuckGo in Forge's own signed-out browser: free, no key. **DuckDuckGo** asks DuckDuckGo directly: free, quickest, finds the least.",
+    "**Search with** picks where every task's web searches go. **Brave** uses your key and finds the most; past the daily paid limit (Settings › Forge health › Web searches) Forge searches free instead. **Browser on this PC** searches DuckDuckGo in Forge's own signed-out browser: free, no key. **DuckDuckGo** asks DuckDuckGo directly: free, quickest, finds the least.",
     "This only chooses the search engine. Whether a task may use the web at all comes from its permissions: research can, chat can't. Asks that need the web (a link, \"look up\", the news) get research by themselves.",
   ],
   "Where it works": [
@@ -351,6 +351,48 @@ const HELP = {
     "Builds, test runs and servers that tasks started in the background. The task keeps working meanwhile, and the output goes back to it at its next step when the command ends, so it never has to sit and wait.",
     "**Stop** ends the command and every program it started (on Windows, the whole tree under cmd.exe). A task's commands also stop when its run ends, and any command stops after an hour. Ended commands stay listed for a day.",
   ],
+  // This PC › Overview
+  "Worth fixing": [
+    "Settings and parts that hold the PC back, from Forge's checkup every six hours. **Red** is worth fixing now; **amber** is worth a look but may be on purpose.",
+    "Each one says what to press. **Open** opens the Windows page for it. **Fix** runs one command, shown under it; Windows asks you to OK the ones that need administrator rights. Steps you do yourself (in the BIOS, say) fold out. Forge never changes anything without your press.",
+    "**Ignore** hides it for good, and the Ignored list at the bottom brings it back.",
+  ],
+  "Checked and fine": [
+    "What the checkup looked at and found right. Hover one for what Forge read. Some things Windows can't tell Forge (the memory's rated XMP or EXPO speed, for one), so those checks go by what's usual for the part.",
+  ],
+  // This PC › Games
+  "Your games": [
+    "Each game you played in the range, from PresentMon's frame times. A program counts as a game once it is in front, drawing frames, and full screen or keeping the graphics card busy, for five minutes.",
+    "**FPS** is the usual frames a second; **1% low** is the slowest frame in a hundred, which is what you feel as stutter. **Hitches an hour** counts the long frames. **This week** compares the last seven days with the time before, when the change is 12% or more.",
+    "When a game got slower, Forge lists what changed on the PC in between (drivers first), from This PC › Changes.",
+  ],
+  "Game time": [
+    "What Forge does while a game runs. Forge's own tasks always step aside and the apps it looks after pause; the boxes add more, and everything goes back a minute after the game closes.",
+    "Forge doesn't pause Windows Update or Defender scans (they need administrator rights), and Steam already holds its downloads while you play.",
+  ],
+  // This PC › Hardware
+  "Graphics card": [
+    "Read from NVIDIA's driver every ten seconds. Clocks and power show now against the card's top. The **PCIe link** drops to a slower speed when the card is idle to save power; it only matters if it stays narrow or slow while the card is busy.",
+    "**Resizable BAR** lets the CPU see all of the card's memory at once, which helps some games. It's a BIOS setting.",
+  ],
+  "What held it back": [
+    "The share of the card's busy time each limit slowed it down. **Power limit** at full load is normal: the card runs as fast as its power allows. **Heat** means it got too hot (dust, fans, airflow). A **power brake** is a signal from the power supply or the board, and is worth looking into.",
+  ],
+  "Drives": [
+    "Each drive's health as Windows sees it. Wear (life left), temperature, errors and hours need administrator rights, so they show once you allow the daily drive check: a small Windows task that reads them and writes them where Forge can see.",
+    "Life left is the drive's own guess at how much of its rated writing it has left; replace it before it reaches zero.",
+  ],
+  "Network": [
+    "Ping times one small packet to an address and back, and jitter is how much that time jumps around, which you feel in online games more than a high ping. It measures your connection, not the game's server; put the server's address in Ping settings for a closer match.",
+    "**Programs holding the most connections**: a program that opens thousands and never lets them go can run Windows out of ports, which drops other programs' connections.",
+  ],
+  // This PC › Changes
+  "What changed": [
+    "Drivers, Windows updates, programs installed, updated or removed, start-up apps and the BIOS. Forge notices changes at each checkup; the first one fills in the last 90 days from the dates Windows keeps. Dates Windows gave without a time show without one.",
+  ],
+  "Speed over time": [
+    "Forge's own short test of one CPU core, all cores, memory and disk, run about once a month when you're away and the PC is quiet, or when you press Run now. Compare the numbers with each other: a drop with nothing changed points at heat, dust, or something new in the background.",
+  ],
   // This PC › Windows events
   // This PC › Slowdowns
   "Slowdowns lately": [
@@ -434,7 +476,7 @@ const HELP = {
   "By job": ["The app's calls by the kind of job it named in its log, with the total and the average time each took."],
   "Why calls failed": ["The app's failed calls by the error it logged, with the model and when it last happened. Errors that say the GPU ran out of memory also show under Problems with model runs."],
   "Containers with AI work": ["Docker containers that use the GPU or call Ollama, or that Forge knows as AI apps (Open WebUI, InvokeAI, ComfyUI…)."],
-  // This PC › Containers
+  // Code › Containers
   "Every container on this PC": [
     "All your Docker containers, not only Forge's: Open WebUI, InvokeAI and the rest, with their CPU and memory now. Forge's own are hidden unless you tick Show Forge's own.",
     "**Logs** follows its output in the Terminal panel, **Shell** opens a shell inside it, and **Why did it stop?** reads its exit code, whether it ran out of memory, its restart policy and its last lines, in plain words with what to try.",
@@ -445,7 +487,7 @@ const HELP = {
   ],
   "Tools and runbooks on a timetable": [
     "My tools, a project's saved commands and runbooks can run by themselves: set **Runs by itself** in plain words (\"every Sunday at 9am\", \"on the 1st of every month\"). A tool on a timetable can't stop to ask, so every value it needs must have a default ({ask:Lines|200}).",
-    "Forge looks twice a minute. A tool runs in the Terminal panel and lands in This PC › History; a runbook starts a run, unless the last one hasn't finished. You get a notification when one fails.",
+    "Forge looks twice a minute. A tool runs in the Terminal panel and lands in Code › History; a runbook starts a run, unless the last one hasn't finished. You get a notification when one fails.",
   ],
   "Runbooks": [
     "A job done in steps, saved to do again. **Command** steps run in the Terminal panel in the runbook's folder (or its project's), maybe in a conda environment. **You** steps wait until you press I've done it, for days if need be. **Model** steps become a task in the runbook's project and the run waits for its answer.",

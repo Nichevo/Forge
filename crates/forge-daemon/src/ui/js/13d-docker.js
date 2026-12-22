@@ -1,4 +1,4 @@
-// ---------- This PC › Containers: every container on this PC ----------
+// ---------- Code › Containers: every container on this PC ----------
 
 // Not only Forge's: Open WebUI, InvokeAI and the rest, with their use, logs,
 // a shell, start / stop / restart, why one stopped, updating its image,
@@ -136,7 +136,7 @@ function startAtLaunch(d) {
     "Start Docker Desktop when Forge starts, if it isn't running (so scheduled tasks find it ready after a restart)");
 }
 
-// The section at the top of This PC › Containers.
+// The section at the top of Code › Containers.
 async function allContainersSection() {
   let d;
   try { d = await api("GET", "/api/docker"); }

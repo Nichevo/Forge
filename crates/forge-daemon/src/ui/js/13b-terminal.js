@@ -306,7 +306,7 @@ function termKeptNote(s) {
   return h("span", { class: "term-kept", title: "It runs under a keeper of its own, so an update or a restart of Forge doesn't stop it." }, "Keeps running if Forge restarts");
 }
 
-// This PC › Terminal: every session, with the panel open full height.
+// Code › Terminal: every session, with the panel open full height.
 async function terminalPage() {
   await loadTerminal();
   setTimeout(drawTerminal, 0);

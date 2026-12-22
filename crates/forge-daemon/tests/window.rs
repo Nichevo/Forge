@@ -2771,7 +2771,7 @@ async fn an_idle_loaded_model_says_when_it_frees_and_can_be_freed_now() {
     );
 }
 
-/// Web searches for This PC › Health and a task page: a research pair that
+/// Web searches for Settings › Forge health and a task page: a research pair that
 /// hit its question's limit, with turns answered from the cache.
 /// Tool use like a real month's: sums that failed, a made-up grep, a
 /// tool offered by a stray word, a wish and a pin.
@@ -5038,4 +5038,66 @@ async fn demo_slowdowns_for_screenshots() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(5);
     tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+}
+
+#[tokio::test]
+async fn this_pc_care_pages_answer_and_keep_their_settings() {
+    let paths = temp_paths("pccare");
+    let data = paths.data_dir.clone();
+    let (base, _s) = start(paths).await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    for path in [
+        "/api/pc/overview",
+        "/api/pc/games?days=7",
+        "/api/pc/hardware",
+        "/api/pc/changes?days=30",
+    ] {
+        let (code, v) = c.get(path).await;
+        assert_eq!(code, 200, "{path}: {v}");
+    }
+    let (_, o) = c.get("/api/pc/overview").await;
+    assert!(o["todo"].is_array() && o["fine"].is_array() && o["ignored"].is_array());
+
+    // Ignoring a finding keeps it out of the list until it's brought back.
+    let (code, v) = c
+        .post("/api/pc/ignore", json!({"key": "refresh", "ignore": true}))
+        .await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["ignored"], json!(["refresh"]));
+    let (_, v) = c
+        .post("/api/pc/ignore", json!({"key": "refresh", "ignore": false}))
+        .await;
+    assert_eq!(v["ignored"], json!([]));
+
+    // Game time's boxes are kept.
+    let gt = json!({"on": true, "unload_all": false, "onedrive": true, "containers": false});
+    let (code, _) = c.post("/api/pc/game-time", gt.clone()).await;
+    assert_eq!(code, 200);
+    let (_, g) = c.get("/api/pc/games").await;
+    assert_eq!(g["game_time"], gt);
+
+    // A ping address that could be read as a switch is refused.
+    let (code, _) = c
+        .post("/api/pc/ping", json!({"on": true, "host": "-t 1.1.1.1"}))
+        .await;
+    assert_ne!(code, 200);
+    let (code, _) = c
+        .post("/api/pc/ping", json!({"on": false, "host": "1.0.0.1"}))
+        .await;
+    assert_eq!(code, 200);
+    let (_, hw) = c.get("/api/pc/hardware").await;
+    assert_eq!(
+        hw["network"]["ping"],
+        json!({"on": false, "host": "1.0.0.1"})
+    );
+
+    // A fix runs only for a finding the checkup made.
+    let (_, v) = c
+        .post("/api/pc/fix", json!({"key": "nothing-like-it"}))
+        .await;
+    assert_ne!(v["ok"], json!(true));
 }

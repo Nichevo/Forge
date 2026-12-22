@@ -44,6 +44,7 @@ mod notices_api;
 mod oldchats_api;
 mod outside_api;
 mod pairing;
+mod pccare_api;
 mod plan_api;
 mod preview_api;
 mod programs_api;
@@ -247,6 +248,8 @@ pub struct Shared {
     pub(crate) pausing: Mutex<worker::PauseNow>,
     /// Slowdowns you felt: the one going on, frame times, PresentMon.
     pub(crate) slow: Mutex<worker::SlowNow>,
+    /// PC care: games, the graphics card, the checkup (This PC).
+    pub(crate) pc: Mutex<pccare_api::PcNow>,
     /// Where apps that can be paused keep their folders (`%LOCALAPPDATA%`).
     pub(crate) apps_root: Mutex<Option<std::path::PathBuf>>,
     /// The latest readings of this PC, newest last (two hours' worth).
@@ -337,6 +340,8 @@ pub(crate) fn notice_topic(title: &str, tags: &str) -> String {
         "windows-events"
     } else if t.starts_with("slowdown: ") {
         "slowdowns"
+    } else if t.starts_with("pc: ") {
+        "pc-care"
     } else if t.contains("is available") {
         "update"
     } else if tags == "test" {
@@ -447,6 +452,7 @@ impl Shared {
             ai_now: Mutex::new(Default::default()),
             pausing: Mutex::new(Default::default()),
             slow: Mutex::new(Default::default()),
+            pc: Mutex::new(Default::default()),
             apps_root: Mutex::new(std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)),
             building: Mutex::new(std::collections::HashSet::new()),
             waiting_reasons: Mutex::new(HashMap::new()),
@@ -692,6 +698,7 @@ pub fn app(shared: Arc<Shared>) -> axum::Router {
 pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
     worker::start_sampler(shared.clone());
     worker::start_frames(shared.clone());
+    pccare_api::start(shared.clone());
     if let Ok(store) = shared.store() {
         forge_core::conda::load_choice(&store);
     }

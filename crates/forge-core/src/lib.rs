@@ -74,6 +74,7 @@ pub mod outside;
 pub mod pair;
 pub mod pair_stats;
 pub mod pair_sub;
+pub mod pccare;
 pub mod permissions;
 pub mod planner;
 pub mod pr_checks;

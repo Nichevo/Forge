@@ -1,4 +1,4 @@
-//! The health report (see `forge_core::health`) for This PC › Health, the
+//! The health report (see `forge_core::health`) for Settings › Forge health, the
 //! "Copy for Claude" text and the `forge_health` MCP tool, plus counting
 //! which pages of the window get opened.
 
@@ -77,7 +77,7 @@ pub async fn count_page(State(shared): State<Arc<Shared>>, Json(b): Json<UseBody
     Ok(Json(json!({"ok": true})))
 }
 
-/// This PC › Health › Web searches: counts by day, the questions that searched most,
+/// Settings › Forge health › Web searches: counts by day, the questions that searched most,
 /// and the limits.
 pub async fn web_searches(State(shared): State<Arc<Shared>>) -> ApiResult {
     let store = shared.store()?;
@@ -126,7 +126,7 @@ pub struct ToolUseQuery {
     pub range: forge_core::health::ToolRange,
 }
 
-/// This PC › Health › Tool use: the table for a span, wishes, your Offer
+/// Settings › Forge health › Tool use: the table for a span, wishes, your Offer
 /// settings and pins, and the places a tool can be pinned to.
 pub async fn tool_use(
     State(shared): State<Arc<Shared>>,

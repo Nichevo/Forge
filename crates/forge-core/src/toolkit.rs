@@ -137,7 +137,7 @@ pub const BUILT_IN: &[Tool] = &[
     t("conda-clone", "Conda", "Copy an environment", "Makes a copy of an environment under a new name, to try changes safely.", "conda create -y -n {ask:New name} --clone {pick:From=conda_envs}", Changes, "conda", "clone copy duplicate"),
     t("conda-install", "Conda", "Install a package", "Installs a package into an environment.", "conda install -y -n {pick:Environment=conda_envs} {ask:Package}", Changes, "conda", "install add package"),
     t("conda-update", "Conda", "Update an environment's packages", "Updates every package in an environment.", "conda update -y -n {pick:Environment=conda_envs} --all", Changes, "conda", "update upgrade"),
-    t("conda-remove", "Conda", "Remove an environment", "Deletes an environment. This PC › Environments keeps its .yml first; this doesn't.", "conda env remove -y -n {pick:Environment=conda_envs}", Changes, "conda", "delete remove space"),
+    t("conda-remove", "Conda", "Remove an environment", "Deletes an environment. Code › Environments keeps its .yml first; this doesn't.", "conda env remove -y -n {pick:Environment=conda_envs}", Changes, "conda", "delete remove space"),
     t("conda-clean", "Conda", "Clean conda's cache", "Removes downloaded packages and caches no environment needs, to free disk space.", "conda clean --all -y", Changes, "conda", "cache space clean free"),
 ];
 

@@ -1,6 +1,6 @@
 //! Your conda environments on this PC, outside Docker: where conda is,
 //! each environment's Python, size and packages, and running things in
-//! one. This PC › Environments shows them; saved commands, tools and
+//! one. Code › Environments shows them; saved commands, tools and
 //! shells can run in one.
 //!
 //! Forge never removes `base`, and keeps an export of an environment

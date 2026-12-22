@@ -266,7 +266,7 @@ pub(crate) async fn container_shell(shared: &Shared, epic: i64) -> anyhow::Resul
             .await
             .is_ok_and(|s| s.is_ok_and(|s| s.success()));
         if !ok {
-            anyhow::bail!("its container {name} would not start; see This PC › Containers");
+            anyhow::bail!("its container {name} would not start; see Code › Containers");
         }
     }
     Ok(Shell::Container(cfg.docker.clone(), name))

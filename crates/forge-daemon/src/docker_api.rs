@@ -1,4 +1,4 @@
-//! This PC › Containers for every container on this PC, not only Forge's:
+//! Code › Containers for every container on this PC, not only Forge's:
 //! the list with use, why one stopped, start / stop / restart, updating
 //! an image, freeing disk space, Docker Desktop's share of the PC, and
 //! watching containers (see `forge_core::containers`).
@@ -21,7 +21,7 @@ use serde_json::json;
 use crate::api::{require_local, ApiResult};
 use crate::Shared;
 
-fn docker_bin(shared: &Shared) -> anyhow::Result<String> {
+pub(crate) fn docker_bin(shared: &Shared) -> anyhow::Result<String> {
     let store = shared.store()?;
     Ok(
         forge_core::sandbox::effective(&store, &shared.env.config.sandbox)?

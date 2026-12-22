@@ -11,7 +11,7 @@
 //!
 //! A full check (both) runs the first time, after a Forge update and
 //! weekly; a quick one (settings only) whenever a container is made. You
-//! can run one from This PC › Containers. Commands in a container go
+//! can run one from Code › Containers. Commands in a container go
 //! ahead by your rules only while its last full check passed and is fresh;
 //! otherwise they ask.
 

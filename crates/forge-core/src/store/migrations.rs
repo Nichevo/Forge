@@ -779,9 +779,31 @@ CREATE TABLE slowdowns (
 CREATE INDEX idx_slowdowns_at ON slowdowns(at);
 "#;
 
+pub(super) const MIGRATION_41: &str = r#"
+CREATE TABLE game_sessions (
+    id       INTEGER PRIMARY KEY,
+    game     TEXT NOT NULL,
+    started  TEXT NOT NULL,
+    body     TEXT NOT NULL
+);
+CREATE INDEX idx_game_sessions_started ON game_sessions(started);
+CREATE TABLE pc_changes (
+    id    INTEGER PRIMARY KEY,
+    at    TEXT NOT NULL,
+    key   TEXT NOT NULL UNIQUE,
+    body  TEXT NOT NULL
+);
+CREATE INDEX idx_pc_changes_at ON pc_changes(at);
+CREATE TABLE speed_tests (
+    id    INTEGER PRIMARY KEY,
+    at    TEXT NOT NULL,
+    body  TEXT NOT NULL
+);
+"#;
+
 /// Every migration in order; the schema version is how many have run.
 /// Add a new one at the end.
-pub(super) const MIGRATIONS: [&str; 40] = [
+pub(super) const MIGRATIONS: [&str; 41] = [
     MIGRATION_1,
     MIGRATION_2,
     MIGRATION_3,
@@ -822,4 +844,5 @@ pub(super) const MIGRATIONS: [&str; 40] = [
     MIGRATION_38,
     MIGRATION_39,
     MIGRATION_40,
+    MIGRATION_41,
 ];
