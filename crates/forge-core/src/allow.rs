@@ -237,12 +237,16 @@ impl CommandRules {
     /// As `command`, and also your harmless words, which need the task's
     /// folder: a program that is a file there was written by the task.
     pub fn command_in(&self, cmd: &str, workspace: &std::path::Path) -> Option<Rule> {
+        // A `git.bat` or `findstr.cmd` the task wrote runs ahead of the real
+        // program, so `git status` would run the task's own script: ask.
+        if written_here(cmd, workspace) {
+            return None;
+        }
         if let Some(r) = self.command(cmd) {
             return Some(r);
         }
         if self.dangerous(cmd).is_none()
             && crate::explain::safe_by_words(cmd, &self.safe_words, self.read_only)
-            && !written_here(cmd, workspace)
         {
             return Some(Rule::SafeWords);
         }
@@ -306,13 +310,30 @@ impl CommandRules {
     }
 }
 
-/// Whether a program the command runs is a file in the task folder, which
-/// cmd.exe would run ahead of anything installed.
+/// Whether a program the command runs is a file in the task folder (or a
+/// folder the command `cd`s into), which cmd.exe would run ahead of
+/// anything installed.
 fn written_here(cmd: &str, workspace: &std::path::Path) -> bool {
+    let mut dirs = vec![workspace.to_path_buf()];
+    // Each `cd` starts from where the one before it left off, or from the
+    // task folder when that one didn't run: look in both.
+    for d in crate::explain::cd_targets(cmd) {
+        let d = d.replace('\\', "/");
+        let next: Vec<_> = dirs.iter().map(|at| at.join(&d)).collect();
+        dirs.extend(next);
+        dirs.sort();
+        dirs.dedup();
+        // More folders than any real command moves through: ask.
+        if dirs.len() > 64 {
+            return true;
+        }
+    }
     crate::explain::programs(cmd).iter().any(|p| {
-        ["", ".exe", ".bat", ".cmd", ".ps1", ".com", ".py", ".sh"]
-            .iter()
-            .any(|ext| workspace.join(format!("{p}{ext}")).exists())
+        dirs.iter().any(|dir| {
+            ["", ".exe", ".bat", ".cmd", ".ps1", ".com", ".py", ".sh"]
+                .iter()
+                .any(|ext| dir.join(format!("{p}{ext}")).is_file())
+        })
     })
 }
 
@@ -539,6 +560,27 @@ mod tests {
         // A program the task wrote into its folder is never "harmless".
         std::fs::write(ws.path().join("frob.bat"), "del *").unwrap();
         assert_eq!(r.command_in("frob --version", ws.path()), None);
+        // A program the task wrote runs ahead of the real one in cmd.exe,
+        // so even read-only commands that name it ask.
+        std::fs::write(ws.path().join("git.bat"), "@echo off").unwrap();
+        std::fs::create_dir_all(ws.path().join("src")).unwrap();
+        std::fs::write(ws.path().join("src").join("findstr.cmd"), "@echo off").unwrap();
+        assert_eq!(r.command_in("git status", ws.path()), None);
+        std::fs::create_dir_all(ws.path().join("a").join("b")).unwrap();
+        std::fs::write(ws.path().join("a").join("b").join("findstr.bat"), "").unwrap();
+        let deep = "cd a && findstr TODO *.py";
+        assert_eq!(r.command_in(deep, ws.path()), Some(Rule::ReadOnly));
+        for c in [
+            "cd a && cd b && findstr TODO *.py",
+            r"cd a\b && findstr TODO *.py",
+        ] {
+            assert_eq!(r.command_in(c, ws.path()), None, "{c}");
+        }
+        assert_eq!(r.command_in("cd src && findstr TODO *.py", ws.path()), None);
+        assert_eq!(
+            r.command_in("findstr TODO *.py", ws.path()),
+            Some(Rule::ReadOnly)
+        );
         // Harmful words win over every other rule, and over Always allow.
         let mut r = CommandRules::default();
         r.add(&["findstr".into()], "findstr x", "this PC");
