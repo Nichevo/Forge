@@ -1676,3 +1676,81 @@ async fn a_research_pair_turn_never_stops_to_ask_you() {
     let notes = store.list_notes(a1.id).unwrap();
     assert!(notes.iter().all(|n| n.kind != "question"));
 }
+
+#[tokio::test]
+async fn a_helper_looks_into_a_question_with_a_fresh_window() {
+    let (url, seen) = scripted_server(vec![
+        (
+            "application/x-ndjson",
+            tool_chunk(
+                "write_file",
+                serde_json::json!({"path":"notes.txt","content":"The answer is 42"}),
+            ),
+        ),
+        (
+            "application/x-ndjson",
+            tool_chunk(
+                "look_into",
+                serde_json::json!({"question":"What answer does notes.txt give?"}),
+            ),
+        ),
+        // The helper reads the file, then reports.
+        (
+            "application/x-ndjson",
+            tool_chunk("read_file", serde_json::json!({"path":"notes.txt"})),
+        ),
+        (
+            "application/x-ndjson",
+            final_chunk("The answer is 42 (notes.txt, line 1)."),
+        ),
+        ("application/x-ndjson", final_chunk("It says 42.")),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("helper");
+    let mut store = Store::open_in_memory().unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "notes".into(),
+            title: "Find the answer in notes".into(),
+            profile: Some("coder".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert_eq!(report.output, "It says 42.");
+
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 5);
+    // The helper starts fresh: its question, not the task's conversation,
+    // and only reading tools, never look_into or write_file.
+    let helper_first = &requests[2];
+    assert!(helper_first.contains("What answer does notes.txt give?"));
+    assert!(!helper_first.contains("Find the answer in notes"));
+    assert!(helper_first.contains("\"read_file\""));
+    assert!(!helper_first.contains("\"write_file\""));
+    assert!(!helper_first.contains("\"look_into\""));
+    // The task's model gets the report, not the file read behind it.
+    assert!(requests[4].contains("Helper report (m, 1 tool call)"));
+    assert!(requests[4].contains("notes.txt, line 1"));
+
+    // The helper's work is logged for the folded step.
+    let events = store.list_events(report.run_id).unwrap();
+    let helper = events
+        .iter()
+        .find(|e| e.kind == "helper")
+        .expect("helper event");
+    assert_eq!(helper.data["calls"][0]["name"], "read_file");
+    assert!(helper.data["tokens"].as_u64().unwrap() > 0);
+}

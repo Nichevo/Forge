@@ -29,6 +29,7 @@ const TOOL_WORDS = {
   get_repo: ["Fetched the repository", "Fetching a repository", "fetched a repository", "fetched %n repositories", "url"],
   recall: ["Looked up in memory", "Looking in memory", "looked in memory", "looked in memory %n times", "query"],
   remember: ["Saved to memory", "Saving to memory", "saved to memory", "saved %n facts to memory", "fact"],
+  look_into: ["Asked a helper to look into", "A helper is looking into it", "asked a helper", "asked helpers %n times", "question", "Helpers looking into %n things"],
   use_specialist: ["Asked a specialist", "Asking a specialist", "asked a specialist", "asked specialists %n times", "task"],
   delegate: ["Handed part to", "Handing work to a helper", "handed work to a helper", "handed work to helpers %n times", "tool"],
   search_docs: ["Searched the docs for", "Searching the docs", "searched the docs", "searched the docs %n times", "query"],
@@ -126,13 +127,36 @@ function stepTrail(tools, body) {
     return h("li", { class: "trail-step" },
       h("span", { class: "trail-verb" }, r.verb),
       r.target ? (r.link ? h("a", { href: r.link, target: "_blank", rel: "noopener noreferrer" }, r.target) : h("span", { class: "trail-target" }, r.target)) : "",
-      c.result ? h("details", { class: "trail-result" }, h("summary", { class: "muted" }, "What came back"), h("div", { class: "trail-out small" }, shortText(String(c.result), 400))) : "");
+      c.helper ? helperFolded(c.helper) : "",
+      c.result ? h("details", { class: "trail-result" }, h("summary", { class: "muted" }, c.helper ? "Its report" : "What came back"), h("div", { class: "trail-out small" }, shortText(String(c.result), c.helper ? 1200 : 400))) : "");
   });
   return h("details", { class: "step-trail small", "data-deep-open": "1" },
     h("summary", { class: "muted" }, summary),
     h("ol", { class: "trail-rows" },
       thought && h("li", { class: "trail-step deep-only" }, h("span", { class: "trail-verb" }, "Thought"), h("span", { class: "trail-target" }, shortText(thought, 300))),
       rows));
+}
+
+// A helper's own steps, folded under the look_into that asked it: which
+// model, how long, its calls and what each found. Its tokens are counted
+// in the task's.
+function helperWords(hp) {
+  const n = (hp.calls || []).length;
+  const secs = Math.round(hp.secs || 0);
+  return [hp.model + (hp.backend ? " on " + hp.backend : ""), n === 1 ? "1 tool call" : n + " tool calls",
+    secs >= 60 ? Math.round(secs / 60) + " min" : secs + " s", (hp.tokens || 0).toLocaleString() + " tokens",
+    hp.cut_short ? "stopped at its limit" : ""].filter(Boolean).join(" · ");
+}
+function helperFolded(hp) {
+  const calls = hp.calls || [];
+  return h("details", { class: "trail-helper" },
+    h("summary", { class: "muted" }, "How the helper looked: " + helperWords(hp)),
+    calls.length ? h("ol", { class: "trail-rows" }, calls.map((c) => {
+      const r = stepRow(c);
+      return h("li", { class: "trail-step" }, h("span", { class: "trail-verb" }, r.verb),
+        r.target ? h("span", { class: "trail-target" }, r.target) : "",
+        c.result ? h("div", { class: "trail-out small muted" }, shortText(String(c.result), 240)) : "");
+    })) : h("div", { class: "muted small" }, "It answered without looking anything up."));
 }
 
 // ---------- context ring ----------

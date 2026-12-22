@@ -6,6 +6,11 @@
 // do and when to use them.
 
 const HELP = {
+  "Helpers": [
+    "Tasks get a tool, **look_into**: they hand a question to a helper with a fresh, empty context window. The helper can only read (files, searches, web pages, docs, memory), and each thing it does goes through the task's own permissions; anything that would need your OK is skipped and noted. It gives back a short report with where each fact came from.",
+    "This keeps the task's own window for the work instead of pages of search results, which matters most for small local models. On a task's page, **How the helper looked** under the step shows its model, calls, time and tokens; its tokens count to the task.",
+    "Leave a kind of work on **The task's own model** to share the loaded model, or pick a small fast model, or one on your other PC so the helper runs alongside. Cloud models are never used as helpers.",
+  ],
   // Settings › Other AI tools
   "Other AI tools": [
     "**Connect** adds Forge to a tool's list of MCP servers, so it can hand Forge jobs for your local models (`forge_run`), run your saved tools and read your house rules. Forge copies the tool's settings file to its data folder (connect-backups) first, and **Disconnect** takes out only what Forge added.",
