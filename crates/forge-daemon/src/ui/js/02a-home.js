@@ -262,6 +262,14 @@ async function homeAskCard(here) {
     const u = await homeUsuals();
     return saveUsuals([...u.usuals, text]);
   }, "Saved: it's under Your usual now");
+  // The everyday controls stay in sight (the kind, speak, Start); the rest
+  // wait under More, which stays open once you open it, and opens by
+  // itself when something in it is on.
+  const more = h("div", { class: "row ask-more", style: "gap:8px;flex-wrap:wrap" }, star, sharpen.btn, clip.btn, clip.input, laterBtn, sharpen.teachBtn);
+  const moreBtn = h("button", { type: "button", class: "chip ask-more-btn", title: "Important, Sharpen my ask, attach a clip, Save for later, Teach me the terms" });
+  const showMore = (on) => { more.hidden = !on; moreBtn.textContent = on ? "Less ▴" : "More ▾"; moreBtn.setAttribute("aria-expanded", on ? "true" : "false"); };
+  moreBtn.addEventListener("click", () => { const on = more.hidden; writeStore("forge-ask-more", on ? "open" : ""); showMore(on); });
+  showMore(readStore("forge-ask-more") === "open" || askImportant || !!askClip);
   const card = h("div", { class: "card ask-card home-ask" },
     h("div", { class: "row", style: "gap:8px;align-items:center" }, h("label", { for: "home-ask", class: "ask-label" }, "What do you want?"),
       infoTip("home-ask", "What the ask box does",
@@ -272,9 +280,9 @@ async function homeAskCard(here) {
     box, webNote,
     h("div", { class: "row spread ask-kinds" },
       h("div", { class: "row", style: "gap:6px;flex-wrap:wrap" }, h("span", { class: "muted small" }, "Forge will:"), chips, why),
-      h("span", { class: "row", style: "gap:8px" }, star, sharpen.btn, micButton(box), clip.btn, clip.input, laterBtn, startBtn)),
+      h("span", { class: "row", style: "gap:8px" }, moreBtn, micButton(box), startBtn)),
+    more,
     sharpen.panel, clipBox,
-    h("div", { class: "row small ask-teach" }, sharpen.teachBtn),
     askProject.el,
     Object.values(panels),
     await usualsRow(box, update, saveUsual));
@@ -428,6 +436,8 @@ async function home() {
     ...(currentProject ? [] : s.scout_decide || []).map((m) => ({ key: "m:" + m.model, tag: "Keep?", title: m.model, sub: "Tested: " + m.advice })),
     ...(currentProject ? [] : s.lineup_decide || []).map((c) => ({ key: "l:" + c.key, tag: c.kind === "promote" ? "Promote?" : "Move out?", title: c.model, sub: c.why })),
     ...(currentProject ? [] : s.budget_decide || []).map((d) => ({ key: "b:" + d.epic, tag: "Budget", title: "Epic #" + d.epic + " " + d.goal, sub: Math.round(d.standing.share * 100) + "% of its " + d.standing.by + " budget used" })),
+    // Outside tools (Claude Code, your scripts) that said they need you.
+    ...(currentProject ? [] : s.outside || []).filter((x) => x.state === "waiting").map((x) => ({ key: "o:" + x.key, href: "#/ai-tools", tag: "Waiting", title: x.tool, sub: x.note || "Wants you" + ((x.folder || "").split(/[\\/]/).filter(Boolean).length ? " in " + x.folder.split(/[\\/]/).filter(Boolean).pop() : "") })),
   ];
   const needCount = approvals.length + waiting.length + others.length;
   // The first two get their buttons right here; the rest open in the Inbox.
@@ -438,9 +448,10 @@ async function home() {
     ...waiting.filter((t) => !shownFull.has("w:" + t.id)).map((t) => ({ key: "w:" + t.id, tag: t.proposal ? "Split" : "Waiting", title: "#" + t.id + " " + t.title, sub: t.proposal ? "Wants to split into steps" : t.waiting ? t.waiting.why : "Waiting for you" })),
     ...others,
   ];
-  const line = (it) => h("button", { type: "button", class: "hb-row", onclick: toInbox(it.key) },
+  const line = (it) => h("button", { type: "button", class: "hb-row", onclick: it.href ? () => { location.hash = it.href; } : toInbox(it.key) },
     h("span", { class: "ib-tag q" }, it.tag), h("b", {}, it.title), h("span", { class: "muted small" }, it.sub));
   const running = (s.running || []).filter((r) => inProject(tp[String(r.task_id)]));
+  const outsideWorking = currentProject ? [] : (s.outside || []).filter((x) => x.state !== "waiting");
   const queued = (s.queued_tasks || []).filter((t) => inProject(t.project)).sort((a, b) => (b.bump - a.bump) || (a.id - b.id));
   const toRead = (s.to_read || []).filter((t) => inProject(t.project));
   const readList = readFiltered(toRead);
@@ -469,6 +480,7 @@ async function home() {
           h("span", { class: "muted small" }, x.paused ? "Paused while Forge steps aside" : [x.step ? x.step + (x.steps ? " · step " + x.steps : "") : "Starting…", x.model].filter(Boolean).join(" · ")),
           liveLine(x)))
           : h("div", { class: "muted small" }, s.on_hold ? "Nothing is running: new tasks are on hold." : "Nothing is running."),
+        outsideWorking.length ? h("div", { class: "hb-next" }, h("div", { class: "muted small" }, "Other tools"), outsideWorking.slice(0, 4).map((x) => outsideRow(x, false))) : "",
         queued.length ? h("div", { class: "hb-next" }, h("div", { class: "muted small" }, "Next up (" + queued.length + " queued)"),
           queued.slice(0, 3).map((t) => h("a", { class: "row spread small", href: "#/tasks/" + t.id }, h("span", {}, "#" + t.id + " " + t.title),
             h("span", { class: "muted" }, t.bump ? "starts next" : t.away ? "when you're away" : t.not_before && new Date(t.not_before) > new Date() ? localTime(t.not_before) : "waiting for room")))) : "")],

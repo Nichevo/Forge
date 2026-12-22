@@ -250,6 +250,28 @@ pub(super) enum Command {
         #[arg(last = true)]
         command: Vec<String>,
     },
+    /// Tell Forge an outside tool is working, waiting for you or done, so
+    /// it shows on Home: `forge outside waiting --tool "My script" --note "Pick a file"`
+    Outside {
+        /// working, waiting or done
+        state: String,
+        /// The tool's name, e.g. "Claude Code"
+        #[arg(long)]
+        tool: String,
+        /// What it is doing or asking, in a line
+        #[arg(long)]
+        note: Option<String>,
+        /// The folder it works in (left out: the current folder)
+        #[arg(long)]
+        folder: Option<String>,
+        /// Tells two sessions of the same tool apart
+        #[arg(long)]
+        session: Option<String>,
+        /// Read a Claude Code hook's JSON from stdin (session, folder,
+        /// message); never fails the hook
+        #[arg(long)]
+        stdin: bool,
+    },
     /// Undo what a task changed in a folder without git (Forge kept copies)
     Undo { task: i64 },
     /// Serve Forge to Claude Code and other MCP clients over stdin/stdout,

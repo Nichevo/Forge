@@ -645,6 +645,11 @@ a.button { text-decoration: none; color: var(--text); display: inline-flex; alig
 /* "New output" under a box (or the page) you scrolled up in. */
 .new-output { display: block; flex: none; align-self: center; height: auto; width: auto; margin: 4px auto 0; border-radius: 999px; padding: 3px 12px; font-size: 12px; background: var(--text); color: var(--bg); border: 0; box-shadow: 0 2px 8px #0003; cursor: pointer; }
 .new-output[hidden] { display: none; }
+.paused-sign { position: fixed; right: 16px; bottom: 16px; z-index: 45; display: flex; gap: 10px; align-items: center; max-width: min(460px, calc(100vw - 32px)); padding: 8px 12px; border-radius: 10px; background: var(--text); color: var(--bg); font-size: 13px; box-shadow: 0 2px 10px #0004; }
+.paused-sign[hidden] { display: none; }
+.paused-sign button { flex: none; }
+body.term-open .paused-sign { bottom: 316px; }
+body.term-bar .paused-sign { bottom: 56px; }
 .new-output.page { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 8; margin: 0; padding: 6px 14px; }
 
 /* Variety map */
@@ -1687,6 +1692,8 @@ td.nowrap { white-space: nowrap; }
 .term-list li { margin: 2px 0; }
 .clip-chip { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
 .ask-teach { margin-top: 4px; }
+.ask-more { margin-top: 6px; justify-content: flex-end; }
+.ask-more[hidden] { display: none; }
 
 /* Phones (0.88.2): the sidebar becomes a short header. The meters, the
    project label and the tall search and bell buttons took half the screen,

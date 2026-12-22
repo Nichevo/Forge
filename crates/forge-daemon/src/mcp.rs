@@ -101,6 +101,9 @@ fn tools() -> Value {
         {"name": "forge_health",
          "description": "Forge's health report: how its runs went this week against last week and release against release (checked pass rate, hand-backs, waits, failed tool calls, notifications), which tools get used and why others don't. Read it before suggesting changes to Forge.",
          "inputSchema": {"type": "object", "properties": {}}},
+        {"name": "forge_house_rules",
+         "description": "The person's house rules and what they said about how they like to work, for this folder's project. They are in your instructions already; read them again here if they seem missing or you need them in full.",
+         "inputSchema": {"type": "object", "properties": {}}},
         {"name": "forge_stop",
          "description": "Stop a running Forge task.",
          "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}},
@@ -130,7 +133,7 @@ pub async fn handle(d: &Daemon, cwd: &str, req: &Value) -> Option<Value> {
             "protocolVersion": req["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "forge", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": INSTRUCTIONS,
+            "instructions": with_house_rules(&house_rules(d, cwd).await),
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tools()})),
@@ -147,6 +150,27 @@ pub async fn handle(d: &Daemon, cwd: &str, req: &Value) -> Option<Value> {
         Err(e) => json!({"jsonrpc": "2.0", "id": id, "result": {
             "content": [{"type": "text", "text": format!("Error: {e:#}")}], "isError": true}}),
     })
+}
+
+/// The person's house rules for the project of this folder (see
+/// `forge_core::house_rules`); empty when there are none or Forge is off.
+async fn house_rules(d: &Daemon, cwd: &str) -> String {
+    let project = project_for(d, cwd).await;
+    d.get(&format!("/api/house-rules?project={}", urlencode(&project)))
+        .await
+        .ok()
+        .and_then(|v| v["text"].as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// Forge's own instructions, then the house rules, so every session that
+/// starts with Forge connected works the person's way.
+fn with_house_rules(rules: &str) -> String {
+    if rules.trim().is_empty() {
+        INSTRUCTIONS.to_string()
+    } else {
+        format!("{INSTRUCTIONS}\n\n{rules}")
+    }
 }
 
 fn same_folder(a: &str, b: &str) -> bool {
@@ -380,6 +404,14 @@ async fn call(d: &Daemon, cwd: &str, params: &Value) -> Result<String> {
     let id = || args["id"].as_i64().context("say which task: id");
     let wait = args["wait_seconds"].as_u64().unwrap_or(0);
     match params["name"].as_str().unwrap_or("") {
+        "forge_house_rules" => {
+            let r = house_rules(d, cwd).await;
+            Ok(if r.is_empty() {
+                "No house rules are set (or sharing them is turned off in Forge's Connections page).".into()
+            } else {
+                r
+            })
+        }
         "forge_run" => {
             let task = s("task").context("say what to do: task")?;
             let project = match s("project") {
@@ -597,6 +629,13 @@ pub async fn serve_stdio(d: Daemon) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn house_rules_follow_forges_own_instructions() {
+        assert_eq!(with_house_rules("  "), INSTRUCTIONS);
+        let t = with_house_rules("House rules: - be brief");
+        assert!(t.starts_with(INSTRUCTIONS) && t.ends_with("be brief"));
+    }
 
     #[test]
     fn folders_match_across_slashes() {

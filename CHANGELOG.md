@@ -6,6 +6,17 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 0.96.0 (2026-12-22)
+
+- **Connect your other AI tools in one press.** Settings › Other AI tools finds Claude Code, Claude Desktop, Gemini CLI, Codex and Cursor on this PC and adds Forge to each as an MCP server, so they can hand Forge jobs for your local models and run your saved tools. Forge copies each settings file to its data folder (connect-backups) before changing it, and **Disconnect** takes out only what Forge added.
+- **House rules for every tool.** Your rules, and the facts you marked shared about how you like to work, now reach every tool that starts a session with Forge connected, so Claude Code and the rest work your way too. A new `forge_house_rules` tool reads them again. One switch turns this off, another leaves out the facts; private and this-PC-only facts never go.
+- **Outside tools say when they need you.** A connected Claude Code reports working, waiting for you and done through hooks Forge adds, and any script can with `forge outside waiting --tool "Backup" --note "Plug in the drive"`. A tool that waits shows on Home under Needs you, lights the tray dot and sends a notification; working ones show under Working now.
+- **The Terminal panel stays out of the way.** Every page now starts with it as a thin bar. It opens by itself only on the page of the task whose command waits for you; elsewhere the bar lights up (and Home lists it under Needs you). Pick "Opens on any page" in its header for the old way.
+- **A sign when page updates pause.** Text you haven't sent in a box holds the page's updates so it isn't wiped. After a few seconds a small sign now says so, with **Update anyway**.
+- **A calmer ask box.** Important, Sharpen my ask, attach a clip, Save for later and Teach me the terms moved under **More**, which remembers being open and opens by itself when one of them is on. The kind of ask, speak and Start stay in sight.
+- **Files attached together make one message** in a task's conversation, listing them all, instead of a bubble each.
+- **Ended today keeps its size.** Activity shows the last 10 with **Show all**, and counts tasks of the project you are in correctly (the list used to be cut at 12 before the project filter, so other projects' tasks could hide yours).
+
 ## 0.95.4 (2026-12-22)
 
 - **A program a task wrote can no longer slip past approval.** In cmd.exe a `git.bat` or `findstr.cmd` in the folder runs ahead of the real program, so a task could write one and then run `git status`, which goes ahead without asking as a read-only command. Forge now asks whenever a command names a program that is a file in the task's folder (or a folder the command `cd`s into), whatever rule would have let it through.

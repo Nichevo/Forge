@@ -65,11 +65,31 @@ pub(crate) fn conversation(
             }
             continue;
         }
-        let body = if n.kind == "attachment" {
-            format!("Attached: {}", n.body.trim())
-        } else {
-            n.body.trim().to_string()
-        };
+        // Files attached together (within two minutes, nothing between
+        // them) make one message listing them all, not a bubble each.
+        if n.kind == "attachment" {
+            if let Some((at, last)) = out.last_mut() {
+                if last["kind"] == "attachment"
+                    && last["who"] == who
+                    && (n.at - *at).num_seconds().abs() <= 120
+                {
+                    let mut files: Vec<Value> =
+                        last["files"].as_array().cloned().unwrap_or_default();
+                    files.push(json!(n.body.trim()));
+                    last["body"] = json!(attached_body(&files));
+                    last["files"] = json!(files);
+                    *at = n.at;
+                    continue;
+                }
+            }
+            let files = vec![json!(n.body.trim())];
+            out.push((
+                n.at,
+                json!({"who": who, "kind": n.kind, "body": attached_body(&files), "files": files, "author": n.author}),
+            ));
+            continue;
+        }
+        let body = n.body.trim().to_string();
         out.push((
             n.at,
             json!({"who": who, "kind": n.kind, "body": body, "author": n.author}),
@@ -1272,6 +1292,22 @@ pub(super) async fn queue_task(
     Ok(Json(json!({"queued": id})))
 }
 
+/// "Attached: a" for one file; "Attached 3 files:" and a line each for more.
+fn attached_body(files: &[Value]) -> String {
+    let names: Vec<&str> = files.iter().filter_map(Value::as_str).collect();
+    match names.as_slice() {
+        [one] => format!("Attached: {one}"),
+        many => format!(
+            "Attached {} files:\n{}",
+            many.len(),
+            many.iter()
+                .map(|f| format!("• {f}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+    }
+}
+
 #[cfg(test)]
 mod fold_tests {
     use super::*;
@@ -1317,5 +1353,14 @@ mod fold_tests {
         assert_eq!(out[1].1["tools"].as_array().unwrap().len(), 2);
         assert!(out[2].1.get("tools").is_none());
         assert_eq!(out[3].1["tools"][0]["name"], "write_file");
+    }
+
+    #[test]
+    fn files_attached_together_are_one_message() {
+        assert_eq!(super::attached_body(&[json!("a.txt")]), "Attached: a.txt");
+        assert_eq!(
+            super::attached_body(&[json!("a.txt"), json!("b.png")]),
+            "Attached 2 files:\n• a.txt\n• b.png"
+        );
     }
 }

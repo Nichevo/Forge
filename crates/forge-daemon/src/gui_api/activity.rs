@@ -184,7 +184,7 @@ pub async fn activity(State(shared): State<Arc<Shared>>) -> ApiResult {
         "lanes": lanes,
         "queued": anywhere,
         "waiting": waiting,
-        "ended": ended.into_iter().take(12).map(brief).collect::<Vec<_>>(),
+        "ended": ended.into_iter().take(100).map(brief).collect::<Vec<_>>(),
         "approvals": store.list_approvals(Some(forge_core::store::ApprovalStatus::Pending))?.len(),
     })))
 }

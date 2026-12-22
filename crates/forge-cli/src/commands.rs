@@ -11,7 +11,7 @@ use forge_core::permissions::{builtin_profiles, lint, Mode};
 use forge_core::runner::{Answer, Env, RunHooks};
 use forge_core::secrets::{reference_name, Secrets};
 use forge_core::store::{ApprovalStatus, Store, TaskStatus, TaskTemplate};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::{truncate, DeviceCommand, DocsCommand, RulesCommand, ScheduleCommand, SecretsCommand};
 
@@ -864,6 +864,67 @@ pub fn secrets(cfg: &ForgeConfig, cmd: SecretsCommand) -> Result<()> {
 /// `forge notify`: send a notification through the background service, or
 /// run a command and send one when it ends, saying how it went and how long
 /// it took. The command's exit code is passed on.
+/// An outside tool says how it is (see `forge_core::outside`). With
+/// `--stdin` it reads a Claude Code hook's JSON and never fails the hook:
+/// a hook that errors would show in Claude Code for nothing.
+pub async fn outside(
+    cfg: &ForgeConfig,
+    state: &str,
+    tool: &str,
+    note: Option<String>,
+    folder: Option<String>,
+    session: Option<String>,
+    stdin: bool,
+) -> Result<()> {
+    let hook: Value = if stdin {
+        let mut text = String::new();
+        let _ = std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut text);
+        serde_json::from_str(&text).unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+    let body = outside_body(state, tool, note, folder, session, &hook);
+    let sent = api(cfg, reqwest::Method::POST, "/api/outside", Some(body)).await;
+    match sent {
+        Ok(_) => Ok(()),
+        Err(e) if stdin => {
+            eprintln!("Forge didn't get this ({e:#}); carrying on.");
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// What `forge outside` sends: the flags, filled in from a hook's JSON.
+fn outside_body(
+    state: &str,
+    tool: &str,
+    note: Option<String>,
+    folder: Option<String>,
+    session: Option<String>,
+    hook: &Value,
+) -> Value {
+    let from = |k: &str| {
+        hook[k]
+            .as_str()
+            .map(str::to_string)
+            .filter(|s| !s.is_empty())
+    };
+    // Claude Code's Notification hook carries the line it showed you; a
+    // prompt you sent says what it is now working on.
+    let note = note
+        .or_else(|| from("message"))
+        .or_else(|| from("prompt").map(|p| p.chars().take(200).collect()))
+        .unwrap_or_default();
+    let folder = folder.or_else(|| from("cwd")).unwrap_or_else(|| {
+        std::env::current_dir()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default()
+    });
+    let session = session.or_else(|| from("session_id")).unwrap_or_default();
+    json!({"tool": tool, "state": state, "note": note, "folder": folder, "session": session})
+}
+
 pub async fn notify(
     cfg: &ForgeConfig,
     message: Option<String>,
@@ -1332,4 +1393,28 @@ pub async fn read(
     eprintln!("Took {:.1} s.\n", r.seconds);
     println!("{}", r.text);
     Ok(())
+}
+
+#[cfg(test)]
+mod outside_tests {
+    use super::*;
+
+    #[test]
+    fn a_hook_fills_in_what_the_flags_leave_out() {
+        let hook = json!({"session_id": "abc", "cwd": "C:/code/app", "message": "Claude needs your permission to use Bash"});
+        let b = outside_body("waiting", "Claude Code", None, None, None, &hook);
+        assert_eq!(b["session"], "abc");
+        assert_eq!(b["folder"], "C:/code/app");
+        assert_eq!(b["note"], "Claude needs your permission to use Bash");
+        let b = outside_body(
+            "done",
+            "x",
+            Some("all good".into()),
+            Some("D:/f".into()),
+            None,
+            &Value::Null,
+        );
+        assert_eq!(b["note"], "all good");
+        assert_eq!(b["folder"], "D:/f");
+    }
 }

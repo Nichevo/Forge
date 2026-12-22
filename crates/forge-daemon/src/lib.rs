@@ -41,6 +41,7 @@ mod notes_api;
 mod noticed_api;
 mod notices_api;
 mod oldchats_api;
+mod outside_api;
 mod pairing;
 mod plan_api;
 mod preview_api;

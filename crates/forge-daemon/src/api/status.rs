@@ -190,6 +190,8 @@ pub(super) async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         .map(|n| n.id)
         .collect::<Vec<_>>());
     out["terminal"] = terminal;
+    // Outside tools (Claude Code, scripts) and how each said it is.
+    out["outside"] = crate::outside_api::list();
     // Schedules shown as Reports and their new issues, for the sidebar.
     out["reports"] =
         crate::reports_api::summary(&store, &all, &forge_core::reports::report_names(&store)?)?;
