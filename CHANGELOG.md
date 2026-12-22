@@ -6,6 +6,13 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 0.99.0 (2026-12-22)
+
+- **Forge notices when your PC slows down for you, and does something about it.** A new page, This PC › Slowdowns, records two kinds, only while you're at the PC: **stutters and freezes** in the program in front, and **strain**, meaning the CPU flat out, RAM or the GPU's memory nearly full, or a GPU hot enough to slow itself down. Each one says what was busy at the time: Forge's own model work, apps Forge looks after (the newsletter helper, Newsdesk, PodcastPlayer), and the busiest other programs by CPU, RAM, GPU memory and disk.
+- **Stutters come from frame times.** Forge reads them with PresentMon, Intel's free, open-source frame timer. **Get PresentMon** downloads it once. **Allow** adds your account to Windows' Performance Log Users group, so it never needs administrator rights; Windows asks you to OK it, and it counts after you sign out and back in once. A low frame rate alone isn't a stutter: a still desktop or a paused video draws few frames, and that's fine. Forge looks for frames that take far longer than the ones around them in a program that was drawing smoothly.
+- **Forge reacts.** When its own work was part of a slowdown, Forge steps aside and unloads its models for 10 minutes. When an app it looks after was at work, Forge pauses that app straight away rather than waiting two minutes. Afterwards it counts the hitches that still came, so each slowdown shows whether stepping aside **helped**. A program that keeps slowing down while Forge works gets an **Always step aside for** button. You can choose **Only tell me** or **Just keep a record** instead. Notifications pop up only when Forge did something.
+- **How each program draws now**: frames a second, the 1% low and hitches in the last minute, for the programs drawing right now.
+
 ## 0.98.2 (2026-12-22)
 
 - **Hiding to the tray works again.** Edge names Forge's window "Forge - [Guest]", and the tray icon looked for exactly "Forge", so it never knew its own window. Minimizing to the tray or the mini view did nothing, each click on the icon opened another window, and the mini view's buttons to open a page or hide didn't work.
