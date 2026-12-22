@@ -1,6 +1,6 @@
 //! The command history: every command a task ran, every library tool and
 //! saved command you ran, and what your shells ran first. The Terminal
-//! panel keeps an hour; this keeps 90 days, for This PC › History, Rerun
+//! panel keeps an hour; this keeps 90 days, for Code › History, Rerun
 //! and Save as tool.
 
 use super::*;

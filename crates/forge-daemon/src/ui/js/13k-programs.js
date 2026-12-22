@@ -1,4 +1,4 @@
-// ---------- This PC › Programs: programs that come back ----------
+// ---------- Code › Programs: programs that come back ----------
 
 // The program being added or changed (a copy), and which one it is.
 const progs = { draft: null, editing: null, timer: null };

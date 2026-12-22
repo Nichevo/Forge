@@ -2,7 +2,7 @@
 //! use, logs, start / stop / restart, updating an image (and a compose
 //! service with it), "why did it stop?" in plain words, freeing up disk
 //! space, Docker Desktop's share of the PC, and watching containers you
-//! care about (This PC › Containers).
+//! care about (Code › Containers).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -533,7 +533,7 @@ pub fn change(before: &Container, now: &Container) -> Option<(String, String)> {
         return Some((
             format!("{} stopped", now.name),
             format!(
-                "It was running and is now {}: {}. See why on This PC › Containers.",
+                "It was running and is now {}: {}. See why on Code › Containers.",
                 now.state, now.status
             ),
         ));
@@ -541,7 +541,7 @@ pub fn change(before: &Container, now: &Container) -> Option<(String, String)> {
     if before.state == "running" && now.state == "restarting" {
         return Some((
             format!("{} is restarting", now.name),
-            "It stopped and Docker is starting it again. If it keeps doing that, see why on This PC › Containers.".into(),
+            "It stopped and Docker is starting it again. If it keeps doing that, see why on Code › Containers.".into(),
         ));
     }
     if before.state != "running" && now.state == "running" && before.state != "created" {

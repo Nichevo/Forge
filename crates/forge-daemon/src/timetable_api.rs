@@ -201,7 +201,7 @@ async fn run_tool(shared: &Arc<Shared>, project: &str, root: Option<&str>, s: &S
             };
             shared.add_notice(
                 &format!("{} ({where_}) failed on its timetable", s.name),
-                &format!("It {why}. Its output is in This PC › History."),
+                &format!("It {why}. Its output is in Code › History."),
                 "warning",
             );
             failed(format!(

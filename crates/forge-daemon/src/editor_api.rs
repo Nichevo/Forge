@@ -710,7 +710,7 @@ pub async fn run(
             let image = forge_core::sandbox::image_name(&profile);
             if !forge_core::sandbox::image_exists(&cfg.docker, &image).await {
                 return Err(bad(anyhow::anyhow!(
-                    "Forge's Python image isn't built yet (or Docker isn't running): it's built the first time a task runs Python in a container, or from This PC › Containers"
+                    "Forge's Python image isn't built yet (or Docker isn't running): it's built the first time a task runs Python in a container, or from Code › Containers"
                 )));
             }
             if !host_env.is_empty() || b.mode.starts_with("pip") {

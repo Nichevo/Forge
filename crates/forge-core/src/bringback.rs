@@ -1,5 +1,5 @@
 //! Programs that come back: Ollama, Open WebUI, a helper script, anything
-//! you tick on This PC › Programs. When one that was running stops (a
+//! you tick on Code › Programs. When one that was running stops (a
 //! crash, or you closed it), or isn't running when Forge starts (after a
 //! reboot), Forge starts it again. A program that won't stay up is tried
 //! [`MAX_TRIES`] times in [`TRY_WINDOW_MIN`] minutes, then left alone with

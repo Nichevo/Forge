@@ -644,7 +644,7 @@ async function taskToolsCard() {
     : p === "duckduckgo" || p === "keyless"
       ? "Tasks search DuckDuckGo directly. Free, no key, fastest, finds the least."
       : ws.key
-        ? "Tasks search with Brave, using your key (secret 'brave'). Past the daily paid limit on This PC › Health › Web searches, they search free in the browser instead."
+        ? "Tasks search with Brave, using your key (secret 'brave'). Past the daily paid limit on Settings › Forge health › Web searches, they search free in the browser instead."
         : ["Forge can't find a Brave key, so tasks search with DuckDuckGo instead, in the browser on this PC when there is one. To use Brave, run ",
            h("code", {}, "forge secrets set brave"), " on this PC and paste your key (or add an item named brave to the Forge folder in Bitwarden). No key yet? Get one at ",
            h("a", { href: "https://brave.com/search/api/", target: "_blank", rel: "noopener" }, "brave.com/search/api"), "."]);

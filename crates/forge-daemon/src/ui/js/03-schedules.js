@@ -476,7 +476,7 @@ function timetableCard() {
     const list = r.entries.filter((e) => inProject(e.project));
     const words = { done: "worked", failed: "failed", started: "started a run", skipped: "skipped: the last run hadn't finished", running: "running now", waiting: "not run yet" };
     refill(box,
-      h("p", { class: "small muted", style: "margin-top:0" }, "Commands and runbooks that run by themselves: set Runs by itself on a tool in Library › Tools or on a runbook in Library › Runbooks. They show in the Terminal panel and This PC › History; you get a notification when one fails."),
+      h("p", { class: "small muted", style: "margin-top:0" }, "Commands and runbooks that run by themselves: set Runs by itself on a tool in Library › Tools or on a runbook in Library › Runbooks. They show in the Terminal panel and Code › History; you get a notification when one fails."),
       list.length ? h("div", { class: "table-wrap" }, h("table", {},
         h("tr", {}, h("th", {}, "What"), h("th", {}, "When"), h("th", {}, "Next"), h("th", {}, "Last time")),
         list.map((e) => h("tr", {},

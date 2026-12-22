@@ -2771,7 +2771,7 @@ async fn an_idle_loaded_model_says_when_it_frees_and_can_be_freed_now() {
     );
 }
 
-/// Web searches for This PC › Health and a task page: a research pair that
+/// Web searches for Settings › Forge health and a task page: a research pair that
 /// hit its question's limit, with turns answered from the cache.
 /// Tool use like a real month's: sums that failed, a made-up grep, a
 /// tool offered by a stray word, a wish and a pin.

@@ -1257,13 +1257,13 @@ function taskTrail(t, conv, runs) {
 }
 
 // Web searches this task made, and its question's with all its steps and
-// turns, against their limits (This PC > Health > Web searches).
+// turns, against their limits (Settings > Forge health > Web searches).
 function searchChips(s) {
   if (!s) return "";
   const one = (label, c) => {
     if (!c || !(c.sent + c.cached + c.refused)) return "";
     const over = c.per_task && c.sent >= c.per_task;
-    return h("span", { class: "pill clickable" + (over ? " warn" : ""), onclick: () => (location.hash = "#/health"), title: "Web searches sent, against the limit; answered from the cache; stopped by the limit. Change the limits on This PC > Health > Web searches." },
+    return h("span", { class: "pill clickable" + (over ? " warn" : ""), onclick: () => (location.hash = "#/health"), title: "Web searches sent, against the limit; answered from the cache; stopped by the limit. Change the limits on Settings > Forge health > Web searches." },
       label + " " + c.sent + (c.per_task ? " / " + c.per_task : "")
       + (c.cached ? " · " + c.cached + " from cache" : "") + (c.refused ? " · " + c.refused + " stopped" : ""));
   };

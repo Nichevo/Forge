@@ -1020,7 +1020,7 @@ details.msg-more[open] > summary { font-weight: 600; }
 details.chips-more { display: inline; }
 details.chips-more[open] { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
 details.chips-more[open] > summary { display: none; }
-/* Health (This PC › Health) */
+/* Health (Settings › Forge health) */
 .health-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin: 12px 0; }
 .health-tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
 .health-tile b { font-size: 24px; font-variant-numeric: tabular-nums; }
@@ -1356,7 +1356,7 @@ body.term-bar main { padding-bottom: 80px; }
 }
 .term-head select { width: auto; max-width: 230px; padding: 4px 8px; font-size: 12px; }
 
-/* Library › Tools, This PC › History and Environments */
+/* Library › Tools, Code › History and Environments */
 .risk { display: inline-block; border-radius: 10px; padding: 1px 8px; font-size: 12px; white-space: nowrap; }
 .risk-safe { background: #2f8a4c22; color: var(--ok); }
 .risk-asks_first { background: #2f6fb022; color: var(--info); }

@@ -73,7 +73,7 @@ const HELP = {
     "Asks Forge couldn't place in a project when you asked them. Beside each is where Forge would put it now; **Move the N Forge is sure of** moves the clear ones in one go. Each task you move teaches the guess under the ask box.",
   ],
   "Web search": [
-    "**Search with** picks where every task's web searches go. **Brave** uses your key and finds the most; past the daily paid limit (This PC › Health › Web searches) Forge searches free instead. **Browser on this PC** searches DuckDuckGo in Forge's own signed-out browser: free, no key. **DuckDuckGo** asks DuckDuckGo directly: free, quickest, finds the least.",
+    "**Search with** picks where every task's web searches go. **Brave** uses your key and finds the most; past the daily paid limit (Settings › Forge health › Web searches) Forge searches free instead. **Browser on this PC** searches DuckDuckGo in Forge's own signed-out browser: free, no key. **DuckDuckGo** asks DuckDuckGo directly: free, quickest, finds the least.",
     "This only chooses the search engine. Whether a task may use the web at all comes from its permissions: research can, chat can't. Asks that need the web (a link, \"look up\", the news) get research by themselves.",
   ],
   "Where it works": [
@@ -434,7 +434,7 @@ const HELP = {
   "By job": ["The app's calls by the kind of job it named in its log, with the total and the average time each took."],
   "Why calls failed": ["The app's failed calls by the error it logged, with the model and when it last happened. Errors that say the GPU ran out of memory also show under Problems with model runs."],
   "Containers with AI work": ["Docker containers that use the GPU or call Ollama, or that Forge knows as AI apps (Open WebUI, InvokeAI, ComfyUI…)."],
-  // This PC › Containers
+  // Code › Containers
   "Every container on this PC": [
     "All your Docker containers, not only Forge's: Open WebUI, InvokeAI and the rest, with their CPU and memory now. Forge's own are hidden unless you tick Show Forge's own.",
     "**Logs** follows its output in the Terminal panel, **Shell** opens a shell inside it, and **Why did it stop?** reads its exit code, whether it ran out of memory, its restart policy and its last lines, in plain words with what to try.",
@@ -445,7 +445,7 @@ const HELP = {
   ],
   "Tools and runbooks on a timetable": [
     "My tools, a project's saved commands and runbooks can run by themselves: set **Runs by itself** in plain words (\"every Sunday at 9am\", \"on the 1st of every month\"). A tool on a timetable can't stop to ask, so every value it needs must have a default ({ask:Lines|200}).",
-    "Forge looks twice a minute. A tool runs in the Terminal panel and lands in This PC › History; a runbook starts a run, unless the last one hasn't finished. You get a notification when one fails.",
+    "Forge looks twice a minute. A tool runs in the Terminal panel and lands in Code › History; a runbook starts a run, unless the last one hasn't finished. You get a notification when one fails.",
   ],
   "Runbooks": [
     "A job done in steps, saved to do again. **Command** steps run in the Terminal panel in the runbook's folder (or its project's), maybe in a conda environment. **You** steps wait until you press I've done it, for days if need be. **Model** steps become a task in the runbook's project and the run waits for its answer.",

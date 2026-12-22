@@ -1,4 +1,4 @@
-//! Library › Tools, This PC › History and This PC › Environments: the
+//! Library › Tools, Code › History and Code › Environments: the
 //! tools library (built-in tools, My tools, every project's saved
 //! commands), running one in the Terminal panel, the command history, and
 //! your conda environments (see `forge_core::toolkit`, `commands`,

@@ -20,7 +20,7 @@
 //! - **A daily limit** on paid Brave searches in any 24 hours. Past it,
 //!   searches go to the free keyless search instead, so work goes on.
 //!
-//! The limits are set on This PC > Health > Web searches (settings key
+//! The limits are set on Settings > Forge health > Web searches (settings key
 //! `search_budget`); the counts show there and on each task.
 
 use std::collections::BTreeSet;
@@ -317,7 +317,7 @@ pub fn before(store: &Store, l: &Ledger, query: &str, provider: &str) -> Result<
     if l.task_id > 0 && lim.per_task > 0 && sent_by(store, "task_id", l.task_id)? >= lim.per_task {
         return Ok(Before::Refuse(format!(
             "No search was made: this task has used its {} web searches (the most for one task, \
-             set on This PC > Health > Web searches). Work with what the earlier searches found, read a \
+             set on Settings > Forge health > Web searches). Work with what the earlier searches found, read a \
              page from them with web_fetch, or say what is still unknown.",
             lim.per_task
         )));
@@ -328,7 +328,7 @@ pub fn before(store: &Store, l: &Ledger, query: &str, provider: &str) -> Result<
     {
         return Ok(Before::Refuse(format!(
             "No search was made: this question has used its {} web searches across all its steps \
-             and turns (set on This PC > Health > Web searches). Work with what has been found so far, \
+             and turns (set on Settings > Forge health > Web searches). Work with what has been found so far, \
              read a page from it with web_fetch, or say what is still unknown.",
             lim.per_question
         )));
@@ -458,7 +458,7 @@ pub struct TopQuestion {
     pub refused: u32,
 }
 
-/// Everything This PC > Health > Web searches shows.
+/// Everything Settings > Forge health > Web searches shows.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Summary {
     pub limits: Limits,

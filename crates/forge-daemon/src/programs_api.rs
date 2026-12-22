@@ -1,4 +1,4 @@
-//! This PC › Programs: programs Forge starts again after a crash or a
+//! Code › Programs: programs Forge starts again after a crash or a
 //! reboot (see `forge_core::bringback`), and the loop that looks after
 //! them. Reading works from any paired device; changing the list or
 //! starting a program works only on this PC.

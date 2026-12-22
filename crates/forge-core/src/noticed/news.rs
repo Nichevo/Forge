@@ -212,7 +212,7 @@ pub async fn from_news(
                 for t in topics.iter().take(6) {
                     if ctx.searches.as_ref().is_some_and(|l| !l.paid_allowed()) {
                         problems.push(
-                            "news search skipped: Forge reached its daily web search limit (This PC > Health > Web searches)".into(),
+                            "news search skipped: Forge reached its daily web search limit (Settings > Forge health > Web searches)".into(),
                         );
                         break;
                     }
