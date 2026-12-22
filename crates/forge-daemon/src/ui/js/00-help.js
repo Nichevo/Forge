@@ -351,6 +351,48 @@ const HELP = {
     "Builds, test runs and servers that tasks started in the background. The task keeps working meanwhile, and the output goes back to it at its next step when the command ends, so it never has to sit and wait.",
     "**Stop** ends the command and every program it started (on Windows, the whole tree under cmd.exe). A task's commands also stop when its run ends, and any command stops after an hour. Ended commands stay listed for a day.",
   ],
+  // This PC › Overview
+  "Worth fixing": [
+    "Settings and parts that hold the PC back, from Forge's checkup every six hours. **Red** is worth fixing now; **amber** is worth a look but may be on purpose.",
+    "Each one says what to press. **Open** opens the Windows page for it. **Fix** runs one command, shown under it; Windows asks you to OK the ones that need administrator rights. Steps you do yourself (in the BIOS, say) fold out. Forge never changes anything without your press.",
+    "**Ignore** hides it for good, and the Ignored list at the bottom brings it back.",
+  ],
+  "Checked and fine": [
+    "What the checkup looked at and found right. Hover one for what Forge read. Some things Windows can't tell Forge (the memory's rated XMP or EXPO speed, for one), so those checks go by what's usual for the part.",
+  ],
+  // This PC › Games
+  "Your games": [
+    "Each game you played in the range, from PresentMon's frame times. A program counts as a game once it is in front, drawing frames, and full screen or keeping the graphics card busy, for five minutes.",
+    "**FPS** is the usual frames a second; **1% low** is the slowest frame in a hundred, which is what you feel as stutter. **Hitches an hour** counts the long frames. **This week** compares the last seven days with the time before, when the change is 12% or more.",
+    "When a game got slower, Forge lists what changed on the PC in between (drivers first), from This PC › Changes.",
+  ],
+  "Game time": [
+    "What Forge does while a game runs. Forge's own tasks always step aside and the apps it looks after pause; the boxes add more, and everything goes back a minute after the game closes.",
+    "Forge doesn't pause Windows Update or Defender scans (they need administrator rights), and Steam already holds its downloads while you play.",
+  ],
+  // This PC › Hardware
+  "Graphics card": [
+    "Read from NVIDIA's driver every ten seconds. Clocks and power show now against the card's top. The **PCIe link** drops to a slower speed when the card is idle to save power; it only matters if it stays narrow or slow while the card is busy.",
+    "**Resizable BAR** lets the CPU see all of the card's memory at once, which helps some games. It's a BIOS setting.",
+  ],
+  "What held it back": [
+    "The share of the card's busy time each limit slowed it down. **Power limit** at full load is normal: the card runs as fast as its power allows. **Heat** means it got too hot (dust, fans, airflow). A **power brake** is a signal from the power supply or the board, and is worth looking into.",
+  ],
+  "Drives": [
+    "Each drive's health as Windows sees it. Wear (life left), temperature, errors and hours need administrator rights, so they show once you allow the daily drive check: a small Windows task that reads them and writes them where Forge can see.",
+    "Life left is the drive's own guess at how much of its rated writing it has left; replace it before it reaches zero.",
+  ],
+  "Network": [
+    "Ping times one small packet to an address and back, and jitter is how much that time jumps around, which you feel in online games more than a high ping. It measures your connection, not the game's server; put the server's address in Ping settings for a closer match.",
+    "**Programs holding the most connections**: a program that opens thousands and never lets them go can run Windows out of ports, which drops other programs' connections.",
+  ],
+  // This PC › Changes
+  "What changed": [
+    "Drivers, Windows updates, programs installed, updated or removed, start-up apps and the BIOS. Forge notices changes at each checkup; the first one fills in the last 90 days from the dates Windows keeps. Dates Windows gave without a time show without one.",
+  ],
+  "Speed over time": [
+    "Forge's own short test of one CPU core, all cores, memory and disk, run about once a month when you're away and the PC is quiet, or when you press Run now. Compare the numbers with each other: a drop with nothing changed points at heat, dust, or something new in the background.",
+  ],
   // This PC › Windows events
   // This PC › Slowdowns
   "Slowdowns lately": [

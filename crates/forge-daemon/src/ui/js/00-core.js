@@ -315,7 +315,7 @@ function chime(kind) {
 // The sort of notification in plain words (the service says the same).
 const NOTICE_TOPICS = { approval: "Approvals", "task-waiting": "Tasks waiting for you", "task-done": "Tasks done", "task-important": "Important results", "task-failed": "Tasks that failed", "your-step": "Steps for you",
   "epic-done": "Epics done", "epic-stuck": "Epics stuck", "epic-review": "Epic plans to approve", "epic-milestone": "Epic milestones", "epic-budget": "Epic budgets", bench: "Bench rounds", scout: "Model scout",
-  "model-trial": "Model trials", "windows-events": "Windows events that need you", slowdowns: "Slowdowns (stutters, strain)", report: "Morning report", memory: "Memory tidying", update: "Forge updates" };
+  "model-trial": "Model trials", "windows-events": "Windows events that need you", slowdowns: "Slowdowns (stutters, strain)", "pc-care": "PC checkup (things to fix)", report: "Morning report", memory: "Memory tidying", update: "Forge updates" };
 function noticeTopicWords(t) { return NOTICE_TOPICS[t] || t; }
 
 // A bell drawn as a line icon, for the notification history button.
@@ -460,6 +460,8 @@ function drawSidebar() {
   };
   badge('#nav a[data-view="home"]', "Home", waiting, "Waiting for you");
   badge('#nav a[data-view="settings"]', "Settings", status.problems_unseen || 0, "New problems: Settings › Problems");
+  const care = status.pc_care || {};
+  badge('#nav a[data-view="system"]', "This PC", care.fix || 0, "To fix: This PC › Overview");
   const rep = status.reports || {};
   badge('#nav a[data-view="reports"]', "Reports", rep.unread || 0, "New issues to read");
   const repLink = document.querySelector('#nav a[data-view="reports"]');
@@ -599,7 +601,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { mini, research, oldchats: oldChatsPage, home, inbox, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, reports: reportsPage, playbooks, models, memory, docs: docsPage, containers, terminal: terminalPage, tools: toolsPage, runbooks: runbooksPage, history: historyPage, environments: environmentsPage, programs: programsPage, health, system, "ai-use": aiUsePage, events: winlogPage, slowdowns: slowdownsPage, problems, settings, updates: updatesPage, "gpu-sharing": gpuSharingPage, "ai-tools": aiToolsPage, schedules, editor: codePage, preview: previewPage, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
+  const views = { mini, research, oldchats: oldChatsPage, home, inbox, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, reports: reportsPage, playbooks, models, memory, docs: docsPage, containers, terminal: terminalPage, tools: toolsPage, runbooks: runbooksPage, history: historyPage, environments: environmentsPage, programs: programsPage, health, system, "ai-use": aiUsePage, events: winlogPage, slowdowns: slowdownsPage, pc: pcOverview, games: pcGames, hardware: pcHardware, changes: pcChanges, problems, settings, updates: updatesPage, "gpu-sharing": gpuSharingPage, "ai-tools": aiToolsPage, schedules, editor: codePage, preview: previewPage, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
   const fn = views[view.name] || home;
   try {
     let node = await fn(view.arg, fresh);

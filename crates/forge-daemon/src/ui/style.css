@@ -1792,3 +1792,27 @@ body.mini-mode #main { padding: 0; max-width: none; }
 /* A helper's own steps, folded under its look_into row. */
 .trail-helper { margin: 4px 0 2px 14px; border-left: 2px solid var(--line, #8883); padding-left: 8px; }
 .trail-helper .trail-rows { margin-top: 4px; }
+
+/* This PC › Overview, Games, Hardware, Changes */
+.grid.pc-tiles { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); margin-bottom: 12px; }
+.pc-two { grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); align-items: start; }
+.pc-row { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-top: 1px solid var(--line); }
+.pc-row:first-of-type { border-top: 0; }
+.pc-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-top: 6px; flex: none; }
+.pc-text { flex: 1; min-width: 0; }
+.pc-text code { overflow-wrap: anywhere; }
+.pc-buttons { display: flex; gap: 6px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
+.pc-fine { list-style: none; padding: 0; margin: 0; columns: 2; font-size: 13px; }
+.pc-fine li { padding: 2px 0; break-inside: avoid; }
+.pc-check { display: block; margin: 4px 0; }
+.pc-table { width: 100%; }
+.pc-table td, .pc-table th { vertical-align: top; }
+.pc-kv td:first-child { padding-right: 14px; white-space: nowrap; }
+.pc-meter .bar, .pc-held .bar { height: 5px; background: var(--panel-2); border-radius: 3px; overflow: hidden; margin-top: 3px; }
+.pc-meter .bar > div, .pc-held .bar > div { height: 100%; background: var(--accent); }
+.pc-held { display: grid; grid-template-columns: 140px 1fr 42px; gap: 8px; align-items: center; font-size: 13px; margin: 3px 0; }
+.pc-spark { vertical-align: middle; }
+.pc-day { padding: 6px 0; border-top: 1px solid var(--line); }
+.pc-day:first-of-type { border-top: 0; }
+.pc-change { margin: 3px 0; }
+@media (max-width: 760px) { .pc-two { grid-template-columns: 1fr; } .pc-fine { columns: 1; } .pc-row { flex-wrap: wrap; } }

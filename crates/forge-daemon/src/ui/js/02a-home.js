@@ -379,7 +379,7 @@ function statusPill(s) {
           h("input", { type: "checkbox", role: "switch", checked: !s.on_hold || null, onchange: (e) => act(() => api("POST", "/api/hold", { on_hold: !e.target.checked }), e.target.checked ? "New tasks start again" : "New tasks are on hold")() }),
           h("span", {}, s.on_hold ? "New tasks: held" : "New tasks: on")),
         h("a", { href: "#/report" }, "Morning report"),
-        h("a", { href: "#/system" }, "This PC"))));
+        h("a", { href: "#/pc" }, "This PC"))));
 }
 
 // The boxes on Home, in your order; Edit Home shows, hides and moves them.
@@ -509,6 +509,7 @@ async function home() {
           : h("div", { class: "muted small" }, currentProject ? "Noticed shows on Home for all projects." : "Nothing noticed lately."))],
     pc: () => [h("h3", {}, "This PC"), link("#/system", "Live use"),
       h("div", { class: "hb-body" },
+        pcHomeLine(s.pc_care),
         g && g.vram_total_mb ? h("div", { class: "gpu" }, h("div", { class: "label" }, h("span", {}, g.name.replace("NVIDIA GeForce ", "") + " memory"), h("span", {}, gb(g.vram_used_mb) + " / " + gb(g.vram_total_mb) + " GB")), bar((100 * g.vram_used_mb) / g.vram_total_mb)) : h("div", { class: "muted small" }, "No GPU readings."),
         r && h("div", { class: "row spread small" }, h("span", {}, "CPU · RAM"), h("span", { class: "muted" }, Math.round(r.cpu_percent) + "% · " + gb(r.ram_used_mb) + " / " + gb(r.ram_total_mb) + " GB")),
         (s.agents || []).map((a) => h("div", { class: "row spread small" }, h("span", {}, a.backend), h("span", { class: "muted" }, a.report ? "connected" : "not reachable"))),
