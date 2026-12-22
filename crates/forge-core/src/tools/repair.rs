@@ -379,8 +379,7 @@ pub fn parse_loose(text: &str) -> Option<Value> {
     let mut stack: Vec<char> = Vec::new();
     let mut in_str = false;
     let mut escaped = false;
-    let chars: Vec<char> = t.chars().collect();
-    for (i, &c) in chars.iter().enumerate() {
+    for c in t.chars() {
         if in_str {
             out.push(c);
             if escaped {
@@ -408,15 +407,11 @@ pub fn parse_loose(text: &str) -> Option<Value> {
                 }
                 stack.push(c);
             }
-            '}' | ']' => {
-                if stack.pop().is_none() {
-                    continue;
-                }
-            }
+            // A stray closer with nothing open is dropped.
+            '}' | ']' if stack.pop().is_none() => continue,
             _ => {}
         }
         out.push(c);
-        let _ = i;
     }
     if in_str {
         out.push('"');

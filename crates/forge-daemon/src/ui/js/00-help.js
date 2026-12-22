@@ -85,6 +85,20 @@ const HELP = {
     "Until you pick, Forge guesses from what the schedule asks: news, headlines, links or \"look up\" mean On. Which search engine it uses is set in Settings › Tools inside tasks › Web search.",
   ],
   // This PC
+  "Tool and feature use": [
+    "Each of Forge's task tools: how often models called it, how many calls failed (the same error in one run counts once, so one stuck task doesn't paint a tool red), and how many runs were offered it. **Show** picks the last 7 days, the last 30 days, or only runs since this version, so faults already fixed drop out.",
+    "**What Forge sees** gives the reason: **Some fail** is more than one call in five; **Mostly failing** is more than half. It shows the most common error with a task that hit it, when the last one was and in which version, and for tools that were offered but not used, the words or role that brought them in.",
+    "**Offer** is your say per tool. **Auto** lets each task's words decide (lean tools). **Always offer** gives it to every task from the start. **Never offer** keeps it from tasks; the few every task needs (ask_human, hand_back and the like) can't be turned off.",
+  ],
+  "Names models made up": [
+    "Models sometimes call tools by another tool kit's name: grep, glob, edit, bash. Forge runs the matching Forge tool instead (search_files, list_dir, replace_in_file, run_command) and tells the model the real name, so the call isn't wasted.",
+  ],
+  "Tools tasks wished for": [
+    "When a task needs a tool it doesn't have, it can say so with request_tool. Each wish shows here with what it wanted and why, and the task it came from. It may need a setting turned on, a connection, or a new tool.",
+  ],
+  "Pin tools": [
+    "Give every task in one project or schedule some tools from the start, whatever its words say: for example web_search and web_fetch for a morning news schedule, or git for a coding project. Type the tool names separated by commas. A pin also beats Never offer in that place. **Unpin** takes them off.",
+  ],
   "Web searches": [
     "Every web search Forge makes, by day: **paid** ones sent to Brave with your key, **free** ones (DuckDuckGo or the browser on this PC), ones **answered from the cache** and ones **stopped by a budget**. Noticed's news searches count as paid.",
     "**The cache:** the same words (in any order, small words left out) within the cache time get the stored results, from any task, and no search is sent. Inside one question, a search sharing most of its words with an earlier one gets that one's results back, with a note to use different words for something new.",

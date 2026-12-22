@@ -664,7 +664,10 @@ function stepAsideTable(aside) {
 // and release against release, which tools get used and why others don't,
 // and how notifications land. "Copy for Claude" gives the same as Markdown.
 const HEALTH_TOP = ["checked_pass", "wait_longest", "approvals_yes", "tool_errors"];
-const REASON_WORDS = { used: "Used", not_set_up: "Not set up", never_offered: "Never offered", offered_but_skipped: "Offered, skipped", failing: "Mostly failing" };
+const REASON_WORDS = { used: "Used", not_set_up: "Not set up", never_offered: "Never offered", offered_but_skipped: "Offered, skipped", failing: "Mostly failing", some_fail: "Some fail", made_up: "Not a Forge tool" };
+// The span the tool table covers: week, month or version.
+let healthToolRange = "month";
+const TOOL_RANGES = [["week", "Last 7 days"], ["month", "Last 30 days"], ["version", "Since this version"]];
 function healthValue(n) {
   if (!n || n.value === null || n.value === undefined) return "–";
   return n.unit === "%" ? n.value + "%" : n.unit === "$" ? "$" + n.value.toFixed(2) : n.unit ? n.value + " " + n.unit : String(n.value);
@@ -678,7 +681,8 @@ function healthArrow(now, before) {
   return h("span", { class: "small " + (good ? "ok-text" : "bad-text"), title: "Against the 7 days before" }, (up ? " ▲ " : " ▼ ") + diff);
 }
 async function health() {
-  const [r, ws] = await Promise.all([api("GET", "/api/health-report"), api("GET", "/api/web-searches").catch(() => null)]);
+  const [r, ws, tu] = await Promise.all([api("GET", "/api/health-report"), api("GET", "/api/web-searches").catch(() => null),
+    api("GET", "/api/tool-use?range=" + healthToolRange).catch(() => null)]);
   const rep = r.report;
   const now = rep.this_week.numbers, before = rep.last_week.numbers;
   const find = (list, k) => list.find((n) => n.key === k);
@@ -695,12 +699,6 @@ async function health() {
     h("thead", {}, h("tr", {}, h("th", {}, "Number"), cols.map((c, i) => h("th", {}, i > 1 ? "Forge " + c.label : c.label)))),
     h("tbody", {}, now.map((n, i) => h("tr", {}, h("td", {}, n.label),
       cols.map((c, j) => h("td", { class: "num" }, healthValue(c.numbers[i]), j === 0 ? healthArrow(c.numbers[i], before[i]) : null))))));
-  const unused = rep.tools.filter((t) => t.reason !== "used");
-  const tools = h("table", { class: "health-table" },
-    h("thead", {}, h("tr", {}, h("th", {}, "Tool"), h("th", { class: "num" }, "Calls"), h("th", { class: "num" }, "Errors"), h("th", { class: "num" }, "Runs offered it"), h("th", {}, "Why not more"), h("th", {}, "Suggestion"))),
-    h("tbody", {}, rep.tools.map((t) => h("tr", {}, h("td", { class: "mono" }, t.name), h("td", { class: "num" }, t.calls), h("td", { class: "num" }, t.errors || ""), h("td", { class: "num" }, t.offered),
-      h("td", {}, t.reason === "used" ? h("span", { class: "muted" }, "Used") : [h("b", {}, REASON_WORDS[t.reason] + ": "), t.why]),
-      h("td", { class: "small" }, t.suggest, t.link ? [" ", h("a", { href: t.link }, "Go there")] : "")))));
   const notices = rep.notices.length ? h("table", { class: "health-table" },
     h("thead", {}, h("tr", {}, h("th", {}, "Kind"), h("th", { class: "num" }, "Sent"), h("th", { class: "num" }, "Popped up"), h("th", { class: "num" }, "Didn't need"), h("th", { class: "num" }, "Unclear"))),
     h("tbody", {}, rep.notices.map((n) => h("tr", {}, h("td", {}, noticeTopicWords(n.topic)), h("td", { class: "num" }, n.sent), h("td", { class: "num" }, n.popped), h("td", { class: "num" }, n.not_needed || ""), h("td", { class: "num" }, n.unclear || "")))))
@@ -713,10 +711,97 @@ async function health() {
     h("p", { class: "small" }, rep.this_week.runs + " runs in the last 7 days, " + rep.last_week.runs + " the week before." + (rep.bench ? " Last bench round: " + rep.bench[0] + " of " + rep.bench[1] + " passed." : "")),
     h("div", { class: "scroll-x deep-only" }, table),
     h("p", { class: "muted small simple-only" }, "Week by week and release by release: switch to Deep."),
-    h("details", { class: "health-more", "data-deep-open": "1" }, h("summary", {}, h("b", {}, "Tool and feature use"), " · last 30 days · " + unused.length + " of " + rep.tools.length + " tools unused"),
-      h("p", { class: "muted small" }, "Calls are what models used; offered is how many runs had the tool. The reason for a tool not being used is Forge's best guess."),
-      h("div", { class: "scroll-x" }, tools),
-      rep.pages.length ? h("p", { class: "small" }, h("b", {}, "Pages you opened: "), rep.pages.map(([p, n]) => p + " " + n).join(" · ")) : null),
+    tu ? toolUseSection(tu) : h("p", { class: "muted small" }, "Tool use could not be read."),
+    rep.pages.length ? h("p", { class: "small" }, h("b", {}, "Pages you opened: "), rep.pages.map(([p, n]) => p + " " + n).join(" · ")) : null,
     h("details", { class: "health-more" }, h("summary", {}, h("b", {}, "Notifications"), " · last 30 days"), notices),
     ws && webSearchesSection(ws));
 }
+
+// One line of what Forge sees for a tool: its reason, its most common
+// error with a task that hit it, the last error's date and version, and
+// why runs were offered it.
+function toolSees(t) {
+  const out = [];
+  out.push(t.reason === "used" ? h("span", { class: "muted" }, "Used") : h("span", {}, h("b", {}, REASON_WORDS[t.reason] + ": "), t.why));
+  if (t.top_error) {
+    out.push(h("div", { class: "small" }, h("span", { class: "muted" }, "Most common error" + (t.top_error_count > 1 ? " (" + t.top_error_count + "×)" : "") + ": "),
+      h("span", { class: "mono" }, t.top_error),
+      t.top_error_task ? [" ", h("a", { href: "#/tasks/" + t.top_error_task }, "task #" + t.top_error_task)] : ""));
+  }
+  if (t.last_error_at) {
+    out.push(h("div", { class: "small muted" }, "Last error " + ago(t.last_error_at) + (t.last_error_version ? " in Forge " + t.last_error_version : "")));
+  }
+  if (t.why_offered && t.why_offered.length && t.reason !== "used") {
+    out.push(h("div", { class: "small muted" }, "Offered because: " + t.why_offered.map(([w, n]) => w + " (" + plural(n, "run") + ")").join("; ")));
+  }
+  if (t.repaired) out.push(h("div", { class: "small muted" }, "Forge put " + plural(t.repaired, "call") + " right"));
+  return out;
+}
+
+// Auto / Always offer / Never offer for one tool.
+function toolOfferPick(t, alwaysThere) {
+  const opts = [["auto", "Auto"], ["always", "Always offer"]];
+  if (!alwaysThere.includes(t.name)) opts.push(["never", "Never offer"]);
+  const sel = select(opts, t.offer || "auto", { "aria-label": "Offer " + t.name, title: "Auto: the task's words decide. Always offer: every task sees it from the start. Never offer: tasks don't get it." });
+  sel.addEventListener("change", act(() => api("POST", "/api/tool-offer", { name: t.name, offer: sel.value }), t.name + ": " + sel.options[sel.selectedIndex].text));
+  return sel;
+}
+
+function toolUseSection(tu) {
+  const u = tu.use;
+  const forge = u.tools.filter((t) => t.reason !== "made_up");
+  const madeUp = u.tools.filter((t) => t.reason === "made_up");
+  const unused = forge.filter((t) => t.calls === 0).length;
+  const failing = forge.filter((t) => t.reason === "failing" || t.reason === "some_fail").length;
+  const range = select(TOOL_RANGES, healthToolRange, { "aria-label": "Span of the tool table" });
+  range.addEventListener("change", () => { healthToolRange = range.value; render(); });
+  const pct = (t) => t.error_pct ? " (" + t.error_pct + "%)" : "";
+  const table = h("table", { class: "health-table" },
+    h("thead", {}, h("tr", {}, h("th", {}, "Tool"), h("th", { class: "num" }, "Calls"), h("th", { class: "num", title: "The same error in one run counts once" }, "Errors"),
+      h("th", { class: "num" }, "Runs offered it"), h("th", {}, "What Forge sees"), h("th", {}, "Offer"), h("th", {}, "Suggestion"))),
+    h("tbody", {}, forge.map((t) => h("tr", {}, h("td", { class: "mono" }, t.name), h("td", { class: "num" }, t.calls),
+      h("td", { class: "num" + (t.reason === "failing" || t.reason === "some_fail" ? " bad-text" : "") }, t.errors ? t.errors + pct(t) : ""),
+      h("td", { class: "num" }, t.offered), h("td", {}, toolSees(t)), h("td", {}, toolOfferPick(t, tu.always_there || [])),
+      h("td", { class: "small" }, t.suggest, t.link ? [" ", h("a", { href: t.link }, "Go there")] : "")))));
+  const madeTable = madeUp.length ? h("div", {},
+    h("h3", {}, "Names models made up"),
+    h("p", { class: "muted small" }, "Calls to tools Forge doesn't have, often another tool kit's names (grep, glob, edit). Forge now runs the matching Forge tool and tells the model its real name."),
+    h("table", { class: "health-table" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Name used"), h("th", { class: "num" }, "Calls"), h("th", {}, "What happened"))),
+      h("tbody", {}, madeUp.map((t) => h("tr", {}, h("td", { class: "mono" }, t.name), h("td", { class: "num" }, t.calls || t.repaired), h("td", { class: "small" }, t.suggest)))))) : null;
+  const wishes = u.wishes.length ? h("div", {},
+    h("h3", {}, "Tools tasks wished for"),
+    h("ul", { class: "small" }, u.wishes.map((w) => h("li", {}, h("b", { class: "mono" }, w.name), " · " + w.detail + " ", w.task_id ? h("a", { href: "#/tasks/" + w.task_id }, "task #" + w.task_id) : "", h("span", { class: "muted" }, " · " + ago(w.at)))))) : null;
+  return h("details", { class: "health-more", "data-deep-open": "1" },
+    h("summary", {}, h("b", {}, "Tools"), " · " + u.label + " · " + unused + " of " + forge.length + " unused" + (failing ? " · " + failing + " with errors" : "")),
+    h("h3", {}, "Tool and feature use"),
+    h("div", { class: "row small", style: "gap:8px;margin:6px 0" }, h("span", { class: "muted" }, "Show"), range),
+    h("p", { class: "muted small" }, "Calls are what models used; offered is how many runs had the tool. Errors count the same error in one run once. The reason is Forge's best guess. Offer: Auto lets each task's words decide; Always offer gives it to every task; Never offer keeps it from them."),
+    h("div", { class: "scroll-x" }, table),
+    madeTable, wishes, toolPinsCard(tu, forge.map((t) => t.name)));
+}
+
+// Tools always offered in one project or schedule.
+function toolPinsCard(tu, names) {
+  const pins = tu.use.pins || {};
+  const label = (key) => (tu.places.find((p) => p.key === key) || { label: key }).label;
+  const place = select([["", "Pick a project or schedule"], ...tu.places.map((p) => [p.key, p.label])], "", { "data-keep": "pin-place", "aria-label": "Project or schedule" });
+  const tools = h("input", { type: "text", placeholder: "web_search, web_fetch", list: "pin-tool-names", "data-keep": "pin-tools", "aria-label": "Tools to pin" });
+  const save = h("button", {}, "Pin");
+  save.addEventListener("click", act(() => {
+    if (!place.value) throw new Error("Pick a project or schedule first");
+    return api("POST", "/api/tool-pins", { place: place.value, tools: tools.value.split(/[\s,]+/).filter(Boolean) });
+  }, "Pinned"));
+  const rows = Object.entries(pins).map(([k, list]) => {
+    const clear = h("button", { class: "small" }, "Unpin");
+    clear.addEventListener("click", act(() => api("POST", "/api/tool-pins", { place: k, tools: [] }), "Unpinned"));
+    return h("li", {}, h("b", {}, label(k)), ": ", h("span", { class: "mono" }, list.join(", ")), " ", clear);
+  });
+  return h("div", {},
+    h("h3", {}, "Pin tools"),
+    h("p", { class: "muted small" }, "Tools every task in one project or schedule gets from the start, such as web_search for a morning news schedule. A pin also beats Never offer there."),
+    rows.length ? h("ul", { class: "small" }, rows) : null,
+    h("div", { class: "row small", style: "gap:6px;flex-wrap:wrap" }, place, tools, save,
+      h("datalist", { id: "pin-tool-names" }, names.map((n) => h("option", { value: n })))));
+}
+
