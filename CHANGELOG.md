@@ -6,6 +6,20 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 0.98.1 (2026-12-22)
+
+- **What you type in the code editor is always saved.** Text typed while a save was on its way could stay unsaved, and typing then opening another folder straight away lost the last second or so. Closing a file that can't be saved (it changed on disk, say) now asks first. A double click no longer opens a file twice.
+- **A stopped epic stays stopped.** A plan or final check that finished after you pressed Stop could start the epic again or mark it done. Going back a step during the final check now sets that check aside.
+- **A paused epic starts nothing.** Answering a step's question or pressing Run on it started the step anyway. Now it waits, and says why.
+- **Resuming an epic its budget paused answers the budget card.** The card used to stay and say the epic was paused. Resume now means the same as Carry on.
+- **Epics retry and re-plan when they should.** A step you send back gets its one retry again. A research pair's failed turn no longer makes the whole epic re-plan. A planned step whose "after" is null or names no real step waits for the step before it, rather than starting beside it.
+- **Research pairs read "Complete: 87.5%" as 88%, not 5%.** Go more rounds now tries again after a turn that failed or was cancelled; before, it stopped straight away.
+- **Memory keeps project facts in their project.** Merging facts in a tidy-up made the result visible to every project. Facts that start with letters such as ā or é can be saved. An address such as localhost:11434 is no longer taken for a missing model.
+- **Your picks stay put.** On an epic's page and the ask box, models you ticked, where it works and each step's freedom went back to how they were within seconds while a task ran. Updates now wait until you save, as they do for text.
+- **Switches say what they did.** Several switches in Settings, the bench and the pair settings showed the opposite, or the old value, when you changed them.
+- **Tray icon.** Closing it brings back windows hidden to the tray, which used to stay hidden. Its menu keeps working while you snip; after Esc it could be stuck for up to 90 seconds.
+- **TASKS.md import** reads lines that end in two spaces as steps of their own, and saving a schedule keeps its end date exactly.
+
 ## 0.98.0 (2026-12-22)
 
 - **Fewer tool calls fail.** The calculator takes `**` for powers and `round(x, 2)` for decimal places, the two ways models wrote sums that all failed before. A web address given to read_file or read_document goes to web_fetch, and web_fetch reads a PDF, Word, Excel or PowerPoint address for you (saved in the task folder, up to 50 MB). A site that turns Forge away (403) is tried again as a browser, then in the browser Forge drives, before the model is told to use another source.
