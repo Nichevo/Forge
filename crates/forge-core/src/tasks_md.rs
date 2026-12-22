@@ -83,7 +83,9 @@ pub fn parse(text: &str, custom_roles: &[Role]) -> Result<(Option<String>, Plan)
                     .then(|| t[digits..].strip_prefix(". "))
                     .flatten()
             });
-        let indented = raw.len() - t.len() >= 2;
+        // Only the spaces in front count: a line may end in two (a Markdown
+        // line break).
+        let indented = raw.len() - raw.trim_start().len() >= 2;
         match (&at, item) {
             (In::Requirements, Some(r)) if !indented => {
                 let r = r.trim();
@@ -397,6 +399,14 @@ mod tests {
         .unwrap_err()
         .to_string()
         .contains("R9"));
+
+        // Two spaces at a line's end (a Markdown line break) change nothing.
+        let (_, breaks) = parse(
+            "## Requirements\n- R1: x  \n- R2: y  \n## Steps\n- [ ] a (covers R1)  \n- [ ] b (covers R2)  \n",
+            &[],
+        )
+        .unwrap();
+        assert_eq!((breaks.requirements.len(), breaks.tasks.len()), (2, 2));
 
         let store = Store::open_in_memory().unwrap();
         let epic = import(&store, &[], "p", None, FILE).unwrap();
