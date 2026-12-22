@@ -2,7 +2,8 @@
 //! view in a corner of the screen.
 //!
 //! The window is an Edge (or Chrome) app window, so Forge finds it by its
-//! title: "Forge", or "(2) Forge" while two things wait for you. The mini
+//! title: "Forge", or "(2) Forge" while two things wait for you, with
+//! " - [Guest]" added by the browser (see `page_title`). The mini
 //! view's title starts "Forge mini"; its buttons change that title to ask
 //! the tray for something ("Forge mini · open:/tasks/12", "Forge mini ·
 //! hide"), which the tray reads a few times a second while it is open.
@@ -75,6 +76,16 @@ static MONITOR: AtomicIsize = AtomicIsize::new(0);
 
 const CHROME_CLASS: &str = "Chrome_WidgetWin_1";
 
+/// A title without the profile name Edge and Chrome add to an app window
+/// opened as a guest: "Forge - [Guest]" is "Forge" (the word follows the
+/// browser's language).
+fn page_title(title: &str) -> &str {
+    let t = title.trim();
+    t.strip_suffix(']')
+        .and_then(|r| r.rsplit_once(" - ["))
+        .map_or(t, |(page, _)| page.trim_end())
+}
+
 fn text_of(hwnd: HWND, class: bool) -> String {
     let mut buf = [0u16; 256];
     // SAFETY: the buffer's length is passed; Windows writes at most that.
@@ -90,7 +101,7 @@ fn text_of(hwnd: HWND, class: bool) -> String {
 
 /// "Forge", or "(3) Forge" while three things wait for you.
 pub fn is_main_title(title: &str) -> bool {
-    let t = title.trim();
+    let t = page_title(title);
     if t == "Forge" {
         return true;
     }
@@ -225,6 +236,21 @@ pub fn restore_main() -> bool {
         }
     }
     false
+}
+
+/// Take over Forge windows an earlier tray icon hid and left behind (an
+/// update ends it by force), so the icon brings them back. The tray only
+/// hides minimized windows, so any other hidden one isn't Forge's doing.
+pub fn adopt_hidden() {
+    // SAFETY: both calls only read a live window's state.
+    let left =
+        all_windows(|h| unsafe { IsWindowVisible(h) == 0 && IsIconic(h) != 0 } && is_main(h));
+    let mut hidden = HIDDEN.locked();
+    for h in left {
+        if !hidden.contains(&h) {
+            hidden.push(h);
+        }
+    }
 }
 
 /// Put the windows hidden to the tray back on the taskbar, minimized (the
@@ -374,7 +400,7 @@ pub fn place_mini(hwnd: isize, prefs: &Prefs) {
 /// What a mini view title asks for: `Some(Some(page))` to open Forge on
 /// a page, `Some(None)` to hide everything, `None` for nothing.
 pub fn mini_ask(title: &str) -> Option<Option<String>> {
-    let rest = title.strip_prefix("Forge mini · ")?;
+    let rest = page_title(title).strip_prefix("Forge mini · ")?;
     if rest == "hide" {
         return Some(None);
     }
@@ -397,12 +423,24 @@ mod tests {
         assert!(!is_main_title("Forge mini"));
         assert!(!is_main_title("Forge - Personal - Microsoft Edge"));
         assert!(!is_main_title("(x) Forge"));
+        // As Edge shows them for a window opened as a guest.
+        assert!(is_main_title("Forge - [Guest]"));
+        assert!(is_main_title("(3) Forge - [Guest]"));
+        assert!(is_main_title("Forge - [Gast]"));
+        assert!(!is_main_title("Forge mini - [Guest]"));
+        assert!(!is_main_title("Forge - [Guest] - Microsoft Edge"));
     }
 
     #[test]
     fn mini_asks() {
         assert_eq!(mini_ask("Forge mini"), None);
         assert_eq!(mini_ask("Forge mini · hide"), Some(None));
+        assert_eq!(mini_ask("Forge mini · hide - [Guest]"), Some(None));
+        assert_eq!(mini_ask("Forge mini - [Guest]"), None);
+        assert_eq!(
+            mini_ask("Forge mini · open:/tasks/12 - [Guest]"),
+            Some(Some("/tasks/12".into()))
+        );
         assert_eq!(mini_ask("Forge mini · open:"), Some(Some("/".into())));
         assert_eq!(
             mini_ask("Forge mini · open:/tasks/12"),
