@@ -136,8 +136,9 @@ pub fn specs() -> Vec<ToolSpec> {
         spec(
             "calculate",
             "Work out an arithmetic expression exactly, instead of doing sums in your head. \
-             Supports + - * / % ^, brackets, sqrt, abs, round, floor, ceil, ln, log, log2, exp, \
-             sin, cos, tan (radians), min, max, pi and e. Example: (1250 * 0.15) + sqrt(81).",
+             Supports + - * / % and ^ or ** for powers, brackets, sqrt, abs, round (round(x, 2) for \
+             2 decimal places), floor, ceil, ln, log, log2, exp, sin, cos, tan (radians), min, max, \
+             pi and e. Example: round((1250 * 0.15) + 2 ** 10, 2).",
             json!({"type":"object","properties":{"expression":{"type":"string"}},"required":["expression"]}),
         ),
         spec(
@@ -419,6 +420,10 @@ fn tokenize(s: &str) -> Result<Vec<Tok>> {
                     .collect::<String>()
                     .to_ascii_lowercase(),
             ));
+        } else if c == '*' && chars.get(i + 1) == Some(&'*') {
+            // Python's power, as models often write it.
+            out.push(Tok::Op('^'));
+            i += 2;
         } else if "+-*/%^(),×÷".contains(c) {
             out.push(Tok::Op(match c {
                 '×' => '*',
@@ -552,7 +557,15 @@ impl Parser {
                 match name.as_str() {
                     "sqrt" => one(f64::sqrt),
                     "abs" => one(f64::abs),
-                    "round" => one(f64::round),
+                    // round(x) or round(x, places), as in Python.
+                    "round" => match args.as_slice() {
+                        [x] => Ok(x.round()),
+                        [x, places] if places.fract() == 0.0 && (0.0..=12.0).contains(places) => {
+                            let k = 10f64.powi(*places as i32);
+                            Ok((x * k).round() / k)
+                        }
+                        _ => bail!("round takes a number and, if you like, how many decimal places (0 to 12)"),
+                    },
                     "floor" => one(f64::floor),
                     "ceil" => one(f64::ceil),
                     "ln" => one(f64::ln),
@@ -592,6 +605,12 @@ mod tests {
         assert_eq!(c("max(3, 9, 4) - min(2, 5)"), 7.0);
         assert_eq!(c("1_000_000 / 1e3"), 1000.0);
         assert_eq!(c("12 × 3 ÷ 4"), 9.0);
+        // As models write it: Python's power and round to places.
+        assert_eq!(c("2467*1024**3"), 2467.0 * 1024f64.powi(3));
+        assert_eq!(c("2 ** 3 ** 2"), 512.0);
+        assert_eq!(c("round(1.575 * 29.55 / 100, 2)"), 0.47);
+        assert_eq!(c("round(100.5 - 9.2, 1)"), 91.3);
+        assert!(calculate("round(1.5, 2, 3)").is_err());
         assert!((c("2 * pi") - std::f64::consts::TAU).abs() < 1e-12);
         assert_eq!(format_number(c("0.1 + 0.2")), "0.3");
         assert_eq!(format_number(c("1250 * 0.15")), "187.5");
