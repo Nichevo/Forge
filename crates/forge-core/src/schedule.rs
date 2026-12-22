@@ -307,15 +307,21 @@ pub fn start_time(text: &str, now: DateTime<Local>) -> Result<DateTime<Utc>> {
             .context("say how long, e.g. \"in 2 hours\"")?;
         let unit = words.get(2).copied().unwrap_or("");
         let d = if unit.starts_with("min") {
-            Duration::minutes(n)
+            Duration::try_minutes(n)
         } else if unit.starts_with("hour") || unit.starts_with("hr") {
-            Duration::hours(n)
+            Duration::try_hours(n)
         } else if unit.starts_with("day") {
-            Duration::days(n)
+            Duration::try_days(n)
         } else {
             bail!("say minutes, hours or days, e.g. \"in 2 hours\"");
         };
-        return Ok((now + d).with_timezone(&Utc));
+        // A huge number (from a model, say) would panic on the way: no
+        // more than a year ahead, and never in the past.
+        let at = d
+            .filter(|d| *d > Duration::zero() && *d <= Duration::days(366))
+            .and_then(|d| now.checked_add_signed(d))
+            .context("say a time from now up to a year ahead, e.g. \"in 2 hours\"")?;
+        return Ok(at.with_timezone(&Utc));
     }
     let tomorrow = words.contains(&"tomorrow");
     let (h, m) = if let Some(hm) = time_in(&words) {
