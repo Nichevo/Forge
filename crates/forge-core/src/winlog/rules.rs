@@ -76,7 +76,9 @@ pub fn program_in(message: &str) -> String {
 /// The service a Service Control Manager message names: "The Foo service
 /// terminated unexpectedly", "waiting for the Foo service to connect".
 pub fn service_in(message: &str) -> String {
-    let lower = message.to_lowercase();
+    // ASCII only, so every place found in `lower` is the same place in
+    // `message` (full lower-casing changes the length of some letters).
+    let lower = message.to_ascii_lowercase();
     let end = [
         " service terminated",
         " service failed",

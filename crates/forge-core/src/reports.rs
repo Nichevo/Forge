@@ -391,7 +391,8 @@ fn is_title(line: &str) -> bool {
 
 /// "In short: …" → "…", for any of the labels.
 fn label(bare: &str, labels: &[&str]) -> Option<String> {
-    let low = bare.to_lowercase();
+    // ASCII only: `rest_at` must be a place in `bare` too.
+    let low = bare.to_ascii_lowercase();
     for l in labels {
         if let Some(rest) = low.strip_prefix(l) {
             let rest_at = bare.len() - rest.len();

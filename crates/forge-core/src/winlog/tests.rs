@@ -86,3 +86,17 @@ fn calm_when_only_routine() {
     assert_eq!(s.verdict, "calm");
     assert_eq!(s.routine_events, 1);
 }
+
+#[test]
+fn service_names_with_letters_that_change_length_in_lower_case() {
+    // "İ" and the Kelvin sign "K" change byte length when fully
+    // lower-cased; the name must still come out whole.
+    assert_eq!(
+        rules::service_in("İİİ The Foo service terminated unexpectedly."),
+        "Foo"
+    );
+    assert_eq!(
+        rules::service_in("The \u{212A}elvin Ünïcode service failed to start."),
+        "\u{212A}elvin Ünïcode"
+    );
+}
