@@ -1215,3 +1215,86 @@ async fn saved_commands_run_by_name_with_their_values() {
         out.text
     );
 }
+
+/// A server that turns Forge's own User-Agent away (as sec.gov and many
+/// news sites do) and lets a browser's in.
+async fn picky_server() -> std::net::SocketAddr {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            let reply = if req.contains("user-agent: forge/") {
+                "HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                    .to_string()
+            } else {
+                let body = "<html><body><p>Quarterly results</p></body></html>";
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            };
+            let _ = sock.write_all(reply.as_bytes()).await;
+        }
+    });
+    addr
+}
+
+#[tokio::test]
+async fn sites_that_turn_forge_away_are_tried_as_a_browser() {
+    let addr = picky_server().await;
+    let (tb, _dir) = toolbox("research");
+    let text = tb
+        .web_fetch(&format!("http://{addr}/filing.htm"), false)
+        .await
+        .unwrap();
+    assert!(text.contains("Quarterly results"), "{text}");
+}
+
+#[test]
+fn documents_on_the_web_are_known_by_type_or_name() {
+    use crate::reading::Kind;
+    assert_eq!(
+        web::document_kind(
+            "https://x.nz/files/oia-2024.pdf",
+            "application/octet-stream"
+        ),
+        Some(Kind::Pdf)
+    );
+    assert_eq!(
+        web::document_kind("https://arxiv.org/pdf/2602.21012", "application/pdf"),
+        Some(Kind::Pdf)
+    );
+    assert_eq!(
+        web::document_kind("https://x.nz/report.pdf", "text/html"),
+        None
+    );
+    assert_eq!(web::document_kind("https://x.nz/page", "text/html"), None);
+    assert_eq!(
+        web::download_name("https://arxiv.org/pdf/2602.21012", Kind::Pdf),
+        "2602.21012.pdf"
+    );
+    assert_eq!(
+        web::download_name("https://x.nz/files/oia-2024.pdf?x=1", Kind::Pdf),
+        "oia-2024.pdf"
+    );
+}
+
+#[tokio::test]
+async fn a_web_address_given_as_a_file_says_so() {
+    let (tb, _dir) = toolbox("research");
+    let out = tb
+        .execute_inner(&call(
+            "read_document",
+            json!({"path": "https://benchlm.ai/models/x"}),
+        ))
+        .await;
+    let e = format!("{:#}", out.unwrap_err());
+    assert!(
+        e.contains("is a web address") && e.contains("web_fetch"),
+        "{e}"
+    );
+}

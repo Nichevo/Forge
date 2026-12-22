@@ -10,7 +10,7 @@ use axum::Json;
 use chrono::Timelike;
 use forge_core::bench::{self, BenchTask, Check};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::api::ApiResult;
 use crate::variety_api::{busy, IDLE_FOR};
@@ -461,10 +461,13 @@ async fn tick(shared: &Arc<Shared>) -> anyhow::Result<()> {
 }
 
 /// Lean tools on or off (see `forge_core::lean`).
-pub async fn save_lean(
-    State(shared): State<Arc<Shared>>,
-    Json(s): Json<forge_core::lean::Settings>,
-) -> ApiResult {
-    forge_core::lean::save(&shared.store()?, &s)?;
+pub async fn save_lean(State(shared): State<Arc<Shared>>, Json(body): Json<Value>) -> ApiResult {
+    // Only the switch: what you set per tool and the pins stay.
+    let store = shared.store()?;
+    let mut s = forge_core::lean::load(&store)?;
+    if let Some(on) = body.get("on").and_then(Value::as_bool) {
+        s.on = on;
+    }
+    forge_core::lean::save(&store, &s)?;
     Ok(Json(json!({"lean": s})))
 }

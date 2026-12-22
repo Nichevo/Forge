@@ -8,7 +8,7 @@
 //! turns them on, and calling a hidden tool by name simply turns it on.
 //! Nothing is taken away; it is only out of sight until it is needed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -27,11 +27,100 @@ pub const SPLIT_TURNS: usize = 3;
 #[serde(default)]
 pub struct Settings {
     pub on: bool,
+    /// Your say per tool: Always offer it from the start, or Never offer
+    /// it. A tool not named here is Auto (the step's words decide).
+    pub offer: BTreeMap<String, Offer>,
+    /// Tools always offered in one place: `project:<name>` or
+    /// `schedule:<id>`, e.g. web_search for a morning news schedule.
+    pub pins: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { on: true }
+        Self {
+            on: true,
+            offer: BTreeMap::new(),
+            pins: BTreeMap::new(),
+        }
+    }
+}
+
+/// Whether a tool is offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Offer {
+    Auto,
+    Always,
+    Never,
+}
+
+/// Tools a task can't do without: Never doesn't apply to them.
+pub const ALWAYS_THERE: &[&str] = &[
+    "ask_human",
+    "hand_back",
+    "update_checklist",
+    "report_outcome",
+    "more_tools",
+];
+
+/// The places a task's tool pins come from: its project, and the schedule
+/// that started it.
+pub fn places(store: &Store, task: &Task) -> Vec<String> {
+    let mut out = vec![format!("project:{}", task.project)];
+    if let Ok(Some((s, _))) = store.schedule_run_for_task(task.id) {
+        out.push(format!("schedule:{}", s.id));
+    }
+    out
+}
+
+impl Settings {
+    /// Take out the tools set to Never (unless pinned in one of `places`).
+    pub fn remove_never(&self, all: &mut Vec<ToolSpec>, places: &[String]) {
+        let pinned = self.pinned(places);
+        all.retain(|s| {
+            self.offer.get(&s.name) != Some(&Offer::Never)
+                || pinned.contains(&s.name)
+                || ALWAYS_THERE.contains(&s.name.as_str())
+        });
+    }
+
+    /// The tools pinned to any of `places`.
+    pub fn pinned(&self, places: &[String]) -> BTreeSet<String> {
+        places
+            .iter()
+            .filter_map(|p| self.pins.get(p))
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    /// Add Always tools and pinned ones to a starting set, with why.
+    pub fn add_chosen(
+        &self,
+        why: &mut BTreeMap<String, String>,
+        all: &[ToolSpec],
+        places: &[String],
+    ) {
+        let exists = |n: &str| all.iter().any(|s| s.name == n);
+        for (name, o) in &self.offer {
+            if *o == Offer::Always && exists(name) {
+                why.insert(name.clone(), "you set it to Always offer".into());
+            }
+        }
+        for place in places {
+            for name in self.pins.get(place).into_iter().flatten() {
+                if exists(name) {
+                    let (kind, what) = place.split_once(':').unwrap_or(("", place));
+                    why.insert(
+                        name.clone(),
+                        match kind {
+                            "schedule" => format!("pinned to schedule #{what}"),
+                            _ => format!("pinned to project {what}"),
+                        },
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -111,12 +200,7 @@ const GROUPS: &[(&[&str], &[&str])] = &[
         ],
     ),
     (
-        &[
-            "list_schedules",
-            "create_schedule",
-            "update_schedule",
-            "check_back_later",
-        ],
+        &["list_schedules", "create_schedule", "update_schedule"],
         &[
             "schedule",
             "every day",
@@ -135,7 +219,29 @@ const GROUPS: &[(&[&str], &[&str])] = &[
             "check back",
             "keep checking",
             "watch for",
-            "until",
+        ],
+    ),
+    // Waiting on something outside Forge, not just any "until" or "every
+    // day" (those brought it to debates and wrap-ups that waited on nothing).
+    (
+        &["check_back_later"],
+        &[
+            "check back",
+            "keep checking",
+            "wait for",
+            "waiting for",
+            "waiting on",
+            "once it finishes",
+            "when it finishes",
+            "when it's done",
+            "ci run",
+            "pipeline",
+            "the build",
+            "download finishes",
+            "come back later",
+            "try again later",
+            "later today",
+            "deploy",
         ],
     ),
     (
@@ -213,8 +319,24 @@ const GROUPS: &[(&[&str], &[&str])] = &[
             "draw",
         ],
     ),
+    // A picture to look at: a file or a screenshot, not a question that
+    // happens to say "picture" (those brought it to research debates).
     (
-        &["read_document", "look_at"],
+        &["look_at"],
+        &[
+            ".png",
+            ".jpg",
+            ".jpeg",
+            ".webp",
+            ".gif",
+            "screenshot",
+            "this photo",
+            "the photo",
+            "scan",
+        ],
+    ),
+    (
+        &["read_document"],
         &[
             "pdf",
             "docx",
@@ -224,10 +346,6 @@ const GROUPS: &[(&[&str], &[&str])] = &[
             "pptx",
             "powerpoint",
             "scan",
-            "photo",
-            "picture",
-            "image",
-            "screenshot",
             "audio",
             "video",
             "recording",
@@ -356,28 +474,52 @@ pub fn starting_set(
     all: &[ToolSpec],
     own: &[String],
 ) -> BTreeSet<String> {
+    starting_why(task, notes, all, own).into_keys().collect()
+}
+
+/// `starting_set` with why each tool is there, in plain words: "always
+/// there", "the words 'news'", "role researcher", "an attached file".
+pub fn starting_why(
+    task: &Task,
+    notes: &[Note],
+    all: &[ToolSpec],
+    own: &[String],
+) -> BTreeMap<String, String> {
     let text = words(task, notes);
-    let mut keep: BTreeSet<String> = CORE.iter().map(|s| s.to_string()).collect();
+    let mut why: BTreeMap<String, String> = BTreeMap::new();
+    let mut add = |names: &[&str], reason: &str| {
+        for n in names {
+            why.entry((*n).to_string())
+                .or_insert_with(|| reason.to_string());
+        }
+    };
+    add(CORE, "always there");
     for (tools, triggers) in GROUPS {
-        if triggers.iter().any(|t| mentions(&text, t)) {
-            keep.extend(tools.iter().map(|s| s.to_string()));
+        if let Some(t) = triggers.iter().find(|t| mentions(&text, t)) {
+            add(tools, &format!("the word '{t}' in the task"));
         }
     }
     if let Some(r) = task.role.as_deref() {
-        keep.extend(for_role(r).iter().map(|s| s.to_string()));
+        add(for_role(r), &format!("role {r}"));
     }
     if let Some(p) = task.profile.as_deref() {
-        keep.extend(for_profile(p).iter().map(|s| s.to_string()));
+        add(for_profile(p), &format!("profile {p}"));
     }
     // An attached file or page needs its reader.
     if notes.iter().any(|n| n.kind == "attachment") {
-        keep.extend(["read_document", "look_at", "web_fetch"].map(String::from));
+        add(
+            &["read_document", "look_at", "web_fetch"],
+            "an attached file",
+        );
     }
-    keep.extend(["split_task", "make_epic"].map(String::from));
+    add(&["split_task", "make_epic"], "first turns of a step");
     // Your own MCP tools are there because you added them.
-    keep.extend(own.iter().cloned());
-    keep.retain(|n| all.iter().any(|s| &s.name == n));
-    keep
+    for t in own {
+        why.entry(t.clone())
+            .or_insert_with(|| "your own MCP tool".into());
+    }
+    why.retain(|n, _| all.iter().any(|s| &s.name == n));
+    why
 }
 
 /// The `more_tools` tool, naming what is hidden so the model knows it is
@@ -553,6 +695,9 @@ mod tests {
             "list_schedules",
             "create_schedule",
             "update_schedule",
+            "check_back_later",
+            "look_at",
+            "read_document",
             "ask_human",
             "ask_for_space",
             "update_checklist",
@@ -628,6 +773,61 @@ mod tests {
         assert!(!starting_set(&t, &[], &all(), &own()).contains("use_browser"));
         let t = task("What day is it in Tokyo?", "", Some("chat"));
         assert!(starting_set(&t, &[], &all(), &own()).contains("current_time"));
+    }
+
+    #[test]
+    fn waiting_and_pictures_need_their_own_words() {
+        // A debate that says "until" or "picture" waits on nothing and has
+        // nothing to look at.
+        let t = task(
+            "[pair A1] What is the best country?",
+            "Argue until you agree. Paint a picture of daily life.",
+            None,
+        );
+        let on = starting_set(&t, &[], &all(), &own());
+        assert!(!on.contains("check_back_later"));
+        assert!(!on.contains("look_at"));
+        let t = task(
+            "Merge when the CI run passes",
+            "wait for the pipeline",
+            None,
+        );
+        assert!(starting_set(&t, &[], &all(), &own()).contains("check_back_later"));
+        let t = task("What does this screenshot show?", "see shot.png", None);
+        let why = starting_why(&t, &[], &all(), &own());
+        assert!(why["look_at"].starts_with("the word"), "{why:?}");
+        assert_eq!(why["read_file"], "always there");
+    }
+
+    #[test]
+    fn your_say_per_tool_and_pins() {
+        let mut s = Settings::default();
+        s.offer.insert("git".into(), Offer::Never);
+        s.offer.insert("hand_back".into(), Offer::Never);
+        s.offer.insert("calculate".into(), Offer::Always);
+        s.pins.insert(
+            "schedule:7".into(),
+            vec!["web_search".into(), "web_fetch".into()],
+        );
+        let places = vec!["project:Home".to_string(), "schedule:7".to_string()];
+        let mut a = all();
+        s.remove_never(&mut a, &places);
+        assert!(!a.iter().any(|t| t.name == "git"));
+        // Never doesn't take away what every task needs.
+        assert!(a.iter().any(|t| t.name == "hand_back"));
+        let t = task("Morning brief", "", None);
+        let mut why = starting_why(&t, &[], &a, &own());
+        s.add_chosen(&mut why, &a, &places);
+        assert_eq!(why["web_search"], "pinned to schedule #7");
+        assert_eq!(why["calculate"], "you set it to Always offer");
+        // A pin keeps a Never tool for that place.
+        s.pins.insert("project:Home".into(), vec!["git".into()]);
+        let mut a = all();
+        s.remove_never(&mut a, &places);
+        assert!(a.iter().any(|t| t.name == "git"));
+        // Old settings without the new keys still load.
+        let old: Settings = serde_json::from_value(json!({"on": false})).unwrap();
+        assert!(!old.on && old.offer.is_empty());
     }
 
     #[test]

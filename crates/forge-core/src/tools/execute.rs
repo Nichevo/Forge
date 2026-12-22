@@ -7,6 +7,23 @@ impl Toolbox {
     pub(super) async fn execute_inner(&self, call: &ToolCall) -> Result<ToolOutput> {
         let a = &call.arguments;
         let s = |key: &str| a.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+        // A web address given as a file: say so plainly, not "does not exist".
+        if matches!(
+            call.name.as_str(),
+            "read_file" | "read_document" | "look_at" | "list_dir"
+        ) && is_web_address(&s("path"))
+        {
+            bail!(
+                "{} is a web address, not a file. Open it with web_fetch (it reads PDFs and \
+                 documents too){}",
+                s("path").trim(),
+                if self.guard.profile().web_fetch != crate::permissions::Mode::Off {
+                    ""
+                } else {
+                    "; this task has no web access, so ask for it or hand back"
+                }
+            );
+        }
         match call.name.as_str() {
             name if crate::everyday::NAMES.contains(&name) => {
                 let (name, args, zone) = (name.to_string(), a.clone(), self.timezone);
@@ -505,4 +522,10 @@ fn local(text: String) -> ToolOutput {
         from_web: false,
         images: Vec::new(),
     }
+}
+
+/// True for an http(s) address.
+pub(super) fn is_web_address(raw: &str) -> bool {
+    let t = raw.trim().to_ascii_lowercase();
+    t.starts_with("http://") || t.starts_with("https://") || t.starts_with("www.")
 }

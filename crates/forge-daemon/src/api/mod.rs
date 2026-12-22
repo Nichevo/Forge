@@ -744,6 +744,9 @@ pub fn router(shared: Arc<Shared>) -> Router {
             post(crate::health_api::set_web_search_limits),
         )
         .route("/api/use", post(crate::health_api::count_page))
+        .route("/api/tool-use", get(crate::health_api::tool_use))
+        .route("/api/tool-offer", post(crate::health_api::set_tool_offer))
+        .route("/api/tool-pins", post(crate::health_api::set_tool_pins))
         .route("/api/bench/tasks", post(crate::bench_api::put_task))
         .route(
             "/api/bench/tasks/:key",

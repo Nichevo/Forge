@@ -23,6 +23,7 @@ mod specs;
 pub use specs::*;
 mod execute;
 mod plan;
+pub mod repair;
 mod scripts;
 pub use scripts::*;
 mod process;
@@ -406,7 +407,18 @@ impl Toolbox {
 
     /// Read a response body, counting it against this task's download
     /// allowance and stopping at `MAX_RESPONSE_BYTES`.
-    async fn read_body(&self, mut resp: reqwest::Response, url: &str) -> Result<Vec<u8>> {
+    async fn read_body(&self, resp: reqwest::Response, url: &str) -> Result<Vec<u8>> {
+        self.read_body_up_to(resp, url, MAX_RESPONSE_BYTES).await
+    }
+
+    /// `read_body` with its own size limit (documents may be bigger than
+    /// a page).
+    async fn read_body_up_to(
+        &self,
+        mut resp: reqwest::Response,
+        url: &str,
+        limit: u64,
+    ) -> Result<Vec<u8>> {
         use std::sync::atomic::Ordering;
         let mut out = Vec::new();
         while let Some(chunk) = resp.chunk().await? {
@@ -421,8 +433,8 @@ impl Toolbox {
                 );
             }
             out.extend_from_slice(&chunk);
-            if out.len() as u64 > MAX_RESPONSE_BYTES {
-                bail!("{url} is larger than 5 MB");
+            if out.len() as u64 > limit {
+                bail!("{url} is larger than {} MB", limit / 1_000_000);
             }
         }
         Ok(out)

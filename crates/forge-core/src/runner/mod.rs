@@ -496,17 +496,23 @@ pub async fn run_task<H: RunHooks>(
     }
     // Lean tools: the step sees the tools it needs; the rest are one
     // more_tools call (or a call by name) away.
+    // Your say per tool: Never takes it out, Always and pins add it.
+    let lean_settings = crate::lean::load(store)?;
+    let places = crate::lean::places(store, &task);
+    lean_settings.remove_never(&mut specs, &places);
     let mut all_specs = specs.clone();
     let lean_on = !specs.is_empty()
         && !freehand
         && !PLANNING_KINDS.contains(&task.kind.as_str())
-        && crate::lean::load(store)?.on;
+        && lean_settings.on;
     let own_tools: Vec<String> = toolbox
         .mcp
         .as_ref()
         .map(|m| m.tools.iter().map(|t| t.spec.name.clone()).collect())
         .unwrap_or_default();
-    let mut tools_on = crate::lean::starting_set(&task, &notes, &all_specs, &own_tools);
+    let mut offered_why = crate::lean::starting_why(&task, &notes, &all_specs, &own_tools);
+    lean_settings.add_chosen(&mut offered_why, &all_specs, &places);
+    let mut tools_on: std::collections::BTreeSet<String> = offered_why.keys().cloned().collect();
     if self_view {
         tools_on.insert(crate::selfview::TOOL.into());
     }
@@ -802,7 +808,10 @@ pub async fn run_task<H: RunHooks>(
     store.add_event(
         run_id,
         "offered",
-        &json!({"tools": specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>()}),
+        &json!({
+            "tools": specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            "why": specs.iter().filter_map(|s| offered_why.get(&s.name).map(|w| (s.name.clone(), w.clone()))).collect::<std::collections::BTreeMap<_, _>>(),
+        }),
     )?;
     if let Some((from, _)) = opts.resume_from {
         store.add_event(run_id, "note", &json!({"resumed_from_run": from}))?;
@@ -1449,7 +1458,17 @@ pub async fn run_task<H: RunHooks>(
             reply.tool_calls
         };
 
-        for call in calls {
+        for mut call in calls {
+            // Small slips put right first: another kit's tool name, a list
+            // sent as text, an argument under a near name.
+            let repaired = crate::tools::repair::fix(&mut call, &all_specs);
+            if !repaired.is_empty() {
+                store.add_event(
+                    run_id,
+                    "repaired",
+                    &json!({"name": call.name, "was": repaired.was, "fixes": repaired.fixes}),
+                )?;
+            }
             hooks.event(
                 "tool-call",
                 &json!({"name": call.name, "arguments": call.arguments}),
@@ -1464,13 +1483,24 @@ pub async fn run_task<H: RunHooks>(
                 tools_on.insert(call.name.clone());
                 specs = crate::lean::shown(&all_specs, &tools_on);
                 store.add_event(run_id, "note", &json!({"tool_on": call.name}))?;
-                store.add_event(run_id, "offered", &json!({"tools": [call.name]}))?;
+                store.add_event(
+                    run_id,
+                    "offered",
+                    &json!({"tools": [call.name], "why": {call.name.clone(): "the model called it by name"}}),
+                )?;
             }
             let result: String = if lean_on && call.name == crate::lean::MORE_TOOLS {
                 let (mut text, turned) =
                     crate::lean::answer(&all_specs, &mut tools_on, &call.arguments);
                 specs = crate::lean::shown(&all_specs, &tools_on);
                 store.add_event(run_id, "note", &json!({"tools_on": turned}))?;
+                if !turned.is_empty() {
+                    let why: std::collections::BTreeMap<&String, &str> = turned
+                        .iter()
+                        .map(|t| (t, "the model turned it on with more_tools"))
+                        .collect();
+                    store.add_event(run_id, "offered", &json!({"tools": turned, "why": why}))?;
+                }
                 if turned.iter().any(|t| t == "create_schedule") {
                     text.push_str("\n\n");
                     text.push_str(crate::schedule_plan::GUIDE);
@@ -2074,6 +2104,11 @@ pub async fn run_task<H: RunHooks>(
                         }
                     }
                 }
+            };
+            let result = if repaired.is_empty() {
+                result
+            } else {
+                format!("{result}\n\n{}", repaired.note())
             };
             hooks.event(
                 "tool-result",

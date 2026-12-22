@@ -228,6 +228,11 @@ pub enum Reason {
     OfferedButSkipped,
     /// It was used, but most calls went wrong.
     Failing,
+    /// Used, but more than one call in five went wrong.
+    SomeFail,
+    /// Not one of Forge's tools: the model made the name up (often another
+    /// tool kit's, like grep or glob).
+    MadeUp,
 }
 
 /// One tool's use over the last 30 days, with a likely reason and what to do.
@@ -242,7 +247,25 @@ pub struct FeatureUse {
     pub suggest: String,
     /// Where to go to act on it.
     pub link: Option<String>,
+    /// Errors as a share of calls, in %.
+    pub error_pct: Option<f64>,
+    /// When the last error was, and in which Forge version.
+    pub last_error_at: Option<String>,
+    pub last_error_version: Option<String>,
+    /// The most common error, how often, and a task that hit it.
+    pub top_error: Option<String>,
+    pub top_error_count: i64,
+    pub top_error_task: Option<i64>,
+    /// Why runs were offered it, most common first: `(why, runs)`.
+    pub why_offered: Vec<(String, i64)>,
+    /// Calls Forge put right.
+    pub repaired: i64,
+    /// Auto, Always or Never (your say, in Settings or the table).
+    pub offer: crate::lean::Offer,
 }
+
+/// More than this share of calls failing makes a used tool "Some fail".
+pub const SOME_FAIL_PCT: f64 = 20.0;
 
 /// Tools that need something set up first: what, and where.
 pub fn needs_setup(tool: &str) -> Option<(&'static str, &'static str)> {
@@ -315,6 +338,21 @@ pub const KNOWN_TOOLS: &[&str] = &[
 /// Each tool's use with a likely reason. `set_up` says whether a tool that
 /// needs setting up has been.
 pub fn feature_use(counts: &[ToolCount], set_up: impl Fn(&str) -> bool) -> Vec<FeatureUse> {
+    feature_use_with(
+        counts,
+        &BTreeMap::new(),
+        &crate::lean::Settings::default(),
+        set_up,
+    )
+}
+
+/// `feature_use` with each tool's errors in detail and your Offer settings.
+pub fn feature_use_with(
+    counts: &[ToolCount],
+    details: &BTreeMap<String, crate::store::ToolDetail>,
+    lean: &crate::lean::Settings,
+    set_up: impl Fn(&str) -> bool,
+) -> Vec<FeatureUse> {
     let mut all: BTreeMap<String, ToolCount> = KNOWN_TOOLS
         .iter()
         .map(|t| {
@@ -330,15 +368,63 @@ pub fn feature_use(counts: &[ToolCount], set_up: impl Fn(&str) -> bool) -> Vec<F
     for c in counts {
         all.insert(c.name.clone(), c.clone());
     }
+    // Names Forge put right count too, even with no error left.
+    for (name, d) in details {
+        if !d.ran_instead.is_empty() && !all.contains_key(name) {
+            all.insert(
+                name.clone(),
+                ToolCount {
+                    name: name.clone(),
+                    ..Default::default()
+                },
+            );
+        }
+    }
     let mut out: Vec<FeatureUse> = all
         .into_values()
         .map(|c| {
+            let d = details.get(&c.name).cloned().unwrap_or_default();
+            // Errors: the same error in the same run counts once, so one
+            // stuck task doesn't paint a tool red.
+            let errors = if details.contains_key(&c.name) {
+                d.errors_once.min(c.errors)
+            } else {
+                c.errors
+            };
+            let error_pct = (c.calls > 0).then(|| round1(errors as f64 * 100.0 / c.calls as f64));
+            let made_up = !KNOWN_TOOLS.contains(&c.name.as_str())
+                && !c.name.starts_with("mcp_")
+                && c.offered == 0
+                && (!d.ran_instead.is_empty() || (c.errors > 0 && d.no_such_tool >= c.errors));
             let setup = needs_setup(&c.name);
-            let (reason, why, suggest, link) = if c.calls > 0 && c.errors * 2 > c.calls {
+            let (reason, why, suggest, link) = if made_up {
+                let instead: Vec<String> = d
+                    .ran_instead
+                    .iter()
+                    .map(|(t, n)| format!("{t} ({n})"))
+                    .collect();
+                (
+                    Reason::MadeUp,
+                    "Not a Forge tool: the model made the name up, often another tool kit's".to_string(),
+                    if instead.is_empty() {
+                        "Forge 0.98 and later run the matching Forge tool instead".to_string()
+                    } else {
+                        format!("Forge ran {} instead", instead.join(", "))
+                    },
+                    None,
+                )
+            } else if c.calls > 0 && errors * 2 > c.calls {
                 (
                     Reason::Failing,
-                    format!("{} of {} calls came back with an error", c.errors, c.calls),
-                    "Look at its errors in a task that used it; the tool or its description may need a fix".to_string(),
+                    format!("{errors} of {} calls came back with an error", c.calls),
+                    "Read its most common error below; the tool or its description may need a fix".to_string(),
+                    None,
+                )
+            } else if c.calls > 0 && error_pct.is_some_and(|p| p > SOME_FAIL_PCT) {
+                (
+                    Reason::SomeFail,
+                    format!("{errors} of {} calls came back with an error", c.calls),
+                    "Read its most common error: the tool, its description or what it was given may need a fix".to_string(),
                     None,
                 )
             } else if c.calls > 0 {
@@ -354,31 +440,113 @@ pub fn feature_use(counts: &[ToolCount], set_up: impl Fn(&str) -> bool) -> Vec<F
                 (
                     Reason::NeverOffered,
                     "No task was given it: lean tools keep it hidden until a task looks like it needs it".to_string(),
-                    "Nothing to do unless you expected tasks to need it".to_string(),
+                    "Nothing to do unless you expected tasks to need it; set it to Always offer to try it".to_string(),
                     None,
                 )
             } else {
                 (
                     Reason::OfferedButSkipped,
-                    format!("{} runs had it and chose something else", c.offered),
-                    "Its description may not say clearly when it helps, or another tool does the job".to_string(),
+                    format!(
+                        "{} had it and chose something else",
+                        if c.offered == 1 { "1 run".to_string() } else { format!("{} runs", c.offered) }
+                    ),
+                    "Check why it was offered: if those tasks didn't need it, nothing is wrong".to_string(),
                     None,
                 )
             };
             FeatureUse {
+                offer: lean
+                    .offer
+                    .get(&c.name)
+                    .copied()
+                    .unwrap_or(crate::lean::Offer::Auto),
                 name: c.name,
                 calls: c.calls,
-                errors: c.errors,
+                errors,
                 offered: c.offered,
                 reason,
                 why,
                 suggest,
                 link,
+                error_pct,
+                last_error_at: d.last_error_at,
+                last_error_version: d.last_error_version,
+                top_error: d.top_error,
+                top_error_count: d.top_error_count,
+                top_error_task: d.top_error_task,
+                why_offered: d.why_offered,
+                repaired: d.repaired,
             }
         })
         .collect();
     out.sort_by(|a, b| b.calls.cmp(&a.calls).then(a.name.cmp(&b.name)));
     out
+}
+
+/// The span the tool table covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolRange {
+    Week,
+    #[default]
+    Month,
+    /// Since this version of Forge first ran a task.
+    Version,
+}
+
+/// The tool table on its own, for This PC › Health: rows, wishes for tools
+/// Forge lacks, and your Offer settings and pins.
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolUse {
+    pub range: ToolRange,
+    /// In words: "last 7 days", "since 0.98.0 (3 days)".
+    pub label: String,
+    pub tools: Vec<FeatureUse>,
+    pub wishes: Vec<crate::store::ToolGap>,
+    pub pins: BTreeMap<String, Vec<String>>,
+}
+
+pub fn tool_use(
+    store: &Store,
+    now: DateTime<Utc>,
+    range: ToolRange,
+    set_up: impl Fn(&str) -> bool,
+) -> Result<ToolUse> {
+    let version = env!("CARGO_PKG_VERSION");
+    let (since, label) = match range {
+        ToolRange::Week => (now - Duration::days(7), "last 7 days".to_string()),
+        ToolRange::Month => (now - Duration::days(30), "last 30 days".to_string()),
+        ToolRange::Version => match store.version_started(version)? {
+            Some(at) => (
+                at,
+                format!(
+                    "since {version} ({} days)",
+                    (now - at).num_days().max(0) + 1
+                ),
+            ),
+            None => (now, format!("since {version} (no tasks yet)")),
+        },
+    };
+    let lean = crate::lean::load(store)?;
+    let tools = feature_use_with(
+        &store.tool_counts(since)?,
+        &store.tool_details(since)?,
+        &lean,
+        set_up,
+    );
+    let wishes = store
+        .tool_gaps_since(since)?
+        .into_iter()
+        .filter(|g| g.kind == "request")
+        .take(20)
+        .collect();
+    Ok(ToolUse {
+        range,
+        label,
+        tools,
+        wishes,
+        pins: lean.pins,
+    })
 }
 
 /// The whole report.
@@ -426,7 +594,12 @@ pub fn report(store: &Store, now: DateTime<Utc>, set_up: impl Fn(&str) -> bool) 
             unclear,
         })
         .collect();
-    let tools = feature_use(&store.tool_counts(month)?, set_up);
+    let tools = feature_use_with(
+        &store.tool_counts(month)?,
+        &store.tool_details(month)?,
+        &crate::lean::load(store)?,
+        set_up,
+    );
     let bench = crate::bench::rounds(store)?
         .into_iter()
         .find(|r| r.done() && r.judged() > 0)
@@ -503,15 +676,21 @@ pub fn markdown(r: &Report) -> String {
             ));
         }
     }
-    s.push_str("\n## Tools (30 days)\n\n| Tool | Calls | Errors | Runs offered it | Why not more |\n|---|---|---|---|---|\n");
+    s.push_str("\n## Tools (30 days)\n\nErrors count the same error in one run once.\n\n| Tool | Calls | Errors | Runs offered it | Why not more | Most common error | Last error |\n|---|---|---|---|---|---|---|\n");
     for t in &r.tools {
         s.push_str(&format!(
-            "| {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} |\n",
             t.name,
             t.calls,
             t.errors,
             t.offered,
-            if t.why.is_empty() { "–" } else { &t.why }
+            if t.why.is_empty() { "–" } else { &t.why },
+            t.top_error.as_deref().unwrap_or("–").replace('|', "/"),
+            match (&t.last_error_at, &t.last_error_version) {
+                (Some(at), Some(v)) => format!("{} in {v}", &at[..at.len().min(10)]),
+                (Some(at), None) => at[..at.len().min(10)].to_string(),
+                _ => "–".into(),
+            }
         ));
     }
     if !r.pages.is_empty() {
@@ -580,6 +759,77 @@ mod tests {
         assert_eq!(tool("split_task").reason, Reason::NeverOffered);
         let md = markdown(&r);
         assert!(md.contains("| Tool calls that failed | 100%"), "{md}");
+    }
+
+    #[test]
+    fn tool_table_tells_made_up_names_repeats_and_why() {
+        let store = Store::open_in_memory().unwrap();
+        let t = store
+            .add_task(&NewTask {
+                project: "p".into(),
+                title: "t".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let run = store.start_run(t.id, "local", "m", None).unwrap();
+        let ev = |kind: &str, v: serde_json::Value| store.add_event(run, kind, &v).unwrap();
+        ev(
+            "offered",
+            serde_json::json!({"tools": ["calculate", "check_back_later"],
+            "why": {"calculate": "the word 'cost' in the task", "check_back_later": "the word 'until' in the task"}}),
+        );
+        for name in ["calculate", "calculate", "calculate", "grep"] {
+            ev(
+                "message",
+                serde_json::json!({"role": "assistant", "content": "",
+                "tool_calls": [{"id": "1", "name": name, "arguments": {}}]}),
+            );
+        }
+        // The same failing call three times in one run counts once.
+        for _ in 0..3 {
+            ev(
+                "message",
+                serde_json::json!({"role": "tool", "tool_name": "calculate",
+                "content": "Error: did not expect Op('*') here"}),
+            );
+        }
+        ev(
+            "message",
+            serde_json::json!({"role": "tool", "tool_name": "grep",
+            "content": "Error: there is no tool named 'grep'"}),
+        );
+        ev(
+            "repaired",
+            serde_json::json!({"name": "search_files", "was": "glob", "fixes": ["x"]}),
+        );
+        let u = tool_use(&store, Utc::now(), ToolRange::Month, |_| true).unwrap();
+        let tool = |n: &str| u.tools.iter().find(|t| t.name == n).unwrap().clone();
+        let calc = tool("calculate");
+        assert_eq!((calc.calls, calc.errors), (3, 1));
+        assert_eq!(calc.reason, Reason::SomeFail);
+        assert_eq!(
+            calc.top_error.as_deref(),
+            Some("Error: did not expect Op('*') here")
+        );
+        assert_eq!(calc.top_error_task, Some(t.id));
+        assert!(calc.last_error_version.is_some());
+        assert_eq!(tool("grep").reason, Reason::MadeUp);
+        let glob = tool("glob");
+        assert_eq!(glob.reason, Reason::MadeUp);
+        assert!(
+            glob.suggest.contains("search_files (1)"),
+            "{}",
+            glob.suggest
+        );
+        assert_eq!(
+            tool("check_back_later").why_offered,
+            vec![("the word 'until' in the task".to_string(), 1)]
+        );
+        assert_eq!(u.label, "last 30 days");
+        assert_eq!(
+            crate::store::error_kind("Error: https://x.nz/a returned 403 Forbidden"),
+            "Error: <address> returned ### Forbidden"
+        );
     }
 
     #[test]

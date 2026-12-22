@@ -119,3 +119,103 @@ pub async fn set_web_search_limits(
         json!({"limits": forge_core::web_searches::limits(&store)}),
     ))
 }
+
+#[derive(Deserialize, Default)]
+pub struct ToolUseQuery {
+    #[serde(default)]
+    pub range: forge_core::health::ToolRange,
+}
+
+/// This PC › Health › Tool use: the table for a span, wishes, your Offer
+/// settings and pins, and the places a tool can be pinned to.
+pub async fn tool_use(
+    State(shared): State<Arc<Shared>>,
+    axum::extract::Query(q): axum::extract::Query<ToolUseQuery>,
+) -> ApiResult {
+    let sh = shared.clone();
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
+        let store = sh.store()?;
+        let u = forge_core::health::tool_use(&store, chrono::Utc::now(), q.range, set_up(&sh))?;
+        let mut places: Vec<serde_json::Value> = store
+            .list_projects()?
+            .into_iter()
+            .map(|p| json!({"key": format!("project:{}", p.name), "label": format!("Project {}", p.name)}))
+            .collect();
+        places.extend(store.list_schedules()?.into_iter().map(|s| {
+            json!({"key": format!("schedule:{}", s.id), "label": format!("Schedule {}", s.name)})
+        }));
+        Ok(json!({"use": u, "places": places, "always_there": forge_core::lean::ALWAYS_THERE}))
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+pub struct OfferBody {
+    pub name: String,
+    pub offer: forge_core::lean::Offer,
+}
+
+/// Auto, Always offer or Never offer one tool.
+pub async fn set_tool_offer(
+    State(shared): State<Arc<Shared>>,
+    Json(b): Json<OfferBody>,
+) -> ApiResult {
+    let name = b.name.trim().to_string();
+    if name.is_empty() || name.len() > 80 {
+        return Err(anyhow::anyhow!("say which tool").into());
+    }
+    if b.offer == forge_core::lean::Offer::Never
+        && forge_core::lean::ALWAYS_THERE.contains(&name.as_str())
+    {
+        return Err(
+            anyhow::anyhow!("{name} is one every task needs, so it can't be set to Never").into(),
+        );
+    }
+    let store = shared.store()?;
+    let mut s = forge_core::lean::load(&store)?;
+    if b.offer == forge_core::lean::Offer::Auto {
+        s.offer.remove(&name);
+    } else {
+        s.offer.insert(name, b.offer);
+    }
+    forge_core::lean::save(&store, &s)?;
+    Ok(Json(json!({"offer": s.offer})))
+}
+
+#[derive(Deserialize)]
+pub struct PinsBody {
+    /// `project:<name>` or `schedule:<id>`.
+    pub place: String,
+    pub tools: Vec<String>,
+}
+
+/// The tools always offered in one project or schedule (an empty list
+/// clears them).
+pub async fn set_tool_pins(
+    State(shared): State<Arc<Shared>>,
+    Json(b): Json<PinsBody>,
+) -> ApiResult {
+    let place = b.place.trim().to_string();
+    if !(place.starts_with("project:") || place.starts_with("schedule:")) {
+        return Err(anyhow::anyhow!("pick a project or a schedule to pin tools to").into());
+    }
+    let mut tools: Vec<String> = b
+        .tools
+        .iter()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty() && t.len() <= 80)
+        .collect();
+    tools.sort();
+    tools.dedup();
+    let store = shared.store()?;
+    let mut s = forge_core::lean::load(&store)?;
+    if tools.is_empty() {
+        s.pins.remove(&place);
+    } else {
+        s.pins.insert(place, tools);
+    }
+    forge_core::lean::save(&store, &s)?;
+    Ok(Json(json!({"pins": s.pins})))
+}

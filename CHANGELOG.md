@@ -6,6 +6,14 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 0.98.0 (2026-12-22)
+
+- **Fewer tool calls fail.** The calculator takes `**` for powers and `round(x, 2)` for decimal places, the two ways models wrote sums that all failed before. A web address given to read_file or read_document goes to web_fetch, and web_fetch reads a PDF, Word, Excel or PowerPoint address for you (saved in the task folder, up to 50 MB). A site that turns Forge away (403) is tried again as a browser, then in the browser Forge drives, before the model is told to use another source.
+- **Long outputs stay readable.** A code-mode script (run_script) used to remove the task's whole `.forge` folder when it finished, taking the kept copies of long outputs with it, so later reads of `.forge/output/...` failed. Scripts now use a folder of their own.
+- **Forge puts small slips right instead of failing the call.** A tool called by another tool kit's name (grep, glob, edit, bash...) runs the matching Forge tool; a list sent as text (often with a brace missing) is read as a list; an argument under a near name (`why` for `query`) is used; request_tool without a name gets one, so the wish isn't lost. The model is told what was put right, and Health counts it.
+- **Your say over which tools tasks get.** In This PC › Health › Tools, each tool has **Offer**: Auto (the task's words decide), Always offer, or Never offer. **Pin tools** gives a project or schedule its tools from the start, such as web_search for a morning news schedule. check_back_later and look_at now need words about waiting or a picture file, so debates no longer get them.
+- **A clearer tool table.** Pick the last 7 days, 30 days or **Since this version**. Errors count the same error in one run once. Each tool shows its most common error with a task that hit it, when the last error was and in which version, a **Some fail** level for more than one call in five, and for tools offered but not used, the words that brought them in. Made-up names get their own list, and **Tools tasks wished for** lists what request_tool asked for. Copy for Claude carries the most common and last errors too.
+
 ## 0.97.0 (2026-12-22)
 
 - **Helpers inside a run.** Tasks get a new tool, `look_into`: they hand a question to a helper with a fresh, empty context window. The helper reads files, searches and fetches pages with the task's own reading tools, then gives back a short report with where each fact came from, and the task carries on with its window clear. It is aimed at small local models, which do worse as their window fills with search results. A helper can only read. Each thing it does goes through the task's permissions, and anything that would need your OK is skipped and noted in its report. Helpers can't start helpers of their own.

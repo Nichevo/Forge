@@ -80,7 +80,7 @@ tools = _Tools()
 
 impl Toolbox {
     /// Code mode: run a script whose `tools.name(...)` calls come back to
-    /// Forge through files in `.forge/rpc` in the task's folder (the
+    /// Forge through files in `.forge/script/rpc` in the task's folder (the
     /// sandbox has no network). Only tools that read are served, and only
     /// when the task's profile allows them without asking.
     pub(super) async fn run_script(&self, code: &str) -> Result<ToolOutput> {
@@ -92,12 +92,14 @@ impl Toolbox {
             bail!("this task's folder is read-only, so scripts cannot call tools; use run_python");
         }
         self.keep_folder()?;
-        let bridge = plan.host_dir.join(".forge");
+        // Its own folder inside .forge: removing it afterwards must not
+        // take the task's kept outputs (.forge/output) and the rest with it.
+        let bridge = plan.host_dir.join(".forge").join("script");
         let rpc = bridge.join("rpc");
         let _ = std::fs::remove_dir_all(&rpc);
         std::fs::create_dir_all(&rpc)?;
         std::fs::write(bridge.join("forge.py"), CODE_MODE_HELPER)?;
-        let inner_dir = format!("{}/.forge", plan.workdir.trim_end_matches('/'));
+        let inner_dir = format!("{}/.forge/script", plan.workdir.trim_end_matches('/'));
         let script = format!("import sys; sys.path.insert(0, {inner_dir:?})\n{code}");
         let run = crate::sandbox::run_python(plan, &script);
         let (ran, log, from_web) = self.serve_script(&rpc, run).await;

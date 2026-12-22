@@ -815,6 +815,7 @@ async fn demo_window_for_screenshots() {
     demo_ai_use(&shared);
     demo_app_log(&shared);
     demo_searches(&shared);
+    demo_tool_use(&shared);
     let (live_task, handoff) = demo_terminal(&shared);
     let report = demo_reports(&shared);
     println!("DEMO report task {report}");
@@ -2772,6 +2773,74 @@ async fn an_idle_loaded_model_says_when_it_frees_and_can_be_freed_now() {
 
 /// Web searches for This PC › Health and a task page: a research pair that
 /// hit its question's limit, with turns answered from the cache.
+/// Tool use like a real month's: sums that failed, a made-up grep, a
+/// tool offered by a stray word, a wish and a pin.
+fn demo_tool_use(shared: &Arc<Shared>) {
+    let store = shared.store().unwrap();
+    let t = store
+        .add_task(&forge_core::store::NewTask {
+            project: "default".into(),
+            title: "What does 450 W for 3.5 h cost?".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let run = store.start_run(t.id, "local", "qwen3.8:27b", None).unwrap();
+    let ev = |kind: &str, v: serde_json::Value| store.add_event(run, kind, &v).unwrap();
+    ev(
+        "offered",
+        json!({"tools": ["read_file", "calculate", "web_fetch", "check_back_later", "git"],
+            "why": {"calculate": "the word 'cost' in the task", "check_back_later": "the word 'until' in the task",
+                    "git": "always there", "read_file": "always there", "web_fetch": "the word 'news' in the task"}}),
+    );
+    let calls = [
+        ("calculate", Some("Error: did not expect Op('*') here")),
+        ("calculate", Some("Error: round takes one number")),
+        ("calculate", None),
+        ("calculate", None),
+        (
+            "web_fetch",
+            Some("Error: https://www.sec.gov/a.htm returned 403 Forbidden"),
+        ),
+        ("web_fetch", None),
+        ("web_fetch", None),
+        ("web_fetch", None),
+        ("read_file", None),
+        ("grep", Some("Error: there is no tool named 'grep'")),
+    ];
+    for (name, err) in calls {
+        ev(
+            "message",
+            json!({"role": "assistant", "content": "", "tool_calls": [{"id": "1", "name": name, "arguments": {}}]}),
+        );
+        ev(
+            "message",
+            json!({"role": "tool", "tool_name": name, "content": err.unwrap_or("ok")}),
+        );
+    }
+    ev(
+        "repaired",
+        json!({"name": "list_dir", "was": "glob", "fixes": ["there is no tool called glob, so it ran list_dir"]}),
+    );
+    store
+        .add_tool_gap(
+            Some(t.id),
+            Some(run),
+            "gemma4:31b",
+            "request",
+            "run_command_off",
+            "Run python disk_check/tool.py · run_command is off for this task",
+        )
+        .unwrap();
+    let mut lean = forge_core::lean::load(&store).unwrap();
+    lean.offer
+        .insert("generate_image".into(), forge_core::lean::Offer::Never);
+    lean.pins.insert(
+        "project:default".into(),
+        vec!["web_fetch".into(), "web_search".into()],
+    );
+    forge_core::lean::save(&store, &lean).unwrap();
+}
+
 fn demo_searches(shared: &Arc<Shared>) {
     use forge_core::web_searches::{Ledger, Limits};
     let store = shared.store().unwrap();
