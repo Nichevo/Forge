@@ -63,6 +63,7 @@ pub use code_notes::*;
 mod bin;
 pub use bin::*;
 mod oldchats;
+mod pccare;
 mod slowdowns;
 mod winlog;
 pub use command_history::*;
