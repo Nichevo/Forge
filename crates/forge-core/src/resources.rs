@@ -530,12 +530,13 @@ pub fn fullscreen() -> Option<String> {
 pub fn foreground_pid() -> Option<u32> {
     #[link(name = "user32")]
     extern "system" {
-        fn GetForegroundWindow() -> isize;
-        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        // The same signatures as in noticed/day.rs: Rust wants one.
+        fn GetForegroundWindow() -> *mut std::ffi::c_void;
+        fn GetWindowThreadProcessId(hwnd: *mut std::ffi::c_void, pid: *mut u32) -> u32;
     }
     // SAFETY: no arguments; the result may be 0 (no window in front).
     let hwnd = unsafe { GetForegroundWindow() };
-    if hwnd == 0 {
+    if hwnd.is_null() {
         return None;
     }
     let mut pid = 0u32;
