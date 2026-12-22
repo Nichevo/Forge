@@ -4895,3 +4895,147 @@ async fn apps_found_on_the_pc_are_looked_after_and_named() {
         .iter()
         .any(|f| f["title"].as_str().unwrap().contains("PodcastPlayer")));
 }
+
+fn demo_slowdown(
+    mins_ago: i64,
+    kind: &str,
+    app: Option<&str>,
+    words: &str,
+    forge: bool,
+    after: Option<u32>,
+) -> forge_core::slowdown::Slowdown {
+    use forge_core::slowdown::{Blame, Culprit, Slowdown};
+    let at = chrono::Utc::now() - chrono::Duration::minutes(mins_ago);
+    let mut blame = Blame {
+        forge: forge.then(|| "Forge's task #212 \"Sum up today's AI news\" was running".into()),
+        others: vec![Culprit {
+            name: "chrome".into(),
+            what: "18% of the CPU, 1.9 GB of VRAM".into(),
+            key: None,
+        }],
+        ..Default::default()
+    };
+    if kind == "vram" {
+        blame.apps.push(Culprit {
+            name: "Newsdesk".into(),
+            what: "at work with qwen3:14b".into(),
+            key: Some("newsdesk".into()),
+        });
+        blame.others.clear();
+    }
+    let mut b = blame.clone();
+    b.summary = {
+        let mut parts = vec![];
+        if let Some(f) = &b.forge {
+            parts.push(f.clone());
+        }
+        for c in b.apps.iter().chain(b.others.iter()) {
+            parts.push(format!("{} ({})", c.name, c.what));
+        }
+        format!("Busy at the time: {}.", parts.join("; "))
+    };
+    let reacted = forge || kind == "vram";
+    Slowdown {
+        id: 0,
+        at,
+        ended: at + chrono::Duration::seconds(75),
+        kind: kind.into(),
+        app: app.map(str::to_string),
+        words: words.into(),
+        hitches: if kind == "stutter" { 7 } else { 1 },
+        worst_ms: Some(140.0),
+        usual_ms: Some(8.4),
+        blame: b,
+        reaction: if reacted {
+            if kind == "vram" {
+                "Forge stepped aside and paused Newsdesk for 10 minutes".into()
+            } else {
+                "Forge stepped aside for 10 minutes".into()
+            }
+        } else {
+            String::new()
+        },
+        reacted,
+        hitches_after: after,
+    }
+}
+
+fn demo_slowdowns(shared: &Shared) {
+    let store = shared.store().unwrap();
+    for s in [
+        demo_slowdown(12, "stutter", Some("Cyberpunk2077.exe"), "Cyberpunk2077 stuttered: 5 hitches in 9 s, the worst 140 ms against its usual 8 ms", true, Some(0)),
+        demo_slowdown(26 * 60, "stutter", Some("Cyberpunk2077.exe"), "Cyberpunk2077 stuttered: 4 hitches in 12 s, the worst 96 ms against its usual 9 ms", true, Some(1)),
+        demo_slowdown(30 * 60, "vram", Some("a full-screen game"), "The GPU's memory was full (31.7 GB of 31.8 GB in use), so Windows moves graphics memory into system RAM, which stutters", false, None),
+        demo_slowdown(50 * 60, "freeze", Some("firefox.exe"), "firefox froze for 410 ms (it usually draws a frame every 17 ms)", false, None),
+        demo_slowdown(75 * 60, "ram", None, "RAM was nearly full (2.9 GB free of 93.8 GB), so Windows moves memory to the disk", false, None),
+        demo_slowdown(4 * 24 * 60, "stutter", Some("Cyberpunk2077.exe"), "Cyberpunk2077 stuttered: 3 hitches in 6 s, the worst 77 ms against its usual 8 ms", true, Some(4)),
+    ] {
+        store.add_slowdown(&s).unwrap();
+    }
+    forge_daemon::slowdowns_api::demo_state(shared);
+}
+
+#[tokio::test]
+async fn slowdowns_page_lists_them_and_its_switches_stick() {
+    let paths = temp_paths("slowdowns");
+    let (base, shared) = start(paths.clone()).await;
+    let c = local_client(base, &paths).await;
+    demo_slowdowns(&shared);
+    let (code, r) = c.get("/api/slowdowns?days=7").await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["list"].as_array().unwrap().len(), 6);
+    assert_eq!(r["summary"]["with_forge"], 3);
+    assert_eq!(r["summary"]["helped"], 2);
+    assert_eq!(r["summary"]["suggest_step_aside"], json!(["Cyberpunk2077"]));
+    assert_eq!(r["list"][0]["helped"], true);
+    assert_eq!(r["mode"], "act");
+    assert_eq!(r["frames"]["state"], "watching");
+    assert!(r["aside_until"]["why"]
+        .as_str()
+        .unwrap()
+        .contains("Cyberpunk2077"));
+
+    let (code, r) = c
+        .post(
+            "/api/slowdowns/settings",
+            json!({"mode": "tell", "frames": false}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["mode"], "tell");
+    assert_eq!(r["frames_on"], false);
+    let (_, r) = c.get("/api/slowdowns").await;
+    // Only telling: Forge stops stepping aside at once.
+    assert!(r["aside_until"].is_null());
+
+    let (code, r) = c
+        .post(
+            "/api/slowdowns/step-aside",
+            json!({"app": "Cyberpunk2077.exe"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["list"], json!(["Cyberpunk2077"]));
+    let (_, r) = c.get("/api/slowdowns").await;
+    assert!(r["summary"]["suggest_step_aside"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+
+/// Slowdowns for screenshots: run with
+/// `FORGE_DEMO_SECS=600 cargo test --test window demo_slowdowns_for -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore]
+async fn demo_slowdowns_for_screenshots() {
+    let paths = temp_paths("demo-slow");
+    let (base, shared) = start(paths.clone()).await;
+    demo_slowdowns(&shared);
+    let token = read_local_token(&paths.data_dir).unwrap();
+    println!("DEMO {base}/#token={token}");
+    let secs: u64 = std::env::var("FORGE_DEMO_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
+    tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+}

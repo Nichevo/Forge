@@ -484,6 +484,24 @@ pub fn router(shared: Arc<Shared>) -> Router {
             post(crate::terminal_api::close_input),
         )
         .route("/api/winlog", get(crate::winlog_api::summary))
+        .route("/api/slowdowns", get(crate::slowdowns_api::page))
+        .route(
+            "/api/slowdowns/settings",
+            post(crate::slowdowns_api::settings),
+        )
+        .route(
+            "/api/slowdowns/presentmon",
+            post(crate::slowdowns_api::get_presentmon),
+        )
+        .route("/api/slowdowns/allow", post(crate::slowdowns_api::allow))
+        .route(
+            "/api/slowdowns/step-aside",
+            post(crate::slowdowns_api::always_step_aside),
+        )
+        .route(
+            "/api/slowdowns/carry-on",
+            post(crate::slowdowns_api::carry_on),
+        )
         .route("/api/winlog/kind", get(crate::winlog_api::kind_events))
         .route("/api/winlog/hide", post(crate::winlog_api::hide))
         .route("/api/winlog/on", post(crate::winlog_api::set_on))

@@ -117,6 +117,24 @@ impl PauseNow {
             })
     }
 
+    /// Every app Forge looks after that says it is at work now (and isn't
+    /// waiting for Forge): key, name and what it runs.
+    pub fn busy_apps(&self) -> Vec<(String, String, String)> {
+        self.apps
+            .iter()
+            .filter(|a| a.running && !self.holds.contains_key(&a.app.key()))
+            .filter_map(|a| {
+                let s = a.state.as_ref().filter(|s| s.busy)?;
+                let what = match (&s.model, s.engine.as_ref().or(s.provider.as_ref())) {
+                    (Some(m), _) => format!("at work with {m}"),
+                    (None, Some(e)) => format!("at work ({e})"),
+                    (None, None) => "at work".to_string(),
+                };
+                Some((a.app.key(), a.app.name.trim().to_string(), what))
+            })
+            .collect()
+    }
+
     /// The names of apps held for Forge now: Forge doesn't step aside for
     /// the step they are finishing.
     pub fn held_names(&self) -> Vec<String> {
@@ -371,6 +389,14 @@ pub(crate) fn pause_for_heavy_use_at(
     let heavy = any_on
         .then(|| pause::heavy_use(r, limits, &rules, &cx))
         .flatten();
+    // A slowdown you felt that the apps were part of: pause them now.
+    let slow = any_on
+        .then(|| crate::worker::slow_pause(shared, now))
+        .flatten();
+    if slow.is_some() {
+        p.pauser.hurry(now, &rules);
+    }
+    let heavy = heavy.or(slow);
     p.heavy = heavy.clone();
     let step = p.pauser.step(now, heavy.as_deref(), &rules);
     if let Some((why, at, seconds)) = p.pauser.missed.take() {

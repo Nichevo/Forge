@@ -399,12 +399,14 @@ mod tests {
                     cpu_percent: 50.0,
                     ram_mb: 0,
                     vram_mb: Some(5000),
+                    ..Default::default()
                 }],
                 fullscreen: Some("steam".into()),
                 listed: vec![],
                 on_battery: false,
                 idle_secs: None,
                 vram_estimated: false,
+                disk_kb_s: 0.0,
             },
         };
         ignore(&mut r, &["Steam".into()]);

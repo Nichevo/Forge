@@ -96,7 +96,7 @@ pub(crate) fn models_others_use(shared: &Shared) -> Vec<String> {
 
 /// Forge's tasks on this PC that want the GPU now (running, or paused to
 /// step aside; not waiting for your answer): the first, in words.
-fn forge_wants(shared: &Shared) -> Option<String> {
+pub(crate) fn forge_wants(shared: &Shared) -> Option<String> {
     let config = &shared.env.config;
     let running = shared.running.locked();
     let mut list: Vec<&RunningTask> = running
@@ -351,9 +351,17 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                 let apps = apps_aside(&shared, &never, &held).filter(|_| limits.step_aside);
                 shared.pausing.locked().seen.app_work = apps.as_ref().map(|a| a.why.clone());
                 let wants = forge_wants(&shared);
+                // Stutters and strain you felt, what was busy, and Forge's
+                // reaction (stepping aside, pausing its apps).
+                check_slowdowns(&shared, &r, generating);
+                let slow = limits
+                    .step_aside
+                    .then(|| slow_aside(&shared, Utc::now()))
+                    .flatten();
                 let why = match (r.step_aside_why(limits, generating), apps) {
                     (Some(a), _) if a.firm => Some(a),
                     (_, Some(l)) if l.firm => Some(l),
+                    (a, l) if slow.is_some() => slow.or(a).or(l),
                     (Some(a), _) => Some(a),
                     (None, l) => l,
                 };

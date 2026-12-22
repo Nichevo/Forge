@@ -352,6 +352,25 @@ const HELP = {
     "**Stop** ends the command and every program it started (on Windows, the whole tree under cmd.exe). A task's commands also stop when its run ends, and any command stops after an hour. Ended commands stay listed for a day.",
   ],
   // This PC › Windows events
+  // This PC › Slowdowns
+  "Slowdowns lately": [
+    "A **stutter** is a few hitches close together in the program in front: frames that took far longer than the ones around them (three or more in 20 seconds). A **freeze** is one frame of a quarter of a second or more, long enough to see the picture stop. A low frame rate alone doesn't count: a still desktop or a paused video draws few frames, and that's fine.",
+    "**Strain** is the PC itself struggling for a few seconds while you're at it: the CPU flat out, RAM nearly full (Windows moves memory to the disk), the GPU's memory full (Windows moves graphics memory to system RAM, which stutters), or the GPU hot enough to slow itself down.",
+    "You count as at the PC while you used the keyboard or mouse in the last two minutes, or a full-screen game or app is running.",
+  ],
+  "How each program draws now": [
+    "Programs drawing smoothly right now, from PresentMon's frame times. **Frames a second** is from the usual frame; **1% low** is the slowest frame in a hundred, as frames a second, which is what you feel as a hitch. Only the program **in front** is judged for stutters.",
+  ],
+  "What Forge does about a slowdown": [
+    "Each slowdown names what was busy: Forge's own model work, apps Forge looks after (the ones under Settings › GPU sharing) and the busiest other programs by CPU, RAM, GPU memory and disk.",
+    "**Step aside and pause my apps**: when Forge's work was part of it, Forge steps aside (and unloads its models) for ten minutes after the last one; when an app it looks after was at work, Forge pauses it. Then it counts the hitches that still came, so you can see whether it helped. Other programs are only named: Forge never closes them.",
+    "A program that keeps slowing down while Forge works shows under **Worth stepping aside for**, with a button to add it to the step-aside list.",
+  ],
+  "Watching frames": [
+    "Forge uses **PresentMon**, Intel's free, open-source (MIT) frame timer, downloaded once from its GitHub releases into Forge's data folder. It runs at low priority and only while you're at the PC.",
+    "Windows lets it read frame times without administrator rights once your account is in the built-in **Performance Log Users** group. **Allow** adds you (Windows asks you to OK it); it counts after you sign out of Windows and back in once.",
+    "Without PresentMon, Forge still watches for strain from its own readings.",
+  ],
   "Trend": [
     "What Windows wrote in its event logs (System, Programs, Defender, Windows Update, start-up times and Setup), read every five minutes and put in plain words. Forge keeps a year of them in its own store, so trends survive Windows overwriting a full log.",
     "Events of the same kind close together (within two minutes) count as one **incident**: a driver that writes five lines for one reset counts once. A **flood** is one kind written hundreds of times a day, usually a program failing over and over.",

@@ -171,6 +171,10 @@ pub struct Others {
     /// Seconds since the keyboard or mouse was last used, where known.
     #[serde(default)]
     pub idle_secs: Option<u64>,
+    /// Their reading and writing of the disk together, kilobytes per
+    /// second.
+    #[serde(default)]
+    pub disk_kb_s: f64,
 }
 
 /// Why Forge should step aside, and how sure that is.
@@ -192,6 +196,9 @@ pub struct OtherApp {
     pub cpu_percent: f32,
     pub ram_mb: u64,
     pub vram_mb: Option<u64>,
+    /// Reading and writing the disk, kilobytes per second.
+    #[serde(default)]
+    pub disk_kb_s: f64,
 }
 
 impl Reading {
@@ -410,6 +417,8 @@ impl Sampler {
             let lower = name.to_ascii_lowercase();
             let cpu = p.cpu_usage() / cores;
             let ram = p.memory() / MB;
+            let du = p.disk_usage();
+            let disk = (du.read_bytes + du.written_bytes) as f64 / 1024.0 / secs;
             if is_model_server(&lower) {
                 model_server.processes += 1;
                 model_server.ram_mb += ram;
@@ -435,6 +444,7 @@ impl Sampler {
             }
             others.cpu_percent += cpu;
             others.ram_mb += ram;
+            others.disk_kb_s += disk;
             let short = lower.trim_end_matches(".exe");
             if wanted
                 .iter()
@@ -450,6 +460,7 @@ impl Sampler {
             e.processes += 1;
             e.cpu_percent += cpu;
             e.ram_mb += ram;
+            e.disk_kb_s += disk;
             if let Some(v) = vram {
                 e.vram_mb = Some(e.vram_mb.unwrap_or(0) + v);
             }
@@ -510,6 +521,33 @@ pub fn fullscreen() -> Option<String> {
 
 #[cfg(not(windows))]
 pub fn fullscreen() -> Option<String> {
+    None
+}
+
+/// The program whose window is in front, by process id: the one you are
+/// looking at. `None` when it can't be told, and on other systems.
+#[cfg(windows)]
+pub fn foreground_pid() -> Option<u32> {
+    #[link(name = "user32")]
+    extern "system" {
+        // The same signatures as in noticed/day.rs: Rust wants one.
+        fn GetForegroundWindow() -> *mut std::ffi::c_void;
+        fn GetWindowThreadProcessId(hwnd: *mut std::ffi::c_void, pid: *mut u32) -> u32;
+    }
+    // SAFETY: no arguments; the result may be 0 (no window in front).
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_null() {
+        return None;
+    }
+    let mut pid = 0u32;
+    // SAFETY: a window handle (possibly gone by now, which only gives 0)
+    // and a plain out-parameter.
+    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    (pid != 0).then_some(pid)
+}
+
+#[cfg(not(windows))]
+pub fn foreground_pid() -> Option<u32> {
     None
 }
 
@@ -965,6 +1003,7 @@ mod tests {
             cpu_percent: 70.0,
             ram_mb: 900,
             vram_mb: None,
+            ..Default::default()
         }];
         let why = r.step_aside(&l, false).unwrap();
         assert!(why.contains("mostly HandBrake.exe"), "{why}");

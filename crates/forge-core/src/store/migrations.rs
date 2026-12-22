@@ -768,9 +768,20 @@ CREATE INDEX idx_win_events_at ON win_events(at);
 CREATE INDEX idx_win_events_kind ON win_events(kind, subject, at);
 "#;
 
+pub(super) const MIGRATION_40: &str = r#"
+CREATE TABLE slowdowns (
+    id    INTEGER PRIMARY KEY,
+    at    TEXT NOT NULL,
+    kind  TEXT NOT NULL,
+    app   TEXT NOT NULL DEFAULT '',
+    body  TEXT NOT NULL
+);
+CREATE INDEX idx_slowdowns_at ON slowdowns(at);
+"#;
+
 /// Every migration in order; the schema version is how many have run.
 /// Add a new one at the end.
-pub(super) const MIGRATIONS: [&str; 39] = [
+pub(super) const MIGRATIONS: [&str; 40] = [
     MIGRATION_1,
     MIGRATION_2,
     MIGRATION_3,
@@ -810,4 +821,5 @@ pub(super) const MIGRATIONS: [&str; 39] = [
     MIGRATION_37,
     MIGRATION_38,
     MIGRATION_39,
+    MIGRATION_40,
 ];
