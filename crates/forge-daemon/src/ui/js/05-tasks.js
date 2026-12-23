@@ -769,6 +769,7 @@ async function task(id, fresh) {
     !running && latest && assumptionsCard(t, latest),
     !running && d.feedback && d.feedback.ask_claude && askClaudeCard(t, d.feedback.ask_claude),
     !running && await scoreSection(t, runs),
+    !running && d.feedback && d.feedback.shown && shownCard(d.feedback.shown),
     (() => {
       // The conversation, with what it is doing now and its checklist
       // beside it (under it on a narrow window).
@@ -967,6 +968,48 @@ function checklistLine(i, mark, proofLines) {
       h("span", { class: "wn-mark", "aria-hidden": "true" }, unchecked ? "?" : mark[i.state] || "○"),
       h("span", { class: "grow" }, i.text, unchecked && h("span", { class: "pill warning", style: "margin-left:6px" }, "not checked"))),
     i.evidence && h("div", { class: "wn-ev" }, "Evidence: " + i.evidence));
+}
+
+// What Forge looked at itself when the model said it was done: quotations
+// and links, the page it built, the documents it wrote.
+function shownCard({ run, report: r }) {
+  const s = r.sources || {};
+  const quotes = s.quotes || [], links = s.links || [];
+  const mark = (ok) => h("span", { class: "shown-mark " + (ok ? "ok" : "bad"), "aria-label": ok ? "Fine" : "Look at this" }, ok ? "✓" : "!");
+  const row = (ok, title, ...more) => h("div", { class: "shown-row" }, mark(ok), h("div", { class: "grow" }, h("div", {}, title), more));
+  const list = (items) => items.length > 0 && h("ul", { class: "small shown-list" }, items.map((i) => h("li", {}, i)));
+  const rows = [];
+  if (quotes.length) {
+    const lost = quotes.filter((q) => !q.found);
+    rows.push(row(!lost.length, `${quotes.length - lost.length} of ${quotes.length} ${quotes.length === 1 ? "quotation" : "quotations"} found in what it read`,
+      list(lost.map((q) => ["Not found: “", q.text, "”"]))));
+  }
+  if (links.length) {
+    const at = (k) => links.filter((l) => l.standing === k);
+    const unopened = [...at("unknown"), ...at("seen")];
+    const say = { unknown: "from the model's memory, may not exist", seen: "came up, but it was never opened" };
+    const own = at("given").length;
+    rows.push(row(!at("unknown").length, `${at("opened").length} of ${links.length} ${links.length === 1 ? "link" : "links"} opened` + (own ? `, ${own} from your ask` : ""),
+      list(unopened.map((l) => [h("a", { href: l.url, target: "_blank", rel: "noopener noreferrer" }, l.url), " (" + say[l.standing] + ")"]))));
+  }
+  for (const p of r.pages || []) {
+    const faults = [p.failed && "It did not open: " + p.failed, ...(p.broken || []), ...(p.looks || [])].filter(Boolean);
+    rows.push(row(!faults.length, faults.length ? "Opened " + p.name + " and found something wrong" : "Opened " + p.name + ": nothing wrong",
+      list(faults),
+      (p.shots || []).length > 0 && h("div", { class: "shown-shots" }, p.shots.map((name) => {
+        const size = (name.match(/page-\d+-(.+)\.jpg$/) || [])[1] || "";
+        const label = size.replace("-dark", ", dark").replace(/^./, (c) => c.toUpperCase());
+        const img = picture(run, name, p.name + ", " + label);
+        return h("button", { class: "shown-shot " + size.split("-")[0], title: "Open the picture", onclick: () => { if (img.src) window.open(img.src, "_blank", "noopener"); } }, img, h("span", { class: "muted small" }, label));
+      }))));
+  }
+  if ((r.pages_unseen || []).length) rows.push(row(false, r.pages_unseen.join(", ") + " only works through its own server, which wasn't running, so Forge couldn't look at it"));
+  for (const d of r.docs || []) {
+    const ok = !d.failed && !(d.missing || []).length;
+    rows.push(row(ok, d.failed ? d.file + ": " + d.failed : `Read ${d.file} back (${d.words.toLocaleString()} words)` + (d.compared ? ok ? ": nothing you asked for is missing" : ": something you asked for may be missing" : ""),
+      list(d.missing || [])));
+  }
+  return rows.length ? h("div", { class: "card shown-card" }, h("h3", { style: "margin-top:0" }, "What Forge looked at itself"), rows) : null;
 }
 
 // Ask Claude for help: one question, the whole task, or keep it local.

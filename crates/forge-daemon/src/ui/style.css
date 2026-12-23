@@ -1816,3 +1816,16 @@ body.mini-mode #main { padding: 0; max-width: none; }
 .pc-day:first-of-type { border-top: 0; }
 .pc-change { margin: 3px 0; }
 @media (max-width: 760px) { .pc-two { grid-template-columns: 1fr; } .pc-fine { columns: 1; } .pc-row { flex-wrap: wrap; } }
+
+/* What Forge looked at itself, on a task's page. */
+.shown-card { margin-top: 14px; }
+.shown-row { display: flex; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+.shown-row:first-of-type { border-top: 0; padding-top: 0; }
+.shown-mark { flex: none; width: 20px; height: 20px; border-radius: 50%; font-size: 12px; font-weight: 700; display: grid; place-items: center; }
+.shown-mark.ok { background: #2f8a4c22; color: var(--ok); }
+.shown-mark.bad { background: #b7791f22; color: var(--warn); }
+.shown-list { margin: 4px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
+.shown-shots { display: flex; gap: 12px; margin-top: 8px; flex-wrap: wrap; align-items: flex-end; }
+.shown-shot { display: grid; gap: 4px; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; }
+.shown-shot img { display: block; height: 130px; width: 208px; object-fit: cover; object-position: top; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.shown-shot.phone img { width: 60px; }

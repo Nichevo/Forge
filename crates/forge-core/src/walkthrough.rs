@@ -145,6 +145,15 @@ pub fn write(store: &Store, data_dir: &Path, run_id: i64, outcome: &str) -> Resu
             md.push_str(&format!("\n## Git\n\n{summary}\n"));
         }
     }
+    let looked = crate::shown::Report::of(&events)
+        .map(|r| r.lines())
+        .unwrap_or_default();
+    if !looked.is_empty() {
+        md.push_str("\n## What Forge looked at itself\n\n");
+        for l in &looked {
+            md.push_str(&format!("- {l}\n"));
+        }
+    }
     let unchecked = not_checked(&events, &run.output);
     if !unchecked.is_empty() {
         md.push_str("\n## Not checked\n\n");
@@ -186,7 +195,14 @@ pub fn not_checked(events: &[RunEvent], output: &str) -> Vec<String> {
     if answered && find(events, "review").is_none() {
         out.push("No second model reviewed the answer.".into());
     }
-    if did("search the web") || did("open ") {
+    let shown = crate::shown::Report::of(events).unwrap_or_default();
+    out.extend(shown.not_checked());
+    // Quotations and links were checked: what is left is whether the pages
+    // themselves are right.
+    let checked = !shown.sources.is_empty();
+    if checked && (did("search the web") || did("open ")) {
+        out.push("Forge matched its quotations and links to the pages it read, not whether those pages are right.".into());
+    } else if did("search the web") || did("open ") {
         out.push("Facts taken from the web were not cross-checked; open the sources to confirm what matters.".into());
     }
     let lower = output.to_ascii_lowercase();

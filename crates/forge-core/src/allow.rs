@@ -33,8 +33,10 @@
 //! value, a web address) still asks, as does anything Forge can't read.
 //! Destructive commands and `.forgeignore` files always ask, whatever the
 //! rules say. On top, when a second-opinion model is set, it looks at each
-//! command let through and can send it back to you; and every one is
-//! logged, under Settings, so you can see what ran without asking.
+//! command let through and can send it back to you. When it is set but
+//! gives no answer, commands that change files, and Python, ask you; the
+//! ones that only read, that you always allow, or that stay in an epic's
+//! container go ahead. Every one is logged, under Settings, so you can see what ran without asking.
 
 use anyhow::Result;
 use chrono::Utc;
@@ -189,6 +191,16 @@ pub enum Rule {
 }
 
 impl Rule {
+    /// Safe enough to go ahead when the check model is set but gives no
+    /// answer: it only reads, you allowed it yourself, or it can't reach
+    /// anything outside the epic's container.
+    pub fn stands_alone(self) -> bool {
+        match self {
+            Self::ReadOnly | Self::EpicContainer | Self::Always | Self::SafeWords => true,
+            Self::InFolder | Self::InContainer | Self::Checked => false,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::ReadOnly => "read-only, inside the task folder",

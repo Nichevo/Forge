@@ -297,7 +297,12 @@ async fn connect(port: u16) -> Result<Cdp> {
     let (ws, _) = tokio_tungstenite::connect_async(ws_url.as_str())
         .await
         .context("connecting to the browser")?;
-    Ok(Cdp { ws, next: 0 })
+    Ok(Cdp {
+        ws,
+        next: 0,
+        told: Vec::new(),
+        listening: false,
+    })
 }
 
 async fn drive_steps(
@@ -351,7 +356,14 @@ type Socket =
 struct Cdp {
     ws: Socket,
     next: u64,
+    /// What the page reported between answers (errors, failed loads),
+    /// kept while `listening`.
+    told: Vec<Value>,
+    listening: bool,
 }
+
+/// Most page reports kept from one look.
+const MAX_TOLD: usize = 400;
 
 /// Finds an element by CSS selector, else by its label, placeholder,
 /// name, or the text on it. `want` is "click", "field" or "select".
@@ -395,6 +407,9 @@ impl Cdp {
                         bail!("{}", e["message"].as_str().unwrap_or("the browser refused"));
                     }
                     return Ok(v["result"].clone());
+                }
+                if self.listening && v.get("method").is_some() && self.told.len() < MAX_TOLD {
+                    self.told.push(v);
                 }
             }
             bail!("the browser closed")
@@ -510,6 +525,98 @@ impl Cdp {
         }
         Ok(())
     }
+}
+
+// ---------- a page looked at as a check ----------
+
+/// One way a page is looked at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Size {
+    pub width: u32,
+    pub height: u32,
+    /// Laid out as a phone lays it out (the viewport tag counts).
+    pub phone: bool,
+    /// For someone whose PC is set to dark.
+    pub dark: bool,
+}
+
+/// What one look at a page showed.
+#[derive(Debug, Clone, Default)]
+pub struct Look {
+    /// Why it did not open, if it did not.
+    pub failed: Option<String>,
+    /// What `probe` (JavaScript run on the page) gave back.
+    pub probe: Value,
+    pub shot: Option<Vec<u8>>,
+    /// What the page reported while it loaded: DevTools events.
+    pub told: Vec<Value>,
+}
+
+/// Open `url` once for each size and give back what each look showed. A
+/// page that does not open is looked at once only.
+pub async fn look(
+    browser: &Path,
+    profile_dir: &Path,
+    url: &str,
+    sizes: &[Size],
+    probe: &str,
+) -> Result<Vec<Look>> {
+    let (mut child, port) = launch(browser, profile_dir).await?;
+    let result = look_at(port, url, sizes, probe).await;
+    let _ = child.kill().await;
+    result
+}
+
+async fn look_at(port: u16, url: &str, sizes: &[Size], probe: &str) -> Result<Vec<Look>> {
+    let mut page = connect(port).await?;
+    for domain in ["Page", "Runtime", "Log", "Network"] {
+        page.call(&format!("{domain}.enable"), json!({})).await?;
+    }
+    page.listening = true;
+    let mut out = Vec::new();
+    for s in sizes {
+        page.told.clear();
+        page.call(
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width": s.width, "height": s.height, "deviceScaleFactor": 1, "mobile": s.phone}),
+        )
+        .await?;
+        let scheme = if s.dark { "dark" } else { "light" };
+        page.call(
+            "Emulation.setEmulatedMedia",
+            json!({"features": [{"name": "prefers-color-scheme", "value": scheme}]}),
+        )
+        .await?;
+        let went = page.call("Page.navigate", json!({"url": url})).await?;
+        if let Some(why) = went["errorText"].as_str().filter(|w| !w.is_empty()) {
+            out.push(Look {
+                failed: Some(why.to_string()),
+                ..Default::default()
+            });
+            break;
+        }
+        page.settle().await;
+        // Scripts that draw the page after it has loaded.
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let probe = page.eval(probe).await?;
+        let r = page
+            .call(
+                "Page.captureScreenshot",
+                json!({"format": "jpeg", "quality": 70}),
+            )
+            .await?;
+        use base64::Engine;
+        let shot = r["data"]
+            .as_str()
+            .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok());
+        out.push(Look {
+            failed: None,
+            probe,
+            shot,
+            told: std::mem::take(&mut page.told),
+        });
+    }
+    Ok(out)
 }
 
 // ---------- a page driven by looking at it ----------
