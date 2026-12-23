@@ -409,6 +409,8 @@ Mockups run in a locked-down frame with no network and no access to Forge.
 
 You can also just ask: "every weekday at 7am, summarise …" sets up a schedule (an Allow / Refuse card asks you first), and "remember that …" saves a fact to memory. Tasks can also list Forge's schedules and change one (its time, what it asks, or pause it), so an epic step that says "replace the placeholder schedule" changes it instead of adding a second one; every change asks you first. Planning an epic never adds a schedule: a step does that. The chips above the Home ask box (**Remember**, **Schedule**, **Python**, **Search web**) start an ask like that for you.
 
+To be reminded rather than have something done, write "When the design is done, remind me about the tests" or "Remind me to renew the domain tomorrow at 9am" on Home. Forge keeps the note and shows it under **Needs you**, with a notification, when a task or epic finishes, at a time, the next time you ask for something in that project, or at a moment in your own words. It never acts on one. Notes still waiting are under **Coming up**.
+
 The **Schedules** page adds work Forge starts by itself, in one of five kinds:
 
 - **Once**: one run, later ("tonight at 23:30").
@@ -518,6 +520,8 @@ Every finished run writes a short page saying what happened: the model and why i
 ### Memory
 
 Forge remembers facts across tasks: your preferences, how your projects work, decisions made. Each fact is a small Markdown file in a folder on your PC, easy to read, edit or keep in a private git repository of its own. The memory is private. It lives in Forge's data folder by default, or wherever `dir` under `[memory]` points, it is refused inside a project folder, and anything that looks like a key or password is never saved.
+
+After a task you asked for, a model on this PC looks at it once more while the PC is quiet and suggests facts worth keeping under **Worth remembering?** on the task's page, each with the words it rests on. Press **Keep**, **Change…** or **No**; nothing is remembered until you press Keep. It never uses a cloud model. Turn it off under **Settings → Feedback loop**.
 
 ```powershell
 forge memory add "Builds run on the 5090 PC" --type project

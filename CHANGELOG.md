@@ -6,6 +6,14 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 1.2.0 (2026-12-24)
+
+- **Worth remembering?** After a task you asked for, a model on this PC reads what you wrote and what the task's tools showed, and suggests up to three facts that would help later work, such as how you like things done. It is a separate look while the PC is quiet, so the working model isn't distracted and nothing slows down. Each suggestion shows the words it rests on. **Keep** saves it, **Change…** puts it in your own words first, and **No** drops it for good. They show on the task's page and under Library › Memory.
+- Nothing is remembered until you press Keep. A suggestion has to rest on your own words, or for facts about a project, on what a tool on this PC showed: never on a web page or on what the model said. It never uses a cloud model, skips tasks kept out of memory, and stops when twelve suggestions wait for you. Turn it off in Settings › Feedback loop.
+- **Notes that wait for a moment.** Write "When the design is done, remind me about the tests" on Home, and Forge keeps the note and shows it under **Needs you** when that moment comes, with a notification. The moment can be a task or an epic finishing, a time ("tomorrow at 9am"), the next time you ask for something in that project, or something in your own words. Your own words are compared with work that finishes in the project, by title first and then by a model on this PC while it is quiet.
+- A note only ever reminds you. **Ask Forge about it** puts it in the ask box, **Later…** picks another moment, **Not yet** keeps waiting when Forge took other work for the moment you meant, and **Done** ticks it off. Notes still waiting are listed under **Coming up**.
+- **Remind me when this finishes** is on the page of every task and epic still under way, and a model can keep a note for you when you ask for one in a task (its new `remind_me` tool).
+
 ## 1.1.0 (2026-12-24)
 
 - **Done means shown.** When a model says it is finished, Forge now looks at the result itself. What is wrong goes back to the model while it still has the work in mind; what is left shows on the task page under **What Forge looked at itself**, and in the walkthrough.

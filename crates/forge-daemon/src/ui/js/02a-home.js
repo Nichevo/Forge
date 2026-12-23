@@ -225,7 +225,7 @@ async function homeAskCard(here) {
     clipBox.style.display = shown === "task" ? "" : "none";
     star.style.display = shown === "task" || k === "schedule" ? "" : "none";
     // Offered only when that is what you wrote, or you picked it.
-    for (const c of chips) if (c.dataset.kind === "remind") c.hidden = k !== "remind" && guessKind(box.value).kind !== "remind";
+    for (const c of chips) if (c.dataset.kind === "remind") c.style.display = k === "remind" || guessKind(box.value).kind === "remind" ? "" : "none";
     startBtn.textContent = { remind: "Keep it", quick: "Ask", task: "Start", pair: "Start the pair", epic: "Start planning", schedule: "Set it up" }[k];
     const g = guessKind(box.value);
     refill(why, homeKind

@@ -1833,9 +1833,10 @@ body.mini-mode #main { padding: 0; max-width: none; }
 /* Notes that wait for a moment, and facts worth keeping. */
 .moment-pick { display: grid; gap: 8px; }
 .note-card h3 { margin: 0; overflow-wrap: anywhere; }
-.note-line { gap: 10px; align-items: baseline; }
+.note-line { gap: 10px; align-items: baseline; flex-wrap: nowrap; }
 .note-line > span { min-width: 0; overflow-wrap: anywhere; }
-.remind-here { margin: 8px 0 0; }
+.remind-here { margin: 10px 0 12px; }
+.remind-here .note-line { justify-content: flex-start; margin-top: 6px; }
 .remind-here > summary { cursor: pointer; color: var(--accent); width: fit-content; }
 .facts-card { margin-top: 14px; }
 .fact-suggest + .fact-suggest { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; }

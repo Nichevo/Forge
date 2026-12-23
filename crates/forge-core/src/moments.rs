@@ -368,7 +368,16 @@ pub fn describe(store: &Store, n: &WaitingNote) -> String {
             .with_timezone(&Local)
             .format("on %a %-d %b at %-I:%M %P")
             .to_string(),
-        When::Words { text } => text.clone(),
+        // "When the receipt is out" is said mid-sentence.
+        When::Words { text } => {
+            let mut c = text.chars();
+            match (c.next(), text.chars().nth(1)) {
+                (Some(a), Some(b)) if b.is_lowercase() => {
+                    a.to_lowercase().chain(c).collect::<String>()
+                }
+                _ => text.clone(),
+            }
+        }
     }
 }
 
@@ -750,6 +759,17 @@ mod tests {
             When::Task { id: design.id }
         );
         assert_eq!(what("next time I work on this", None), When::NextAsk);
+        let n = add(
+            &store,
+            "the refunds",
+            "shop",
+            &When::Words {
+                text: "When the receipt is out".into(),
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(describe(&store, &n), "when the receipt is out");
         // Two pieces of work fit: it stays in words.
         task(&store, "shop", "Design the basket");
         assert_eq!(
