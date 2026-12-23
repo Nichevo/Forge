@@ -108,6 +108,29 @@ pub struct Tracker {
     going: Option<Going>,
 }
 
+/// Folders game stores and launchers install games into. A program run
+/// from one counts as a game even when it's windowed and light on the
+/// graphics card (League of Legends on a big card, say).
+const GAME_FOLDERS: [&str; 8] = [
+    "\\steamapps\\common\\",
+    "\\riot games\\",
+    "\\epic games\\",
+    "\\xboxgames\\",
+    "\\gog galaxy\\games\\",
+    "\\ea games\\",
+    "\\ubisoft game launcher\\games\\",
+    "\\games\\",
+];
+
+/// Whether a program's path is inside a game library folder.
+pub fn in_game_folder(path: &str) -> bool {
+    let p = path.replace('/', "\\").to_lowercase();
+    GAME_FOLDERS.iter().any(|f| p.contains(f))
+        && !p.contains("\\riot client\\")
+        && !p.ends_with("\\leagueclientux.exe")
+        && !p.ends_with("\\leagueclientuxrender.exe")
+}
+
 /// Whether a program's name could be a game.
 pub fn could_be_game(app: &str) -> bool {
     let n = short(app).to_lowercase();
@@ -136,7 +159,8 @@ impl Tracker {
     }
 
     /// Take one look (every two seconds): the programs drawing, whether a
-    /// program is full screen, how busy the GPU is, the hitches since the
+    /// program is full screen (or the one in front runs from a game
+    /// library folder, see [`in_game_folder`]), how busy the GPU is, the hitches since the
     /// last look in each program, and the GPU's temperature and power.
     /// Returns a finished session worth keeping.
     pub fn look(
@@ -471,5 +495,25 @@ mod tests {
         assert!(racer.change.is_none(), "a 1% change is not a change");
         assert_eq!(arena.trend.len(), 3);
         assert!((arena.hitches_per_hour - 2.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn programs_in_game_folders_count_but_launchers_do_not() {
+        assert!(in_game_folder(
+            r"C:\Riot Games\League of Legends\Game\League of Legends.exe"
+        ));
+        assert!(in_game_folder(
+            r"D:\SteamLibrary\steamapps\common\Factorio\bin\x64\factorio.exe"
+        ));
+        assert!(in_game_folder("C:/XboxGames/Forza/Content/forza.exe"));
+        assert!(!in_game_folder(
+            r"C:\Riot Games\Riot Client\RiotClientServices.exe"
+        ));
+        assert!(!in_game_folder(
+            r"C:\Riot Games\League of Legends\LeagueClientUx.exe"
+        ));
+        assert!(!in_game_folder(
+            r"C:\Program Files\Mozilla Firefox\firefox.exe"
+        ));
     }
 }

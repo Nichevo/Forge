@@ -135,7 +135,7 @@ async function pcGames() {
   const drops = d.cards.filter((c) => c.change && c.change.pct < 0);
   return h("div", {},
     h("div", { class: "row spread" }, h("h1", { style: "margin:0" }, "Games"), chips),
-    h("p", { class: "muted" }, "How each game runs, from the frame times Forge reads with PresentMon. A game counts once it's in front, full screen or keeping the graphics card busy, for " + d.min_minutes + " minutes. Frames a second is the usual rate; the 1% low is the slowest frame in a hundred, which is what you feel as stutter."),
+    h("p", { class: "muted" }, "How each game runs, from the frame times Forge reads with PresentMon. A game counts once it's in front for " + d.min_minutes + " minutes and is full screen, keeps the graphics card busy, or runs from a game library folder (Steam, Riot, Epic, Xbox, GOG, EA, Ubisoft, or any folder called Games). Frames a second is the usual rate; the 1% low is the slowest frame in a hundred, which is what you feel as stutter."),
     !watching ? h("div", { class: "card attention" }, "Forge isn't reading frame times yet, so games aren't counted. Set it up on ", h("a", { href: "#/slowdowns" }, "Slowdowns"), ": " + ((d.frames && d.frames.note) || "PresentMon isn't running.")) : "",
     d.playing ? h("div", { class: "card attention" }, h("b", {}, "Playing now: " + d.playing.game), " · " + pcNum(d.playing.fps) + " fps, 1% low " + pcNum(d.playing.low_fps) + " · since " + new Date(d.playing.started).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })) : "",
     drops.map((c) => h("div", { class: "card attention" },

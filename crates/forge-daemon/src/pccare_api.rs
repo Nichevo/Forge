@@ -114,6 +114,8 @@ pub(crate) struct PcNow {
     pub game_log: VecDeque<(DateTime<Utc>, String)>,
     /// What Game time holds now, to give back.
     pub held: Held,
+    /// The program last in front and whether it runs from a game folder.
+    pub front_path: Option<(u32, bool)>,
     loaded: bool,
 }
 
@@ -172,12 +174,37 @@ pub(crate) fn on_reading(shared: &Arc<Shared>, r: &forge_core::resources::Readin
         g.and_then(|g| g.power_w),
     );
     let now = Utc::now();
+    // The program in front counts as a game when it runs from a game
+    // library folder, even windowed and light on the card. Looked up once
+    // per program.
+    let front = live.iter().find(|a| a.front).map(|a| a.pid);
+    let in_library = front.is_some_and(|pid| {
+        let mut pc = shared.pc.locked();
+        if let Some((p, yes)) = pc.front_path {
+            if p == pid {
+                return yes;
+            }
+        }
+        let mut sys = sysinfo::System::new();
+        let id = sysinfo::Pid::from_u32(pid);
+        sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[id]), true);
+        let yes = sys
+            .process(id)
+            .and_then(|p| p.exe())
+            .is_some_and(|e| games::in_game_folder(&e.to_string_lossy()));
+        pc.front_path = Some((pid, yes));
+        yes
+    });
     let (done, started, ended) = {
         let mut pc = shared.pc.locked();
         let was = pc.tracker.playing();
-        let done = pc
-            .tracker
-            .look(now, &live, r.others.fullscreen.is_some(), gpu, hitches);
+        let done = pc.tracker.look(
+            now,
+            &live,
+            r.others.fullscreen.is_some() || in_library,
+            gpu,
+            hitches,
+        );
         let is = pc.tracker.playing();
         (done, !was && is, was && !is)
     };

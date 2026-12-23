@@ -362,7 +362,7 @@ const HELP = {
   ],
   // This PC › Games
   "Your games": [
-    "Each game you played in the range, from PresentMon's frame times. A program counts as a game once it is in front, drawing frames, and full screen or keeping the graphics card busy, for five minutes.",
+    "Each game you played in the range, from PresentMon's frame times. A program counts as a game once it is in front and drawing frames for five minutes, and is full screen, keeps the graphics card 40% busy, or runs from a game library folder (Steam, Riot Games, Epic Games, Xbox, GOG, EA, Ubisoft, or any folder called Games). Frame times need PresentMon set up under This PC › Slowdowns, including the one sign-out after pressing Allow.",
     "**FPS** is the usual frames a second; **1% low** is the slowest frame in a hundred, which is what you feel as stutter. **Hitches an hour** counts the long frames. **This week** compares the last seven days with the time before, when the change is 12% or more.",
     "When a game got slower, Forge lists what changed on the PC in between (drivers first), from This PC › Changes.",
   ],
