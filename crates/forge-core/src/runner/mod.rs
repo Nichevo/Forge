@@ -914,6 +914,13 @@ pub async fn run_task<H: RunHooks>(
         store.add_event(run_id, "source", &json!({"from": "brief", "source": src}))?;
     }
     let mut nudged_split = false;
+    // What Forge looks at itself when the model says it is done. Bench and
+    // trial runs are left alone, so their rounds stay comparable.
+    let mut shown = crate::shown::Shown::new(
+        &fb,
+        !planning && !crate::bench::is_bench(&task) && !crate::grading::is_test_batch(&task),
+        &messages,
+    );
     // How often older steps were cut to fit: each cut makes the server
     // read the conversation afresh (it can't reuse its prompt cache).
     let mut trims = 0usize;
@@ -1198,7 +1205,19 @@ pub async fn run_task<H: RunHooks>(
             }
             let mut reply = match result {
                 Ok(r) => r,
-                Err(e) => break LoopEnd::Failed(format!("{e:#}")),
+                Err(e) => {
+                    // The work was finished and Forge only asked for a fix:
+                    // the answer stands, with what Forge saw under it.
+                    if let Some(answer) = shown.stands_without(&messages) {
+                        store.add_event(
+                            run_id,
+                            "note",
+                            &json!({"fix_not_made": format!("{e:#}")}),
+                        )?;
+                        break LoopEnd::Finished(answer);
+                    }
+                    break LoopEnd::Failed(format!("{e:#}"));
+                }
             };
             // A call written into the answer as text is run as a call.
             if reply.tool_calls.is_empty() && !specs.is_empty() {
@@ -1404,7 +1423,8 @@ pub async fn run_task<H: RunHooks>(
                 // straight after without trying is not asked again.
                 if let (Some(cmd), Some(w)) = (loop_check.as_ref(), ws.as_ref()) {
                     let tried = fix_asked_at.is_none_or(|a| steps > a + 1);
-                    if fix_rounds < MAX_FIX_ROUNDS && tried {
+                    let passed_already = shown.words_only && checked_in_run.is_some();
+                    if fix_rounds < MAX_FIX_ROUNDS && tried && !passed_already {
                         hooks.event("check", &json!({"command": cmd, "in_run": true}));
                         let c = Box::pin(crate::checks::run_where(&toolbox, &w.path, cmd)).await;
                         store.add_event(
@@ -1428,6 +1448,55 @@ pub async fn run_task<H: RunHooks>(
                             continue;
                         }
                     }
+                }
+                // Forge looks at the result itself: quotations and links, the
+                // page it built, the documents it wrote.
+                let request = asked_for(&task, &store.list_notes(task.id)?);
+                let place = crate::shown::Place {
+                    backend,
+                    model: &opts.model,
+                    task: &task,
+                    toolbox: &toolbox,
+                    folder: &ws_path,
+                    data_dir: &env.data_dir,
+                    run_id,
+                    started: run_started,
+                    request: &request,
+                };
+                let (fix, used) = Box::pin(shown.look(
+                    &place,
+                    &visible(&reply.content),
+                    steps + 2 < opts.max_steps,
+                ))
+                .await?;
+                if used.prompt_tokens > 0 {
+                    stats.add(&used);
+                    meter.tokens += used.prompt_tokens + used.completion_tokens;
+                    if cloud {
+                        let model = task.reviewer.as_deref().unwrap_or(&opts.model);
+                        let usd = env.config.cloud.cost(model, &used).unwrap_or(0.0);
+                        store.add_spend(
+                            Some(task.id),
+                            Some(run_id),
+                            backend.name(),
+                            model,
+                            used.prompt_tokens,
+                            used.completion_tokens,
+                            usd,
+                        )?;
+                    }
+                }
+                if let Some(fix) = fix {
+                    store.add_event(
+                        run_id,
+                        "nudge",
+                        &json!({"why": "Forge looked at the result", "saw": shown.report}),
+                    )?;
+                    hooks.event("nudge", &json!({"why": "Forge looked at the result"}));
+                    let ask = ChatMessage::user(fix);
+                    store.add_event(run_id, "message", &serde_json::to_value(&ask)?)?;
+                    messages.push(ask);
+                    continue;
                 }
                 // Finishing with commands still running in the background:
                 // say so once, so it can wait for their result.
@@ -1453,7 +1522,7 @@ pub async fn run_task<H: RunHooks>(
                     messages.push(ask);
                     continue;
                 }
-                break LoopEnd::Finished(reply.content);
+                break LoopEnd::Finished(shown.whole_answer(reply.content));
             }
             reply.tool_calls
         };
@@ -1712,8 +1781,6 @@ pub async fn run_task<H: RunHooks>(
                         let mut flagged: Option<String> = None;
                         if decision == Decision::Allow {
                             if let Some(rule) = toolbox.guard.allowed_by_rule(&actions) {
-                                let model_why =
-                                    crate::explain::reason(&call.arguments, &said_before);
                                 // What Forge read in the code it runs, so the
                                 // check model judges the script, not just its name.
                                 let read = crate::explain::details(
@@ -1721,31 +1788,39 @@ pub async fn run_task<H: RunHooks>(
                                     toolbox.guard.workspace(),
                                     toolbox.undo(),
                                 );
-                                match crate::screen::opinion(
+                                match crate::screen::look(
                                     &env.config,
                                     &env.secrets,
-                                    &format!("{}\n{}", task.title, task.spec),
+                                    &crate::screen::Asked::of(store, &task),
                                     &with_code_note(&desc, &read.script),
                                     &format!(
                                         "your rules would let it run without asking ({})",
                                         rule.label()
                                     ),
-                                    &model_why,
                                 )
                                 .await
                                 {
-                                    Some((o, model)) if o.verdict == "suspicious" => {
+                                    crate::screen::Look::Said(o, model)
+                                        if o.verdict == "suspicious" =>
+                                    {
                                         flagged = Some(o.line(&model));
                                         decision = Decision::Ask(format!(
                                         "your rules would let it run without asking ({}), but the second opinion flagged it",
                                         rule.label()
                                     ));
                                     }
-                                    other => {
-                                        auto = Some((
-                                            rule,
-                                            other.map(|(o, m)| o.line(&m)).unwrap_or_default(),
+                                    // No answer is never a yes.
+                                    crate::screen::Look::NoAnswer(why) if !rule.stands_alone() => {
+                                        decision = Decision::Ask(format!(
+                                            "your rules would let it run without asking ({}), but the check model gave no answer ({why})",
+                                            rule.label()
                                         ));
+                                    }
+                                    crate::screen::Look::Said(o, m) => {
+                                        auto = Some((rule, o.line(&m)));
+                                    }
+                                    crate::screen::Look::Off | crate::screen::Look::NoAnswer(_) => {
+                                        auto = Some((rule, String::new()));
                                     }
                                 }
                             }
@@ -1767,14 +1842,12 @@ pub async fn run_task<H: RunHooks>(
                                 .iter()
                                 .all(|c| rules.for_model(c, toolbox.guard.workspace()))
                         {
-                            let model_why = crate::explain::reason(&call.arguments, &said_before);
-                            if let Some((o, model)) = crate::screen::opinion(
+                            if let crate::screen::Look::Said(o, model) = crate::screen::look(
                             &env.config,
                             &env.secrets,
-                            &format!("{}\n{}", task.title, task.spec),
+                            &crate::screen::Asked::of(store, &task),
                             &desc,
                             "Forge can't tell what this command does, so your rules let the check model decide",
-                            &model_why,
                         )
                         .await
                         {
@@ -1846,10 +1919,9 @@ pub async fn run_task<H: RunHooks>(
                                 } else if let Some(o) = crate::screen::second_opinion(
                                     &env.config,
                                     &env.secrets,
-                                    &format!("{}\n{}", task.title, task.spec),
+                                    &crate::screen::Asked::of(store, &task),
                                     &with_code_note(&desc, &details.script),
                                     &why,
-                                    &details.why,
                                 )
                                 .await
                                 {
@@ -2140,6 +2212,7 @@ pub async fn run_task<H: RunHooks>(
                     }
                 }
             }
+            shown.note(&call.name, &call.arguments, &result);
             // The same call with the same result, again and again: stuck.
             let mut result = result;
             let same = repeats.note(&call.name, &call.arguments, &result);
@@ -2434,6 +2507,16 @@ pub async fn run_task<H: RunHooks>(
                 store.add_event(run_id, "proof", &serde_json::to_value(&p)?)?;
                 hooks.event("proof", &json!({"summary": p.summary()}));
             }
+            // What Forge saw of the result itself. A page that does not
+            // open, or a document nobody can, is not done.
+            if !shown.report.is_empty() {
+                store.add_event(
+                    run_id,
+                    crate::shown::EVENT,
+                    &serde_json::to_value(&shown.report)?,
+                )?;
+                hand_back_unshown(store, &task, &shown.report, &mut outcome)?;
+            }
             // 1. The project's own check, 2. the alignment review by a
             // different model, 3. commit, merge and push as far as allowed.
             check = Box::pin(final_check(
@@ -2591,6 +2674,46 @@ pub const KEEP_LOADED: &str = "30m";
 /// Times a run hands a failing check back to the model to fix, before the
 /// task is handed back.
 pub const MAX_FIX_ROUNDS: usize = 3;
+
+/// Everything you asked of a task: its title and ask, and what you wrote
+/// to it since.
+fn asked_for(task: &Task, notes: &[Note]) -> String {
+    let mut out = format!("{}\n{}", task.title.trim(), task.spec.trim());
+    for n in notes.iter().filter(|n| {
+        n.author == "you" && matches!(n.kind.as_str(), "correction" | "answer" | "message")
+    }) {
+        out.push_str(&format!("\n\nLater: {}", n.body.trim()));
+    }
+    out
+}
+
+/// Hand the task back when what Forge saw says it is not done. Once: a
+/// second try with the same fault is left to you, with a note saying so.
+fn hand_back_unshown(
+    store: &Store,
+    task: &Task,
+    report: &crate::shown::Report,
+    outcome: &mut Outcome,
+) -> Result<()> {
+    let Some(why) = report.stops().filter(|_| *outcome == Outcome::Done) else {
+        return Ok(());
+    };
+    let before = store
+        .list_notes(task.id)?
+        .iter()
+        .any(|n| n.kind == "hand-back" && n.body.starts_with(crate::shown::HANDED));
+    if before {
+        store.add_note(
+            task.id,
+            "forge",
+            "message",
+            &format!("Still the same after another try. {why}"),
+        )?;
+    } else {
+        *outcome = Outcome::HandedBack(why);
+    }
+    Ok(())
+}
 
 /// The action for the check model, with what Forge read in its code.
 fn with_code_note(desc: &str, script: &str) -> String {

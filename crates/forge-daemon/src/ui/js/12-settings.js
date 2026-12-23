@@ -379,6 +379,9 @@ async function feedbackSettings() {
   const [proof, proofL] = box("Proof before done: models write what \"done\" means first and give evidence for each line", s.proof);
   const [guess, guessL] = box("Run the usual check (cargo test, npm test, pytest, go test) when a project sets none, where the task may run it", s.guess_check);
   const [fresh, freshL] = box("When a check passes, run it again on a fresh copy of the task's branch (git projects), so leftovers can't make it pass", s.fresh_check !== false);
+  const [cites, citesL] = box("Look for an answer's quotations and links in what the task read, and send back any that aren't there", s.check_sources !== false);
+  const [pages, pagesL] = box("Open a web page the task built or changed, on a phone's and a desktop's width, light and dark, before it counts as done", s.check_pages !== false);
+  const [docs, docsL] = box("Read a document the task wrote back from its file and compare it with what you asked", s.read_back !== false, "The comparing model sees only your request and the file, never what the working model said about it");
   const [last, lastL] = box("After a hand-back, tell the next try what the last one did", s.last_try);
   const [gaps, gapsL] = box("Note tools models reach for and don't have (adds request_tool to tasks)", s.tool_gaps);
   const [lb, lbL] = box("Look back over past tasks once a week, while the PC is idle", s.lookback);
@@ -388,7 +391,7 @@ async function feedbackSettings() {
   const always = r.skills.map((k) => { const c = h("input", { type: "checkbox", checked: s.always.includes(k) }); c.dataset.skill = k; return c; });
   return h("div", { class: "card" },
     h("h3", { style: "margin-top:0" }, "Inside a task"),
-    proofL, guessL, freshL, lastL, gapsL,
+    proofL, guessL, freshL, citesL, pagesL, docsL, lastL, gapsL,
     h("h3", { style: "margin-top:18px" }, "Across tasks"),
     lbL, lessonsL,
     h("h3", { style: "margin-top:18px" }, "Asking Claude"),
@@ -399,7 +402,7 @@ async function feedbackSettings() {
     h("div", { class: "row small", style: "gap:14px;flex-wrap:wrap" }, always.map((c) => h("label", { class: "row", style: "gap:6px" }, c, c.dataset.skill))),
     h("div", { class: "row", style: "margin-top:12px" },
       h("button", { class: "primary", onclick: act(() => api("POST", "/api/feedback/settings", {
-        proof: proof.checked, guess_check: guess.checked, fresh_check: fresh.checked, last_try: last.checked, tool_gaps: gaps.checked,
+        proof: proof.checked, guess_check: guess.checked, fresh_check: fresh.checked, check_sources: cites.checked, check_pages: pages.checked, read_back: docs.checked, last_try: last.checked, tool_gaps: gaps.checked,
         lookback: lb.checked, lessons: lessons.checked, ask_claude: ask.checked,
         low_score: Number(low.value) || 6, always: always.filter((c) => c.checked).map((c) => c.dataset.skill),
       }), "Saved") }, "Save")));
@@ -450,7 +453,7 @@ async function commandRulesCard() {
     toggle("ask_model", "Let the check model decide the rest", "A command Forge can't read that stays in the task folder and uses nothing harmful goes to the check model below. If it says the command fits the task, it runs; otherwise you are asked as usual. Needs a check model."),
     h("h3", {}, "Safety check"),
     h("p", { class: "small" }, c.screen_model
-      ? ["Each command let through is also shown to ", h("strong", {}, c.screen_model), " first. If it looks risky or off-task, it comes back to you as an approval card instead."]
+      ? ["Each command let through is also shown to ", h("strong", {}, c.screen_model), " first. If it looks risky or off-task, it comes back to you as an approval card instead. It sees your own words and the command, never the working model's reasons, so nothing the model read on the web can talk it round. If it gives no answer, commands that change files or run Python ask you."]
       : h("span", { class: "muted" }, "Set [screen] model in forge.toml to have a local model look at each command before it runs without asking; one that looks risky comes back to you.")),
     h("h3", {}, "Ran without asking"),
     c.log.length
@@ -672,7 +675,7 @@ async function taskToolsCard() {
       : h("p", { class: "muted small" }, "None found. Install Claude Code, Codex, Gemini CLI, aider or opencode (Forge finds them on the PATH), or add [[delegates]] to forge.toml. Tasks that may run commands can hand work to them, and Continue with another on a task page can give a whole task to one. They use your own sign-in and plan for that tool."),
     h("h3", {}, "Second opinion on approvals"),
     h("p", { class: "small" }, t.screen_model
-      ? ["A local model, ", h("strong", {}, t.screen_model), ", reads each action that needs your OK and says on the card whether it looks like what the task needs. You still decide."]
+      ? ["A local model, ", h("strong", {}, t.screen_model), ", reads each action that needs your OK and says on the card whether it looks like what you asked for. It sees your own words and the action, never the working model's reasons. You still decide."]
       : h("span", { class: "muted" }, "Off. Set [screen] model in forge.toml to have a local model look over actions before you approve them.")));
 }
 

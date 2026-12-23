@@ -34,6 +34,14 @@ pub struct FeedbackSettings {
     /// copy of the branch (the changes plus new files, nothing left over),
     /// so work that only passes thanks to leftovers is caught.
     pub fresh_check: bool,
+    /// Look for an answer's quotations and links in what the run read.
+    pub check_sources: bool,
+    /// Open a web page the task built or changed, on a phone's and a
+    /// desktop's width, before it counts as done.
+    pub check_pages: bool,
+    /// Read a document the task wrote back from its file and compare it
+    /// with the request.
+    pub read_back: bool,
     /// After a hand-back, tell the next try what the last one did.
     pub last_try: bool,
     /// Note tools models reach for and do not have.
@@ -58,6 +66,9 @@ impl Default for FeedbackSettings {
             proof: true,
             guess_check: true,
             fresh_check: true,
+            check_sources: true,
+            check_pages: true,
+            read_back: true,
             last_try: true,
             tool_gaps: true,
             lookback: true,

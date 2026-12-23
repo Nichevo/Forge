@@ -1754,3 +1754,247 @@ async fn a_helper_looks_into_a_question_with_a_fresh_window() {
     assert_eq!(helper.data["calls"][0]["name"], "read_file");
     assert!(helper.data["tokens"].as_u64().unwrap() > 0);
 }
+
+/// A project folder the task may write in, and a task in it.
+fn writing_task(name: &str, title: &str) -> (Store, Env, forge_core::store::Task) {
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir(&format!("{name}-data"));
+    let dir = temp_dir(name);
+    let store = Store::open_in_memory().unwrap();
+    store
+        .set_project("p", Some(&dir.to_string_lossy()), None)
+        .unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: title.into(),
+            profile: Some("builder".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    (store, env, task)
+}
+
+fn shown(store: &Store, run: i64) -> forge_core::shown::Report {
+    forge_core::shown::Report::of(&store.list_events(run).unwrap()).expect("a shown event")
+}
+
+#[tokio::test]
+async fn an_invented_quotation_goes_back_once_and_the_fixed_answer_stands() {
+    const J: &str = "application/x-ndjson";
+    let (url, seen) = scripted_server(vec![
+        (
+            J,
+            tool_chunk("write_file", serde_json::json!({"path":"notes.log","content":"The kererū is the only bird that can swallow the largest native fruit."})),
+        ),
+        (
+            J,
+            tool_chunk("read_document", serde_json::json!({"path":"notes.log"})),
+        ),
+        (
+            J,
+            final_chunk("It says “the kererū is the only bird that eats every kind of fruit”. See https://birds.nz/made-up."),
+        ),
+        (
+            J,
+            final_chunk("It says “the kererū is the only bird that can swallow the largest native fruit”."),
+        ),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let (mut store, env, task) = writing_task("quotes", "What do my notes say?");
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert!(report.output.contains("largest native fruit"));
+    let asked = seen.lock().unwrap().last().unwrap().clone();
+    assert!(
+        asked.contains("eats every kind of fruit") && asked.contains("birds.nz/made-up"),
+        "the model is told what was not found"
+    );
+    let r = shown(&store, report.run_id);
+    assert_eq!(r.sources.quotes.len(), 1);
+    assert!(r.sources.quotes[0].found, "{r:?}");
+}
+
+#[tokio::test]
+async fn a_document_is_read_back_and_compared_with_the_ask_only() {
+    const J: &str = "application/x-ndjson";
+    let (url, seen) = scripted_server(vec![
+        (
+            J,
+            tool_chunk(
+                "write_file",
+                serde_json::json!({"path":"tips.md","content":"# Tips\n1. Rest"}),
+            ),
+        ),
+        (J, final_chunk("I wrote all three tips, as asked.")),
+        // The comparing model: which models are loaded, then its answer.
+        ("application/json", r#"{"models":[]}"#.to_string()),
+        (J, final_chunk("{\"missing\": [\"two of the three tips\"]}")),
+        (
+            J,
+            tool_chunk(
+                "write_file",
+                serde_json::json!({"path":"tips.md","content":"# Tips\n1. Rest\n2. Eat\n3. Walk"}),
+            ),
+        ),
+        (J, final_chunk("Now all three tips are there.")),
+        ("application/json", r#"{"models":[]}"#.to_string()),
+        (J, final_chunk("{\"missing\": []}")),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let (mut store, env, task) = writing_task("tips", "Write three tips in tips.md");
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let sent = seen.lock().unwrap().clone();
+    assert!(sent[3].contains("Write three tips") && sent[3].contains("1. Rest"));
+    assert!(
+        !sent[3].contains("I wrote all three tips"),
+        "the comparing model never sees what the worker said"
+    );
+    assert!(sent[4].contains("two of the three tips"));
+    let r = shown(&store, report.run_id);
+    assert!(r.docs[0].compared && r.docs[0].fine(), "{r:?}");
+}
+
+#[tokio::test]
+async fn a_page_that_stays_broken_hands_the_task_back_once() {
+    if forge_core::browser::find_browser(None).is_none() {
+        return; // no browser on this machine
+    }
+    const J: &str = "application/x-ndjson";
+    let bad = "<!doctype html><meta name=\"viewport\" content=\"width=device-width\"><h1>Shop</h1><script>start()</script>";
+    let tries = || {
+        vec![
+            (J, final_chunk("The page is done.")),
+            (J, final_chunk("Fixed.")),
+            (J, final_chunk("Fixed now.")),
+        ]
+    };
+    let mut script = vec![(
+        J,
+        tool_chunk(
+            "write_file",
+            serde_json::json!({"path":"shop.html","content":bad}),
+        ),
+    )];
+    script.extend(tries());
+    script.push((
+        J,
+        tool_chunk(
+            "write_file",
+            serde_json::json!({"path":"shop.html","content":bad}),
+        ),
+    ));
+    script.extend(tries());
+    let (url, seen) = scripted_server(script).await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let (mut store, env, task) = writing_task("shop", "Build a shop page");
+    let mut outcomes = Vec::new();
+    for _ in 0..2 {
+        let report = run_task(
+            &mut store,
+            &env,
+            &client,
+            task.id,
+            &RunOptions::new("m"),
+            &mut Unattended(|_: &str| {}),
+        )
+        .await
+        .unwrap();
+        let r = shown(&store, report.run_id);
+        assert!(
+            r.pages[0].broken[0].contains("start is not defined"),
+            "{r:?}"
+        );
+        assert_eq!(r.pages[0].shots.len(), 4);
+        outcomes.push(report.outcome);
+    }
+    assert!(
+        matches!(&outcomes[0], Outcome::HandedBack(w) if w.contains("start is not defined")),
+        "{outcomes:?}"
+    );
+    // The same fault on the next try is left to the person, with a note.
+    assert_eq!(outcomes[1], Outcome::Done);
+    assert!(store
+        .list_notes(task.id)
+        .unwrap()
+        .iter()
+        .any(|n| n.body.starts_with("Still the same after another try.")));
+    assert!(seen.lock().unwrap()[2].contains("phone's width"));
+}
+
+#[tokio::test]
+async fn a_finished_answer_stands_when_the_server_fails_on_the_fix() {
+    const J: &str = "application/x-ndjson";
+    let note = || {
+        (
+            J,
+            tool_chunk(
+                "write_file",
+                serde_json::json!({"path":"notes.log","content":"The tui sings at dawn, and again at dusk."}),
+            ),
+        )
+    };
+    let read = (
+        J,
+        tool_chunk("read_document", serde_json::json!({"path":"notes.log"})),
+    );
+    let made_up = (
+        J,
+        final_chunk("It says “the tui sings all night long in every season”."),
+    );
+    // The server is gone when Forge asks for the fix.
+    let (url, _) = scripted_server(vec![note(), read.clone(), made_up.clone()]).await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let (mut store, env, task) = writing_task("stands", "What do my notes say?");
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert!(report.output.contains("all night long"));
+    let r = shown(&store, report.run_id);
+    assert!(!r.sources.quotes[0].found, "what is wrong still shows");
+
+    // Gone once the model has begun on the fix: the run failed.
+    let (url, _) = scripted_server(vec![note(), read, made_up, note()]).await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let (mut store, env, task) = writing_task("half-way", "What do my notes say?");
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(report.outcome, Outcome::Failed(_)), "{report:?}");
+}

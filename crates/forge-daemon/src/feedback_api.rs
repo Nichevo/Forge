@@ -129,22 +129,23 @@ pub async fn replay(State(shared): State<Arc<Shared>>) -> ApiResult {
     Ok(Json(json!({"batch": batch, "queued": n})))
 }
 
-/// For the task page: the proof of its newest finished run, and the Ask
+/// For the task page: the proof of its newest finished run, what Forge
+/// looked at itself, and the Ask
 /// Claude suggestion that is open (or, before it first runs, one for work
 /// that is hard for the local models).
 pub fn for_task(shared: &Shared, store: &Store, task: &Task) -> anyhow::Result<Value> {
     let mut proof = Value::Null;
+    let mut shown = Value::Null;
     if let Some(run) = store
         .list_runs(Some(task.id))?
         .into_iter()
         .max_by_key(|r| r.id)
     {
-        if let Some(e) = store
-            .list_events(run.id)?
-            .into_iter()
-            .rev()
-            .find(|e| e.kind == "proof")
-        {
+        let events = store.list_events(run.id)?;
+        if let Some(report) = forge_core::shown::Report::of(&events) {
+            shown = json!({"run": run.id, "report": report});
+        }
+        if let Some(e) = events.into_iter().rev().find(|e| e.kind == "proof") {
             proof = e.data;
         }
     }
@@ -155,7 +156,7 @@ pub fn for_task(shared: &Shared, store: &Store, task: &Task) -> anyhow::Result<V
         }
         None => None,
     };
-    Ok(json!({"proof": proof, "ask_claude": open}))
+    Ok(json!({"proof": proof, "shown": shown, "ask_claude": open}))
 }
 
 #[derive(Deserialize)]

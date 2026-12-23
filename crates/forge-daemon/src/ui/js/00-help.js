@@ -6,6 +6,11 @@
 // do and when to use them.
 
 const HELP = {
+  "What Forge looked at itself": [
+    "When a model says it is done, Forge looks for itself rather than take its word. **Quotations** of six words or more are looked for in what the task read. **Links** count as opened only when the task went to that page. A **web page** the task built is opened on a phone's and a desktop's width, light and dark, and its errors are read. A **document** is read back from its file, and a model that sees only your request and the file says what is missing.",
+    "Anything wrong goes back to the model first, so what you see here is what is left. A page that doesn't open or work, or a document that can't be read, hands the task back once.",
+    "Turn any of these off in Settings › Feedback loop.",
+  ],
   "Helpers": [
     "Tasks get a tool, **look_into**: they hand a question to a helper with a fresh, empty context window. The helper can only read (files, searches, web pages, docs, memory), and each thing it does goes through the task's own permissions; anything that would need your OK is skipped and noted. It gives back a short report with where each fact came from.",
     "This keeps the task's own window for the work instead of pages of search results, which matters most for small local models. On a task's page, **How the helper looked** under the step shows its model, calls, time and tokens; its tokens count to the task.",
@@ -188,6 +193,7 @@ const HELP = {
   ],
   "Second opinion on approvals": [
     "Before an approval card reaches you, a local model reads the action and says whether it looks safe, risky or unclear. It's advice only: you still decide.",
+    "It sees what you asked, in your own words, and the action. It never sees the working model's reasons or anything from a web page, so neither can talk it round. For a step of an epic it is told that the step was written by a model, not by you.",
   ],
   "Tools inside tasks": [
     "Extra tools tasks can use: your MCP servers, and coding agents (Aider, opencode) a task can hand work to. Each is off for tasks until you turn it on here.",
