@@ -518,6 +518,12 @@ button.link:hover { text-decoration: underline; }
 .reply { margin-top: 4px; }
 .reply-row { display: flex; gap: 8px; align-items: flex-end; }
 .reply-row textarea { flex: 1; min-height: 44px; }
+/* The suggested next ask waits in grey in the empty box; the line under it
+   goes while you type, without moving what is below. */
+.reply-row textarea.suggested { field-sizing: content; max-height: 40vh; }
+.reply:has(textarea:not(:placeholder-shown)) .next-ask { visibility: hidden; }
+.next-ask:not(:empty) { margin: 2px 0 4px; }
+@media (hover: none) { .key-hint { display: none; } }
 details.runs > summary { cursor: pointer; margin: 24px 0 10px; }
 .msg-stats[hidden] { display: none; }
 .branch-list { margin-top: 8px; }

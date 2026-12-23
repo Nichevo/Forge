@@ -232,7 +232,12 @@ function chatView(t, conv, clamp, live) {
       el.append(h("button", { class: "link small", title: "Every task in this project, or in all projects, follows it from now on", onclick: (e) => ruleEditor(e.target, m.body, t.project) }, "Save as rule"));
     return el;
   });
-  return h("div", { class: "chat" }, items, openCard && !clamp ? null : replyBox(t));
+  return h("div", { class: "chat" }, items, openCard && !clamp ? null : replyBox(t, clamp ? null : lastRunOf(conv)));
+}
+
+function lastRunOf(conv) {
+  const last = conv.filter((m) => m.run && m.who !== "pair").pop();
+  return last ? last.run.run_id : null;
 }
 
 // The research pair's back-and-forth, folded by default: the summary says
@@ -619,7 +624,7 @@ function secs(ms) { const s = ms / 1000; return s >= 90 ? (s / 60).toFixed(1) + 
 // The box under a task's conversation. What sending does depends on where
 // the task is: an answer to its question, a note it reads at its next step,
 // or a follow-up that runs it again with what it said before.
-function replyBox(t) {
+function replyBox(t, run) {
   const running = t.status === "running" || t.status === "checking";
   const asks = t.status === "waiting";
   const forYou = t.backend === "you";
@@ -636,6 +641,7 @@ function replyBox(t) {
   box.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(e); });
   return h("div", { class: "reply" },
     h("div", { class: "reply-row" }, box, micButton(box), h("button", { class: "primary", onclick: send }, asks ? "Answer" : "Send")),
+    nextAskLine(t, run, box),
     h("div", { class: "muted small" },
       asks && forYou ? "A model reads your reply, goes with what you said (defaults for anything you leave out) and finishes the step. Ctrl+Enter sends."
       : asks ? h("span", { class: "row", style: "gap:14px" },

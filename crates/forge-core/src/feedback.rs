@@ -45,6 +45,9 @@ pub struct FeedbackSettings {
     /// After a task you asked for, have a model on this PC suggest facts
     /// worth keeping.
     pub keep_facts: bool,
+    /// After an answer, have a model on this PC suggest what to ask next,
+    /// in grey in the empty reply box.
+    pub next_ask: bool,
     /// After a hand-back, tell the next try what the last one did.
     pub last_try: bool,
     /// Note tools models reach for and do not have.
@@ -73,6 +76,7 @@ impl Default for FeedbackSettings {
             check_pages: true,
             read_back: true,
             keep_facts: true,
+            next_ask: true,
             last_try: true,
             tool_gaps: true,
             lookback: true,

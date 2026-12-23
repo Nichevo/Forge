@@ -109,6 +109,19 @@ pub(crate) async fn choose(
         .or_else(|| shared.env.config.default_model.clone())
 }
 
+/// May a request to this model say how much it thinks? Ollama refuses
+/// `think` for a model that can't.
+pub(crate) fn takes_think(shared: &Shared, backend: &Backend, model: &str) -> bool {
+    backend.config().kind != forge_core::backend::BackendKind::Ollama
+        || forge_core::think::takes_levels(model)
+        || shared.store().ok().is_some_and(|s| {
+            s.list_models(Some(backend.name()))
+                .unwrap_or_default()
+                .iter()
+                .any(|m| m.name == model && m.capabilities.iter().any(|c| c == "thinking"))
+        })
+}
+
 /// Answer the last question in the conversation.
 pub async fn ask(State(shared): State<Arc<Shared>>, Json(b): Json<Ask>) -> ApiResult {
     let turns: Vec<&Turn> = b
@@ -140,15 +153,7 @@ pub async fn ask(State(shared): State<Arc<Shared>>, Json(b): Json<Ask>) -> ApiRe
         });
     }
     let level = b.think.as_deref().and_then(forge_core::think::Level::parse);
-    // Ollama refuses `think` for a model that can't think.
-    let thinks = backend.config().kind != forge_core::backend::BackendKind::Ollama
-        || forge_core::think::takes_levels(&model)
-        || shared.store().ok().is_some_and(|s| {
-            s.list_models(Some(backend.name()))
-                .unwrap_or_default()
-                .iter()
-                .any(|m| m.name == model && m.capabilities.iter().any(|c| c == "thinking"))
-        });
+    let thinks = takes_think(&shared, &backend, &model);
     if let (Some(line), Some(sys)) = (level.and_then(|l| l.instruction()), messages.first_mut()) {
         sys.content.push_str("\n\n");
         sys.content.push_str(line);

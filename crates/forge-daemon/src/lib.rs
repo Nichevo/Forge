@@ -39,6 +39,7 @@ mod metrics;
 mod mockups_api;
 mod models_api;
 mod moments_api;
+mod next_ask_api;
 mod notes_api;
 mod noticed_api;
 mod notices_api;
@@ -281,6 +282,9 @@ pub struct Shared {
     /// service, not for the whole program, so the tests' many services
     /// don't wait on each other's looks.
     pub(crate) noticed_looking: std::sync::atomic::AtomicBool,
+    /// Held while a model is asked for a suggested next ask, so the window
+    /// and the quiet-time loop never both ask for the same answer.
+    pub(crate) next_ask: tokio::sync::Mutex<()>,
     http: reqwest::Client,
 }
 
@@ -442,6 +446,7 @@ impl Shared {
             approvals: Mutex::new(HashMap::new()),
             stepping_aside: Arc::new(Mutex::new(None)),
             noticed_looking: std::sync::atomic::AtomicBool::new(false),
+            next_ask: tokio::sync::Mutex::new(()),
             aside_freed_mb: Mutex::new(0),
             agent_reports: Mutex::new((None, serde_json::Value::Array(Vec::new()))),
             step_aside_list: Mutex::new(Vec::new()),
