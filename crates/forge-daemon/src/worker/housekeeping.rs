@@ -12,6 +12,10 @@ pub(crate) async fn run_schedules(shared: Arc<Shared>) {
         if let Err(e) = fire_due(&shared).await {
             shared.error("schedules", &e);
         }
+        // Notes whose moment has come.
+        if let Err(e) = crate::moments_api::bring_up(&shared).await {
+            shared.error("waiting notes", &e);
+        }
         if let Err(e) = tidy_memory_if_due(&shared, started).await {
             shared.error("memory tidy", &e);
         }

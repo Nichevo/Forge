@@ -307,6 +307,7 @@ pub async fn run(
                         private.then_some(Privacy::Private)
                     },
                     project: String::new(),
+                    ..Default::default()
                 },
                 &env.secrets,
             )?;

@@ -193,6 +193,7 @@ pub async fn terms(State(shared): State<Arc<Shared>>, Json(b): Json<TermsBody>) 
                     pending: false,
                     privacy: None,
                     project,
+                    ..Default::default()
                 },
                 &shared.env.secrets,
             )

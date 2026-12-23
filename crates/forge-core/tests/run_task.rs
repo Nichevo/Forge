@@ -1998,3 +1998,78 @@ async fn a_finished_answer_stands_when_the_server_fails_on_the_fix() {
     .unwrap();
     assert!(matches!(report.outcome, Outcome::Failed(_)), "{report:?}");
 }
+
+#[tokio::test]
+async fn a_model_keeps_a_reminder_and_only_when_asked_to() {
+    const J: &str = "application/x-ndjson";
+    let (url, seen) = scripted_server(vec![
+        (
+            J,
+            tool_chunk(
+                "remind_me",
+                serde_json::json!({"note": "check the tests", "when": "this task finishes"}),
+            ),
+        ),
+        (
+            J,
+            final_chunk("Written. I'll remind you to check the tests."),
+        ),
+        (J, final_chunk("Written.")),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let (mut store, env, task) = writing_task(
+        "remind",
+        "Write a haiku, and when you're done remind me to check the tests",
+    );
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let requests = seen.lock().unwrap().clone();
+    assert!(requests[0].contains("\"remind_me\""), "offered");
+    assert!(requests[1].contains("Kept. Forge will show the person"));
+    let waiting = store.waiting_notes("waiting").unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(
+        waiting[0].when,
+        forge_core::moments::When::Task { id: task.id }
+    );
+    // It is shown once the task has ended, and that is all.
+    let up = forge_core::moments::bring_up_due(&store, chrono::Utc::now()).unwrap();
+    assert_eq!(up.len(), 1);
+    assert_eq!(store.list_tasks(None).unwrap().len(), 1);
+
+    // An ask that says nothing of the sort isn't offered it up front.
+    let other = store
+        .add_task(&NewTask {
+            project: task.project.clone(),
+            title: "Write a haiku about rain".into(),
+            profile: task.profile.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+    run_task(
+        &mut store,
+        &env,
+        &client,
+        other.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    let requests = seen.lock().unwrap().clone();
+    assert!(
+        !requests[2].contains("\"name\":\"remind_me\""),
+        "{}",
+        requests[2]
+    );
+}

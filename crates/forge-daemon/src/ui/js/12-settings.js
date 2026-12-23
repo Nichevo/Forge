@@ -382,6 +382,7 @@ async function feedbackSettings() {
   const [cites, citesL] = box("Look for an answer's quotations and links in what the task read, and send back any that aren't there", s.check_sources !== false);
   const [pages, pagesL] = box("Open a web page the task built or changed, on a phone's and a desktop's width, light and dark, before it counts as done", s.check_pages !== false);
   const [docs, docsL] = box("Read a document the task wrote back from its file and compare it with what you asked", s.read_back !== false, "The comparing model sees only your request and the file, never what the working model said about it");
+  const [facts, factsL] = box("After a task you asked for, have a model on this PC suggest facts worth keeping; nothing is remembered until you press Keep", s.keep_facts !== false, "It runs while the PC is quiet, reads only your own words and what the tools on this PC showed, and never uses a cloud model");
   const [last, lastL] = box("After a hand-back, tell the next try what the last one did", s.last_try);
   const [gaps, gapsL] = box("Note tools models reach for and don't have (adds request_tool to tasks)", s.tool_gaps);
   const [lb, lbL] = box("Look back over past tasks once a week, while the PC is idle", s.lookback);
@@ -393,7 +394,7 @@ async function feedbackSettings() {
     h("h3", { style: "margin-top:0" }, "Inside a task"),
     proofL, guessL, freshL, citesL, pagesL, docsL, lastL, gapsL,
     h("h3", { style: "margin-top:18px" }, "Across tasks"),
-    lbL, lessonsL,
+    lbL, lessonsL, factsL,
     h("h3", { style: "margin-top:18px" }, "Asking Claude"),
     askL,
     !r.cloud && h("p", { class: "muted small" }, "No cloud backend is set under [cloud] in forge.toml, so nothing is suggested yet."),
@@ -402,7 +403,7 @@ async function feedbackSettings() {
     h("div", { class: "row small", style: "gap:14px;flex-wrap:wrap" }, always.map((c) => h("label", { class: "row", style: "gap:6px" }, c, c.dataset.skill))),
     h("div", { class: "row", style: "margin-top:12px" },
       h("button", { class: "primary", onclick: act(() => api("POST", "/api/feedback/settings", {
-        proof: proof.checked, guess_check: guess.checked, fresh_check: fresh.checked, check_sources: cites.checked, check_pages: pages.checked, read_back: docs.checked, last_try: last.checked, tool_gaps: gaps.checked,
+        proof: proof.checked, guess_check: guess.checked, fresh_check: fresh.checked, check_sources: cites.checked, check_pages: pages.checked, read_back: docs.checked, keep_facts: facts.checked, last_try: last.checked, tool_gaps: gaps.checked,
         lookback: lb.checked, lessons: lessons.checked, ask_claude: ask.checked,
         low_score: Number(low.value) || 6, always: always.filter((c) => c.checked).map((c) => c.dataset.skill),
       }), "Saved") }, "Save")));

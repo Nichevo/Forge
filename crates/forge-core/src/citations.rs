@@ -422,7 +422,7 @@ fn pieces(quote: &str) -> Vec<String> {
 /// Letters and numbers only, in lower case with single spaces, so quote
 /// marks, dashes, bold and line breaks make no difference. The address of a
 /// Markdown link goes, its words stay.
-fn plain_words(text: &str) -> String {
+pub(crate) fn plain_words(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     let mut gap = true;

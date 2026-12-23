@@ -33,10 +33,12 @@ pub async fn memory_list(
         .iter()
         .map(|f| {
             let mut v = fact_json(f);
-            // A merge the gardener proposed: the facts it would replace.
-            if let Some(list) = f.source.strip_prefix("tidy:") {
-                v["replaces"] = json!(list
-                    .split(',')
+            // A merge the gardener proposed, or a correction Forge
+            // noticed: the facts it would replace.
+            let old = f.replaced();
+            if !old.is_empty() {
+                v["replaces"] = json!(old
+                    .iter()
                     .filter_map(|id| memory.get(id).ok())
                     .map(|o| json!({"id": o.id, "body": o.body}))
                     .collect::<Vec<_>>());
@@ -119,9 +121,31 @@ pub async fn memory_add(
             pending: false,
             privacy: b.privacy,
             project: b.project,
+            ..Default::default()
         },
         &shared.env.secrets,
     )?;
+    Ok(Json(fact_json(&f)))
+}
+
+#[derive(Deserialize)]
+pub struct Reword {
+    body: String,
+}
+
+/// Put a fact in your own words.
+pub async fn memory_reword(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(id): Path<String>,
+    Json(b): Json<Reword>,
+) -> ApiResult {
+    require_local(&device)?;
+    let store = shared.store()?;
+    let f = shared
+        .env
+        .memory(&store)?
+        .reword(&id, &b.body, &shared.env.secrets)?;
     Ok(Json(fact_json(&f)))
 }
 

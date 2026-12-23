@@ -38,6 +38,7 @@ mod memory_api;
 mod metrics;
 mod mockups_api;
 mod models_api;
+mod moments_api;
 mod notes_api;
 mod noticed_api;
 mod notices_api;
@@ -303,7 +304,9 @@ pub struct Notice {
 /// What a notification is about, finer than its kind, from its title.
 pub(crate) fn notice_topic(title: &str, tags: &str) -> String {
     let t = title.to_lowercase();
-    let topic = if t.starts_with("approve?") {
+    let topic = if t.starts_with("reminder: ") {
+        "reminder"
+    } else if t.starts_with("approve?") {
         "approval"
     } else if t.starts_with("waiting for you") {
         "task-waiting"
@@ -377,6 +380,10 @@ fn notice_kind(tags: &str) -> &'static str {
 /// The page a notification leads to: the task it names, if any.
 fn notice_link(title: &str) -> String {
     let lower = title.to_lowercase();
+    // Your own words, which may name a task: Home shows the note itself.
+    if lower.starts_with("reminder: ") {
+        return "#/".into();
+    }
     if let Some(i) = lower.find("task ") {
         let digits: String = lower[i + 5..]
             .chars()
@@ -717,6 +724,7 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
         tokio::spawn(worker::run_schedules(shared.clone())),
         tokio::spawn(grading_api::run_scoring(shared.clone())),
         tokio::spawn(notes_api::run_notes(shared.clone())),
+        tokio::spawn(moments_api::run_quiet_work(shared.clone())),
         tokio::spawn(bin_api::run_bin(shared.clone())),
         tokio::spawn(feedback_api::run_lookback(shared.clone())),
         tokio::spawn(variety_api::run_variety(shared.clone())),

@@ -243,6 +243,7 @@ pub async fn facts(
                 pending: true,
                 privacy: None,
                 project: project.clone(),
+                ..Default::default()
             },
             &shared.env.secrets,
         );

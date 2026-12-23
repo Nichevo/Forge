@@ -24,6 +24,15 @@ test("saying when it repeats makes a schedule", () => {
   assert.equal(kind("Daily: summarise my inbox"), "schedule");
 });
 
+test("asking to be reminded keeps a note, unless it repeats or is a question", () => {
+  assert.equal(kind("When the design is done, remind me about the tests"), "remind");
+  assert.equal(kind("Remind me to renew the domain tomorrow at 9am"), "remind");
+  assert.equal(kind("don’t let me forget the backups next time"), "remind");
+  assert.equal(kind("Remind me every Monday to water the plants"), "schedule");
+  assert.equal(kind("Remind me what a monad is"), "task");
+  assert.equal(kind("Remind me how git rebase works?"), "quick");
+});
+
 test("a big build or a long list of parts is an epic", () => {
   assert.equal(kind("Build me a recipe app with search and a shopping list"), "epic");
   assert.equal(kind("Do these:\n- one\n- two\n- three\n- four"), "epic");

@@ -56,6 +56,9 @@ impl Client {
             .unwrap();
         (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
     }
+    async fn post_owned(&self, path: String, body: Value) -> (u16, Value) {
+        self.post(&path, body).await
+    }
     async fn post(&self, path: &str, body: Value) -> (u16, Value) {
         let r = self
             .http
@@ -1625,6 +1628,83 @@ async fn home_keeps_usual_asks_and_offers_ones_typed_twice() {
     let (_, h) = c.get("/api/home").await;
     assert_eq!(h["usuals"], json!(["Check disk space", "Morning news"]));
     assert_eq!(h["repeated"], json!([]));
+}
+
+#[tokio::test]
+async fn a_note_waits_for_its_moment_and_is_put_off_or_ticked_off() {
+    use forge_core::store::NewTask;
+    let paths = temp_paths("moments");
+    let (base, shared) = start(paths.clone()).await;
+    let c = local_client(base, &paths).await;
+    let task = shared
+        .store()
+        .unwrap()
+        .add_task(&NewTask {
+            project: "shop".into(),
+            title: "Design the checkout page".into(),
+            spec: "Design it".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .id;
+    // A sentence is taken apart, and its moment tied to the work it names.
+    let (code, n) = c
+        .post(
+            "/api/moments",
+            json!({"text": "When the design is done, remind me about the tests", "project": "shop"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{n}");
+    assert_eq!(n["text"], "the tests");
+    assert_eq!(n["when"], json!({"on": "task", "id": task}));
+    let words = format!("when #{task} Design the checkout page finishes");
+    assert_eq!(n["when_words"], words.as_str());
+    // A moment picked below the box, and one on the task's own page.
+    let (code, t) = c
+        .post(
+            "/api/moments",
+            json!({"text": "remind me to renew the domain", "when": "tomorrow at 9am"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{t}");
+    assert_eq!(t["when"]["on"], "time");
+    let (code, _) = c
+        .post("/api/moments", json!({"text": "the copy", "task": task}))
+        .await;
+    assert_eq!(code, 200);
+    // No moment at all is asked about rather than guessed.
+    let (code, e) = c
+        .post("/api/moments", json!({"text": "remind me about the tests"}))
+        .await;
+    assert_eq!(code, 400);
+    assert!(e["error"].as_str().unwrap().contains("when"), "{e}");
+    let (code, _) = c
+        .post("/api/moments", json!({"text": "x", "task": 999}))
+        .await;
+    assert_eq!(code, 400);
+
+    let (_, s) = c.get("/api/status").await;
+    assert_eq!(s["notes"]["up"], json!([]));
+    assert_eq!(s["notes"]["waiting"].as_array().unwrap().len(), 3);
+
+    let id = n["id"].as_i64().unwrap();
+    let act = |body: Value| c.post_owned(format!("/api/moments/{id}"), body);
+    let (code, up) = act(json!({"act": "now"})).await;
+    assert_eq!((code, up["state"].as_str()), (200, Some("up")), "{up}");
+    let (_, s) = c.get("/api/status").await;
+    assert_eq!(s["notes"]["up"][0]["text"], "the tests");
+    // Its own moment can't come again, so putting it off needs a new one.
+    assert_eq!(act(json!({"act": "wait"})).await.0, 400);
+    let (code, later) = act(json!({"act": "later", "when": "next week"})).await;
+    assert_eq!(code, 200, "{later}");
+    assert_eq!(
+        (later["state"].as_str(), later["when"]["on"].as_str()),
+        (Some("waiting"), Some("time"))
+    );
+    assert_eq!(act(json!({"act": "done"})).await.0, 200);
+    let (_, list) = c.get("/api/moments").await;
+    assert_eq!(list["waiting"].as_array().unwrap().len(), 2);
+    assert_eq!(act(json!({"act": "dance"})).await.0, 400);
 }
 
 #[tokio::test]

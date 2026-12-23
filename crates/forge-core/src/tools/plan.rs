@@ -138,6 +138,12 @@ impl Toolbox {
                 s("note")?;
                 Plan::Act(Vec::new())
             }
+            // Only shown to the person later; it does nothing by itself.
+            crate::moments::TOOL if self.can_remind => {
+                s("note")?;
+                s("when")?;
+                Plan::Act(Vec::new())
+            }
             "list_schedules" => Plan::Act(vec![Action::ListSchedules]),
             "forge_activity" => Plan::Act(Vec::new()),
             "use_specialist" => self.plan_specialist(a)?,

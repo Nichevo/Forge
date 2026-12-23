@@ -65,6 +65,7 @@ pub use bin::*;
 mod oldchats;
 mod pccare;
 mod slowdowns;
+mod waiting_notes;
 mod winlog;
 pub use command_history::*;
 pub use health::*;

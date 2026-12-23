@@ -180,6 +180,8 @@ pub(super) async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "update_checked": *shared.update_checked.locked(),
         "update_when_quiet": *shared.update_when_quiet.locked(),
     });
+    // Notes that wait for a moment, and the ones whose moment came.
+    out["notes"] = crate::moments_api::showing(&store)?;
     // The last notices' ids, so the bell can count the ones not seen.
     out["notice_recent"] = json!(shared
         .notices

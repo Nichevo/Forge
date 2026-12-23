@@ -13,6 +13,7 @@ const ASK_KINDS = [
   ["pair", "Research pair", "Two models go back and forth: one drafts, one reviews, until both rate it complete enough"],
   ["epic", "Plan it as an epic", "A big goal, planned into small steps first"],
   ["schedule", "Repeat it", "Work that repeats: Forge drafts a schedule and you confirm it"],
+  ["remind", "Remind me", "Forge keeps the note and shows it to you when its moment comes; it does nothing else"],
 ];
 const REPEAT_WORDS = /^\s*(every|each|daily|weekly|monthly|hourly|nightly)\b|\bevery\s+(day|weekday|weekend|morning|evening|night|week|month|hour|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d+\s*(minutes?|hours?|days?|weeks?))\b|\beach\s+(morning|evening|night|day|week)\b/i;
 const EPIC_WORDS = /\b(build|create|make|develop|design|write)\b.{0,40}\b(app|application|website|web site|site|game|program|tool|library|service|system|dashboard|api|extension|plugin|bot)\b/i;
@@ -24,6 +25,7 @@ function guessKind(text) {
   const t = String(text || "").trim();
   if (!t) return { kind: "task", why: "" };
   if (REPEAT_WORDS.test(t)) return { kind: "schedule", why: "it says when to repeat" };
+  if (REMIND_WORDS.test(t) && t.length <= 300) return { kind: "remind", why: "it asks to be reminded" };
   const bullets = (t.match(/^\s*([-*•]|\d+[.)])\s/gm) || []).length;
   if (t.length > 600 || bullets >= 4 || (EPIC_WORDS.test(t) && t.length > 40)) return { kind: "epic", why: "it sounds big, with several parts" };
   const asks = t.endsWith("?") || QUESTION_START.test(t);
@@ -163,6 +165,7 @@ async function homeAskCard(here) {
   // What you were typing, so the guess under the box survives a redraw.
   const was = document.querySelector('#main [data-keep="home-ask"]');
   if (was) box.value = was.value;
+  if (askFill) { box.value = askFill; askFill = ""; }
   const task = await taskOptions(here, box);
   const quickModel = select(await modelOptions("Forge picks (a model already loaded if there is one)"), quick.model, { title: "Which model answers", "aria-label": "Which model answers" });
   quickModel.addEventListener("change", () => { quick.model = quickModel.value; });
@@ -175,6 +178,7 @@ async function homeAskCard(here) {
   const where = await spaceChooser("own");
   const webNote = webHint(box, task.role);
   const askProject = askProjectLine(box);
+  const remindWhen = momentPicker("remind-when", "When: as you said it above, or say it here, e.g. when the design is done");
   const panels = {
     quick: h("div", { class: "row small", style: "gap:10px" }, quickModel, quickThink),
     task: h("div", {}, task.el, h("div", { class: "row small", style: "gap:10px;margin-top:6px" }, taskThink)),
@@ -186,6 +190,8 @@ async function homeAskCard(here) {
       h("details", { class: "ask-options" }, h("summary", { class: "small" }, h("span", { class: "muted" }, "Where it works: "), "its own folder and container (change)"), where.el)),
     schedule: h("div", { class: "muted small" }, "Say when in your own words, e.g. every weekday at 7am. Forge drafts the schedule and you confirm it before it is added. Or use the ",
       h("a", { href: "#/schedules" }, "schedule form"), "."),
+    remind: h("div", {}, remindWhen.el,
+      h("div", { class: "muted small", style: "margin-top:6px" }, "Forge shows you the note then, under Needs you. It never starts anything because of one.")),
   };
   const why = h("span", { class: "muted small ask-why" });
   const chips = ASK_KINDS.map(([k, name, say]) => h("button", { type: "button", class: "chip ask-kind", "data-kind": k, title: say, "aria-pressed": "false",
@@ -218,13 +224,15 @@ async function homeAskCard(here) {
     clip.btn.style.display = shown === "task" ? "" : "none";
     clipBox.style.display = shown === "task" ? "" : "none";
     star.style.display = shown === "task" || k === "schedule" ? "" : "none";
-    startBtn.textContent = { quick: "Ask", task: "Start", pair: "Start the pair", epic: "Start planning", schedule: "Set it up" }[k];
+    // Offered only when that is what you wrote, or you picked it.
+    for (const c of chips) if (c.dataset.kind === "remind") c.style.display = k === "remind" || guessKind(box.value).kind === "remind" ? "" : "none";
+    startBtn.textContent = { remind: "Keep it", quick: "Ask", task: "Start", pair: "Start the pair", epic: "Start planning", schedule: "Set it up" }[k];
     const g = guessKind(box.value);
     refill(why, homeKind
       ? h("span", {}, "You picked this. ", h("button", { type: "button", class: "link small", onclick: () => { homeKind = ""; update(); } }, "Let Forge pick"))
       : box.value.trim() && g.why ? "Forge's guess: " + g.why + "." : "");
   }
-  box.addEventListener("input", update);
+  box.addEventListener("input", () => { if (!box.value.trim()) askNote = 0; update(); });
   task.onMinds((v) => { if (v === "pair") homeKind = "pair"; else if (kindNow() === "pair") homeKind = "task"; update(); });
   const start = (queue) => act(async () => {
     const text = box.value.trim();
@@ -232,6 +240,13 @@ async function homeAskCard(here) {
     if (!text) throw new Error(k === "quick" ? "Ask something first." : "Say what you want done first.");
     const title = text.split("\n")[0].slice(0, 80);
     let r;
+    if (k === "remind") {
+      r = await api("POST", "/api/moments", { text, when: remindWhen.value() || null, project: askProject.project() });
+      box.value = ""; homeKind = ""; remindWhen.clear(); askProject.reset();
+      render();
+      return { said: "Kept: " + r.text + ", " + momentWords(r) };
+    }
+    noteAsked();
     if (k === "quick") {
       box.value = ""; homeKind = "";
       return sendQuick(text);
@@ -276,6 +291,7 @@ async function homeAskCard(here) {
         h("p", {}, "One box for everything. Type what you want and Forge guesses the kind of ask; press another under the box to change it."),
         h("p", {}, h("b", {}, "Answer now"), ": a quick answer with no tools. ", h("b", {}, "Do it as a task"), ": a model does the work with tools, now or later. ",
           h("b", {}, "Research pair"), ": two models go back and forth, one drafting and one reviewing, until both rate it complete enough (under Options: Agree at, Most rounds, how bold the drafter and how tough the reviewer are, and which models draft and review). Forge never picks this by itself. ", h("b", {}, "Plan it as an epic"), ": a big goal planned into steps first. ", h("b", {}, "Repeat it"), ": Forge drafts a schedule and you confirm it."),
+        h("p", {}, "Write ", h("b", {}, "remind me…"), " and Forge keeps a note instead: \"When the design is done, remind me about the tests\", \"Remind me to renew the domain tomorrow at 9am\". It is shown to you at that moment and nothing else happens."),
         h("p", {}, h("b", {}, "Your usual"), " keeps asks you run often: press one to put it in the box. Asks you typed more than once lately are offered with a +. Ctrl+Enter starts; N or + New brings you here from any page."))),
     box, webNote,
     h("div", { class: "row spread ask-kinds" },
@@ -439,7 +455,8 @@ async function home() {
     // Outside tools (Claude Code, your scripts) that said they need you.
     ...(currentProject ? [] : s.outside || []).filter((x) => x.state === "waiting").map((x) => ({ key: "o:" + x.key, href: "#/ai-tools", tag: "Waiting", title: x.tool, sub: x.note || "Wants you" + ((x.folder || "").split(/[\\/]/).filter(Boolean).length ? " in " + x.folder.split(/[\\/]/).filter(Boolean).pop() : "") })),
   ];
-  const needCount = approvals.length + waiting.length + others.length;
+  const notes = notesUp(s);
+  const needCount = approvals.length + waiting.length + others.length + notes.length;
   // The first two get their buttons right here; the rest open in the Inbox.
   const full = [...approvals.map((a) => ({ a })), ...waiting.filter((t) => !t.proposal).map((t) => ({ t }))].slice(0, 2);
   const shownFull = new Set(full.map((x) => (x.a ? "a:" + x.a.id : "w:" + x.t.id)));
@@ -457,6 +474,7 @@ async function home() {
   const readList = readFiltered(toRead);
   const up = await homeUpcoming();
   const coming = ((up && up.items) || []).filter((i) => inProject(i.project) && !i.skipped).slice(0, 5);
+  const later = notesWaiting(s);
   const noticed = !currentProject && s.noticed ? s.noticed.top || [] : [];
   const g = (s.gpus || [])[0];
   const r = s.reading;
@@ -472,6 +490,7 @@ async function home() {
       h("div", { class: "hb-body" },
         !needCount ? h("div", { class: "muted small" }, "Nothing needs you right now.") : "",
         full.map((x) => x.a ? approvalCard(x.a) : homeWaiting(x.t)),
+        notes.map(noteCard),
         rest.map(line))],
     working: () => [h("h3", {}, "Working now"), link("#/board", "Board"),
       h("div", { class: "hb-body" },
@@ -502,6 +521,7 @@ async function home() {
           h("span", {}, h("b", {}, new Date(i.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })), " ", i.title),
           h("span", { class: "muted" }, i.quiet ? "after quiet hours" : new Date(i.at).toDateString() === new Date().toDateString() ? "today" : new Date(i.at).toLocaleDateString(undefined, { weekday: "short" }))))
           : h("div", { class: "muted small" }, "Nothing scheduled in the next two days."),
+        later.length ? h("div", { class: "hb-next" }, h("div", { class: "muted small" }, "Will remind you"), waitingNotes(later, 4)) : "",
         backgroundLine(s.background))],
     noticed: () => [h("h3", {}, "Forge noticed"), s.noticed && s.noticed.count ? h("span", { class: "count quiet" }, s.noticed.count) : "", link("#/noticed", "All"),
       h("div", { class: "hb-body" },

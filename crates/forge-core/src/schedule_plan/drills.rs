@@ -11,7 +11,7 @@ pub const GUIDE: &str = "Schedules (Forge keeps them itself, not in files):\n\
 - \"When X is out / changes / is ready, do Y\": kind watch, with done_when = X and then = Y. Each check is cheap; Y runs once.\n\
 - \"Until the tests pass\", \"until it's good\": kind rounds, with done_when, check (a command) or min_score.\n\
 - Waiting a few minutes on something during this task (a build, CI, a download): call check_back_later instead of sleeping or polling in a command.\n\
-- Nothing for Forge to do (a reminder for the person): don't make a schedule; say so.\n\
+- Nothing for Forge to do (\"remind me to…\"): not a schedule. Call remind_me if you have it; otherwise say so.\n\
 Every repeating kind needs a way to stop; Forge adds one if you give none. Call list_schedules first so you don't add one that exists.";
 
 /// One made-up request in the weekly practice set: what it asks and the

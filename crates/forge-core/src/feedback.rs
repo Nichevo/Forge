@@ -42,6 +42,9 @@ pub struct FeedbackSettings {
     /// Read a document the task wrote back from its file and compare it
     /// with the request.
     pub read_back: bool,
+    /// After a task you asked for, have a model on this PC suggest facts
+    /// worth keeping.
+    pub keep_facts: bool,
     /// After a hand-back, tell the next try what the last one did.
     pub last_try: bool,
     /// Note tools models reach for and do not have.
@@ -69,6 +72,7 @@ impl Default for FeedbackSettings {
             check_sources: true,
             check_pages: true,
             read_back: true,
+            keep_facts: true,
             last_try: true,
             tool_gaps: true,
             lookback: true,

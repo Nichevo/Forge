@@ -74,6 +74,7 @@ pub(super) async fn add_note(
                     pending: false,
                     privacy: None,
                     project: String::new(),
+                    ..Default::default()
                 },
                 &shared.env.secrets,
             )
