@@ -383,7 +383,7 @@ impl Store {
              LEFT JOIN (SELECT run_id, score FROM grades
                         WHERE id IN (SELECT MAX(id) FROM grades WHERE score IS NOT NULL GROUP BY run_id)) g
                     ON g.run_id = runs.id
-             WHERE outcome IS NOT NULL AND outcome NOT IN ('waiting', 'split') AND (?1 IS NULL OR COALESCE(skill, role, kind) = ?1)
+             WHERE outcome IS NOT NULL AND outcome NOT IN ('waiting', 'split') AND COALESCE(placement, '') <> 'cpu' AND (?1 IS NULL OR COALESCE(skill, role, kind) = ?1)
              GROUP BY 1, 2, 3
              ORDER BY 3, 2",
         )?;
@@ -411,6 +411,52 @@ impl Store {
                 reviews_failed: n(14)?,
                 graded: n(15)?,
                 grade_total: r.get::<_, Option<f64>>(16)?.unwrap_or(0.0),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Mark runs on `backends` that started between `from` and `to` (None:
+    /// until now) as having run on the `gpu` or the `cpu`. Runs already
+    /// marked are left alone. Returns how many were marked.
+    pub fn mark_run_placement(
+        &self,
+        backends: &[String],
+        from: DateTime<Utc>,
+        to: Option<DateTime<Utc>>,
+        placement: &str,
+    ) -> Result<usize> {
+        let fmt = |t: DateTime<Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Nanos, false);
+        let mut n = 0;
+        for b in backends {
+            n += self.conn.execute(
+                "UPDATE runs SET placement = ?1
+                 WHERE placement IS NULL AND backend = ?2
+                   AND started_at >= ?3 AND (?4 IS NULL OR started_at < ?4)",
+                params![placement, b, fmt(from), to.map(fmt)],
+            )?;
+        }
+        Ok(n)
+    }
+
+    /// Runs on the CPU, by backend and model: how many, how many finished,
+    /// their average speed and when the last one started. They are kept
+    /// out of the scorecards, so a model isn't judged by a stretch when
+    /// Ollama couldn't use the graphics card, and shown as a CPU benchmark.
+    pub fn cpu_runs(&self) -> Result<Vec<CpuRuns>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT COALESCE(backend, ''), model, COUNT(*), SUM(outcome = 'done'),
+                    AVG(tokens_per_second), MAX(started_at)
+             FROM runs WHERE placement = 'cpu' GROUP BY 1, 2 ORDER BY 2",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(CpuRuns {
+                backend: r.get(0)?,
+                model: r.get(1)?,
+                runs: r.get(2)?,
+                done: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                tokens_per_second: r.get(4)?,
+                last: r.get::<_, String>(5)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -636,4 +682,16 @@ impl Store {
         let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+}
+
+/// Runs of one model that ran on the CPU (`Store::cpu_runs`).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct CpuRuns {
+    pub backend: String,
+    pub model: String,
+    pub runs: i64,
+    pub done: i64,
+    pub tokens_per_second: Option<f64>,
+    /// When the last one started, as stored.
+    pub last: String,
 }

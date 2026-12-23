@@ -653,3 +653,55 @@ fn a_broken_query_is_told_apart_from_a_missing_row() {
         .unwrap_err();
     assert!(!is_query_fault(&none));
 }
+
+#[test]
+fn runs_on_the_cpu_are_marked_and_kept_out_of_the_scorecards() {
+    let store = Store::open_in_memory().unwrap();
+    let t = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: "t".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let done = RunResult {
+        outcome: "done".into(),
+        kind: "research".into(),
+        ..Default::default()
+    };
+    let r1 = store.start_run(t.id, "local", "m", None).unwrap();
+    store.set_run_result(r1, &done).unwrap();
+    let r2 = store.start_run(t.id, "local", "m", None).unwrap();
+    store.set_run_result(r2, &done).unwrap();
+    let other = store.start_run(t.id, "office-pc", "m", None).unwrap();
+    store.set_run_result(other, &done).unwrap();
+    // Ollama ran without the card from a minute ago until now.
+    let from = Utc::now() - chrono::Duration::minutes(1);
+    store
+        .conn
+        .execute(
+            "UPDATE runs SET started_at = ?1 WHERE id = ?2",
+            params![(from - chrono::Duration::hours(1)).to_rfc3339(), r1],
+        )
+        .unwrap();
+    let n = store
+        .mark_run_placement(&["local".into()], from, None, "cpu")
+        .unwrap();
+    assert_eq!(n, 1, "only the local run inside the stretch");
+    let cpu = store.cpu_runs().unwrap();
+    assert_eq!(cpu.len(), 1);
+    assert_eq!(
+        (cpu[0].model.as_str(), cpu[0].runs, cpu[0].done),
+        ("m", 1, 1)
+    );
+    let scores = store.scorecards(None).unwrap();
+    let local = scores.iter().find(|s| s.backend == "local").unwrap();
+    assert_eq!(local.runs, 1, "the CPU run doesn't count");
+    // Marked runs stay as they are.
+    assert_eq!(
+        store
+            .mark_run_placement(&["local".into()], from, None, "gpu")
+            .unwrap(),
+        0
+    );
+}

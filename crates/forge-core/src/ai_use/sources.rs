@@ -145,7 +145,7 @@ pub struct LogFinding {
     pub line: String,
 }
 
-fn logfmt<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+pub(crate) fn logfmt<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     let pat = format!("{key}=");
     let mut from = 0;
     while let Some(i) = line[from..].find(&pat) {
