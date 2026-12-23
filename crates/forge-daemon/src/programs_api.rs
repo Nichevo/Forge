@@ -41,7 +41,10 @@ fn docker_bin(shared: &Shared) -> anyhow::Result<String> {
     )
 }
 
-/// Which of `list` run now.
+/// Which of `list` run now. A program whose installer is at work counts
+/// as unknown, so nothing is started under it: after a restart, Ollama
+/// updates itself, and an Ollama started by Forge half-way through can
+/// come up without the graphics card.
 async fn look(shared: &Shared, list: &[Program]) -> HashMap<String, Option<bool>> {
     let names = if list.iter().any(|p| p.kind == Kind::Program) {
         tokio::task::spawn_blocking(bringback::process_names)
@@ -61,7 +64,12 @@ async fn look(shared: &Shared, list: &[Program]) -> HashMap<String, Option<bool>
     list.iter()
         .map(|p| {
             let running = match p.kind {
-                Kind::Program => Some(bringback::process_running(&names, &p.watch)),
+                Kind::Program => {
+                    let on = bringback::process_running(&names, &p.watch);
+                    let installing = !on
+                        && forge_core::ollama_card::installer_running(&names, &p.watch).is_some();
+                    (!installing).then_some(on)
+                }
                 Kind::Container => containers.as_ref().map(|cs| {
                     cs.iter()
                         .any(|c| c.name == p.watch.trim() && c.state == "running")

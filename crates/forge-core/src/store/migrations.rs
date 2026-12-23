@@ -802,6 +802,12 @@ CREATE TABLE speed_tests (
 "#;
 
 /// Notes you asked to be shown at a moment to come (see `moments.rs`).
+/// Where each local run ran: `gpu`, `cpu` (Ollama came up without the
+/// graphics card), or NULL when Forge can't tell.
+const MIGRATION_43: &str = r#"
+ALTER TABLE runs ADD COLUMN placement TEXT;
+"#;
+
 const MIGRATION_42: &str = r#"
 CREATE TABLE waiting_notes (
     id           INTEGER PRIMARY KEY,
@@ -821,7 +827,7 @@ CREATE INDEX idx_waiting_notes_state ON waiting_notes(state);
 
 /// Every migration in order; the schema version is how many have run.
 /// Add a new one at the end.
-pub(super) const MIGRATIONS: [&str; 42] = [
+pub(super) const MIGRATIONS: [&str; 43] = [
     MIGRATION_1,
     MIGRATION_2,
     MIGRATION_3,
@@ -864,4 +870,5 @@ pub(super) const MIGRATIONS: [&str; 42] = [
     MIGRATION_40,
     MIGRATION_41,
     MIGRATION_42,
+    MIGRATION_43,
 ];

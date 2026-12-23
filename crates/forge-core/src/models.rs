@@ -288,6 +288,9 @@ pub struct ModelRow {
     /// Share of its runs that finished, with the usual small-sample prior.
     pub score: Option<f64>,
     pub tokens_per_second: Option<f64>,
+    /// Runs that ran on the CPU because Ollama couldn't use the graphics
+    /// card, kept apart from `runs`' figures as a benchmark.
+    pub cpu: Option<crate::store::CpuRuns>,
     /// A model you or a role pinned, or the default: never suggested for removal.
     pub in_use: bool,
     pub trial: Option<Trial>,
@@ -561,6 +564,7 @@ pub fn assemble(store: &Store, cfg: &ForgeConfig, lives: &[Live]) -> Result<Vec<
         }
     }
     let scores = store.scorecards(None)?;
+    let cpu_runs = store.cpu_runs()?;
     let used = usage(store)?;
     let keep = models_in_use(store, cfg)?;
     let trials = trials(store)?;
@@ -647,6 +651,10 @@ pub fn assemble(store: &Store, cfg: &ForgeConfig, lives: &[Live]) -> Result<Vec<
                     score: (runs > 0).then(|| (done as f64 + 1.0) / (runs as f64 + 2.0)),
                     tokens_per_second: (!speeds.is_empty())
                         .then(|| speeds.iter().sum::<f64>() / speeds.len() as f64),
+                    cpu: cpu_runs
+                        .iter()
+                        .find(|c| c.backend == live.backend && c.model == m.name)
+                        .cloned(),
                     in_use: keep.contains(&m.name),
                     trial: trials.get(&trial_batch(&live.backend, &m.name)).cloned(),
                     remove: None,
@@ -852,6 +860,7 @@ mod tests {
             leads: Vec::new(),
             score: None,
             tokens_per_second: None,
+            cpu: None,
             in_use: false,
             trial: None,
             remove: None,

@@ -6,6 +6,12 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 1.3.1 (2026-12-24)
+
+- **Ollama stays on the graphics card.** After a restart, Ollama can update itself while Windows signs in. Forge used to see it missing half-way through and start it, and that Ollama came up without the graphics card: every model ran on the CPU, about 35 times slower, with the CPU flat out. Tasks ran into the 60-minute limit, and the PC slowed down so much that Forge kept stepping aside. Forge now waits while a program's installer (such as `OllamaSetup`) is at work.
+- Forge reads what Ollama found each time it started (the "inference compute" lines in its `server.log`). If it started without the card on a PC that has one, Forge restarts the Ollama app once and tells you. If it still can't see the card, Forge tells you to restart Windows or update the graphics driver. If you told Ollama to use the CPU (`CUDA_VISIBLE_DEVICES=-1`), Forge leaves it alone.
+- **Runs on the CPU are marked.** Each run on Ollama on this PC is marked as on the graphics card or on the CPU, from the times Ollama started. Earlier runs are marked too, as far back as Ollama's logs go. Runs on the CPU no longer count towards a model's speed, scores or Forge's picks. Models › Installed models shows them under the speed as **on the CPU**, as a benchmark.
+
 ## 1.3.0 (2026-12-24)
 
 - **A suggested next ask.** After an answer, a model on this PC may write the one message it thinks is most worth sending next: a check worth making, a cost or a risk that hasn't come up, or something the answer left open. It waits in grey in the empty reply box. **Tab** (or the right arrow, or **Use it**) puts it in the box for you to change or send, typing hides it, and nothing is ever sent by itself.

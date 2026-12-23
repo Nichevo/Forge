@@ -74,6 +74,7 @@ pub mod noticed;
 pub mod ocr;
 pub mod oldchats;
 pub mod ollama;
+pub mod ollama_card;
 pub mod openai;
 pub mod outside;
 pub mod pagecheck;
