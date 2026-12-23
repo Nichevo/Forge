@@ -6,6 +6,10 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 1.0.1 (2026-12-23)
+
+- **Windowed games count.** A game played in a window that leaves a big graphics card mostly idle (League of Legends on a 5090, say) wasn't counted on This PC › Games. A program run from a game library folder (Steam, Riot Games, Epic Games, Xbox, GOG, EA, Ubisoft, or any folder called Games) now counts however busy the card is. Launchers, such as the Riot Client and the League client, don't.
+
 ## 1.0.0 (2026-12-23)
 
 - **This PC becomes the place to keep your PC healthy and your games fast.** It opens on a new **Overview**: a checkup every six hours of the settings that quietly hold a PC back, with what to press for each. It checks your main screen runs at its top refresh rate, the power plan, memory running below its rated speed (or at the plain DDR5 default, which usually means XMP or EXPO is off), Game Mode, hardware-accelerated GPU scheduling, background game recording, how long since a restart, TRIM for SSDs, event logs too small to keep history, how many apps start with Windows, an old graphics driver, Resizable BAR, the graphics card's PCIe link, heat and power brakes, drives nearly full, programs that crash over and over (with the missing .NET runtime named, when that's why), and programs holding thousands of connections. **Open** goes to the Windows page; **Fix** runs one command, shown first, and Windows asks you to OK it. Nothing changes without your press, and **Ignore** hides one for good.
