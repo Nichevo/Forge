@@ -1205,7 +1205,19 @@ pub async fn run_task<H: RunHooks>(
             }
             let mut reply = match result {
                 Ok(r) => r,
-                Err(e) => break LoopEnd::Failed(format!("{e:#}")),
+                Err(e) => {
+                    // The work was finished and Forge only asked for a fix:
+                    // the answer stands, with what Forge saw under it.
+                    if let Some(answer) = shown.stands_without(&messages) {
+                        store.add_event(
+                            run_id,
+                            "note",
+                            &json!({"fix_not_made": format!("{e:#}")}),
+                        )?;
+                        break LoopEnd::Finished(answer);
+                    }
+                    break LoopEnd::Failed(format!("{e:#}"));
+                }
             };
             // A call written into the answer as text is run as a call.
             if reply.tool_calls.is_empty() && !specs.is_empty() {

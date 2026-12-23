@@ -8,12 +8,12 @@ Settings › Updates lists the earlier versions with their dates too.
 
 ## 1.1.0 (2026-12-24)
 
-**Done means shown.** When a model says it is finished, Forge now looks at the result itself. What is wrong goes back to the model while it still has the work in mind; what is left shows on the task page under **What Forge looked at itself**, and in the walkthrough.
-
+- **Done means shown.** When a model says it is finished, Forge now looks at the result itself. What is wrong goes back to the model while it still has the work in mind; what is left shows on the task page under **What Forge looked at itself**, and in the walkthrough.
 - **Checked sources.** Every quotation of six words or more is looked for in what the task read, whatever its quote marks and line breaks, and in pieces when it is cut with "…". Each link is matched to the pages the task opened. A quotation that isn't there, or a link that came up nowhere, goes back to the model once: copy the exact words or drop the quote marks, open the page or leave the link out. A link that came up in a search but was never opened is listed as such.
 - **Web page check.** When a task built or changed a web page, Forge opens it in its own browser at a phone's and a desktop's width, light and dark. It reports script and console errors, missing files, an empty page, a page that runs off the side of a phone, a missing viewport tag, and text too close in colour to what is behind it. If the page's own server doesn't answer, or its scripts fail, the step isn't done. Only files in the task's folder and pages on this PC's own address that the task opened itself are looked at.
 - **Documents read back.** Forge reads a Word, Excel, PowerPoint, PDF, Markdown, text or CSV file the task wrote from the file itself. A model in a fresh conversation compares it with what you asked, without seeing what the working model said about it. Something missing goes back once. A project's own text files, such as a README changed alongside code, are left alone unless you asked for them by name.
 - **A safety check that can't be talked round.** The check model now sees what you asked in your own words and the action, and no longer the working model's reasons, which a web page could have shaped. It is told when a step was written by a model rather than you, and never sees the text an outside event brought in. If it is set but gives no answer, commands that change files or run Python ask you. Commands that only read, that you always allow, or that stay in an epic's own container still go ahead.
+- If the model server drops out just as Forge asks for a fix, the finished answer stands, with what Forge saw listed under it.
 - The three checks can be turned off in Settings › Feedback loop. Planning, bench and trial runs are left as they were, so bench rounds stay comparable.
 
 ## 1.0.1 (2026-12-23)

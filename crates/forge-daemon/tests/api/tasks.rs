@@ -877,7 +877,7 @@ async fn mockups_are_kept_commented_on_and_approved() {
     let ollama = fake_ollama(vec![
         call_tool(
             "write_file",
-            json!({"path": "design/settings.html", "content": "<html><head></head><body><button>Save</button></body></html>"}),
+            json!({"path": "design/settings.html", "content": "<html><head><meta name=\"viewport\" content=\"width=device-width\"></head><body><button>Save</button></body></html>"}),
         ),
         say("## Options\nA and B\n## Recommendation\nA\n## Mockup\ndesign/settings.html"),
     ])

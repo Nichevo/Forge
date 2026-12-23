@@ -307,6 +307,20 @@ impl Shown {
         ))
     }
 
+    /// The finished answer, when the model server failed on the very turn
+    /// that asked for a fix. Once the model has begun on the fix, its files
+    /// may be half changed, so then the answer no longer stands.
+    pub fn stands_without(&mut self, messages: &[ChatMessage]) -> Option<String> {
+        let asked = messages
+            .last()
+            .is_some_and(|m| m.role == "user" && m.content.starts_with(&format!("[{HANDED}]")));
+        if asked {
+            self.before.take()
+        } else {
+            None
+        }
+    }
+
     /// The answer to keep. A model asked for a fix sometimes answers only
     /// "Fixed": then the answer before it stands, with that under it.
     pub fn whole_answer(&mut self, answer: String) -> String {

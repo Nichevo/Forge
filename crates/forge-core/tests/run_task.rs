@@ -1942,3 +1942,59 @@ async fn a_page_that_stays_broken_hands_the_task_back_once() {
         .any(|n| n.body.starts_with("Still the same after another try.")));
     assert!(seen.lock().unwrap()[2].contains("phone's width"));
 }
+
+#[tokio::test]
+async fn a_finished_answer_stands_when_the_server_fails_on_the_fix() {
+    const J: &str = "application/x-ndjson";
+    let note = || {
+        (
+            J,
+            tool_chunk(
+                "write_file",
+                serde_json::json!({"path":"notes.log","content":"The tui sings at dawn, and again at dusk."}),
+            ),
+        )
+    };
+    let read = (
+        J,
+        tool_chunk("read_document", serde_json::json!({"path":"notes.log"})),
+    );
+    let made_up = (
+        J,
+        final_chunk("It says “the tui sings all night long in every season”."),
+    );
+    // The server is gone when Forge asks for the fix.
+    let (url, _) = scripted_server(vec![note(), read.clone(), made_up.clone()]).await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let (mut store, env, task) = writing_task("stands", "What do my notes say?");
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert!(report.output.contains("all night long"));
+    let r = shown(&store, report.run_id);
+    assert!(!r.sources.quotes[0].found, "what is wrong still shows");
+
+    // Gone once the model has begun on the fix: the run failed.
+    let (url, _) = scripted_server(vec![note(), read, made_up, note()]).await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let (mut store, env, task) = writing_task("half-way", "What do my notes say?");
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(report.outcome, Outcome::Failed(_)), "{report:?}");
+}
