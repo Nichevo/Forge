@@ -22,6 +22,7 @@ pub(crate) const OFFER_AFTER: i64 = 3;
 pub(crate) fn topic_words(topic: &str) -> String {
     match topic {
         "approval" => "Approvals",
+        "reminder" => "Reminders you asked for",
         "task-waiting" => "Tasks waiting for you",
         "task-done" => "Tasks done",
         "task-important" => "Important results",

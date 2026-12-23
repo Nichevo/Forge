@@ -101,6 +101,7 @@ pub(super) const ACTING_TOOLS: &[&str] = &[
     "create_schedule",
     "update_schedule",
     "remember",
+    "remind_me",
     "change_connection",
 ];
 

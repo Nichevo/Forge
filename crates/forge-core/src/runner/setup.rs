@@ -350,6 +350,7 @@ pub(super) async fn set_up_tools(
         .map(|(s, _)| s.plan.kind);
     toolbox.schedule_run = schedule_kind.is_some() && !planning;
     toolbox.can_check_back = !planning;
+    toolbox.can_remind = !planning && !bench && !crate::pair::is_turn(task);
     let stronger: Option<(String, String)> = (fb.ask_claude && !cloud && !planning && !bench)
         .then(|| crate::cloud::escalation(&env.config, store, task).ok())
         .flatten();

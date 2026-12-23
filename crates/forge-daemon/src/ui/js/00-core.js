@@ -313,7 +313,7 @@ function chime(kind) {
 }
 
 // The sort of notification in plain words (the service says the same).
-const NOTICE_TOPICS = { approval: "Approvals", "task-waiting": "Tasks waiting for you", "task-done": "Tasks done", "task-important": "Important results", "task-failed": "Tasks that failed", "your-step": "Steps for you",
+const NOTICE_TOPICS = { approval: "Approvals", reminder: "Reminders you asked for", "task-waiting": "Tasks waiting for you", "task-done": "Tasks done", "task-important": "Important results", "task-failed": "Tasks that failed", "your-step": "Steps for you",
   "epic-done": "Epics done", "epic-stuck": "Epics stuck", "epic-review": "Epic plans to approve", "epic-milestone": "Epic milestones", "epic-budget": "Epic budgets", bench: "Bench rounds", scout: "Model scout",
   "model-trial": "Model trials", "windows-events": "Windows events that need you", slowdowns: "Slowdowns (stutters, strain)", "pc-care": "PC checkup (things to fix)", report: "Morning report", memory: "Memory tidying", update: "Forge updates" };
 function noticeTopicWords(t) { return NOTICE_TOPICS[t] || t; }
@@ -453,7 +453,7 @@ function drawSidebar() {
     status.update_available && !updateWatch ? h("div", {}, h("a", { href: "#/updates" }, "Update to " + status.update_available.version)) : "");
   const approvals = status.pending_approvals || [];
   const asking = new Set(approvals.map((a) => a.task_id));
-  const waiting = approvals.length + (status.waiting || []).filter((t) => !asking.has(t.id)).length + (status.epic_reviews || []).length;
+  const waiting = approvals.length + (status.waiting || []).filter((t) => !asking.has(t.id)).length + (status.epic_reviews || []).length + ((status.notes && status.notes.up) || []).length;
   const badge = (sel, label, n, title) => {
     const a = document.querySelector(sel);
     if (a) refill(a, label, n ? h("span", { class: "count", title }, n) : "");

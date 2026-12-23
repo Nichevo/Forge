@@ -74,7 +74,7 @@ function miniSummary(prefs) {
   const s = status;
   const approvals = s.pending_approvals || [];
   const asking = new Set(approvals.map((a) => a.task_id));
-  const needs = approvals.length + (s.waiting || []).filter((t) => !asking.has(t.id)).length + (s.epic_reviews || []).length;
+  const needs = approvals.length + (s.waiting || []).filter((t) => !asking.has(t.id)).length + (s.epic_reviews || []).length + ((s.notes && s.notes.up) || []).length;
   const running = s.running || [];
   const toRead = (s.to_read || []).slice(0, prefs.results === undefined ? 2 : prefs.results);
   return h("div", { class: "mini-summary" },

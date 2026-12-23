@@ -276,6 +276,7 @@ async function inbox() {
         sub: c.why, lineupCard: c })),
       ...(currentProject ? [] : s.budget_decide || []).map((d) => ({ key: "b:" + d.epic, tag: ["Budget", "risky"], title: "Epic #" + d.epic + " " + d.goal,
         sub: d.paused ? "Paused: its " + d.standing.by + " budget is used up" : Math.round(d.standing.share * 100) + "% of its " + d.standing.by + " budget used", budget: d })),
+      ...notesUp(s).map((n) => ({ key: "note:" + n.id, tag: ["Reminder", "q"], title: n.text, sub: n.up_why || "", at: n.up_at, project: n.project === UNSORTED ? "" : n.project, note: n })),
     ], "Nothing needs you right now."],
     ["To read", readFiltered(toRead).map((t) => ({ key: "r:" + t.id, tag: [t.status === "done" ? "Done" : t.status === "failed" ? "Failed" : "Check", t.status === "done" ? "ok" : "risky"], title: "#" + t.id + " " + t.title, sub: "Finished " + ago(t.updated_at), at: t.updated_at, project: t.project, t, star: true })),
       toRead.length && !readFiltered(toRead).length ? "Nothing here with this filter." : null, undefined, toRead.length > 1 ? readChips(toRead) : null],
@@ -410,6 +411,7 @@ async function inboxPane(it, ctx) {
     return h("div", {}, card, it.t.web_offer && allowWebBanner(it.t), h("div", { class: "row" }, open(it.t.id)));
   }
   if (it.f) return noticedCard(it.f);
+  if (it.note) return noteCard(it.note);
   if (it.scoutModel) return scoutDecideCard(it.scoutModel);
   if (it.budget) return budgetDecideCard(it.budget);
   if (it.lineupCard) return lineupDecideCard(it.lineupCard, (await api("GET", "/api/lineup")).skills);

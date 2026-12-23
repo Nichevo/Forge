@@ -729,6 +729,7 @@ async function task(id, fresh) {
       [t.project, d.skill && d.skill !== "general" && d.skill + " work", t.role && "role " + t.role, d.docs && d.docs.packs && d.docs.packs.length && "docs: " + d.docs.packs.map((p) => p.slug).join(", "), t.model && "model " + t.model, t.backend && "on " + t.backend, t.batch && "playbook " + t.batch, "Python: " + describeSandbox(t.sandbox, !!t.epic_id)]
         .filter(Boolean).join(" · ")),
     actions,
+    !["done", "failed", "cancelled"].includes(t.status) && remindHere("task", t.id, t.project),
     taskToolbar(t, d),
     // Where it runs, its project, Python and model: folded under Setup in
     // Simple, so the answer comes first; open by itself in Deep.
@@ -770,6 +771,7 @@ async function task(id, fresh) {
     !running && d.feedback && d.feedback.ask_claude && askClaudeCard(t, d.feedback.ask_claude),
     !running && await scoreSection(t, runs),
     !running && d.feedback && d.feedback.shown && shownCard(d.feedback.shown),
+    !running && d.feedback && (d.feedback.facts || []).length > 0 && factsCard(d.feedback.facts),
     (() => {
       // The conversation, with what it is doing now and its checklist
       // beside it (under it on a narrow window).

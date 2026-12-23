@@ -1307,7 +1307,9 @@ pub async fn run_task<H: RunHooks>(
             if reply.tool_calls.is_empty() {
                 // Small models often stop with nothing, only thinking, or
                 // "Let me check…" and no tool call. Ask them to carry on.
-                if let Some(why) = unfinished(&reply.content, !specs.is_empty()) {
+                if let Some(why) = unfinished(&reply.content, !specs.is_empty())
+                    .filter(|_| !crate::moments::says_it_kept(&messages, &reply.content))
+                {
                     if nudges < MAX_NUDGES {
                         nudges += 1;
                         store.add_event(run_id, "nudge", &json!({"why": why}))?;
@@ -2082,6 +2084,10 @@ pub async fn run_task<H: RunHooks>(
                                     &call,
                                 )
                                 .await
+                            }
+                            Ok(()) if call.name == crate::moments::TOOL => {
+                                crate::moments::from_call(store, &task, &call.arguments)
+                                    .unwrap_or_else(|e| format!("Error: {e:#}"))
                             }
                             Ok(()) if call.name == "queue_task" => {
                                 queue_task_from_call(store, &task, &opts.model, &call)

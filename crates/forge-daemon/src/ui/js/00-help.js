@@ -6,6 +6,11 @@
 // do and when to use them.
 
 const HELP = {
+  "Worth remembering?": [
+    "After a task you asked for, a model on this PC reads what you wrote and what the task's tools showed, and suggests up to three facts that would help later work: how you like things done, or something true of the project. It runs while the PC is quiet and never uses a cloud model.",
+    "Each one shows the words it rests on. **Keep** saves it to Memory, **Change…** lets you put it in your own words first, and **No** drops it for good: Forge won't suggest it again. A line crossed out above it is the older fact it would replace.",
+    "Nothing is remembered until you press Keep. The same suggestions wait under Library › Memory. Turn this off in Settings › Feedback loop.",
+  ],
   "What Forge looked at itself": [
     "When a model says it is done, Forge looks for itself rather than take its word. **Quotations** of six words or more are looked for in what the task read. **Links** count as opened only when the task went to that page. A **web page** the task built is opened on a phone's and a desktop's width, light and dark, and its errors are read. A **document** is read back from its file, and a model that sees only your request and the file says what is missing.",
     "Anything wrong goes back to the model first, so what you see here is what is left. A page that doesn't open or work, or a document that can't be read, hands the task back once.",
@@ -570,6 +575,7 @@ const HELP = {
   // Home
   "Needs you": [
     "Questions, approvals and choices waiting for you, newest first. The first two have their buttons right here: **Allow** or **Refuse** an action, or answer a question. Press any other line to open it in the Inbox.",
+    "**Reminders** you asked for show here when their moment comes. **Ask Forge about it** puts the note in the ask box, **Later…** picks another moment, **Not yet** keeps waiting when Forge took other work for the moment you meant, and **Done** ticks it off. Forge never acts on a reminder by itself.",
   ],
   "Working now": [
     "What is running on each PC now, with the step it is on and its model, then the next few queued tasks and what each waits for. **Board** shows the same by place, and lets you move waiting work to another PC.",
@@ -594,6 +600,7 @@ const HELP = {
   ],
   "Coming up": [
     "Schedules and tasks set to start later, over the next two days, at your PC's time. A run in your quiet hours waits until they end. The bench or a model trial running at night shows here too, with **Skip tonight**.",
+    "**Will remind you** lists the notes still waiting and what each waits for: a task or an epic finishing, a time, the next time you ask for something in that project, or a moment in your own words. For those, Forge compares the moment with work that finishes in the same project, by title first and then with a model on this PC. Press **×** to drop one.",
   ],
   "Forge noticed": [
     "Problems Forge found that it could fix for you, such as a nearly full drive or a failing schedule. Open **All** for the full list with **Do it** and **Not now**.",

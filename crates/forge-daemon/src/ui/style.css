@@ -1829,3 +1829,13 @@ body.mini-mode #main { padding: 0; max-width: none; }
 .shown-shot { display: grid; gap: 4px; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; }
 .shown-shot img { display: block; height: 130px; width: 208px; object-fit: cover; object-position: top; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
 .shown-shot.phone img { width: 60px; }
+
+/* Notes that wait for a moment, and facts worth keeping. */
+.moment-pick { display: grid; gap: 8px; }
+.note-card h3 { margin: 0; overflow-wrap: anywhere; }
+.note-line { gap: 10px; align-items: baseline; }
+.note-line > span { min-width: 0; overflow-wrap: anywhere; }
+.remind-here { margin: 8px 0 0; }
+.remind-here > summary { cursor: pointer; color: var(--accent); width: fit-content; }
+.facts-card { margin-top: 14px; }
+.fact-suggest + .fact-suggest { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; }

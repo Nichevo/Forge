@@ -162,6 +162,12 @@ pub struct Fact {
     /// Empty for a fact every task may use.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub project: String,
+    /// For a fact Forge noticed: the words it came from.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub said: String,
+    /// The facts it takes the place of once you keep it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaces: Vec<String>,
     #[serde(skip)]
     pub body: String,
 }
@@ -218,10 +224,23 @@ fn mentioned_models(body: &str) -> Vec<String> {
     out
 }
 
+/// A header's `[a, b]` list.
+fn list_of(v: &str) -> Vec<String> {
+    v.trim_matches(['[', ']'])
+        .split(',')
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 impl Fact {
     pub fn render(&self) -> String {
         format!(
-            "---\nid: {}\ntype: {}\nsource: {}\ndate: {}\n{}{}confidence: {}\nstatus: {}\nprivacy: {}\ntags: [{}]\n---\n\n{}\n",
+            "---\nid: {}\ntype: {}\nsource: {}\ndate: {}\n{}{}{}{}confidence: {}\nstatus: {}\nprivacy: {}\ntags: [{}]\n---\n\n{}\n",
             self.id,
             self.kind,
             self.source.replace('\n', " "),
@@ -233,6 +252,16 @@ impl Fact {
                 String::new()
             } else {
                 format!("project: {}\n", self.project.replace('\n', " ").trim())
+            },
+            if self.said.trim().is_empty() {
+                String::new()
+            } else {
+                format!("said: {}\n", one_line(&self.said))
+            },
+            if self.replaces.is_empty() {
+                String::new()
+            } else {
+                format!("replaces: [{}]\n", self.replaces.join(", "))
             },
             self.confidence,
             self.status.as_str(),
@@ -297,6 +326,8 @@ impl Fact {
             privacy: Privacy::Shared,
             confirmed: None,
             project: String::new(),
+            said: String::new(),
+            replaces: Vec::new(),
             body: body.trim_start_matches('-').trim().to_string(),
         };
         let mut privacy = None;
@@ -321,14 +352,9 @@ impl Fact {
                     }
                 }
                 "privacy" => privacy = Some(Privacy::parse(v).unwrap_or(Privacy::Private)),
-                "tags" => {
-                    f.tags = v
-                        .trim_matches(['[', ']'])
-                        .split(',')
-                        .map(|t| t.trim().to_string())
-                        .filter(|t| !t.is_empty())
-                        .collect()
-                }
+                "tags" => f.tags = list_of(v),
+                "said" => f.said = v.to_string(),
+                "replaces" => f.replaces = list_of(v),
                 _ => {}
             }
         }
@@ -338,6 +364,15 @@ impl Fact {
         // Facts written before privacy existed get the default.
         f.privacy = privacy.unwrap_or_else(|| Privacy::default_for(&f.kind, &f.tags));
         Ok(f)
+    }
+
+    /// The facts it takes the place of: a merge the gardener proposed, or
+    /// one that corrects what was kept.
+    pub fn replaced(&self) -> Vec<String> {
+        match self.source.strip_prefix("tidy:") {
+            Some(list) => list.split(',').map(|s| s.trim().to_string()).collect(),
+            None => self.replaces.clone(),
+        }
     }
 
     /// One line for lists and prompts.
@@ -361,6 +396,10 @@ pub struct NewFact {
     pub privacy: Option<Privacy>,
     /// The project it belongs to; empty for every task.
     pub project: String,
+    /// The words it came from, for a fact Forge noticed.
+    pub said: String,
+    /// Facts it takes the place of once you keep it.
+    pub replaces: Vec<String>,
 }
 
 /// Which project is reading memory: facts kept to other projects are left
@@ -443,6 +482,23 @@ pub struct Change {
     pub commit: String,
     pub date: String,
     pub message: String,
+}
+
+/// Is this text fit to keep: short, and with no secret in it?
+fn may_be_kept(body: &str, secrets: &Secrets) -> Result<()> {
+    if body.trim().is_empty() {
+        bail!("there is nothing to remember");
+    }
+    if body.len() > 4000 {
+        bail!("a fact should be short (under 4000 characters); split it up");
+    }
+    if let Some(name) = secrets.contains_secret(body) {
+        bail!("that text contains the secret '{name}'; secrets are never stored in memory");
+    }
+    if crate::secrets::has_key_shape(body) {
+        bail!("that text looks like it contains a key or password; secrets are never stored in memory");
+    }
+    Ok(())
 }
 
 impl Memory {
@@ -690,17 +746,9 @@ impl Memory {
     /// Save a new fact. Refuses secrets; returns the stored fact.
     pub fn add(&self, new: &NewFact, secrets: &Secrets) -> Result<Fact> {
         let body = new.body.trim();
-        if body.is_empty() {
-            bail!("there is nothing to remember");
-        }
-        if body.len() > 4000 {
-            bail!("a fact should be short (under 4000 characters); split it up");
-        }
-        if let Some(name) = secrets.contains_secret(body) {
-            bail!("that text contains the secret '{name}'; secrets are never stored in memory");
-        }
-        if crate::secrets::has_key_shape(body) {
-            bail!("that text looks like it contains a key or password; secrets are never stored in memory");
+        may_be_kept(body, secrets)?;
+        if !new.said.is_empty() {
+            may_be_kept(&new.said, secrets)?;
         }
         let kind = if KINDS.contains(&new.kind.as_str()) {
             new.kind.clone()
@@ -739,6 +787,8 @@ impl Memory {
                 .unwrap_or_else(|| Privacy::default_for(&new.kind, &new.tags)),
             confirmed: None,
             project: new.project.trim().to_string(),
+            said: new.said.trim().to_string(),
+            replaces: new.replaces.clone(),
             body: body.to_string(),
         };
         self.write(
@@ -746,6 +796,18 @@ impl Memory {
             &format!("Remembered {} (from {})", fact.id, fact.source),
         )?;
         Ok(fact)
+    }
+
+    /// Put a fact in your own words.
+    pub fn reword(&self, id: &str, body: &str, secrets: &Secrets) -> Result<Fact> {
+        let body = body.trim();
+        may_be_kept(body, secrets)?;
+        let mut f = self.get(id)?;
+        if f.body != body {
+            f.body = body.to_string();
+            self.save(&f)?;
+        }
+        Ok(f)
     }
 
     /// Save a fact as it is now (an edit).
@@ -1264,15 +1326,14 @@ impl Memory {
         Ok(notes)
     }
 
-    /// Approve a fact. Approving a merged fact archives the ones it replaces.
+    /// Approve a fact. Approving a merged fact, or one that corrects
+    /// others, archives the ones it replaces.
     pub fn approve(&self, id: &str) -> Result<Vec<String>> {
         let f = self.set_status(id, Status::Active)?;
         let mut archived = Vec::new();
-        if let Some(list) = f.source.strip_prefix("tidy:") {
-            for old in list.split(',') {
-                if self.set_status(old, Status::Archived).is_ok() {
-                    archived.push(old.to_string());
-                }
+        for old in f.replaced() {
+            if self.set_status(&old, Status::Archived).is_ok() {
+                archived.push(old);
             }
         }
         Ok(archived)

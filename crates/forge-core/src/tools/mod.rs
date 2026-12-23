@@ -275,6 +275,8 @@ pub struct Toolbox {
     pub schedule_run: bool,
     /// Offer check_back_later (not for planning).
     pub can_check_back: bool,
+    /// Offer remind_me: a note the person is shown at a later moment.
+    pub can_remind: bool,
     /// The cloud model ask_stronger_model asks, when it is offered.
     pub stronger_model: Option<String>,
     /// Roles a part of a split may be given.
@@ -374,6 +376,7 @@ impl Toolbox {
             can_request_tool: false,
             schedule_run: false,
             can_check_back: false,
+            can_remind: false,
             stronger_model: None,
             roles: Vec::new(),
             images: None,

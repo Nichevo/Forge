@@ -183,6 +183,7 @@ async function epic(id) {
       waiting.map((t) => homeWaiting(t, splitOpts))),
     epicWorkingNow(e, mine),
     goalCard(c),
+    live && remindHere("epic", e.id, e.project),
     epicControls(c),
     epicBudgetCard(c),
     c.setup && e.proposal && e.proposal.kind !== "replan" && await epicSetup(c, byId, picks),

@@ -133,9 +133,13 @@ pub async fn replay(State(shared): State<Arc<Shared>>) -> ApiResult {
 /// looked at itself, and the Ask
 /// Claude suggestion that is open (or, before it first runs, one for work
 /// that is hard for the local models).
-pub fn for_task(shared: &Shared, store: &Store, task: &Task) -> anyhow::Result<Value> {
+///
+/// Facts noticed in it are shown on this PC only (`local`), like the rest
+/// of memory.
+pub fn for_task(shared: &Shared, store: &Store, task: &Task, local: bool) -> anyhow::Result<Value> {
     let mut proof = Value::Null;
     let mut shown = Value::Null;
+    let mut facts: Vec<Value> = Vec::new();
     if let Some(run) = store
         .list_runs(Some(task.id))?
         .into_iter()
@@ -144,6 +148,13 @@ pub fn for_task(shared: &Shared, store: &Store, task: &Task) -> anyhow::Result<V
         let events = store.list_events(run.id)?;
         if let Some(report) = forge_core::shown::Report::of(&events) {
             shown = json!({"run": run.id, "report": report});
+        }
+        if let Some(e) = events
+            .iter()
+            .rev()
+            .find(|e| local && e.kind == forge_core::fact_keeper::EVENT)
+        {
+            facts = facts_waiting(shared, store, &e.data)?;
         }
         if let Some(e) = events.into_iter().rev().find(|e| e.kind == "proof") {
             proof = e.data;
@@ -156,7 +167,29 @@ pub fn for_task(shared: &Shared, store: &Store, task: &Task) -> anyhow::Result<V
         }
         None => None,
     };
-    Ok(json!({"proof": proof, "shown": shown, "ask_claude": open}))
+    Ok(json!({"proof": proof, "shown": shown, "ask_claude": open, "facts": facts}))
+}
+
+/// Facts noticed in a run that still wait for your answer.
+fn facts_waiting(shared: &Shared, store: &Store, noticed: &Value) -> anyhow::Result<Vec<Value>> {
+    let memory = shared.env.memory(store)?;
+    Ok(noticed["ids"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| memory.get(id.as_str()?).ok())
+        .filter(|f| f.status == forge_core::memory::Status::Pending)
+        .map(|f| {
+            let old: Vec<String> = f
+                .replaced()
+                .iter()
+                .filter_map(|id| memory.get(id).ok())
+                .map(|o| o.body)
+                .collect();
+            json!({"id": f.id, "body": f.body, "said": f.said, "type": f.kind,
+                "project": f.project, "replaces": old})
+        })
+        .collect())
 }
 
 #[derive(Deserialize)]

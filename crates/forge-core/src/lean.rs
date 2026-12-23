@@ -245,6 +245,15 @@ const GROUPS: &[(&[&str], &[&str])] = &[
         ],
     ),
     (
+        &["remind_me"],
+        &[
+            "remind",
+            "don't let me forget",
+            "dont let me forget",
+            "bring it up",
+        ],
+    ),
+    (
         &["recall", "remember"],
         &[
             "remember",

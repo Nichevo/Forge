@@ -734,7 +734,11 @@ pub(super) fn web_offer(shared: &Shared, task: &Task, notes: &[forge_core::store
         || forge_core::permissions::web_reason(&format!("{}\n{}", task.title, task.spec)).is_some()
 }
 
-pub(super) async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) -> ApiResult {
+pub(super) async fn get_task(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Path(id): Path<i64>,
+) -> ApiResult {
     let store = shared.store()?;
     let task = store
         .get_task(id)?
@@ -822,7 +826,7 @@ pub(super) async fn get_task(State(shared): State<Arc<Shared>>, Path(id): Path<i
         "proposal": forge_core::steps::open_proposal(&store, &task)?,
         "checklist": checklist(&store, &task)?,
         // What "done" meant and what was shown, and the Ask Claude card.
-        "feedback": crate::feedback_api::for_task(&shared, &store, &task)?,
+        "feedback": crate::feedback_api::for_task(&shared, &store, &task, device.role == "local")?,
         "docs": crate::docs_api::for_task(&shared, &task),
         // Web searches: this task's, and its question's with all its steps
         // and turns when it has any.

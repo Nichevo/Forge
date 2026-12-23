@@ -89,6 +89,11 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/branch", post(task_actions::branch_task))
         .route("/api/quick", post(crate::quick_api::ask))
         .route(
+            "/api/moments",
+            get(crate::moments_api::list).post(crate::moments_api::add),
+        )
+        .route("/api/moments/:id", post(crate::moments_api::change))
+        .route(
             "/api/home",
             get(crate::home_api::get).post(crate::home_api::save),
         )
@@ -822,6 +827,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
             get(gui_api::memory_list).post(gui_api::memory_add),
         )
         .route("/api/memory/:id/approve", post(gui_api::memory_approve))
+        .route("/api/memory/:id/reword", post(gui_api::memory_reword))
         .route("/api/memory/:id/archive", post(gui_api::memory_archive))
         .route("/api/memory/:id/privacy", post(gui_api::memory_privacy))
         .route("/api/memory/:id/project", post(gui_api::memory_project))

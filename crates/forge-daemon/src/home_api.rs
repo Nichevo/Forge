@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use axum::extract::State;
 use axum::Json;
+use forge_core::fact_keeper::yours;
 use forge_core::store::Task;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -41,18 +42,6 @@ fn same_key(text: &str) -> String {
         .join(" ")
         .trim_end_matches(['.', '?', '!'])
         .to_lowercase()
-}
-
-/// Asks you started yourself: not epic steps, splits, bench or playbook
-/// work, schedules, or one of two minds' answers.
-fn yours(t: &Task) -> bool {
-    !["plan", "replan", "verify", "docs"].contains(&t.kind.as_str())
-        && t.epic_id.is_none()
-        && t.parent_id.is_none()
-        && t.batch.is_none()
-        && t.minds != 2
-        && t.minds != 4
-        && !t.spec.trim().is_empty()
 }
 
 /// Asks typed at least twice in the last 60 days that are not usuals

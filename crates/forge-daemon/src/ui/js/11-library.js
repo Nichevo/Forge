@@ -144,6 +144,11 @@ async function memory() {
   const projectPicker = (f) => select([["", "Every task"], ...projectNames.map((n) => [n, "Only " + n])], f.project || "",
     { "aria-label": "Which tasks get it", style: "width:auto", title: "Which tasks are given this fact", onchange: act((e) => api("POST", `/api/memory/${f.id}/project`, { project: e.target.value }), "Saved") });
   const factCard = (f) => {
+    // One Forge noticed in a task: the same card as on the task's page.
+    if (f.status === "pending" && (f.tags || []).includes("noticed")) {
+      const from = (String(f.source).match(/^task:(\d+)$/) || [])[1];
+      return h("div", { class: "card attention" }, factSuggestion(f, from && [" · ", h("a", { href: "#/tasks/" + from }, "task #" + from)]));
+    }
     const hist = h("div", { class: "fact-history" });
     const showHistory = async () => {
       if (hist.childNodes.length) { hist.replaceChildren(); return; }

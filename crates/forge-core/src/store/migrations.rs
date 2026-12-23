@@ -801,9 +801,27 @@ CREATE TABLE speed_tests (
 );
 "#;
 
+/// Notes you asked to be shown at a moment to come (see `moments.rs`).
+const MIGRATION_42: &str = r#"
+CREATE TABLE waiting_notes (
+    id           INTEGER PRIMARY KEY,
+    text         TEXT NOT NULL,
+    project      TEXT NOT NULL,
+    waits_for    TEXT NOT NULL,
+    made_by_task INTEGER,
+    state        TEXT NOT NULL DEFAULT 'waiting',
+    up_at        TEXT,
+    up_why       TEXT,
+    up_task      INTEGER,
+    looked_at    TEXT,
+    created_at   TEXT NOT NULL
+);
+CREATE INDEX idx_waiting_notes_state ON waiting_notes(state);
+"#;
+
 /// Every migration in order; the schema version is how many have run.
 /// Add a new one at the end.
-pub(super) const MIGRATIONS: [&str; 41] = [
+pub(super) const MIGRATIONS: [&str; 42] = [
     MIGRATION_1,
     MIGRATION_2,
     MIGRATION_3,
@@ -845,4 +863,5 @@ pub(super) const MIGRATIONS: [&str; 41] = [
     MIGRATION_39,
     MIGRATION_40,
     MIGRATION_41,
+    MIGRATION_42,
 ];

@@ -221,6 +221,38 @@ pub struct Run {
     pub outcome: Option<String>,
 }
 
+const RUN_COLUMNS: &str =
+    "id, task_id, attempt, model, num_ctx, status, started_at, finished_at, output, error,
+    prompt_tokens, completion_tokens, tokens_per_second, load_ms, total_ms, backend, outcome";
+
+fn run_from_row(r: &Row<'_>) -> rusqlite::Result<Run> {
+    let status: String = r.get(5)?;
+    let started: String = r.get(6)?;
+    let finished: Option<String> = r.get(7)?;
+    Ok(Run {
+        id: r.get(0)?,
+        task_id: r.get(1)?,
+        attempt: r.get(2)?,
+        backend: r.get(15)?,
+        model: r.get(3)?,
+        num_ctx: r.get(4)?,
+        status: status.parse().map_err(to_sql_err)?,
+        started_at: parse_time(&started).map_err(to_sql_err)?,
+        finished_at: finished
+            .map(|f| parse_time(&f))
+            .transpose()
+            .map_err(to_sql_err)?,
+        output: r.get(8)?,
+        error: r.get(9)?,
+        prompt_tokens: r.get::<_, Option<i64>>(10)?.map(|v| v as u64),
+        completion_tokens: r.get::<_, Option<i64>>(11)?.map(|v| v as u64),
+        tokens_per_second: r.get(12)?,
+        load_ms: r.get::<_, Option<i64>>(13)?.map(|v| v as u64),
+        total_ms: r.get::<_, Option<i64>>(14)?.map(|v| v as u64),
+        outcome: r.get(16)?,
+    })
+}
+
 /// A run in brief: task, project, started, finished and outcome.
 pub type RunBrief = (
     i64,
@@ -655,41 +687,21 @@ impl Store {
         // Two queries rather than `?1 IS NULL OR task_id = ?1`, which
         // SQLite can't answer from the task index: it read every run for
         // each task asked about.
-        const COLS: &str = "SELECT id, task_id, attempt, model, num_ctx, status, started_at, finished_at, output, error,
-                    prompt_tokens, completion_tokens, tokens_per_second, load_ms, total_ms, backend, outcome
-             FROM runs";
         let mut stmt = self.conn.prepare_cached(&if task_id.is_some() {
-            format!("{COLS} WHERE task_id = ?1 ORDER BY id DESC")
+            format!("SELECT {RUN_COLUMNS} FROM runs WHERE task_id = ?1 ORDER BY id DESC")
         } else {
-            format!("{COLS} WHERE ?1 IS NULL ORDER BY id DESC")
+            format!("SELECT {RUN_COLUMNS} FROM runs WHERE ?1 IS NULL ORDER BY id DESC")
         })?;
-        let rows = stmt.query_map(params![task_id], |r| {
-            let status: String = r.get(5)?;
-            let started: String = r.get(6)?;
-            let finished: Option<String> = r.get(7)?;
-            Ok(Run {
-                id: r.get(0)?,
-                task_id: r.get(1)?,
-                attempt: r.get(2)?,
-                backend: r.get(15)?,
-                model: r.get(3)?,
-                num_ctx: r.get(4)?,
-                status: status.parse().map_err(to_sql_err)?,
-                started_at: parse_time(&started).map_err(to_sql_err)?,
-                finished_at: finished
-                    .map(|f| parse_time(&f))
-                    .transpose()
-                    .map_err(to_sql_err)?,
-                output: r.get(8)?,
-                error: r.get(9)?,
-                prompt_tokens: r.get::<_, Option<i64>>(10)?.map(|v| v as u64),
-                completion_tokens: r.get::<_, Option<i64>>(11)?.map(|v| v as u64),
-                tokens_per_second: r.get(12)?,
-                load_ms: r.get::<_, Option<i64>>(13)?.map(|v| v as u64),
-                total_ms: r.get::<_, Option<i64>>(14)?.map(|v| v as u64),
-                outcome: r.get(16)?,
-            })
-        })?;
+        let rows = stmt.query_map(params![task_id], run_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Runs that finished after `since`, the first to finish first.
+    pub fn runs_finished_since(&self, since: DateTime<Utc>, limit: i64) -> Result<Vec<Run>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {RUN_COLUMNS} FROM runs WHERE finished_at > ?1 ORDER BY finished_at, id LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(params![since.to_rfc3339(), limit], run_from_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 

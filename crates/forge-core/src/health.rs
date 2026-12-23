@@ -314,6 +314,7 @@ pub const KNOWN_TOOLS: &[&str] = &[
     "recall",
     "recall_steps",
     "remember",
+    "remind_me",
     "replace_in_file",
     "report_outcome",
     "request_tool",

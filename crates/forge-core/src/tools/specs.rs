@@ -516,6 +516,9 @@ impl Toolbox {
         if self.can_check_back {
             out.push(check_back_spec());
         }
+        if self.can_remind {
+            out.push(crate::moments::spec());
+        }
         if self.may_ask_human {
             out.push(ask_human_spec());
             // Only where the task may run commands itself.
