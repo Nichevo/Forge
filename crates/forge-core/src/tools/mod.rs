@@ -320,6 +320,9 @@ pub struct Toolbox {
     pub delegates: Vec<DelegateConfig>,
     /// Reads Word, Excel, PDFs, scans, pictures and recordings.
     pub reader: Option<crate::reading::Reader>,
+    /// The same, for a task that may not open files itself: reads out the
+    /// ones you attached, and nothing else.
+    pub given_reader: Option<crate::reading::Reader>,
     /// How each file was read, for the runner to record.
     pub readings: Arc<std::sync::Mutex<Vec<Value>>>,
     /// Connections this task may use, and how (see `connections.rs`).
@@ -396,6 +399,7 @@ impl Toolbox {
             saved_commands: Vec::new(),
             delegates: Vec::new(),
             reader: None,
+            given_reader: None,
             readings: Arc::default(),
             connections: Vec::new(),
             connection_log: Arc::default(),

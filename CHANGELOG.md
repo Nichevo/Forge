@@ -6,6 +6,14 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 1.3.0 (2026-12-24)
+
+- **A suggested next ask.** After an answer, a model on this PC may write the one message it thinks is most worth sending next: a check worth making, a cost or a risk that hasn't come up, or something the answer left open. It waits in grey in the empty reply box. **Tab** (or the right arrow, or **Use it**) puts it in the box for you to change or send, typing hides it, and nothing is ever sent by itself.
+- It uses a model that is loaded already, never loads one for this, and never asks a cloud model. Forge drops a suggestion that repeats something you asked, or that has a number nobody mentioned. Leave five in a row unused and it comes after every third answer only, until you use one. Turn it off in Settings › Feedback loop.
+- **Mark up a picture before you send it.** Paste a picture into the ask box, a reply or Quick capture (or press **🖼 Picture**), then **Mark it up**: draw round what you mean, or press on a spot, and write a note for each number. The model gets the picture with the circles on it, and your notes as text with roughly where each mark is. The picture and your notes show in the conversation, and a press opens them large.
+- **Pictures go with a reply.** Until now only Quick capture took one, and only one at a time. Now the ask box, Quick capture and the reply box take up to six, and a picture on its own is enough to send. One added while a task works reaches it at its next step, and one that comes with your answer to its question reaches the run that carries on.
+- **Attached files reach every task.** A task without a role, which most asks are, can't open files, and was told that an attached PDF, Word file, email or picture "follows below" when nothing did. Forge now reads it out for the model, and shows a picture to a model that can see. A text file too long to go in whole is read out up to its first 20,000 characters or so.
+
 ## 1.2.0 (2026-12-24)
 
 - **Worth remembering?** After a task you asked for, a model on this PC reads what you wrote and what the task's tools showed, and suggests up to three facts that would help later work, such as how you like things done. It is a separate look while the PC is quiet, so the working model isn't distracted and nothing slows down. Each suggestion shows the words it rests on. **Keep** saves it, **Change…** puts it in your own words first, and **No** drops it for good. They show on the task's page and under Library › Memory.

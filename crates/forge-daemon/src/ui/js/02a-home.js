@@ -203,15 +203,16 @@ async function homeAskCard(here) {
     askImportant ? "★ Important" : "☆ Important");
   if (askImportant) star.classList.add("on");
   const laterBtn = h("button", { class: "ask-later", title: "Keep it in the project without starting it; start it from Tasks when you are ready" }, "Save for later");
-  // A clip goes with a task, so an ask with one is never a quick answer.
+  // A clip or a picture goes with a task, so an ask with one is never a quick answer.
   const kindNow = () => {
     const k = homeKind || guessKind(box.value).kind;
-    return askClip && k === "quick" ? "task" : k;
+    return (askClip || picturesFor("ask").length) && k === "quick" ? "task" : k;
   };
   const sharpen = sharpenTools(box, () => askProject.project(), () => update());
   const clipBox = h("div", {});
   const clip = clipTools(() => { refill(clipBox, clip.chip() || ""); update(); });
   refill(clipBox, clip.chip() || "");
+  const pics = pictureTools("ask", box);
   function update() {
     const k = kindNow();
     for (const c of chips) { const on = c.dataset.kind === k; c.classList.toggle("on", on); c.setAttribute("aria-pressed", on ? "true" : "false"); }
@@ -223,6 +224,8 @@ async function homeAskCard(here) {
     laterBtn.style.display = shown === "task" ? "" : "none";
     clip.btn.style.display = shown === "task" ? "" : "none";
     clipBox.style.display = shown === "task" ? "" : "none";
+    if (pics.btn) pics.btn.style.display = shown === "task" ? "" : "none";
+    if (pics.row) pics.row.style.display = shown === "task" ? "" : "none";
     star.style.display = shown === "task" || k === "schedule" ? "" : "none";
     // Offered only when that is what you wrote, or you picked it.
     for (const c of chips) if (c.dataset.kind === "remind") c.style.display = k === "remind" || guessKind(box.value).kind === "remind" ? "" : "none";
@@ -235,8 +238,9 @@ async function homeAskCard(here) {
   box.addEventListener("input", () => { if (!box.value.trim()) askNote = 0; update(); });
   task.onMinds((v) => { if (v === "pair") homeKind = "pair"; else if (kindNow() === "pair") homeKind = "task"; update(); });
   const start = (queue) => act(async () => {
-    const text = box.value.trim();
     const k = kindNow();
+    const seen = k === "task" || k === "pair" ? picturesFor("ask") : [];
+    const text = box.value.trim() || (seen.length ? pictureWords(seen) : "");
     if (!text) throw new Error(k === "quick" ? "Ask something first." : "Say what you want done first.");
     const title = text.split("\n")[0].slice(0, 80);
     let r;
@@ -257,10 +261,14 @@ async function homeAskCard(here) {
       location.hash = "#/epics/" + r.epic.id;
       return { said: "Planning" };
     } else {
-      // With a clip: add it before the task starts, so its first run sees it.
-      const withClip = !!askClip;
+      // With a clip or pictures: add them before the task starts, so its first run sees them.
+      const withClip = !!askClip || seen.length > 0;
       r = await api("POST", "/api/tasks", Object.assign({ project: askProject.project(), title, spec: text, queue: queue && !withClip, important: askImportant, think: askThink || null }, k === "task" || k === "pair" ? task.values() : {}));
-      if (withClip) await attachAskClip(r.id, queue);
+      if (withClip) {
+        await attachPictures("ask", r.id);
+        await attachAskClip(r.id);
+        if (queue) await api("POST", `/api/tasks/${r.id}/queue`);
+      }
       sharpenShown = null; termsShown = null;
       box.value = ""; homeKind = ""; task.reset(); askImportant = false; askThink = ""; askProject.reset();
       if (queue) location.hash = "#/tasks/" + r.id;
@@ -280,8 +288,8 @@ async function homeAskCard(here) {
   // The everyday controls stay in sight (the kind, speak, Start); the rest
   // wait under More, which stays open once you open it, and opens by
   // itself when something in it is on.
-  const more = h("div", { class: "row ask-more", style: "gap:8px;flex-wrap:wrap" }, star, sharpen.btn, clip.btn, clip.input, laterBtn, sharpen.teachBtn);
-  const moreBtn = h("button", { type: "button", class: "chip ask-more-btn", title: "Important, Sharpen my ask, attach a clip, Save for later, Teach me the terms" });
+  const more = h("div", { class: "row ask-more", style: "gap:8px;flex-wrap:wrap" }, star, sharpen.btn, pics.btn, pics.input, clip.btn, clip.input, laterBtn, sharpen.teachBtn);
+  const moreBtn = h("button", { type: "button", class: "chip ask-more-btn", title: "Important, Sharpen my ask, add a picture or a clip, Save for later, Teach me the terms" });
   const showMore = (on) => { more.hidden = !on; moreBtn.textContent = on ? "Less ▴" : "More ▾"; moreBtn.setAttribute("aria-expanded", on ? "true" : "false"); };
   moreBtn.addEventListener("click", () => { const on = more.hidden; writeStore("forge-ask-more", on ? "open" : ""); showMore(on); });
   showMore(readStore("forge-ask-more") === "open" || askImportant || !!askClip);
@@ -292,13 +300,14 @@ async function homeAskCard(here) {
         h("p", {}, h("b", {}, "Answer now"), ": a quick answer with no tools. ", h("b", {}, "Do it as a task"), ": a model does the work with tools, now or later. ",
           h("b", {}, "Research pair"), ": two models go back and forth, one drafting and one reviewing, until both rate it complete enough (under Options: Agree at, Most rounds, how bold the drafter and how tough the reviewer are, and which models draft and review). Forge never picks this by itself. ", h("b", {}, "Plan it as an epic"), ": a big goal planned into steps first. ", h("b", {}, "Repeat it"), ": Forge drafts a schedule and you confirm it."),
         h("p", {}, "Write ", h("b", {}, "remind me…"), " and Forge keeps a note instead: \"When the design is done, remind me about the tests\", \"Remind me to renew the domain tomorrow at 9am\". It is shown to you at that moment and nothing else happens."),
+        h("p", {}, "Paste a picture into the box, or add one under More, and press ", h("b", {}, "Mark it up"), " to circle parts of it and write a note for each."),
         h("p", {}, h("b", {}, "Your usual"), " keeps asks you run often: press one to put it in the box. Asks you typed more than once lately are offered with a +. Ctrl+Enter starts; N or + New brings you here from any page."))),
     box, webNote,
     h("div", { class: "row spread ask-kinds" },
       h("div", { class: "row", style: "gap:6px;flex-wrap:wrap" }, h("span", { class: "muted small" }, "Forge will:"), chips, why),
       h("span", { class: "row", style: "gap:8px" }, moreBtn, micButton(box), startBtn)),
     more,
-    sharpen.panel, clipBox,
+    sharpen.panel, pics.row, clipBox,
     askProject.el,
     Object.values(panels),
     await usualsRow(box, update, saveUsual));

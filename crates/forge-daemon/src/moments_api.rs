@@ -168,34 +168,37 @@ pub(crate) async fn bring_up(shared: &Shared) -> anyhow::Result<()> {
 
 /// Nothing runs and Forge is not holding back, so a short model call gets
 /// in nobody's way.
-fn quiet(shared: &Shared) -> bool {
+pub(crate) fn quiet(shared: &Shared) -> bool {
     !*shared.on_hold.locked()
         && shared.running.locked().is_empty()
         && shared.stepping_aside.locked().is_none()
 }
 
+/// The model server on this PC: what these looks read never goes to the
+/// cloud.
+pub(crate) fn local_backend(shared: &Shared) -> anyhow::Result<Option<Backend>> {
+    let cfg = &shared.env.config;
+    let on_this_pc = |b: &&forge_core::backend::BackendConfig| {
+        b.is_local() && !b.cloud && b.kind != forge_core::backend::BackendKind::Human
+    };
+    let usual = cfg.pick(None).ok().filter(on_this_pc);
+    usual
+        .or_else(|| cfg.backends.iter().find(on_this_pc))
+        .map(|b| Backend::connect_with(b, Some(&shared.env.secrets)))
+        .transpose()
+}
+
 /// Ask a model on this PC one short question. None when there is no local
-/// model to ask: what these loops read never goes to the cloud.
+/// model to ask.
 async fn ask_local(
     shared: &Shared,
     system: &str,
     user: &str,
     shape: Value,
 ) -> anyhow::Result<Option<(String, String)>> {
-    let cfg = &shared.env.config;
-    let Some(b) = cfg
-        .pick(None)
-        .ok()
-        .filter(|b| b.is_local() && !b.cloud)
-        .or_else(|| {
-            cfg.backends.iter().find(|b| {
-                b.is_local() && !b.cloud && b.kind != forge_core::backend::BackendKind::Human
-            })
-        })
-    else {
+    let Some(backend) = local_backend(shared)? else {
         return Ok(None);
     };
-    let backend = Backend::connect_with(b, Some(&shared.env.secrets))?;
     let Some(model) = crate::quick_api::choose(shared, &backend, None).await else {
         return Ok(None);
     };
@@ -315,14 +318,17 @@ async fn look_for_facts(shared: &Shared) -> anyhow::Result<bool> {
     Ok(true)
 }
 
-/// One look while the PC is quiet: compare waiting notes with finished
-/// work or, when there is none to compare, look at one finished run for
-/// facts worth keeping. True when a model was asked.
+/// One look while the PC is quiet: suggest what to ask next while the model
+/// that just answered is still loaded, compare waiting notes with finished
+/// work, or look at one finished run for facts worth keeping. True when a
+/// model was asked.
 async fn one_look(shared: &Shared) -> anyhow::Result<bool> {
     if !quiet(shared) {
         return Ok(false);
     }
-    Ok(compare_words(shared).await? || look_for_facts(shared).await?)
+    Ok(crate::next_ask_api::get_ready(shared).await?
+        || compare_words(shared).await?
+        || look_for_facts(shared).await?)
 }
 
 /// Take a look every so often. A model server that fails is left alone for
@@ -345,14 +351,17 @@ pub(crate) async fn run_quiet_work(shared: Arc<Shared>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use forge_core::store::{NewTask, RunResult, RunStatus, TaskStatus};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// A model server with one model that gives the same answer to every
-    /// chat, and counts them.
-    async fn one_answer(answer: &str) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    /// chat, and counts them. The model is loaded or not, as `loaded` says.
+    pub(crate) async fn one_answer(
+        answer: &str,
+        loaded: bool,
+    ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let chats = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -370,6 +379,8 @@ mod tests {
                     format!("{line}\n")
                 } else if head.starts_with("GET /api/tags") {
                     json!({"models": [{"name": "small", "size": 1}]}).to_string()
+                } else if loaded && head.starts_with("GET /api/ps") {
+                    json!({"models": [{"name": "small", "size": 1, "size_vram": 1}]}).to_string()
                 } else {
                     json!({"models": []}).to_string()
                 };
@@ -387,7 +398,7 @@ mod tests {
         (url, chats)
     }
 
-    fn shared(name: &str, backend: &str) -> Shared {
+    pub(crate) fn shared(name: &str, backend: &str) -> Shared {
         let dir = std::env::temp_dir().join(format!("forge-moments-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -399,7 +410,7 @@ mod tests {
         Shared::new(paths, forge_core::ForgeConfig::parse(backend).unwrap())
     }
 
-    fn finished(store: &Store, title: &str, ask: &str) -> (i64, i64) {
+    pub(crate) fn finished(store: &Store, title: &str, ask: &str) -> (i64, i64) {
         let t = store
             .add_task(&NewTask {
                 project: "shop".into(),
@@ -426,7 +437,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_finished_task_gets_its_fact_suggested_once() {
-        let (url, chats) = one_answer(FACT).await;
+        let (url, chats) = one_answer(FACT, false).await;
         let s = shared(
             "facts",
             &format!(
@@ -459,7 +470,7 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_goes_to_a_cloud_model_or_when_switched_off() {
-        let (url, chats) = one_answer(FACT).await;
+        let (url, chats) = one_answer(FACT, false).await;
         let cloud = shared(
             "cloud",
             &format!("[[backends]]\nname='far'\nkind='openai'\nurl='{url}'\ncloud=true\n"),
@@ -488,7 +499,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_moment_in_words_is_compared_while_it_is_quiet() {
-        let (url, _) = one_answer(r#"{"come": [{"moment": 1, "work": 1}]}"#).await;
+        let (url, _) = one_answer(r#"{"come": [{"moment": 1, "work": 1}]}"#, false).await;
         let s = shared(
             "words",
             &format!(

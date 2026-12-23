@@ -197,7 +197,7 @@ function chatView(t, conv, clamp, live) {
     const long = clamp && m.who === "model" && m.body.length > 420;
     const folded = long && !shownInFull.has(fullKey);
     const asPlan = m.who === "model" && ["plan", "replan"].includes(t.kind) ? planFromText(m.body) : null;
-    const bubble = h("div", { class: "bubble" }, asPlan ? planView(asPlan, t.epic_id) : m.who === "model" ? markdown(withoutThought(m.body), null, t.workspace ? t.id : null, m.run && m.run.sources) : m.body);
+    const bubble = h("div", { class: "bubble" }, asPlan ? planView(asPlan, t.epic_id) : m.who === "model" ? markdown(withoutThought(m.body), null, t.workspace ? t.id : null, m.run && m.run.sources) : m.pictures && m.pictures.length ? attachedPictures(m) : m.body);
     const el = h("div", { class: "event msg " + m.who + (folded ? " clamp" : "") },
       h("div", { class: "who" }, who + (m.at ? " · " + ago(m.at) : "")),
       m.who === "ask" && !clamp ? askContext(t, m.asked) : null,
@@ -232,7 +232,21 @@ function chatView(t, conv, clamp, live) {
       el.append(h("button", { class: "link small", title: "Every task in this project, or in all projects, follows it from now on", onclick: (e) => ruleEditor(e.target, m.body, t.project) }, "Save as rule"));
     return el;
   });
-  return h("div", { class: "chat" }, items, openCard && !clamp ? null : replyBox(t));
+  return h("div", { class: "chat" }, items, openCard && !clamp ? null : replyBox(t, clamp ? null : lastRunOf(conv)));
+}
+
+// Pictures Forge keeps, shown with their notes; other files by their path.
+function attachedPictures(m) {
+  const kept = new Set(m.pictures.map((p) => p.name));
+  const rest = (m.files || []).filter((f) => !kept.has(f.split(/[\\/]/).pop().replace(/\.\w+$/, "")));
+  return h("div", { class: "pic-row" },
+    m.pictures.map((p) => h("div", { class: "pic-chip" }, snipPicture(p.name, p.marks), p.marks.length ? noteList(p.marks) : null)),
+    rest.length ? h("div", {}, "Attached: " + rest.join(", ")) : null);
+}
+
+function lastRunOf(conv) {
+  const last = conv.filter((m) => m.run && m.who !== "pair").pop();
+  return last ? last.run.run_id : null;
 }
 
 // The research pair's back-and-forth, folded by default: the summary says
@@ -619,23 +633,30 @@ function secs(ms) { const s = ms / 1000; return s >= 90 ? (s / 60).toFixed(1) + 
 // The box under a task's conversation. What sending does depends on where
 // the task is: an answer to its question, a note it reads at its next step,
 // or a follow-up that runs it again with what it said before.
-function replyBox(t) {
+function replyBox(t, run) {
   const running = t.status === "running" || t.status === "checking";
   const asks = t.status === "waiting";
   const forYou = t.backend === "you";
   const box = h("textarea", { "data-keep": "reply-" + t.id, rows: 2, spellcheck: "true",
     placeholder: asks && forYou ? "Your decision, changes to the defaults, or a question. A model picks it up from here." : asks ? "Your answer" : running ? "A message for it; it reads this at its next step" : t.status === "queued" ? "A note for when it starts" : forYou ? "Notes on what you did" : t.status === "failed" ? "Reply to carry on, e.g. \"allow web access\" or \"try a smaller file\"" : "Follow up on this answer" });
   const keep = h("input", { type: "checkbox" });
+  const key = "reply-" + t.id;
+  const pics = pictureTools(key, box);
   const send = act(async () => {
-    if (!box.value.trim()) throw new Error("Write something first.");
+    const seen = picturesFor(key);
+    if (!box.value.trim() && !seen.length) throw new Error("Write something first.");
+    const body = box.value.trim() ? box.value : pictureWords(seen);
+    await attachPictures(key, t.id);
     const follow = !asks && !running && t.status !== "queued" && !forYou;
-    const r = await api("POST", `/api/tasks/${t.id}/notes`, { kind: asks ? "answer" : "message", body: box.value, run: follow, remember: asks && keep.checked });
+    const r = await api("POST", `/api/tasks/${t.id}/notes`, { kind: asks ? "answer" : "message", body, run: follow, remember: asks && keep.checked });
     box.value = "";
     return r;
   }, (r) => r.remembered && r.remembered.error ? "Sent, but not remembered: " + r.remembered.error : r.remembered && r.remembered.id ? "Sent and remembered" : r.handed_to_model ? "Sent; a model takes it from here" : r.requeued ? "Sent; the task carries on" : "Sent");
   box.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(e); });
   return h("div", { class: "reply" },
-    h("div", { class: "reply-row" }, box, micButton(box), h("button", { class: "primary", onclick: send }, asks ? "Answer" : "Send")),
+    pics.row,
+    h("div", { class: "reply-row" }, box, pics.btn, pics.input, micButton(box), h("button", { class: "primary", onclick: send }, asks ? "Answer" : "Send")),
+    nextAskLine(t, run, box),
     h("div", { class: "muted small" },
       asks && forYou ? "A model reads your reply, goes with what you said (defaults for anything you leave out) and finishes the step. Ctrl+Enter sends."
       : asks ? h("span", { class: "row", style: "gap:14px" },

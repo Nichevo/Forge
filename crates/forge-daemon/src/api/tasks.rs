@@ -190,6 +190,9 @@ pub(crate) fn conversation(
         out.extend(pair_turns(shared, store, task)?);
     }
     for (_, v) in out.iter_mut() {
+        if let Some(files) = v["files"].as_array() {
+            v["pictures"] = json!(crate::snips_api::shown(shared, files));
+        }
         if v["who"] == "ask" {
             if let Some(a) = v["body"].as_str().and_then(|b| asked.get(b.trim())) {
                 v["asked"] = a.clone();

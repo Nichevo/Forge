@@ -520,6 +520,11 @@ pub async fn run_task<H: RunHooks>(
         specs = crate::lean::shown(&all_specs, &tools_on);
     }
 
+    let means = Means {
+        tools: uses_tools,
+        files: toolbox.reader.is_some(),
+        sees: toolbox.vision,
+    };
     // Opening messages: fresh, or carried over from an earlier run.
     let mut messages = match opts.resume_from {
         Some((from, upto)) => {
@@ -530,7 +535,7 @@ pub async fn run_task<H: RunHooks>(
                     &task,
                     &notes,
                     ws.as_ref().map(|w| w.path.as_path()),
-                    uses_tools,
+                    means,
                     role.as_ref(),
                     &earlier,
                     &prompts,
@@ -543,7 +548,7 @@ pub async fn run_task<H: RunHooks>(
                 &task,
                 &notes,
                 ws.as_ref().map(|w| w.path.as_path()),
-                uses_tools,
+                means,
                 role.as_ref(),
                 &earlier,
                 &prompts,
@@ -583,7 +588,7 @@ pub async fn run_task<H: RunHooks>(
                     sys.content.push_str(&brief);
                 }
             }
-            for r in attach_readings(&toolbox, &notes, uses_tools, &mut m).await {
+            for r in attach_readings(&toolbox, &notes, &mut m).await {
                 store.add_event(run_id, "read", &r)?;
             }
             m
@@ -956,6 +961,15 @@ pub async fn run_task<H: RunHooks>(
         .map(|n| n.id)
         .max()
         .unwrap_or(0);
+    // Files you attached that it has been given already: the opening
+    // messages, and those of a run carried on, name each one.
+    let mut given: std::collections::HashSet<i64> = store
+        .list_notes(task.id)?
+        .iter()
+        .filter(|n| n.kind == "attachment")
+        .filter(|n| messages.iter().any(|m| m.content.contains(n.body.trim())))
+        .map(|n| n.id)
+        .collect();
     let end: LoopEnd = 'run: loop {
         // Calls carried over from the run before (a question, an approval
         // or a hand-back you have since replied to) are answered first.
@@ -1104,7 +1118,22 @@ pub async fn run_task<H: RunHooks>(
                     hooks.event("shortened", &json!({"messages": shortened}));
                 }
             }
-            for n in store.list_notes(task.id)? {
+            let notes = store.list_notes(task.id)?;
+            let files: Vec<Note> = notes
+                .iter()
+                .filter(|n| n.kind == "attachment" && n.author == "you" && given.insert(n.id))
+                .cloned()
+                .collect();
+            if !files.is_empty() {
+                let (m, read) = hand_over(&toolbox, &files).await;
+                for r in read {
+                    store.add_event(run_id, "read", &r)?;
+                }
+                store.add_event(run_id, "message", &serde_json::to_value(&m)?)?;
+                hooks.event("message", &json!({"from": "you"}));
+                messages.push(m);
+            }
+            for n in notes {
                 if n.id <= last_note {
                     continue;
                 }

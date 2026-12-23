@@ -523,6 +523,10 @@ Forge remembers facts across tasks: your preferences, how your projects work, de
 
 After a task you asked for, a model on this PC looks at it once more while the PC is quiet and suggests facts worth keeping under **Worth remembering?** on the task's page, each with the words it rests on. Press **Keep**, **Change…** or **No**; nothing is remembered until you press Keep. It never uses a cloud model. Turn it off under **Settings → Feedback loop**.
 
+After an answer, a suggested next ask may wait in grey in the empty reply box: **Tab** puts it there for you to change or send, and typing hides it. A model that is loaded already on this PC writes it, never a cloud model, and it comes less often when you leave it. Turn it off under **Settings → Feedback loop**.
+
+Paste a picture into the ask box, a reply or Quick capture, and press **Mark it up** to circle parts of it and write a note for each. The model gets the circles on the picture and your notes as text. Pictures can be added on the PC Forge runs on, not from a paired phone.
+
 ```powershell
 forge memory add "Builds run on the 5090 PC" --type project
 forge memory list                    # facts, and those waiting for approval

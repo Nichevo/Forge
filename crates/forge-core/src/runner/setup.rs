@@ -249,19 +249,19 @@ pub(super) async fn set_up_tools(
         .list_models(Some(backend.name()))?
         .iter()
         .any(|m| m.name == opts.model && m.has_vision());
-    // Reading Word, Excel, PDFs, scans, pictures and recordings.
-    if profile.read_files != crate::permissions::Mode::Off {
-        match crate::reading::Reader::for_task(
-            store,
-            &env.config,
-            &env.secrets,
-            &env.data_dir,
-            Some((backend, opts.model.as_str(), toolbox.vision)),
-        ) {
-            Ok(r) => toolbox.reader = Some(r),
-            Err(e) => {
-                store.add_event(run_id, "note", &json!({"reading": format!("{e:#}")}))?;
-            }
+    // Reading Word, Excel, PDFs, scans, pictures and recordings. A task that
+    // may not open files itself still gets the ones you attached read out.
+    match crate::reading::Reader::for_task(
+        store,
+        &env.config,
+        &env.secrets,
+        &env.data_dir,
+        Some((backend, opts.model.as_str(), toolbox.vision)),
+    ) {
+        Ok(r) if profile.read_files != crate::permissions::Mode::Off => toolbox.reader = Some(r),
+        Ok(r) => toolbox.given_reader = Some(r),
+        Err(e) => {
+            store.add_event(run_id, "note", &json!({"reading": format!("{e:#}")}))?;
         }
     }
     // Memory is private: it never goes to a cloud model.

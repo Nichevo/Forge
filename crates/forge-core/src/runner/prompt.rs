@@ -183,15 +183,27 @@ pub fn environment(
     Some(s)
 }
 
+/// What a run can do by itself, as far as its opening messages go. With
+/// nothing here, all it needs is in the text.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Means {
+    pub tools: bool,
+    /// It may open files itself.
+    pub files: bool,
+    /// The model can look at pictures.
+    pub sees: bool,
+}
+
 pub fn build_messages(
     task: &Task,
     notes: &[Note],
     ws: Option<&Path>,
-    tools: bool,
+    means: Means,
     role: Option<&Role>,
     earlier: &[(String, String)],
     prompts: &crate::prompts::Prompts,
 ) -> Vec<ChatMessage> {
+    let tools = means.tools;
     // A planning task gets the planner's instructions and nothing else.
     let mut system = if task.kind == "plan" {
         prompts.planner.text.clone()
@@ -253,12 +265,10 @@ pub fn build_messages(
         user.push_str("\n\n");
         user.push_str(task.spec.trim());
     }
-    let attachments: Vec<&Note> = notes.iter().filter(|n| n.kind == "attachment").collect();
-    if !attachments.is_empty() {
+    let attached = attached_list(notes, means);
+    if !attached.is_empty() {
         user.push_str("\n\nAttached:");
-        for a in attachments {
-            user.push_str(&format!("\n- {}", describe_attachment(&a.body, tools)));
-        }
+        user.push_str(&attached);
     }
     if !earlier.is_empty() {
         user.push_str("\n\nWhat the earlier steps handed back:");
@@ -266,28 +276,88 @@ pub fn build_messages(
             user.push_str(&format!("\n\n### {title}\n{}", result.trim()));
         }
     }
-    let thread: Vec<&Note> = notes
-        .iter()
-        .filter(|n| {
-            !matches!(
-                n.kind.as_str(),
-                "attachment"
-                    | crate::feedback::ASK_CLAUDE_NOTE
-                    | crate::feedback::ASK_CLAUDE_DONE_NOTE
-            )
-        })
-        .collect();
+    let mut thread: Vec<String> = Vec::new();
+    for n in notes {
+        match n.kind.as_str() {
+            crate::feedback::ASK_CLAUDE_NOTE | crate::feedback::ASK_CLAUDE_DONE_NOTE => {}
+            // One attached later on belongs with what was said around it.
+            "attachment" if thread.is_empty() => {}
+            "attachment" => {
+                let b = n.body.trim();
+                let name = Path::new(b).file_name().and_then(|f| f.to_str());
+                let name = name.filter(|_| !b.contains("://")).unwrap_or(b);
+                thread.push(format!("[{} attached] {name} (listed above)", n.author));
+            }
+            kind => thread.push(format!("[{} {kind}] {}", n.author, n.body.trim())),
+        }
+    }
     if !thread.is_empty() {
         user.push_str("\n\nConversation about this task so far (newest last). Corrections from the person override the task text:");
-        for n in thread {
-            user.push_str(&format!("\n- [{} {}] {}", n.author, n.kind, n.body.trim()));
+        for line in thread {
+            user.push_str(&format!("\n- {line}"));
         }
     }
     vec![ChatMessage::system(system), ChatMessage::user(user)]
 }
 
-pub(super) fn describe_attachment(body: &str, tools: bool) -> String {
+/// The attachments among a task's notes, a line each, with what you marked
+/// on a picture.
+fn attached_list(notes: &[Note], means: Means) -> String {
+    let attached = || notes.iter().filter(|n| n.kind == "attachment");
+    let pictures = attached().filter(|a| is_picture(&a.body)).count();
+    let mut out = String::new();
+    let mut nth = 0;
+    for a in attached() {
+        out.push_str(&format!("\n- {}", describe_attachment(&a.body, means)));
+        if !is_picture(&a.body) {
+            continue;
+        }
+        // Models get pictures as a row with no names on them.
+        nth += 1;
+        if pictures > 1 {
+            out.push_str(&format!(" [picture {nth} of {pictures}]"));
+        }
+        let marks = crate::marks::of(Path::new(a.body.trim()));
+        if !marks.is_empty() {
+            out.push_str(&format!(". {}", crate::marks::words(&marks)));
+        }
+    }
+    out
+}
+
+/// Files you attached after the run's opening messages were written: with
+/// your answer to its question, or while it works. They are read out
+/// whatever the task may open, as its folders were settled at the start.
+pub(super) async fn hand_over(
+    toolbox: &Toolbox,
+    files: &[Note],
+) -> (ChatMessage, Vec<serde_json::Value>) {
+    let means = Means {
+        sees: toolbox.vision,
+        ..Default::default()
+    };
+    let mut m = ChatMessage::user(format!(
+        "The person attached:{}",
+        attached_list(files, means)
+    ));
+    let events = attach_to(toolbox, files, false, &mut m).await;
+    (m, events)
+}
+
+/// Is this attachment a picture on this PC?
+fn is_picture(body: &str) -> bool {
     let b = body.trim();
+    crate::reading::Kind::from_name(b) == Some(crate::reading::Kind::Picture)
+        && Path::new(b).is_file()
+}
+
+/// One attachment in words. A file the model can't open itself is read out
+/// below (see `attach_readings`).
+pub(super) fn describe_attachment(body: &str, means: Means) -> String {
+    let b = body.trim();
+    if means.sees && is_picture(b) {
+        return format!("picture {b} (shown to you with this message)");
+    }
     if b.starts_with("http://") || b.starts_with("https://") {
         return format!("web page {b} (open it with web_fetch if you need it)");
     }
@@ -306,42 +376,61 @@ pub(super) fn describe_attachment(body: &str, tools: bool) -> String {
             let kind = crate::reading::Kind::from_name(b)
                 .map(|k| k.words())
                 .unwrap_or("file Forge can read");
-            return if tools {
+            return if means.files {
                 format!("{kind} {b} (read it with read_document)")
             } else {
                 format!("{kind} {b} (its text follows below)")
             };
         }
-        let small = p.metadata().map(|m| m.len() <= 20_000).unwrap_or(false);
-        if (!tools || small) && small {
+        if is_small(p) {
             if let Ok(text) = std::fs::read_to_string(p) {
                 return format!("file {b}:\n```\n{}\n```", text.trim_end());
             }
         }
-        return format!("file {b} (you may read it)");
+        return if means.files {
+            format!("file {b} (you may read it)")
+        } else {
+            format!("file {b} (its text follows below)")
+        };
     }
     format!("{b} (not found)")
 }
 
-/// Attached pictures go straight to a model that can see. A model without
-/// tools can't open attached documents, so Forge reads them for it.
+/// Small enough for its text to go in the list of attachments.
+fn is_small(p: &Path) -> bool {
+    p.metadata().is_ok_and(|m| m.len() <= 20_000)
+}
+
+/// Attached pictures go straight to a model that can see. A model that
+/// can't open files gets the attached ones read out.
 pub(super) async fn attach_readings(
     toolbox: &Toolbox,
     notes: &[Note],
-    uses_tools: bool,
     messages: &mut [ChatMessage],
 ) -> Vec<serde_json::Value> {
+    match messages.iter_mut().find(|m| m.role == "user") {
+        Some(user) => attach_to(toolbox, notes, toolbox.reader.is_some(), user).await,
+        None => Vec::new(),
+    }
+}
+
+/// Put the attached files in a message: pictures and frames to look at, or
+/// the text in them.
+async fn attach_to(
+    toolbox: &Toolbox,
+    notes: &[Note],
+    opens: bool,
+    user: &mut ChatMessage,
+) -> Vec<serde_json::Value> {
     let mut events = Vec::new();
-    let Some(user) = messages.iter_mut().find(|m| m.role == "user") else {
-        return events;
-    };
+    let reader = toolbox.reader.as_ref().or(toolbox.given_reader.as_ref());
     for n in notes.iter().filter(|n| n.kind == "attachment") {
         let p = Path::new(n.body.trim());
         if !p.is_file() {
             continue;
         }
         if crate::clips::is_clip(n.body.trim()) {
-            if let Some(ev) = attach_clip(toolbox, p, user).await {
+            if let Some(ev) = attach_clip(toolbox.vision, reader, p, user).await {
                 events.push(ev);
             }
             continue;
@@ -351,16 +440,18 @@ pub(super) async fn attach_readings(
             user.images.push(p.to_string_lossy().into_owned());
             continue;
         }
-        let Some(reader) = toolbox.reader.as_ref().filter(|_| !uses_tools) else {
+        let Some(reader) = reader.filter(|_| !opens) else {
             continue;
         };
         let head: Vec<u8> = std::fs::read(p)
             .map(|v| v.into_iter().take(8000).collect())
             .unwrap_or_default();
-        if !crate::reading::needs_reader(p, &head) {
+        if !crate::reading::needs_reader(p, &head) && is_small(p) {
             continue;
         }
-        match reader.read(p).await {
+        // Your circles would only get in the way of reading its text.
+        let plain = crate::marks::without(p);
+        match reader.read(plain.as_deref().unwrap_or(p)).await {
             Ok(r) => {
                 events.push(r.summary());
                 user.content.push_str(&format!(
@@ -384,13 +475,14 @@ pub(super) async fn attach_readings(
 /// vision model on this PC says what they show), with what you said and
 /// when. Returns the reading event the task page shows.
 async fn attach_clip(
-    toolbox: &Toolbox,
+    see: bool,
+    reader: Option<&crate::reading::Reader>,
     p: &Path,
     user: &mut ChatMessage,
 ) -> Option<serde_json::Value> {
     let file = p.to_string_lossy().to_string();
     let started = std::time::Instant::now();
-    let Some(reader) = toolbox.reader.as_ref() else {
+    let Some(reader) = reader else {
         user.content.push_str(&format!(
             "\n\n### Clip {file}\nForge could not take frames from it here (reading files is off for this task)."
         ));
@@ -408,7 +500,6 @@ async fn attach_clip(
             );
         }
     };
-    let see = toolbox.vision;
     if see {
         user.images
             .extend(clip.frames.iter().map(|f| f.path.clone()));

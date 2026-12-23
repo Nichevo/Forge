@@ -86,6 +86,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/tasks/:id/close", post(close_task))
         .route("/api/tasks/:id/reopen", post(reopen_task))
         .route("/api/tasks/:id/notes", post(add_note))
+        .route(
+            "/api/tasks/:id/next-ask",
+            post(crate::next_ask_api::next_ask),
+        )
         .route("/api/tasks/:id/branch", post(task_actions::branch_task))
         .route("/api/quick", post(crate::quick_api::ask))
         .route(
@@ -133,6 +137,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/snips/:name", get(crate::snips_api::picture))
         .route("/api/snips/:name/path", get(crate::snips_api::path_of))
+        .route("/api/snips/:name/marks", post(crate::snips_api::save_marks))
         .route(
             "/api/voice",
             get(crate::voice_api::ready)
