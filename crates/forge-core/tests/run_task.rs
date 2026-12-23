@@ -2073,3 +2073,143 @@ async fn a_model_keeps_a_reminder_and_only_when_asked_to() {
         requests[2]
     );
 }
+
+const EMAIL: &str = "From: Ann <ann@example.com>\r\nTo: you@example.com\r\nSubject: Poster order\r\n\r\nThree A2 posters, matte, by Friday.\r\n";
+
+#[tokio::test]
+async fn attached_files_and_marks_reach_a_model_that_cannot_open_them() {
+    let (url, seen) = scripted_server(vec![(
+        "application/x-ndjson",
+        final_chunk("The total is right."),
+    )])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("attached");
+    let mut store = Store::open_in_memory().unwrap();
+    // No profile: it may not open files, and it can't see.
+    let task = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: "Check the order against the invoice".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let mail = env.data_dir.join("order.eml");
+    std::fs::write(&mail, EMAIL).unwrap();
+    let snips = env.data_dir.join("snips");
+    std::fs::create_dir_all(&snips).unwrap();
+    let picture = snips.join("snip-20261224-090000.png");
+    // Not a whole picture: what you marked is passed on all the same.
+    std::fs::write(&picture, b"\x89PNG\r\n\x1a\n").unwrap();
+    let mark = forge_core::marks::Mark {
+        x: 0.7,
+        y: 0.8,
+        w: 0.2,
+        h: 0.1,
+        note: "Is this total right?".into(),
+    };
+    forge_core::marks::keep(&picture, "", vec![mark]).unwrap();
+    for file in [&mail, &picture] {
+        store
+            .add_note(task.id, "you", "attachment", &file.to_string_lossy())
+            .unwrap();
+    }
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let asked = seen.lock().unwrap()[0].clone();
+    for said in [
+        "its text follows below",
+        "Three A2 posters, matte, by Friday.",
+        "1 (bottom right, around 80% across and 85% down): Is this total right?",
+    ] {
+        assert!(asked.contains(said), "{said}: {asked}");
+    }
+    assert!(!asked.contains("read_document"), "{asked}");
+}
+
+#[tokio::test]
+async fn a_file_attached_to_your_answer_reaches_the_run_that_carries_on() {
+    let (url, seen) = scripted_server(vec![
+        (
+            "application/x-ndjson",
+            tool_chunk(
+                "hand_back",
+                serde_json::json!({"reason":"Which order is it?","kind":"needs_you"}),
+            ),
+        ),
+        (
+            "application/x-ndjson",
+            tool_chunk("date_time", serde_json::json!({})),
+        ),
+        ("application/x-ndjson", final_chunk("Three posters, then.")),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("attached-later");
+    let mut store = Store::open_in_memory().unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: "Sort out the order".into(),
+            profile: Some("read-only".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let run = |from: Option<i64>| {
+        let mut o = RunOptions::new("m");
+        o.resume_from = from.map(|r| (r, None));
+        o
+    };
+    let first = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &run(None),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(first.outcome, Outcome::Waiting(_)), "{first:?}");
+    let mail = env.data_dir.join("order.eml");
+    std::fs::write(&mail, EMAIL).unwrap();
+    store
+        .add_note(task.id, "you", "attachment", &mail.to_string_lossy())
+        .unwrap();
+    store
+        .add_note(task.id, "you", "answer", "This one")
+        .unwrap();
+    let second = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &run(Some(first.run_id)),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(second.outcome, Outcome::Done, "{second:?}");
+    let asked = seen.lock().unwrap().clone();
+    assert!(!asked[0].contains("Three A2 posters"));
+    // Given once, and still there on the turns after.
+    for later in &asked[1..] {
+        assert_eq!(
+            later.matches("Three A2 posters, matte").count(),
+            1,
+            "{later}"
+        );
+        assert_eq!(later.matches("The person attached:").count(), 1);
+    }
+}

@@ -174,6 +174,16 @@ pub fn talk(store: &Store, task: &Task, run: &Run) -> Result<Talk> {
             ("you", "message" | "correction" | "answer") => {
                 turns.push((n.at, YOU, n.body.trim().to_string()));
             }
+            ("you", "attachment") => {
+                let file = std::path::Path::new(n.body.trim());
+                let name = file.file_name().and_then(|f| f.to_str());
+                let marks = crate::marks::of(file);
+                let mut said = format!("(attached {})", name.unwrap_or(n.body.trim()));
+                if !marks.is_empty() {
+                    said = format!("{said} {}", crate::marks::words(&marks));
+                }
+                turns.push((n.at, YOU, said));
+            }
             (_, "question") => turns.push((n.at, IT, n.body.trim().to_string())),
             _ => {}
         }

@@ -121,10 +121,9 @@ function clipTools(onChange) {
   return { btn, input, chip };
 }
 
-// Attach the waiting clip to a task, then start it if asked.
-async function attachAskClip(taskId, queue) {
+// Attach the waiting clip to a task.
+async function attachAskClip(taskId) {
   if (!askClip) return;
   await api("POST", `/api/tasks/${taskId}/notes`, { kind: "attachment", body: askClip.path });
   askClip = null;
-  if (queue) await api("POST", `/api/tasks/${taskId}/queue`);
 }

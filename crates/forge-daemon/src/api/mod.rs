@@ -137,6 +137,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/snips/:name", get(crate::snips_api::picture))
         .route("/api/snips/:name/path", get(crate::snips_api::path_of))
+        .route("/api/snips/:name/marks", post(crate::snips_api::save_marks))
         .route(
             "/api/voice",
             get(crate::voice_api::ready)

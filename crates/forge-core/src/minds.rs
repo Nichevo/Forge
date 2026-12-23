@@ -251,11 +251,27 @@ mod tests {
             (kids[1].title.clone(), "Check the size first.".to_string()),
         ];
         let prompts = crate::prompts::Prompts::built_in();
-        let m = crate::runner::build_messages(&t, &[], None, false, None, &earlier, &prompts);
+        let m = crate::runner::build_messages(
+            &t,
+            &[],
+            None,
+            Default::default(),
+            None,
+            &earlier,
+            &prompts,
+        );
         assert!(m[0].content.contains("Where it came from"));
         assert!(m[1].content.contains("Check the size first."));
         // An answer itself is not told to merge.
-        let m = crate::runner::build_messages(&kids[0], &[], None, false, None, &[], &prompts);
+        let m = crate::runner::build_messages(
+            &kids[0],
+            &[],
+            None,
+            Default::default(),
+            None,
+            &[],
+            &prompts,
+        );
         assert!(!m[0].content.contains("Where it came from"));
     }
 

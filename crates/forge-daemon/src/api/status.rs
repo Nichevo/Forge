@@ -2,7 +2,10 @@
 
 use super::*;
 
-pub(super) async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
+pub(super) async fn status(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+) -> ApiResult {
     let store = shared.store()?;
     let running: Vec<_> = shared
         .running
@@ -180,6 +183,8 @@ pub(super) async fn status(State(shared): State<Arc<Shared>>) -> ApiResult {
         "update_checked": *shared.update_checked.locked(),
         "update_when_quiet": *shared.update_when_quiet.locked(),
     });
+    // Files on this PC can only be attached from its own window.
+    out["main_pc"] = json!(device.role == "local");
     // Notes that wait for a moment, and the ones whose moment came.
     out["notes"] = crate::moments_api::showing(&store)?;
     // The last notices' ids, so the bell can count the ones not seen.

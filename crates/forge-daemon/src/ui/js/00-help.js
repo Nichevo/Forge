@@ -6,6 +6,11 @@
 // do and when to use them.
 
 const HELP = {
+  "Snip and ask": [
+    "The pictures here go with the ask: a snip (**Ctrl+Alt+S** with the tray icon running), one you paste, or one you pick with **🖼 Picture**. Up to six.",
+    "**Mark it up** opens one large. Draw round what you mean, or press on a spot, and write a note for each number. The model gets the circles on the picture and your notes as text; one that can't see gets the notes and the text Forge reads in the picture.",
+    "Pictures and marks are kept on this PC, and go only where the task's model runs.",
+  ],
   "Worth remembering?": [
     "After a task you asked for, a model on this PC reads what you wrote and what the task's tools showed, and suggests up to three facts that would help later work: how you like things done, or something true of the project. It runs while the PC is quiet and never uses a cloud model.",
     "Each one shows the words it rests on. **Keep** saves it to Memory, **Change…** lets you put it in your own words first, and **No** drops it for good: Forge won't suggest it again. A line crossed out above it is the older fact it would replace.",

@@ -58,6 +58,7 @@ pub mod lineup;
 pub mod live;
 pub mod logline;
 pub mod lookback;
+pub mod marks;
 pub mod mcp_client;
 pub mod memory;
 pub mod memory_server;

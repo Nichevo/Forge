@@ -387,54 +387,33 @@ async function connectionsPage() {
 // adds a line, Esc goes back. Ctrl+Alt+S snips part of the screen and
 // opens it here with the picture; pasting a picture adds it too.
 let captured = [];
-// The picture waiting to go with the next task: { name, path }.
-let captureSnip = null;
-
-async function snipPreview(name) {
-  const img = h("img", { alt: "The picture that goes with the task", class: "snip-img" });
-  fetch("/api/snips/" + encodeURIComponent(name), { headers: { Authorization: "Bearer " + token } })
-    .then((r) => (r.ok ? r.blob() : null))
-    .then((b) => { if (b) img.src = URL.createObjectURL(b); });
-  return img;
-}
-
-// A picture pasted into the box: kept as a snip.
-async function pasteSnip(e) {
-  const item = [...((e.clipboardData && e.clipboardData.items) || [])].find((i) => i.kind === "file" && /^image\//.test(i.type));
-  if (!item) return;
-  e.preventDefault();
-  const file = item.getAsFile();
-  const res = await fetch("/api/snips", { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": file.type }, body: file });
-  const r = await res.json().catch(() => ({}));
-  if (!res.ok) return toast(r.error || "Could not keep the picture", true);
-  captureSnip = { name: r.name, path: r.path };
-  toast("Picture added");
-  render();
-}
+// The snip the tray opened this box with, once it is among the pictures.
+let captureFrom = "";
 
 async function capture() {
   // Opened by the tray after a snip: #/capture/snip-…
-  if (view.arg && view.arg !== (captureSnip && captureSnip.name)) {
-    try { captureSnip = await api("GET", "/api/snips/" + encodeURIComponent(view.arg) + "/path"); } catch (e) { toast(e.message, true); }
+  if (view.arg && view.arg !== captureFrom) {
+    captureFrom = view.arg;
+    try { pictures.set("capture", [...picturesFor("capture"), await api("GET", "/api/snips/" + encodeURIComponent(view.arg) + "/path")]); } catch (e) { toast(e.message, true); }
   }
+  const pics = picturesFor("capture");
   const projects = (await loadProjects()).projects;
   const project = select([["inbox", "Inbox"], ...projects.filter((p) => p.name !== "inbox").map((p) => [p.name, p.name])],
     currentProject || "inbox", { "data-keep": "cap-project", "aria-label": "Project" });
-  const text = h("textarea", { "data-keep": "cap-text", rows: 3, placeholder: captureSnip ? "What do you want to know about the picture? e.g. Why does this fail, and what's the fix?" : "What needs doing? Enter starts it; Shift+Enter for a new line. Paste a picture to add it." });
+  const text = h("textarea", { "data-keep": "cap-text", rows: 3, placeholder: pics.length ? "What do you want to know about the picture? e.g. Why does this fail, and what's the fix?" : "What needs doing? Enter starts it; Shift+Enter for a new line. Paste a picture to add it." });
   const think = thinkSelect(askThink, { class: "chip-select" });
   think.addEventListener("change", () => { askThink = think.value; });
   const add = async (queue) => {
-    const spec = text.value.trim() || (captureSnip ? "What does this picture show, and is anything wrong in it? If something failed, say why and how to fix it." : "");
+    const spec = text.value.trim() || (pics.length ? pictureWords(pics) : "");
     if (!spec) return;
-    const snip = captureSnip;
-    // With a picture: add it before the task starts, so its first run sees it.
+    const snip = pics.length > 0;
     const t = await api("POST", "/api/tasks", { project: project.value, title: spec.split("\n")[0].slice(0, 80), spec, queue: queue && !snip, think: askThink || null });
     if (snip) {
-      await api("POST", `/api/tasks/${t.id}/notes`, { kind: "attachment", body: snip.path });
+      await attachPictures("capture", t.id);
       if (queue) await api("POST", `/api/tasks/${t.id}/queue`);
     }
-    captured.unshift({ id: t.id, title: t.title, queued: queue, snip: !!snip });
-    text.value = ""; captureSnip = null; askThink = "";
+    captured.unshift({ id: t.id, title: t.title, queued: queue, snip });
+    text.value = ""; askThink = "";
     if (view.arg) { location.hash = "#/capture"; }
     toast(queue ? "Started #" + t.id : "Saved #" + t.id + " for later");
     render();
@@ -443,20 +422,20 @@ async function capture() {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); add(true).catch(handleError); }
     if (e.key === "Escape") history.length > 1 ? history.back() : (location.hash = "#/");
   });
-  text.addEventListener("paste", (e) => { pasteSnip(e).catch(handleError); });
+  const tools = pictureTools("capture", text);
   setTimeout(() => text.focus(), 0);
   return h("div", { class: "capture" },
-    h("h1", {}, captureSnip ? "Snip and ask" : "Quick capture"),
+    h("h1", {}, pics.length ? "Snip and ask" : "Quick capture",
+      pics.length > 0 && infoTip("snip", "What goes with the ask", ...HELP["Snip and ask"].map(helpParagraph))),
     h("div", { class: "card" },
-      captureSnip && h("div", { class: "snip-box" }, await snipPreview(captureSnip.name),
-        h("div", { class: "muted small" }, "Goes with the task as a picture. A model that can see reads it; for others Forge reads the text in it first.",
-          " ", h("button", { type: "button", class: "link small", onclick: () => { captureSnip = null; if (view.arg) location.hash = "#/capture"; else render(); } }, "Remove picture"))),
+      tools.row,
+      pics.length > 0 && h("div", { class: "muted small", style: "margin-bottom:8px" }, "Goes with the task. A model that can see looks at it; for others Forge reads the text in it first. Circle a part of it under Mark it up."),
       text,
       h("div", { class: "row", style: "margin-top:8px" },
         h("div", { class: "grow" }, project),
-        think,
+        think, tools.btn, tools.input,
         h("button", { onclick: () => add(false).catch(handleError), title: "Keep it in the project without starting it" }, "Save for later"),
-        h("button", { class: "primary", onclick: () => add(true).catch(handleError) }, captureSnip ? "Ask" : "Start"))),
+        h("button", { class: "primary", onclick: () => add(true).catch(handleError) }, pics.length ? "Ask" : "Start"))),
     captured.length ? h("div", {}, h("h2", {}, "Just added"),
       captured.slice(0, 8).map((c) => h("div", { class: "card clickable", onclick: () => (location.hash = "#/tasks/" + c.id) },
         h("span", {}, "#" + c.id + " " + c.title), h("span", { class: "muted small" }, (c.queued ? "  started" : "  saved for later") + (c.snip ? ", with its picture" : "")))))
