@@ -104,6 +104,11 @@ pub async fn stop_service(paths: &Paths, cfg: &ForgeConfig) -> Result<()> {
     Ok(())
 }
 
+/// The browser profile folder the window opens with (`--user-data-dir`).
+pub fn window_profile(paths: &Paths) -> PathBuf {
+    paths.data_dir.join("window")
+}
+
 /// Edge first on Windows, as every Windows PC has it; then Chrome or Chromium.
 fn app_browser(cfg: &ForgeConfig) -> Option<PathBuf> {
     if cfg!(windows) && cfg.browser.path.is_none() {
@@ -160,7 +165,7 @@ async fn open_app_window(
             // new normal profile into the Windows Microsoft account and starts
             // syncing, which the window has no use for. The token comes in
             // the address each time, so nothing needs to be kept.
-            let profile = paths.data_dir.join("window");
+            let profile = window_profile(paths);
             std::process::Command::new(browser)
                 .arg(format!("--app={url}"))
                 .arg(format!("--user-data-dir={}", profile.display()))

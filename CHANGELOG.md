@@ -6,6 +6,13 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 1.4.0 (2026-12-24)
+
+- **Forge's numbers on a side dock.** While Forge runs, it writes a small feed file every 3 seconds to `%LOCALAPPDATA%\WindowDock\feeds\forge.json`, for a dock at the side of the screen to show: CPU, RAM, the graphics card, its memory and its heat, and which app is using the graphics card for AI now, with its model, since when, and the apps paused for it. Point at a number to see who uses the most of it.
+- The numbers come from the reading This PC shows, so nothing is measured twice. They turn yellow from 90% CPU, 85% RAM, 95% graphics memory or 80 °C, and red at the strain Forge counts as a slowdown (CPU flat out, RAM or graphics memory full, 88 °C). A busy graphics card is normal, so it has no colour.
+- **Alerts on the dock.** What waits for you (approvals, questions, tasks waiting for an answer, epic plans to check) stays until you deal with it, and failed tasks and slowdowns stay until you open them in Forge. Newest first, at most ten. Finished tasks, reports, updates and GPU pauses are left out.
+- The file names the window's browser profile folder and the program that opens Forge, so the dock can find Forge's window or open it. It never holds a token. It is written whole and swapped in, a round the dock is reading it is skipped, and it is gone once Forge stops.
+
 ## 1.3.1 (2026-12-24)
 
 - **Ollama stays on the graphics card.** After a restart, Ollama can update itself while Windows signs in. Forge used to see it missing half-way through and start it, and that Ollama came up without the graphics card: every model ran on the CPU, about 35 times slower, with the CPU flat out. Tasks ran into the 60-minute limit, and the PC slowed down so much that Forge kept stepping aside. Forge now waits while a program's installer (such as `OllamaSetup`) is at work.
