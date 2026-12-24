@@ -678,6 +678,12 @@ pub fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/lineup/vote", post(crate::lineup_api::vote))
         .route("/api/hold", post(gui_api::set_hold))
+        .route("/api/pause-all", get(crate::pause_all_api::get))
+        .route(
+            "/api/pause-all/start",
+            post(crate::pause_all_api::post_start),
+        )
+        .route("/api/pause-all/end", post(crate::pause_all_api::post_end))
         .route("/api/notify", post(gui_api::set_notify))
         .route(
             "/api/window/minimize",

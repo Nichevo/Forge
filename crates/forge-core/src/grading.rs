@@ -936,14 +936,14 @@ pub fn quality(
         .into_iter()
         .map(|((backend, model), a)| {
             let avg_score = a.score / a.n as f64;
-            let cost = (a.cost_n > 0).then(|| a.cost / a.cost_n as f64);
+            let cost = (a.cost_n > 0).then_some(a.cost / a.cost_n as f64);
             ModelQuality {
                 backend,
                 model,
                 cloud: a.cloud,
                 scored: a.n,
                 avg_score: (avg_score * 10.0).round() / 10.0,
-                seconds: (a.secs_n > 0).then(|| a.secs / a.secs_n as f64),
+                seconds: (a.secs_n > 0).then_some(a.secs / a.secs_n as f64),
                 cost,
                 per_cent: cost.filter(|c| *c > 0.0).map(|c| avg_score / (c * 100.0)),
                 badges: Vec::new(),

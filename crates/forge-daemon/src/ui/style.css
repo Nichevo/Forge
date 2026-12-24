@@ -1870,3 +1870,6 @@ body.mini-mode #main { padding: 0; max-width: none; }
 .remind-here > summary { cursor: pointer; color: var(--accent); width: fit-content; }
 .facts-card { margin-top: 14px; }
 .fact-suggest + .fact-suggest { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; }
+/* Pause everything (Home, GPU sharing) */
+.pause-all { gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0 12px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.pause-all.on { border-color: #b7791f; background: #b7791f1a; }

@@ -392,7 +392,7 @@ pub fn fire(
 pub fn tracking(scores: &[crate::store::ToolScore], now: DateTime<Utc>, weeks: i64) -> Value {
     use serde_json::json;
     use std::collections::BTreeMap;
-    let share = |ok: usize, all: usize| (all > 0).then(|| ok as f64 / all as f64);
+    let share = |ok: usize, all: usize| (all > 0).then_some(ok as f64 / all as f64);
     let tally = |list: &[&crate::store::ToolScore], metric: &str| {
         let m: Vec<_> = list.iter().filter(|s| s.metric == metric).collect();
         (m.iter().filter(|s| s.ok).count(), m.len())

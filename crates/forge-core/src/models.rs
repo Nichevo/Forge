@@ -648,7 +648,7 @@ pub fn assemble(store: &Store, cfg: &ForgeConfig, lives: &[Live]) -> Result<Vec<
                     last_used: u.last,
                     installed: rec.map(|r| r.first_seen),
                     leads: leads.get(&m.name).cloned().unwrap_or_default(),
-                    score: (runs > 0).then(|| (done as f64 + 1.0) / (runs as f64 + 2.0)),
+                    score: (runs > 0).then_some((done as f64 + 1.0) / (runs as f64 + 2.0)),
                     tokens_per_second: (!speeds.is_empty())
                         .then(|| speeds.iter().sum::<f64>() / speeds.len() as f64),
                     cpu: cpu_runs

@@ -197,6 +197,8 @@ pub(super) async fn status(
         .map(|n| n.id)
         .collect::<Vec<_>>());
     out["terminal"] = terminal;
+    // Pause everything, while it lasts.
+    out["pause_all"] = crate::pause_all_api::status(&shared);
     // Outside tools (Claude Code, scripts) and how each said it is.
     out["outside"] = crate::outside_api::list();
     out["pc_care"] = crate::pccare_api::headline(&shared);

@@ -549,7 +549,7 @@ pub fn summarise(runs: &[&AiRun]) -> Summary {
     s.by_model = models
         .into_values()
         .map(|(mut g, secs, toks)| {
-            g.tokens_per_s = (secs > 0.0).then(|| toks as f64 / secs);
+            g.tokens_per_s = (secs > 0.0).then_some(toks as f64 / secs);
             g
         })
         .collect();

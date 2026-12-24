@@ -48,6 +48,7 @@ mod oldchats_api;
 mod ollama_card_api;
 mod outside_api;
 mod pairing;
+mod pause_all_api;
 mod pccare_api;
 mod plan_api;
 mod preview_api;
@@ -274,8 +275,10 @@ pub struct Shared {
     pub(crate) tray_seen: Mutex<Option<std::time::Instant>>,
     /// What the tray icon said about the last notification it showed.
     pub(crate) tray_report: Mutex<Option<serde_json::Value>>,
-    /// True while you have put new tasks on hold.
+    /// True while you have put new tasks on hold (or everything is paused).
     pub(crate) on_hold: Mutex<bool>,
+    /// Pause everything: in force until its time, or until you say.
+    pub(crate) pause_all: Mutex<Option<pause_all_api::PauseAll>>,
     /// Model downloads, by "backend/model".
     pub(crate) pulls: Mutex<HashMap<String, models_api::Pull>>,
     /// Runs whose answers are being scored now.
@@ -480,6 +483,7 @@ impl Shared {
             tray_seen: Mutex::new(None),
             tray_report: Mutex::new(None),
             on_hold: Mutex::new(false),
+            pause_all: Mutex::new(None),
             pulls: Mutex::new(HashMap::new()),
             scoring: Mutex::new(std::collections::HashSet::new()),
             refreshing_note: Mutex::new(std::collections::HashSet::new()),
@@ -599,7 +603,9 @@ impl Shared {
         let kind = notice_kind(tags);
         let pops = kind == "test"
             || (pops.unwrap_or(!QUIET_BY_DEFAULT.contains(&topic.as_str()))
-                && !self.quiet_topics().contains(&topic));
+                && !self.quiet_topics().contains(&topic)
+                // While everything is paused: kept in the bell, not popped up.
+                && !pause_all_api::hold_notice(self));
         let body = self.env.secrets.redact(body);
         let link = notice_link(title);
         let stored = self
@@ -747,6 +753,7 @@ pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
         tokio::spawn(noticed_api::watch(shared.clone())),
         tokio::spawn(events_api::run_github(shared.clone())),
         tokio::spawn(worker::update_when_quiet(shared.clone())),
+        tokio::spawn(pause_all_api::watch(shared.clone())),
         tokio::spawn(worker::check_updates(shared)),
     ]
 }
@@ -761,6 +768,8 @@ pub fn prepare(shared: &Shared) -> Result<()> {
     if let Some(held) = store.get_setting("on_hold")? {
         *shared.on_hold.locked() = held.as_bool().unwrap_or(false);
     }
+    // A pause of everything kept from before the restart.
+    pause_all_api::load(shared, &store)?;
     // A doc pack left half built when Forge stopped is marked as failed.
     let _ = forge_core::docs::Library::new(&shared.paths.data_dir).recover();
     if let Some(list) = store.get_setting("step_aside_for")? {

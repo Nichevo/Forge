@@ -54,7 +54,7 @@ impl Score {
 
     /// The review model's average score out of 10, once it scored any.
     pub fn average_grade(&self) -> Option<f64> {
-        (self.graded > 0).then(|| self.grade_total / self.graded as f64)
+        (self.graded > 0).then_some(self.grade_total / self.graded as f64)
     }
 
     /// Estimated chance the model does this kind of task well: its good

@@ -58,6 +58,8 @@ pub(crate) struct PauseNow {
     /// Since when each app has been at work next to one higher in your
     /// order, by key.
     pub clash_since: HashMap<String, DateTime<Utc>>,
+    /// The apps are paused because you paused everything.
+    pub for_all: bool,
 }
 
 /// An app waiting for Forge's tasks, or for an app higher in your order.
@@ -397,6 +399,23 @@ pub(crate) fn pause_for_heavy_use_at(
         p.pauser.hurry(now, &rules);
     }
     let heavy = heavy.or(slow);
+    // You paused everything: every app waits at once, with no time limit
+    // (the pause file is renewed while it lasts), and carries on as soon
+    // as it ends rather than five minutes after.
+    let all = any_on
+        .then(|| crate::pause_all_api::active_at(shared, now))
+        .flatten()
+        .map(|a| a.why());
+    if all.is_some() {
+        p.pauser.hurry(now, &rules);
+    }
+    let all_ended = p.for_all && all.is_none();
+    p.for_all = all.is_some();
+    let heavy = all.or(heavy);
+    if all_ended && heavy.is_none() {
+        p.pauser.clear_since =
+            Some(now - chrono::Duration::seconds(rules.resume_after_secs as i64 + 1));
+    }
     p.heavy = heavy.clone();
     let step = p.pauser.step(now, heavy.as_deref(), &rules);
     if let Some((why, at, seconds)) = p.pauser.missed.take() {
@@ -411,9 +430,17 @@ pub(crate) fn pause_for_heavy_use_at(
             let names = write_all(&p.apps, &why, now, &rules);
             forge_core::log_err!("paused {} for the GPU: {why}", names.join(", "));
             if !names.is_empty() {
+                let when = if p.for_all {
+                    "Forge lets it carry on when the pause ends.".to_string()
+                } else {
+                    format!(
+                        "Forge lets it carry on once that has stopped for {} minutes.",
+                        rules.resume_after_secs / 60
+                    )
+                };
                 shared.add_notice_as(
                     &format!("GPU: paused {}", names.join(", ")),
-                    &format!("Because {why}. Forge lets it carry on once that has stopped for {} minutes.", rules.resume_after_secs / 60),
+                    &format!("Because {why}. {when}"),
                     "pause_button",
                     None,
                 );
@@ -468,7 +495,11 @@ pub(crate) fn pause_for_heavy_use_at(
             if !names.is_empty() {
                 shared.add_notice_as(
                     &format!("GPU: {} carries on", names.join(", ")),
-                    "What was using the GPU has stopped.",
+                    if all_ended {
+                        "Your pause of everything has ended."
+                    } else {
+                        "What was using the GPU has stopped."
+                    },
                     "arrow_forward",
                     None,
                 );

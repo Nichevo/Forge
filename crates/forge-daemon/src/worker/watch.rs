@@ -28,7 +28,10 @@ pub(crate) async fn watch_stepping_aside(shared: Arc<Shared>) {
             .locked()
             .values()
             .all(|(t, _)| t.paused.is_some());
-        if !unloaded && all_paused && shared.env.config.limits.unload_when_stepping_aside {
+        // Pausing everything always frees the graphics card.
+        let free_gpu = shared.env.config.limits.unload_when_stepping_aside
+            || crate::pause_all_api::active(&shared).is_some();
+        if !unloaded && all_paused && free_gpu {
             unloaded = true;
             // Only Forge's own models: one another app is using (the model
             // you have open in Open WebUI, say) stays loaded for it.
@@ -400,6 +403,13 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                 // or a render keeps the GPU busy.
                 pause_for_heavy_use(&shared, &r, generating, wants);
                 let named = why.as_ref().map(|a| name_gpu_users(&shared, a));
+                // You paused everything: that comes first, whatever else
+                // is going on, and whether or not stepping aside is on.
+                let all = crate::pause_all_api::aside_why(&shared);
+                let (why, named) = match all {
+                    Some(a) => (Some(a.clone()), Some(a.why)),
+                    None => (why, named),
+                };
                 {
                     let mut now = shared.stepping_aside.locked();
                     match why {

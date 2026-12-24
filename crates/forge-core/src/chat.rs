@@ -142,7 +142,7 @@ pub struct ChatStats {
 impl ChatStats {
     /// Generation speed in tokens per second, if the backend reported it.
     pub fn tokens_per_second(&self) -> Option<f64> {
-        (self.eval_ns > 0).then(|| self.completion_tokens as f64 / (self.eval_ns as f64 / 1e9))
+        (self.eval_ns > 0).then_some(self.completion_tokens as f64 / (self.eval_ns as f64 / 1e9))
     }
 
     /// Add another turn's numbers to this one, for a run made of several turns.

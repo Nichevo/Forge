@@ -669,7 +669,7 @@ pub fn cards(store: &Store, installed: &[ModelRecord]) -> Result<Vec<Card>> {
             let mine: Vec<&Score> = scores.iter().filter(|s| s.model == name).collect();
             let runs: i64 = mine.iter().map(|s| s.runs).sum();
             let done: i64 = mine.iter().map(|s| s.done).sum();
-            (runs >= 6).then(|| done as f64 / runs as f64)
+            (runs >= 6).then_some(done as f64 / runs as f64)
         };
         if let Some(mine) = value(&m.name) {
             let twins = crate::variety::twins_of(store, &m.name, &names)?;
