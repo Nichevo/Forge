@@ -188,7 +188,7 @@ fn gb(mb: u64) -> String {
 }
 
 fn percent(part: u64, whole: u64) -> Option<f64> {
-    (whole > 0).then(|| part as f64 * 100.0 / whole as f64)
+    (whole > 0).then_some(part as f64 * 100.0 / whole as f64)
 }
 
 /// Yellow and red, from Forge's own limits for slowdowns (the strain it

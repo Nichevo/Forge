@@ -149,7 +149,7 @@ pub fn find_patterns(store: &Store, cfg: &ForgeConfig) -> Result<(Vec<NewFinding
         if t.runs < 3 {
             continue;
         }
-        let avg = (t.scored > 0).then(|| t.score_sum / t.scored as f64);
+        let avg = (t.scored > 0).then_some(t.score_sum / t.scored as f64);
         let weak_score = avg.is_some_and(|a| a < s.low_score);
         if pct(t.bad, t.runs) < 0.5 && !weak_score {
             continue;

@@ -388,12 +388,12 @@ fn add(into: &mut ModelCost, r: &RunCost) {
 
 fn finish(m: &mut ModelCost, speeds: &[(f64, f64)]) {
     m.cost_per_mtok =
-        (m.completion_tokens > 0).then(|| m.cost / m.completion_tokens as f64 * 1_000_000.0);
+        (m.completion_tokens > 0).then_some(m.cost / m.completion_tokens as f64 * 1_000_000.0);
     // Speed weighted by how many tokens each run wrote.
     let (tokens, weighted) = speeds
         .iter()
         .fold((0.0, 0.0), |(t, w), (n, s)| (t + n, w + n * s));
-    m.tokens_per_second = (tokens > 0.0).then(|| weighted / tokens);
+    m.tokens_per_second = (tokens > 0.0).then_some(weighted / tokens);
 }
 
 /// A model on a backend.

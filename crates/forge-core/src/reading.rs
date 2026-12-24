@@ -377,7 +377,7 @@ impl Reader {
             }
             out.push_str(page_text.trim());
         }
-        let sure = (sure_n > 0).then(|| sure_sum / sure_n as f32);
+        let sure = (sure_n > 0).then_some(sure_sum / sure_n as f32);
         let (kind, how, method) = if scanned == 0 {
             (
                 "PDF".to_string(),
