@@ -6,6 +6,11 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 1.5.0 (2026-12-25)
+
+- **Pause everything.** A new control on Home, at the top of Settings › GPU sharing and in the tray's menu (**Pause everything** › For 30 minutes, 1 hour, 2 hours or Until I say) gives you the PC to yourself for a while. Nothing new starts, scheduled tasks included: they wait in the queue. Running tasks pause at the end of the step they are on, and Forge unloads its own models to free the graphics card. The apps Forge looks after (PodcastPlayer, Newsdesk, the newsletter helper and any other under Settings › GPU sharing) are asked to wait at once, with no two-hour limit. Runbooks don't start their next step. Notifications are kept in the bell but don't pop up or go to your phone.
+- It ends by itself at the time you picked, or when you press **Carry on now** (Home, GPU sharing or the tray). Then paused tasks pick up where they were, queued ones start, the apps carry on at once rather than five minutes later, and one notification says how long it lasted and how many notifications came in meanwhile. **+30 min** pushes the end on, and **Until I say** drops the end time. A pause lasts through a restart of Forge, and "Hold new tasks" goes back to how you had it.
+
 ## 1.4.0 (2026-12-24)
 
 - **Forge's numbers on a side dock.** While Forge runs, it writes a small feed file every 3 seconds to `%LOCALAPPDATA%\WindowDock\feeds\forge.json`, for a dock at the side of the screen to show: CPU, RAM, the graphics card, its memory and its heat, and which app is using the graphics card for AI now, with its model, since when, and the apps paused for it. Point at a number to see who uses the most of it.

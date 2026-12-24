@@ -392,6 +392,7 @@ pub async fn notices(
         "latest": latest,
         "notices": new,
         "on_hold": *shared.on_hold.locked(),
+        "pause_all": crate::pause_all_api::status(&shared),
         "running": shared.running.locked().len(),
         // Tasks waiting for you, approvals and epic plans to OK, for the
         // tray icon's dot.

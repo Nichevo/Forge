@@ -316,6 +316,10 @@ async fn step_run(shared: &Arc<Shared>, run: &Run) -> anyhow::Result<bool> {
 
 /// Move every running run along as far as it goes now.
 pub(crate) async fn advance(shared: &Arc<Shared>) {
+    // Everything is paused: no next step until it ends.
+    if crate::pause_all_api::active(shared).is_some() {
+        return;
+    }
     for _ in 0..(runbooks::MAX_STEPS + 1) {
         let Ok(list) = shared.store().and_then(|s| runbooks::runs(&s)) else {
             return;

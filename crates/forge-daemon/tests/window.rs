@@ -5181,3 +5181,97 @@ async fn this_pc_care_pages_answer_and_keep_their_settings() {
         .await;
     assert_ne!(v["ok"], json!(true));
 }
+
+#[tokio::test]
+async fn pause_everything_holds_tasks_and_apps_until_you_carry_on() {
+    let paths = temp_paths("pause-all");
+    let (base, shared) = start(paths.clone()).await;
+    let token = read_local_token(&paths.data_dir).unwrap();
+    let c = reqwest::Client::new();
+    let get = |path: &str| c.get(format!("{base}{path}")).bearer_auth(&token).send();
+    let post = |path: &str, body: Value| {
+        c.post(format!("{base}{path}"))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+    };
+    let app = paths.data_dir.join("helper-app");
+    std::fs::create_dir_all(&app).unwrap();
+    let t0 = chrono::Utc::now();
+    std::fs::write(
+        app.join("gpu-state.json"),
+        json!({"v": 1, "helper": "0.19.0", "busy": false, "paused": false, "ts": t0.to_rfc3339()})
+            .to_string(),
+    )
+    .unwrap();
+    post(
+        "/api/ai-use/pause-apps",
+        json!({"name": "Helper", "folder": app.display().to_string()}),
+    )
+    .await
+    .unwrap();
+    let pause_file = app.join("gpu-pause.json");
+    let idle = gpu_reading(3, 2_000, false);
+    shared.pause_apps_tick(&idle, t0);
+    assert!(!pause_file.exists(), "nothing to pause for yet");
+
+    // Pause for half an hour: new tasks held, Forge steps aside, the app
+    // waits at once.
+    let r: Value = post("/api/pause-all/start", json!({"minutes": 30}))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(r["pause_all"]["until"].as_str().is_some(), "{r}");
+    let s: Value = get("/api/status").await.unwrap().json().await.unwrap();
+    assert_eq!(s["on_hold"], true);
+    assert!(s["pause_all"]["why"]
+        .as_str()
+        .unwrap()
+        .starts_with("you paused everything until"));
+    assert!(s["stepping_aside"]
+        .as_str()
+        .unwrap()
+        .contains("paused everything"));
+    shared.pause_apps_tick(&idle, t0 + chrono::Duration::seconds(2));
+    let f: Value = serde_json::from_str(&std::fs::read_to_string(&pause_file).unwrap()).unwrap();
+    assert_eq!(f["by"], "Forge", "{f}");
+    assert!(f["reason"].as_str().unwrap().contains("paused everything"));
+
+    // Until I say: still paused well past the old end and the two-hour
+    // limit, with the pause file kept fresh.
+    post("/api/pause-all/start", json!({"minutes": null}))
+        .await
+        .unwrap();
+    for m in (5..=180).step_by(5) {
+        shared.pause_apps_tick(&idle, t0 + chrono::Duration::minutes(m));
+    }
+    let f: Value = serde_json::from_str(&std::fs::read_to_string(&pause_file).unwrap()).unwrap();
+    let until = chrono::DateTime::parse_from_rfc3339(f["until"].as_str().unwrap()).unwrap();
+    assert!(until > t0 + chrono::Duration::minutes(180), "{f}");
+    let s: Value = get("/api/status").await.unwrap().json().await.unwrap();
+    assert!(s["pause_all"]["until"].is_null(), "{}", s["pause_all"]);
+
+    // Carry on now: the hold lifts and the app carries on at the next
+    // reading, not five minutes later.
+    let r: Value = post("/api/pause-all/end", json!({}))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r["ended"], true);
+    let s: Value = get("/api/status").await.unwrap().json().await.unwrap();
+    assert_eq!(s["on_hold"], false);
+    assert!(s["pause_all"].is_null());
+    shared.pause_apps_tick(&idle, t0 + chrono::Duration::minutes(181));
+    assert!(!pause_file.exists(), "the app carries on");
+    let n: Value = get("/api/notices?after=0")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(n.to_string().contains("Everything carries on"), "{n}");
+}

@@ -319,6 +319,7 @@ async function gpuSharingPage() {
   return h("div", {},
     h("h1", {}, "GPU sharing"),
     h("p", { class: "muted" }, "Who may use the graphics card, and why. Forge looks every 2 seconds: it steps its own tasks aside, and asks apps that can wait to pause, by the order and limits below. Every decision is kept here so you can check it was the right one."),
+    pauseAllCard(status),
     h("h2", {}, "Right now"),
     gpuRightNow(d),
     h("h2", {}, "Who goes first"),

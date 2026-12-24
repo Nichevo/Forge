@@ -384,6 +384,7 @@ function quickChat() {
 // when Forge is holding back, red for problems. Open it for the detail.
 function statusLevel(s) {
   if (s.problems_unseen > 0) return ["bad", s.problems_unseen === 1 ? "1 new problem was logged" : s.problems_unseen + " new problems were logged"];
+  if (s.pause_all) return ["hold", "Everything is paused " + pauseAllUntil(s.pause_all)];
   if (s.on_hold) return ["hold", "New tasks are on hold"];
   if (s.stepping_aside) return ["hold", "Paused: " + s.stepping_aside];
   if (s.quiet_hours && inQuietHours(s.quiet_hours)) return ["hold", "Quiet hours (" + quietWords(s.quiet_hours) + "): nothing new starts"];
@@ -571,6 +572,7 @@ async function home() {
     h("div", { class: "row spread home-top" },
       here ? projectHeader(here, projects.currency) : h("h1", { style: "margin:0" }, "Home"),
       statusPill(s)),
+    !currentProject && pauseAllCard(s),
     updateBanner(s),
     await homeAskCard(here),
     quickChat(),

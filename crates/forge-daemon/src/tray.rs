@@ -41,9 +41,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
     FindWindowW, GetCursorPos, GetMessageW, LoadIconW, PostMessageW, PostQuitMessage,
     RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenu, TranslateMessage,
-    IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
-    WM_RBUTTONUP, WM_USER, WNDCLASSW, WS_OVERLAPPED,
+    IDI_APPLICATION, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK,
+    WM_LBUTTONUP, WM_RBUTTONUP, WM_USER, WNDCLASSW, WS_OVERLAPPED,
 };
 
 use crate::{desktop, Paths};
@@ -73,11 +73,25 @@ const MENU_STOP_BENCH: usize = 4;
 const MENU_SKIP_BENCH: usize = 5;
 const MENU_SNIP: usize = 6;
 const MENU_MINI: usize = 7;
+const MENU_CARRY_ON: usize = 8;
+/// Pause everything for 30 minutes, 1 hour, 2 hours or until you say:
+/// these four in a row.
+const MENU_PAUSE_ALL: usize = 20;
+const PAUSE_ALL_FOR: [(u32, &str); 4] = [
+    (30, "For 30 minutes"),
+    (60, "For 1 hour"),
+    (120, "For 2 hours"),
+    (0, "Until I say"),
+];
 
 /// What the icon asks the poller to do.
 enum Command {
     Open(String),
     Hold(bool),
+    /// Pause everything for these minutes (0: until you say).
+    PauseAll(u32),
+    /// End the pause of everything.
+    CarryOn,
     /// Stop the running bench round (its batch).
     StopBench(String),
     /// No bench round or model trial tonight.
@@ -101,6 +115,8 @@ struct State {
     /// orange dot while there are any.
     needs_you: usize,
     on_hold: bool,
+    /// Everything is paused: why, in words ("you paused everything until …").
+    pause_all: Option<String>,
     stepping_aside: Option<String>,
     /// The bench round running now, if any.
     bench: Option<String>,
@@ -291,10 +307,12 @@ fn tooltip() -> String {
         1 => parts.push("1 thing waits for you".into()),
         n => parts.push(format!("{n} things wait for you")),
     }
-    if s.on_hold {
+    if let Some(why) = &s.pause_all {
+        parts.push(why.clone());
+    } else if s.on_hold {
         parts.push("new tasks on hold".into());
     }
-    if let Some(why) = &s.stepping_aside {
+    if let Some(why) = s.stepping_aside.as_ref().filter(|_| s.pause_all.is_none()) {
         parts.push(format!("stepping aside for {why}"));
     }
     format!("Forge: {}", parts.join(", "))
@@ -407,6 +425,7 @@ fn windows_state() -> &'static str {
 
 fn show_menu(hwnd: HWND) {
     let on_hold = STATE.locked().as_ref().is_some_and(|s| s.on_hold);
+    let paused = STATE.locked().as_ref().and_then(|s| s.pause_all.clone());
     let bench = STATE.locked().as_ref().and_then(|s| s.bench.clone());
     // SAFETY: the menu and its strings live until TrackPopupMenu returns,
     // and the menu is destroyed after.
@@ -421,15 +440,39 @@ fn show_menu(hwnd: HWND) {
         });
         let snip = wide("Snip and ask\tCtrl+Alt+S");
         let hold = wide("Hold new tasks");
+        let carry_on = wide(&format!(
+            "Carry on now ({})",
+            paused
+                .as_deref()
+                .unwrap_or_default()
+                .trim_start_matches("you ")
+        ));
+        let pause_all = wide("Pause everything");
+        let pause_for: Vec<Vec<u16>> = PAUSE_ALL_FOR.iter().map(|(_, t)| wide(t)).collect();
         let quit = wide("Close this icon");
         let stop_bench = wide("Stop the bench round");
         let skip_bench = wide("Skip tonight's bench");
         AppendMenuW(menu, MF_STRING, MENU_OPEN, open.as_ptr());
         AppendMenuW(menu, MF_STRING, MENU_MINI, mini.as_ptr());
         AppendMenuW(menu, MF_STRING, MENU_SNIP, snip.as_ptr());
+        if paused.is_some() {
+            AppendMenuW(menu, MF_STRING, MENU_CARRY_ON, carry_on.as_ptr());
+        } else {
+            let sub = CreatePopupMenu();
+            for (i, t) in pause_for.iter().enumerate() {
+                AppendMenuW(sub, MF_STRING, MENU_PAUSE_ALL + i, t.as_ptr());
+            }
+            // The submenu is destroyed with the menu.
+            AppendMenuW(menu, MF_STRING | MF_POPUP, sub as usize, pause_all.as_ptr());
+        }
         AppendMenuW(
             menu,
-            MF_STRING | if on_hold { MF_CHECKED } else { 0 },
+            MF_STRING
+                | if on_hold && paused.is_none() {
+                    MF_CHECKED
+                } else {
+                    0
+                },
             MENU_HOLD,
             hold.as_ptr(),
         );
@@ -462,6 +505,10 @@ fn show_menu(hwnd: HWND) {
         MENU_MINI if mini_open => send(Command::CloseMini),
         MENU_MINI => send(Command::OpenMini),
         MENU_HOLD => send(Command::Hold(!on_hold)),
+        MENU_CARRY_ON => send(Command::CarryOn),
+        n if (MENU_PAUSE_ALL..MENU_PAUSE_ALL + PAUSE_ALL_FOR.len()).contains(&n) => {
+            send(Command::PauseAll(PAUSE_ALL_FOR[n - MENU_PAUSE_ALL].0))
+        }
         MENU_STOP_BENCH => {
             if let Some(b) = bench {
                 send(Command::StopBench(b));
@@ -592,6 +639,7 @@ async fn poll(paths: Paths, cfg: ForgeConfig, mut rx: mpsc::UnboundedReceiver<Co
                             s.needs_you = v["needs_you"].as_u64().unwrap_or(0) as usize;
                             s.on_hold = v["on_hold"].as_bool().unwrap_or(false);
                             s.stepping_aside = v["stepping_aside"].as_str().map(String::from);
+                            s.pause_all = v["pause_all"]["why"].as_str().map(String::from);
                             s.bench = v["bench_batch"].as_str().map(String::from);
                             for n in v["notices"].as_array().into_iter().flatten() {
                                 let text = |k: &str| n[k].as_str().unwrap_or_default().to_string();
@@ -726,6 +774,28 @@ async fn poll(paths: Paths, cfg: ForgeConfig, mut rx: mpsc::UnboundedReceiver<Co
                         .timeout(Duration::from_secs(5))
                         .send()
                         .await;
+                }
+                Some(Command::PauseAll(minutes)) => {
+                    let token = crate::read_local_token(&paths.data_dir).unwrap_or_default();
+                    let _ = http
+                        .post(format!("{base}/api/pause-all/start"))
+                        .bearer_auth(token)
+                        .json(&serde_json::json!({"minutes": minutes}))
+                        .timeout(Duration::from_secs(5))
+                        .send()
+                        .await;
+                    tick.reset_immediately();
+                }
+                Some(Command::CarryOn) => {
+                    let token = crate::read_local_token(&paths.data_dir).unwrap_or_default();
+                    let _ = http
+                        .post(format!("{base}/api/pause-all/end"))
+                        .bearer_auth(token)
+                        .json(&serde_json::json!({}))
+                        .timeout(Duration::from_secs(5))
+                        .send()
+                        .await;
+                    tick.reset_immediately();
                 }
                 Some(Command::Hold(on)) => {
                     let token = crate::read_local_token(&paths.data_dir).unwrap_or_default();

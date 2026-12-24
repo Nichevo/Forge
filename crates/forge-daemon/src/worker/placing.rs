@@ -146,10 +146,7 @@ pub(super) async fn try_start(
             }
         };
     if *shared.on_hold.locked() {
-        shared.set_waiting_reason(
-            task.id,
-            Some("new tasks are on hold; resume them from the tray or Home".into()),
-        );
+        shared.set_waiting_reason(task.id, Some(hold_reason(shared)));
         return Ok(());
     }
     if let Err(why) = check_room(shared, &backend, &choice.model).await {
@@ -269,10 +266,7 @@ pub(super) async fn place_on_workers(
     workers: &[BackendConfig],
 ) -> Result<()> {
     if *shared.on_hold.locked() {
-        shared.set_waiting_reason(
-            task.id,
-            Some("new tasks are on hold; resume them from the tray or Home".into()),
-        );
+        shared.set_waiting_reason(task.id, Some(hold_reason(shared)));
         return Ok(());
     }
     let mut why_not = Vec::new();
@@ -487,6 +481,17 @@ pub(super) async fn no_model_why(backend: &Backend, cfg: &BackendConfig) -> Stri
             where_ollama(cfg)
         ),
         Ok(_) => "no model there could take it".to_string(),
+    }
+}
+
+/// Why a queued task waits while new tasks are held.
+fn hold_reason(shared: &Shared) -> String {
+    match crate::pause_all_api::active(shared) {
+        Some(p) => format!(
+            "waiting because {}; it starts when the pause ends, or press Carry on now on Home or in the tray",
+            p.why()
+        ),
+        None => "new tasks are on hold; resume them from the tray or Home".into(),
     }
 }
 
