@@ -21,6 +21,7 @@ mod code_api;
 mod code_notes_api;
 mod connections_api;
 pub mod desktop;
+mod dock;
 mod docker_api;
 pub(crate) mod docs_api;
 mod editor_api;
@@ -257,6 +258,8 @@ pub struct Shared {
     pub(crate) apps_root: Mutex<Option<std::path::PathBuf>>,
     /// The latest readings of this PC, newest last (two hours' worth).
     pub(crate) readings: Mutex<std::collections::VecDeque<forge_core::resources::Reading>>,
+    /// Writing Forge's numbers and alerts for a side dock (`dock.rs`).
+    pub(crate) dock: dock::Dock,
     /// Why each queued task has not started yet.
     pub(crate) waiting_reasons: Mutex<HashMap<i64, String>>,
     /// When each project last had a task started, so projects take turns.
@@ -462,6 +465,7 @@ impl Shared {
             update_checked: Mutex::new(None),
             update_when_quiet: Mutex::new(None),
             readings: Mutex::new(std::collections::VecDeque::new()),
+            dock: dock::Dock::default(),
             ai_now: Mutex::new(Default::default()),
             pausing: Mutex::new(Default::default()),
             slow: Mutex::new(Default::default()),
@@ -711,6 +715,7 @@ pub fn app(shared: Arc<Shared>) -> axum::Router {
 pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
     worker::start_sampler(shared.clone());
     worker::start_frames(shared.clone());
+    dock::start(shared.clone());
     pccare_api::start(shared.clone());
     if let Ok(store) = shared.store() {
         forge_core::conda::load_choice(&store);
@@ -923,6 +928,7 @@ pub async fn serve(paths: Paths) -> Result<()> {
     for w in workers {
         w.abort();
     }
+    dock::stop(&shared);
     let running: Vec<i64> = shared.running.locked().keys().copied().collect();
     for id in running {
         worker::stop_task(&shared, id, "Forge was stopped")?;

@@ -41,6 +41,8 @@ pub async fn page(State(shared): State<Arc<Shared>>, Query(q): Query<DaysQuery>)
     let store = shared.store()?;
     let now = Utc::now();
     let list = store.slowdowns_since(now - chrono::Duration::days(days))?;
+    // Seen: they stop being alerts on a side dock.
+    crate::dock::slowdowns_seen(&store);
     let tz = forge_core::everyday::local_zone(shared.env.config.timezone.as_deref());
     let aside = step_aside_list(&shared);
     let summary = slowdown::summarize(&list, days, now, tz, &aside);
