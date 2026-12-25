@@ -625,6 +625,18 @@ function asideTime(aside) {
       never.map((n) => h("span", { class: "pill chip" }, n, " ", h("button", { class: "link", title: "Step aside for it again", onclick: saveNever(never.filter((x) => x !== n), "Forge steps aside for " + n + " again") }, "×")))) : null);
 }
 
+// Who uses the graphics card most, Forge and its model server included,
+// from Windows' own counters (the ones Task Manager shows).
+function gpuUsersLines(u) {
+  if (!u) return null;
+  const gpu = u.gpu.filter((a) => a.gpu_percent >= 1).slice(0, 3);
+  const vram = u.vram.filter((a) => a.vram_mb >= 256).slice(0, 3);
+  if (!gpu.length && !vram.length) return null;
+  return h("div", { class: "muted small", style: "margin-bottom:6px" },
+    gpu.length ? h("div", {}, "Using the graphics card most: " + gpu.map((a) => a.name + " " + a.gpu_percent.toFixed(0) + "%").join(" · ")) : null,
+    vram.length ? h("div", {}, "Holding the most graphics memory: " + vram.map((a) => a.name + " " + mb(a.vram_mb)).join(" · ")) : null);
+}
+
 function stepAsideTable(aside) {
   const list = aside.list || [];
   const save = (next) => act(() => api("POST", "/api/step-aside", { list: next }), "Saved");
@@ -634,6 +646,7 @@ function stepAsideTable(aside) {
   return h("div", {},
     o && h("div", { class: "muted small", style: "margin-bottom:6px" },
       "All other programs: CPU " + o.cpu_percent.toFixed(0) + "% · RAM " + mb(o.ram_mb) + (o.vram_mb != null ? " · VRAM " + mb(o.vram_mb) : "") + (o.fullscreen ? " · " + o.fullscreen + " is open" : "")),
+    o && gpuUsersLines(o.gpu_users),
     o && o.top.length ? h("div", { class: "table-wrap" }, h("table", {},
       h("tr", {}, h("th", {}, "Program"), h("th", { class: "num" }, "CPU"), h("th", { class: "num" }, "RAM"), h("th", { class: "num" }, "VRAM"), h("th", {}, "")),
       o.top.map((a) => h("tr", {},

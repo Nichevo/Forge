@@ -6,6 +6,12 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 1.6.0 (2026-12-25)
+
+- **Who uses the graphics card, on the dock.** Pointing at GPU on the dock now lists the programs using the graphics card most (up to three at 1% or more) before the watts, and pointing at VRAM lists the ones holding the most graphics memory (up to three of 256 MB or more) under the total. They use the same names as CPU and RAM: Forge, Model server and the other programs. When the programs add up to at least 1 GB less than is in use, as with work in Docker or WSL, an **Unknown** line says how much.
+- The lists come from Windows' own performance counters, the ones Task Manager's GPU and Dedicated GPU memory columns show, read every 3 seconds on a thread of their own and only for the card the dock's numbers are about. The percentages and the total still come from the graphics driver, and when the counters can't be read the dock shows what it did before. This PC › Live use shows the same two lists above its table of other programs.
+- These are for showing only: when Forge starts work or steps aside is decided exactly as before.
+
 ## 1.5.0 (2026-12-25)
 
 - **Pause everything.** A new control on Home, at the top of Settings › GPU sharing and in the tray's menu (**Pause everything** › For 30 minutes, 1 hour, 2 hours or Until I say) gives you the PC to yourself for a while. Nothing new starts, scheduled tasks included: they wait in the queue. Running tasks pause at the end of the step they are on, and Forge unloads its own models to free the graphics card. The apps Forge looks after (PodcastPlayer, Newsdesk, the newsletter helper and any other under Settings › GPU sharing) are asked to wait at once, with no two-hour limit. Runbooks don't start their next step. Notifications are kept in the bell but don't pop up or go to your phone.

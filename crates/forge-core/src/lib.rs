@@ -42,6 +42,7 @@ pub mod fact_keeper;
 pub mod feedback;
 pub mod forgeignore;
 pub mod freehand;
+pub mod gpu_counters;
 pub mod grading;
 pub mod guardrails;
 pub mod handoff;
