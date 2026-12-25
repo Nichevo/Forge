@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use forge_core::resources::{fmt_mb, Reading};
+use forge_core::resources::{fmt_mb, GpuUsers, Reading};
 use forge_core::store::{ApprovalStatus, TaskStatus};
 use forge_core::Locked;
 use serde_json::{json, Value};
@@ -187,6 +187,15 @@ fn gb(mb: u64) -> String {
     }
 }
 
+/// A size as the dock shows it: `14 GB`, `3.1 GB`, `512 MB`.
+fn size(mb: u64) -> String {
+    if mb >= 1024 {
+        format!("{} GB", gb(mb))
+    } else {
+        format!("{mb} MB")
+    }
+}
+
 fn percent(part: u64, whole: u64) -> Option<f64> {
     (whole > 0).then_some(part as f64 * 100.0 / whole as f64)
 }
@@ -246,6 +255,39 @@ fn top_users(r: &Reading, by_cpu: bool) -> Vec<(String, f64)> {
     all.into_iter().filter(|(_, v)| *v >= floor).collect()
 }
 
+/// The programs using the graphics card most: at most three at 1% or more.
+fn gpu_detail(users: Option<&GpuUsers>) -> Vec<String> {
+    users
+        .map(|u| {
+            u.gpu
+                .iter()
+                .filter(|a| a.gpu_percent >= 1.0)
+                .take(3)
+                .map(|a| format!("{} {:.0}%", a.name, a.gpu_percent))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The programs holding the most VRAM: at most three of 256 MB or more,
+/// then what nobody can be named for (work in Docker or WSL often isn't
+/// listed) when that is 1 GB or more. The total comes from the driver.
+fn vram_detail(users: Option<&GpuUsers>, used_mb: u64) -> Vec<String> {
+    let Some(u) = users else { return Vec::new() };
+    let mut out: Vec<String> = u
+        .vram
+        .iter()
+        .filter(|a| a.vram_mb >= 256)
+        .take(3)
+        .map(|a| format!("{} {}", a.name, size(a.vram_mb)))
+        .collect();
+    let unknown = used_mb.saturating_sub(u.vram_counted_mb);
+    if unknown >= 1024 {
+        out.push(format!("Unknown {}", size(unknown)));
+    }
+    out
+}
+
 /// The six numbers, in their order; one Forge can't read is left out.
 fn numbers(r: Option<&Reading>, ai: Option<&AiNow>, tz: &chrono_tz::Tz) -> Vec<Value> {
     let mut out = Vec::new();
@@ -291,25 +333,30 @@ fn numbers(r: Option<&Reading>, ai: Option<&AiNow>, tz: &chrono_tz::Tz) -> Vec<V
         }
         // The biggest graphics card, as This PC shows.
         if let Some(g) = r.gpus.iter().max_by_key(|g| g.vram_total_mb) {
+            let users = r.others.gpu_users.as_ref();
             if let Some(u) = g.util_percent {
+                let mut detail = gpu_detail(users);
+                detail.extend(g.power_w.map(|w| format!("{w:.0} W")));
                 out.push(number(
                     "GPU",
                     "Graphics card",
                     format!("{u}%"),
-                    g.power_w.map(|w| format!("{w:.0} W")).into_iter().collect(),
+                    detail,
                     "ok",
                 ));
             }
             if let Some(p) = percent(g.vram_used_mb, g.vram_total_mb) {
+                let mut detail = vec![format!(
+                    "{} of {} GB",
+                    gb(g.vram_used_mb),
+                    gb(g.vram_total_mb)
+                )];
+                detail.extend(vram_detail(users, g.vram_used_mb));
                 out.push(number(
                     "VRAM",
                     "Graphics memory",
                     format!("{p:.0}%"),
-                    vec![format!(
-                        "{} of {} GB",
-                        gb(g.vram_used_mb),
-                        gb(g.vram_total_mb)
-                    )],
+                    detail,
                     level(strain.contains("vram"), p >= LEVELS.vram_warn),
                 ));
             }
@@ -581,7 +628,7 @@ pub(crate) fn slowdowns_seen(store: &forge_core::Store) {
 mod tests {
     use super::*;
     use forge_core::monitor::GpuSnapshot;
-    use forge_core::resources::{OtherApp, Others, ProcessUse};
+    use forge_core::resources::{GpuUser, OtherApp, Others, ProcessUse};
 
     fn reading(cpu: f32, ram_used: u64, vram_used: u64, temp: u32) -> Reading {
         Reading {
@@ -656,6 +703,50 @@ mod tests {
             assert!(v["label"].as_str().unwrap().chars().count() <= 4);
             assert!(v["value"].as_str().unwrap().chars().count() <= 9);
         }
+    }
+
+    #[test]
+    fn gpu_and_vram_name_their_biggest_users() {
+        let user = |name: &str, gpu_percent: f32, vram_mb: u64| GpuUser {
+            name: name.into(),
+            gpu_percent,
+            vram_mb,
+        };
+        let mut r = reading(28.0, 31744, 20480, 65);
+        r.others.gpu_users = Some(GpuUsers {
+            gpu: vec![
+                user("game", 80.4, 2000),
+                user("browser", 5.0, 3174),
+                user("Forge", 1.2, 0),
+                user("player", 0.6, 0),
+            ],
+            vram: vec![
+                user("Model server", 0.2, 14336),
+                user("browser", 5.0, 3174),
+                user("game", 80.4, 2000),
+                user("tray", 0.0, 100),
+            ],
+            vram_counted_mb: 19610,
+        });
+        let list = numbers(Some(&r), None, &chrono_tz::UTC);
+        assert_eq!(
+            by_label(&list, "GPU")["detail"],
+            "game 80%\nbrowser 5%\nForge 1%\n289 W"
+        );
+        assert_eq!(
+            by_label(&list, "VRAM")["detail"],
+            "20 of 24 GB\nModel server 14 GB\nbrowser 3.1 GB\ngame 2.0 GB"
+        );
+        // Work the counters don't see (Docker, WSL) is named as unknown.
+        r.others.gpu_users.as_mut().unwrap().vram_counted_mb = 14000;
+        let list = numbers(Some(&r), None, &chrono_tz::UTC);
+        assert!(by_label(&list, "VRAM")["detail"]
+            .as_str()
+            .unwrap()
+            .ends_with("\nUnknown 6.3 GB"));
+        // The numbers themselves still come from the driver.
+        assert_eq!(by_label(&list, "GPU")["value"], "87%");
+        assert_eq!(by_label(&list, "VRAM")["value"], "83%");
     }
 
     #[test]

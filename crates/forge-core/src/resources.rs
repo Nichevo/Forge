@@ -175,6 +175,72 @@ pub struct Others {
     /// second.
     #[serde(default)]
     pub disk_kb_s: f64,
+    /// Who uses the biggest graphics card most, Forge and its model server
+    /// included, from Windows' performance counters. For showing only:
+    /// nothing decides when to start or step aside from this. `None` when
+    /// the counters can't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_users: Option<GpuUsers>,
+}
+
+/// The programs using a graphics card most, biggest first.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GpuUsers {
+    /// By GPU use, as Task Manager's GPU column.
+    pub gpu: Vec<GpuUser>,
+    /// By dedicated VRAM held, as Task Manager's Dedicated GPU memory.
+    pub vram: Vec<GpuUser>,
+    /// The VRAM of every program the counters list, added up. Shared
+    /// memory counts for each program that holds it, so this can be more
+    /// than the card has in use; work in Docker or WSL may not show at all.
+    pub vram_counted_mb: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GpuUser {
+    pub name: String,
+    /// 0 to 100.
+    pub gpu_percent: f32,
+    pub vram_mb: u64,
+}
+
+/// Most programs kept in each of the lists.
+const GPU_USERS_KEPT: usize = 5;
+
+/// Add up the counters' readings by program (`group` names the program a
+/// process id belongs to) and keep the biggest few of each list.
+pub fn gpu_users(
+    per_pid: &std::collections::HashMap<u32, crate::gpu_counters::PidUse>,
+    group: impl Fn(u32) -> Option<String>,
+) -> GpuUsers {
+    let mut by: std::collections::HashMap<String, GpuUser> = Default::default();
+    let mut counted = 0u64;
+    for (pid, u) in per_pid {
+        counted += u.vram_mb;
+        let Some(name) = group(*pid) else { continue };
+        let e = by.entry(name.clone()).or_insert_with(|| GpuUser {
+            name,
+            ..Default::default()
+        });
+        e.gpu_percent = (e.gpu_percent + u.gpu_percent).min(100.0);
+        e.vram_mb += u.vram_mb;
+    }
+    let all: Vec<GpuUser> = by.into_values().collect();
+    let mut gpu: Vec<GpuUser> = all
+        .iter()
+        .filter(|u| u.gpu_percent > 0.0)
+        .cloned()
+        .collect();
+    gpu.sort_by(|a, b| b.gpu_percent.total_cmp(&a.gpu_percent));
+    gpu.truncate(GPU_USERS_KEPT);
+    let mut vram: Vec<GpuUser> = all.into_iter().filter(|u| u.vram_mb > 0).collect();
+    vram.sort_by_key(|u| std::cmp::Reverse(u.vram_mb));
+    vram.truncate(GPU_USERS_KEPT);
+    GpuUsers {
+        gpu,
+        vram,
+        vram_counted_mb: counted,
+    }
 }
 
 /// Why Forge should step aside, and how sure that is.
@@ -384,6 +450,13 @@ impl Sampler {
             cores
         };
         let gpu_use = self.monitor.vram_by_process();
+        let gpus = self.monitor.gpus();
+        // Per program on the card the window and the dock show.
+        let counters = gpus
+            .iter()
+            .max_by_key(|g| g.vram_total_mb)
+            .and_then(|g| crate::gpu_counters::latest(&g.name));
+        let mut group: std::collections::HashMap<u32, String> = Default::default();
         let procs = self.sys.processes();
         // A process belongs to Forge if it or a parent is Forge's: commands
         // a task runs count as Forge's work, not as someone else's.
@@ -419,6 +492,14 @@ impl Sampler {
             let ram = p.memory() / MB;
             let du = p.disk_usage();
             let disk = (du.read_bytes + du.written_bytes) as f64 / 1024.0 / secs;
+            if counters.is_some() {
+                let who = match (is_model_server(&lower), ours(*pid)) {
+                    (true, _) | (_, Some(false)) => "Model server".to_string(),
+                    (_, Some(true)) => "Forge".to_string(),
+                    _ => name.trim_end_matches(".exe").to_string(),
+                };
+                group.insert(pid.as_u32(), who);
+            }
             if is_model_server(&lower) {
                 model_server.processes += 1;
                 model_server.ram_mb += ram;
@@ -477,6 +558,11 @@ impl Sampler {
         });
         top.truncate(8);
         others.top = top;
+        // Made before the list above is cut to the busiest: the program
+        // holding the most VRAM may hardly use the CPU.
+        others.gpu_users = counters
+            .as_ref()
+            .map(|c| gpu_users(c, |pid| group.get(&pid).cloned()));
         others.fullscreen = fullscreen();
         others.on_battery = on_battery();
         others.idle_secs = idle_seconds();
@@ -488,7 +574,7 @@ impl Sampler {
             net_down_kbps: down as f64 / 1024.0 / secs,
             net_up_kbps: up as f64 / 1024.0 / secs,
             disk_free_mb: disk_free_mb(&self.data_dir),
-            gpus: self.monitor.gpus(),
+            gpus,
             forge,
             model_server,
             others,
@@ -854,6 +940,46 @@ pub fn fmt_mb(mb: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn gpu_users_add_up_by_program_and_keep_each_lists_biggest() {
+        use crate::gpu_counters::PidUse;
+        let u = |gpu_percent, vram_mb| PidUse {
+            gpu_percent,
+            vram_mb,
+        };
+        let per_pid = std::collections::HashMap::from([
+            (1, u(60.0, 1000)),
+            (2, u(20.0, 500)),
+            (3, u(0.5, 14000)),
+            (4, u(0.0, 300)),
+            // A process that is gone counts toward the total only.
+            (9, u(10.0, 700)),
+        ]);
+        let names = std::collections::HashMap::from([
+            (1, "game"),
+            (2, "game"),
+            (3, "Model server"),
+            (4, "tray"),
+        ]);
+        let got = super::gpu_users(&per_pid, |p| names.get(&p).map(|n| n.to_string()));
+        let gpu: Vec<(&str, f32)> = got
+            .gpu
+            .iter()
+            .map(|a| (a.name.as_str(), a.gpu_percent))
+            .collect();
+        assert_eq!(gpu, [("game", 80.0), ("Model server", 0.5)]);
+        let vram: Vec<(&str, u64)> = got
+            .vram
+            .iter()
+            .map(|a| (a.name.as_str(), a.vram_mb))
+            .collect();
+        assert_eq!(
+            vram,
+            [("Model server", 14000), ("game", 1500), ("tray", 300)]
+        );
+        assert_eq!(got.vram_counted_mb, 16500);
+    }
 
     #[test]
     fn away_tasks_wait_until_the_pc_has_been_still() {

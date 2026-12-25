@@ -407,6 +407,7 @@ mod tests {
                 idle_secs: None,
                 vram_estimated: false,
                 disk_kb_s: 0.0,
+                gpu_users: None,
             },
         };
         ignore(&mut r, &["Steam".into()]);
