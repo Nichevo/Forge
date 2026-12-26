@@ -311,6 +311,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
             post(plan_api::split_decision),
         )
         .route(
+            "/api/dock/views",
+            get(crate::dock_views::get).post(crate::dock_views::set),
+        )
+        .route(
             "/api/settings/split",
             get(plan_api::get_split_mode).post(plan_api::set_split_mode),
         )

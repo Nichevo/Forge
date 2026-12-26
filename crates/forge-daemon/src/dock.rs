@@ -58,7 +58,7 @@ pub(crate) struct Dock {
 
 /// The dock's folder on this PC: `%LOCALAPPDATA%\WindowDock\feeds`. Only on
 /// Windows, where the dock runs.
-fn dock_dir() -> Option<PathBuf> {
+pub(crate) fn dock_dir() -> Option<PathBuf> {
     if !cfg!(windows) {
         return None;
     }
@@ -104,7 +104,11 @@ pub(crate) fn stop(shared: &Shared) {
 /// the dock never reads half a file. False when it could not be written
 /// this time (the dock may be reading it): the next round tries again.
 pub(crate) fn write_feed(dir: &Path, feed: &Value) -> bool {
-    if std::fs::create_dir_all(dir).is_err() {
+    // The feeds folder is made only for a dock that is there: its own
+    // folder (`WindowDock`) must exist already.
+    if !dir.is_dir()
+        && (!dir.parent().is_some_and(Path::is_dir) || std::fs::create_dir(dir).is_err())
+    {
         return false;
     }
     let Ok(text) = serde_json::to_vec_pretty(feed) else {
@@ -140,11 +144,13 @@ fn feed(shared: &Shared) -> Value {
     let ai = ai_now(shared);
     let tz = forge_core::everyday::local_zone(shared.env.config.timezone.as_deref());
     let alerts = alerts(shared).unwrap_or_default();
+    let views = crate::dock_views::views(shared, reading.as_ref(), ai.as_ref(), &alerts, &tz);
     let mut out = json!({
         "app": "Forge",
         "profile": crate::desktop::window_profile(&shared.paths).display().to_string(),
         "numbers": numbers(reading.as_ref(), ai.as_ref(), &tz),
-        "alerts": alerts.iter().map(Alert::to_json).collect::<Vec<_>>(),
+        "alerts": finish(alerts).iter().map(Alert::to_json).collect::<Vec<_>>(),
+        "views": views,
     });
     if let Some(open) = opener() {
         out["open"] = json!(open);
@@ -153,7 +159,7 @@ fn feed(shared: &Shared) -> Value {
 }
 
 /// Cut words to `most` characters, with … when cut.
-fn cut(s: &str, most: usize) -> String {
+pub(crate) fn cut(s: &str, most: usize) -> String {
     let s = s.trim();
     if s.chars().count() <= most {
         return s.to_string();
@@ -178,7 +184,7 @@ fn number(label: &str, name: &str, value: String, detail: Vec<String>, level: &s
 }
 
 /// GB with one decimal under 10, whole above.
-fn gb(mb: u64) -> String {
+pub(crate) fn gb(mb: u64) -> String {
     let g = mb as f64 / 1024.0;
     if g < 10.0 {
         format!("{g:.1}")
@@ -188,7 +194,7 @@ fn gb(mb: u64) -> String {
 }
 
 /// A size as the dock shows it: `14 GB`, `3.1 GB`, `512 MB`.
-fn size(mb: u64) -> String {
+pub(crate) fn size(mb: u64) -> String {
     if mb >= 1024 {
         format!("{} GB", gb(mb))
     } else {
@@ -288,89 +294,133 @@ fn vram_detail(users: Option<&GpuUsers>, used_mb: u64) -> Vec<String> {
     out
 }
 
-/// The six numbers, in their order; one Forge can't read is left out.
-fn numbers(r: Option<&Reading>, ai: Option<&AiNow>, tz: &chrono_tz::Tz) -> Vec<Value> {
+/// One of the PC's numbers, before it is shaped for the dock's number row
+/// or for a view.
+#[derive(Debug, Clone)]
+pub(crate) struct Metric {
+    pub label: &'static str,
+    pub name: &'static str,
+    pub value: String,
+    /// How full, 0 to 1, when that means something (not for heat).
+    pub share: Option<f64>,
+    pub detail: Vec<String>,
+    /// The program using the most of it, as "editor 12%".
+    pub top: Option<String>,
+    pub level: &'static str,
+}
+
+/// The PC's numbers in their order; one Forge can't read is left out.
+pub(crate) fn metrics(r: &Reading) -> Vec<Metric> {
     let mut out = Vec::new();
-    if let Some(r) = r {
-        let strain: HashSet<&str> = forge_core::slowdown::strain(r)
-            .iter()
-            .map(|s| s.kind)
+    let strain: HashSet<&str> = forge_core::slowdown::strain(r)
+        .iter()
+        .map(|s| s.kind)
+        .collect();
+    let cpu = r.cpu_percent;
+    let cpu_top: Vec<String> = top_users(r, true)
+        .into_iter()
+        .take(3)
+        .map(|(n, v)| format!("{n} {v:.0}%"))
+        .collect();
+    out.push(Metric {
+        label: "CPU",
+        name: "Processor",
+        value: format!("{cpu:.0}%"),
+        share: Some((f64::from(cpu) / 100.0).clamp(0.0, 1.0)),
+        top: cpu_top.first().cloned(),
+        detail: cpu_top,
+        level: level(strain.contains("cpu"), cpu >= LEVELS.cpu_warn),
+    });
+    if let Some(p) = percent(r.ram_used_mb, r.ram_total_mb) {
+        let ram_top: Vec<String> = top_users(r, false)
+            .into_iter()
+            .take(2)
+            .map(|(n, mb)| format!("{n} {}", fmt_mb(mb as u64)))
             .collect();
-        let cpu = r.cpu_percent;
-        out.push(number(
-            "CPU",
-            "Processor",
-            format!("{cpu:.0}%"),
-            top_users(r, true)
-                .into_iter()
-                .take(3)
-                .map(|(n, v)| format!("{n} {v:.0}%"))
-                .collect(),
-            level(strain.contains("cpu"), cpu >= LEVELS.cpu_warn),
-        ));
-        if let Some(p) = percent(r.ram_used_mb, r.ram_total_mb) {
+        let mut detail = vec![format!(
+            "{} of {} GB",
+            gb(r.ram_used_mb),
+            gb(r.ram_total_mb)
+        )];
+        detail.extend(ram_top.iter().cloned());
+        out.push(Metric {
+            label: "RAM",
+            name: "Memory",
+            value: format!("{p:.0}%"),
+            share: Some((p / 100.0).clamp(0.0, 1.0)),
+            top: ram_top.first().cloned(),
+            detail,
+            level: level(
+                strain.contains("ram") || p >= LEVELS.ram_bad,
+                p >= LEVELS.ram_warn,
+            ),
+        });
+    }
+    // The biggest graphics card, as This PC shows.
+    if let Some(g) = biggest_gpu(r) {
+        let users = r.others.gpu_users.as_ref();
+        if let Some(u) = g.util_percent {
+            let mut detail = gpu_detail(users);
+            let top = detail.first().cloned();
+            detail.extend(g.power_w.map(|w| format!("{w:.0} W")));
+            out.push(Metric {
+                label: "GPU",
+                name: "Graphics card",
+                value: format!("{u}%"),
+                share: Some((f64::from(u) / 100.0).clamp(0.0, 1.0)),
+                top,
+                detail,
+                level: "ok",
+            });
+        }
+        if let Some(p) = percent(g.vram_used_mb, g.vram_total_mb) {
+            let holders = vram_detail(users, g.vram_used_mb);
             let mut detail = vec![format!(
                 "{} of {} GB",
-                gb(r.ram_used_mb),
-                gb(r.ram_total_mb)
+                gb(g.vram_used_mb),
+                gb(g.vram_total_mb)
             )];
-            detail.extend(
-                top_users(r, false)
-                    .into_iter()
-                    .take(2)
-                    .map(|(n, mb)| format!("{n} {}", fmt_mb(mb as u64))),
-            );
-            out.push(number(
-                "RAM",
-                "Memory",
-                format!("{p:.0}%"),
+            let top = holders.first().cloned();
+            detail.extend(holders);
+            out.push(Metric {
+                label: "VRAM",
+                name: "Graphics memory",
+                value: format!("{p:.0}%"),
+                share: Some((p / 100.0).clamp(0.0, 1.0)),
+                top,
                 detail,
-                level(
-                    strain.contains("ram") || p >= LEVELS.ram_bad,
-                    p >= LEVELS.ram_warn,
-                ),
-            ));
+                level: level(strain.contains("vram"), p >= LEVELS.vram_warn),
+            });
         }
-        // The biggest graphics card, as This PC shows.
-        if let Some(g) = r.gpus.iter().max_by_key(|g| g.vram_total_mb) {
-            let users = r.others.gpu_users.as_ref();
-            if let Some(u) = g.util_percent {
-                let mut detail = gpu_detail(users);
-                detail.extend(g.power_w.map(|w| format!("{w:.0} W")));
-                out.push(number(
-                    "GPU",
-                    "Graphics card",
-                    format!("{u}%"),
-                    detail,
-                    "ok",
-                ));
-            }
-            if let Some(p) = percent(g.vram_used_mb, g.vram_total_mb) {
-                let mut detail = vec![format!(
-                    "{} of {} GB",
-                    gb(g.vram_used_mb),
-                    gb(g.vram_total_mb)
-                )];
-                detail.extend(vram_detail(users, g.vram_used_mb));
-                out.push(number(
-                    "VRAM",
-                    "Graphics memory",
-                    format!("{p:.0}%"),
-                    detail,
-                    level(strain.contains("vram"), p >= LEVELS.vram_warn),
-                ));
-            }
-            if let Some(t) = g.temperature_c {
-                out.push(number(
-                    "Temp",
-                    "Graphics card temperature",
-                    format!("{t}°C"),
-                    Vec::new(),
-                    level(strain.contains("heat"), t >= LEVELS.temp_warn),
-                ));
-            }
+        if let Some(t) = g.temperature_c {
+            out.push(Metric {
+                label: "Temp",
+                name: "Graphics card temperature",
+                value: format!("{t}°C"),
+                share: None,
+                top: None,
+                detail: Vec::new(),
+                level: level(strain.contains("heat"), t >= LEVELS.temp_warn),
+            });
         }
     }
+    out
+}
+
+/// The graphics card the dock's numbers are about: the one with the most
+/// memory, as This PC shows.
+pub(crate) fn biggest_gpu(r: &Reading) -> Option<&forge_core::monitor::GpuSnapshot> {
+    r.gpus.iter().max_by_key(|g| g.vram_total_mb)
+}
+
+/// The six numbers, in their order; one Forge can't read is left out.
+fn numbers(r: Option<&Reading>, ai: Option<&AiNow>, tz: &chrono_tz::Tz) -> Vec<Value> {
+    let mut out: Vec<Value> = r
+        .map(metrics)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| number(m.label, m.name, m.value, m.detail, m.level))
+        .collect();
     if let Some(ai) = ai {
         out.push(ai_number(ai, tz));
     }
@@ -379,17 +429,17 @@ fn numbers(r: Option<&Reading>, ai: Option<&AiNow>, tz: &chrono_tz::Tz) -> Vec<V
 
 /// One app using the graphics card for AI.
 #[derive(Debug, Clone, PartialEq)]
-struct AiUser {
-    app: String,
-    model: String,
-    since: DateTime<Utc>,
+pub(crate) struct AiUser {
+    pub app: String,
+    pub model: String,
+    pub since: DateTime<Utc>,
 }
 
 /// Who uses the graphics card for AI now, and the apps paused for it.
 #[derive(Debug, Clone, Default, PartialEq)]
-struct AiNow {
-    users: Vec<AiUser>,
-    paused: Vec<String>,
+pub(crate) struct AiNow {
+    pub users: Vec<AiUser>,
+    pub paused: Vec<String>,
 }
 
 fn ai_number(ai: &AiNow, tz: &chrono_tz::Tz) -> Value {
@@ -478,21 +528,30 @@ fn ai_now(shared: &Shared) -> Option<AiNow> {
 
 /// One alert for the dock.
 #[derive(Debug, Clone, PartialEq)]
-struct Alert {
-    id: String,
-    at: DateTime<Utc>,
-    title: String,
-    detail: String,
+pub(crate) struct Alert {
+    pub id: String,
+    pub at: DateTime<Utc>,
+    pub title: String,
+    pub detail: String,
+    /// A shorter line for a view's row: what to do, then what it is about.
+    pub short: String,
 }
 
 impl Alert {
-    fn new(id: String, at: DateTime<Utc>, title: String, detail: &str) -> Self {
+    pub(crate) fn new(id: String, at: DateTime<Utc>, title: String, detail: &str) -> Self {
         Self {
             id,
             at,
+            short: cut(&title, 40),
             title: cut(&title, 80),
             detail: cut(&detail.replace('\n', " "), 160),
         }
+    }
+
+    /// Give it a shorter line for a view's row.
+    fn short(mut self, words: &str) -> Self {
+        self.short = cut(&words.replace('\n', " "), 40);
+        self
     }
 
     fn to_json(&self) -> Value {
@@ -505,11 +564,17 @@ impl Alert {
 }
 
 /// Newest first, one per id, at most ten.
-fn finish(mut list: Vec<Alert>) -> Vec<Alert> {
+fn finish(list: Vec<Alert>) -> Vec<Alert> {
+    let mut list = newest_first(list);
+    list.truncate(MOST_ALERTS);
+    list
+}
+
+/// Newest first, one per id.
+fn newest_first(mut list: Vec<Alert>) -> Vec<Alert> {
     list.sort_by_key(|a| std::cmp::Reverse(a.at));
     let mut seen = HashSet::new();
     list.retain(|a| seen.insert(a.id.clone()));
-    list.truncate(MOST_ALERTS);
     list
 }
 
@@ -517,27 +582,36 @@ fn finish(mut list: Vec<Alert>) -> Vec<Alert> {
 /// epic plans to check) until you deal with it, and failed tasks and
 /// slowdowns until you have seen them in Forge. Finished tasks, reports,
 /// updates and GPU pauses are left out: they come too often for an alert.
-fn alerts(shared: &Shared) -> anyhow::Result<Vec<Alert>> {
+/// All of them, newest first: the file's alerts are the first ten, and the
+/// "Waiting for you" view shows as many as it has room for.
+pub(crate) fn alerts(shared: &Shared) -> anyhow::Result<Vec<Alert>> {
     let store = shared.store()?;
     let mut out = Vec::new();
     let approvals = store.list_approvals(Some(ApprovalStatus::Pending))?;
     let asking: HashSet<i64> = approvals.iter().map(|a| a.task_id).collect();
     for a in &approvals {
         let title = store.get_task(a.task_id)?.map(|t| t.title);
+        let short = match &title {
+            Some(t) => format!("Approve: {t}"),
+            None => format!("Approve: task {}", a.task_id),
+        };
         let detail = if a.reason.trim().is_empty() {
             a.action.clone()
         } else {
             a.reason.clone()
         };
-        out.push(Alert::new(
-            format!("approval-{}", a.id),
-            a.created_at,
-            match title {
-                Some(t) => format!("Approve? Task {}: {t}", a.task_id),
-                None => format!("Approve? Task {}", a.task_id),
-            },
-            &detail,
-        ));
+        out.push(
+            Alert::new(
+                format!("approval-{}", a.id),
+                a.created_at,
+                match title {
+                    Some(t) => format!("Approve? Task {}: {t}", a.task_id),
+                    None => format!("Approve? Task {}", a.task_id),
+                },
+                &detail,
+            )
+            .short(&short),
+        );
     }
     for t in store.tasks_with_status(TaskStatus::Waiting)? {
         if asking.contains(&t.id) {
@@ -545,12 +619,15 @@ fn alerts(shared: &Shared) -> anyhow::Result<Vec<Alert>> {
         }
         let why = forge_core::waiting::for_task(&store, &t).ok().flatten();
         let detail = why.map_or_else(|| t.title.clone(), |w| w.why);
-        out.push(Alert::new(
-            format!("waiting-{}", t.id),
-            t.updated_at,
-            format!("Waiting for you: task {}", t.id),
-            &format!("{}. {detail}", t.title.trim_end_matches('.')),
-        ));
+        out.push(
+            Alert::new(
+                format!("waiting-{}", t.id),
+                t.updated_at,
+                format!("Waiting for you: task {}", t.id),
+                &format!("{}. {detail}", t.title.trim_end_matches('.')),
+            )
+            .short(&format!("Answer: {}", t.title)),
+        );
     }
     for e in store.list_epics()? {
         if e.archived || e.stage != "review" || e.proposal.is_none() {
@@ -559,12 +636,15 @@ fn alerts(shared: &Shared) -> anyhow::Result<Vec<Alert>> {
         let at = DateTime::parse_from_rfc3339(&e.created_at)
             .map(|d| d.with_timezone(&Utc))
             .unwrap_or_else(|_| Utc::now());
-        out.push(Alert::new(
-            format!("epic-{}", e.id),
-            at,
-            format!("Epic #{}: plan to check", e.id),
-            &e.goal,
-        ));
+        out.push(
+            Alert::new(
+                format!("epic-{}", e.id),
+                at,
+                format!("Epic #{}: plan to check", e.id),
+                &e.goal,
+            )
+            .short(&format!("Check plan: {}", e.goal)),
+        );
     }
     // Failed tasks you haven't opened since: the Inbox's "To read".
     let failed = store.tasks_with_status(TaskStatus::Failed)?;
@@ -577,15 +657,21 @@ fn alerts(shared: &Shared) -> anyhow::Result<Vec<Alert>> {
         ) else {
             continue;
         };
-        out.push(Alert::new(
-            format!("failed-{id}"),
-            at.with_timezone(&Utc),
-            format!("Failed: task {id}"),
-            v["title"].as_str().unwrap_or_default(),
-        ));
+        out.push(
+            Alert::new(
+                format!("failed-{id}"),
+                at.with_timezone(&Utc),
+                format!("Failed: task {id}"),
+                v["title"].as_str().unwrap_or_default(),
+            )
+            .short(&format!(
+                "Failed: {}",
+                v["title"].as_str().unwrap_or_default()
+            )),
+        );
     }
     out.extend(slowdown_alerts(shared, &store)?);
-    Ok(finish(out))
+    Ok(newest_first(out))
 }
 
 /// Slowdowns since you last opened This PC › Slowdowns, and the one going
@@ -832,7 +918,12 @@ mod tests {
     #[test]
     fn the_file_is_swapped_in_whole() {
         let dir = std::env::temp_dir().join(format!("forge-dock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         let feeds = dir.join("feeds");
+        // No dock folder: nothing is made.
+        assert!(!write_feed(&feeds, &json!({"app": "Forge"})));
+        assert!(!dir.exists());
+        std::fs::create_dir_all(&dir).unwrap();
         assert!(write_feed(&feeds, &json!({"app": "Forge", "numbers": []})));
         assert!(write_feed(&feeds, &json!({"app": "Forge", "numbers": [1]})));
         let got: Value = serde_json::from_slice(&std::fs::read(feeds.join(FILE)).unwrap()).unwrap();
