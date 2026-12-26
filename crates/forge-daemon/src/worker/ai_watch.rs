@@ -244,6 +244,12 @@ impl Watch {
             .values()
             .map(|(t, _)| t.model.clone())
             .collect();
+        // Forge's own calls name their models, background work too.
+        for m in forge_core::backend::own_models_now(Duration::from_secs(5)) {
+            if !forge_models.contains(&m) {
+                forge_models.push(m);
+            }
+        }
         if forge_core::backend::own_model_work(Duration::from_secs(5)) {
             forge_models.push("(Forge, in the background)".into());
         }
@@ -321,11 +327,26 @@ impl Watch {
                 )
             })
             .collect();
+        // Apps that say what they are at work with.
+        let claims: Vec<(String, String)> = shared
+            .pausing
+            .locked()
+            .apps
+            .iter()
+            .filter(|a| a.running)
+            .filter_map(|a| {
+                let st = a.state.as_ref()?;
+                let m = st.model.as_deref()?.trim();
+                (st.busy && !m.is_empty())
+                    .then(|| (format!("app:{}", a.app.name.trim()), m.to_string()))
+            })
+            .collect();
         let tick = Tick {
             at: Utc::now(),
             conns: keyed.iter().map(|(k, p, _)| (k.clone(), *p)).collect(),
             models,
             forge_models,
+            claims,
             // While InvokeAI works, the GPU being busy is not a mystery.
             gpu_util: gpu.as_ref().and_then(|g| g.util_percent).map(|u| {
                 if self.invoke_running.is_empty() {
