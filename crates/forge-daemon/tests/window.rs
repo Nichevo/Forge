@@ -5275,3 +5275,28 @@ async fn pause_everything_holds_tasks_and_apps_until_you_carry_on() {
         .unwrap();
     assert!(n.to_string().contains("Everything carries on"), "{n}");
 }
+
+#[tokio::test]
+async fn pausing_everything_unloads_idle_models_forge_did_not_load() {
+    let unloaded = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let ollama = fake_ollama_with_a_loaded_model(unloaded.clone()).await;
+    let paths = temp_paths("pause-all-unload");
+    let (base, shared) = start_with(
+        paths.clone(),
+        &format!("[[backends]]\nname = \"local\"\nkind = \"ollama\"\nurl = \"{ollama}\"\n"),
+    )
+    .await;
+    let c = local_client(base, &paths).await;
+    // Another app loaded it and left it: stepping aside alone keeps it,
+    // a pause of everything lets it go.
+    let (code, r) = c.post("/api/pause-all/start", json!({"minutes": 30})).await;
+    assert_eq!(code, 200, "{r}");
+    shared.unload_idle_models().await;
+    let sent = unloaded.lock().unwrap().clone();
+    assert!(
+        sent.iter()
+            .any(|b| b["model"] == "gemma3:27b" && b["keep_alive"] == 0),
+        "{sent:?}"
+    );
+    c.post("/api/pause-all/end", json!({})).await;
+}
