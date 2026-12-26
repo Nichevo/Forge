@@ -1,4 +1,4 @@
-//! Settings › GPU sharing: every decision about who may use the GPU, in
+//! This PC › GPU sharing: every decision about who may use the GPU, in
 //! one place. Right now (Forge's tasks and each app, with each check as
 //! the reading against its limit), who goes first, a timeline and list of
 //! decisions with the near misses, what a week of them says, and the

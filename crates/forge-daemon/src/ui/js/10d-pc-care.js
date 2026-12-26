@@ -122,7 +122,7 @@ function pcGameTime(d) {
     box("unload_all", "Unload every model in Ollama", "(other apps' too; they load again when next asked)"),
     box("onedrive", "Pause OneDrive syncing", "(started again afterwards)"),
     box("containers", "Pause Docker containers that use the GPU", "(InvokeAI, ComfyUI…; not Forge's own)"),
-    h("p", { class: "muted small" }, "Everything goes back a minute after the game closes. Who goes first on the GPU stays in ", h("a", { href: "#/gpu-sharing" }, "Settings › GPU sharing"), "."),
+    h("p", { class: "muted small" }, "Everything goes back a minute after the game closes. Who goes first on the GPU stays in ", h("a", { href: "#/gpu-sharing" }, "This PC › GPU sharing"), "."),
     d.log.length ? h("details", { class: "small" }, h("summary", { class: "muted" }, "What Game time did"),
       h("ul", {}, d.log.map((l) => h("li", {}, h("span", { class: "muted" }, pcWhen(l.at) + " "), l.words)))) : "");
 }

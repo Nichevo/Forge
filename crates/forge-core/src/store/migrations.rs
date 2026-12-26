@@ -825,9 +825,25 @@ CREATE TABLE waiting_notes (
 CREATE INDEX idx_waiting_notes_state ON waiting_notes(state);
 "#;
 
+/// Schema 44 (1.7.0): what you use in the window, beyond page opens: cards
+/// that came into view, buttons pressed, Ctrl+K searches and time on a
+/// page, each counted per day and per place it came from (the window, the
+/// quick panel, the mini view, Ctrl+K or the tray).
+const MIGRATION_44: &str = r#"
+CREATE TABLE ui_use (
+    day     TEXT NOT NULL,
+    kind    TEXT NOT NULL,
+    name    TEXT NOT NULL,
+    source  TEXT NOT NULL,
+    count   INTEGER NOT NULL DEFAULT 0,
+    secs    INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, kind, name, source)
+);
+"#;
+
 /// Every migration in order; the schema version is how many have run.
 /// Add a new one at the end.
-pub(super) const MIGRATIONS: [&str; 43] = [
+pub(super) const MIGRATIONS: [&str; 44] = [
     MIGRATION_1,
     MIGRATION_2,
     MIGRATION_3,
@@ -871,4 +887,5 @@ pub(super) const MIGRATIONS: [&str; 43] = [
     MIGRATION_41,
     MIGRATION_42,
     MIGRATION_43,
+    MIGRATION_44,
 ];

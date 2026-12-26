@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::json;
@@ -60,10 +60,18 @@ pub async fn page(State(shared): State<Arc<Shared>>) -> ApiResult {
 
 #[derive(Deserialize)]
 pub struct UseBody {
+    /// A page the window opened.
+    #[serde(default)]
     pub page: String,
+    /// Cards seen, buttons pressed, time on pages and Ctrl+K picks, sent
+    /// in batches by the window and the tray.
+    #[serde(default)]
+    pub uses: Vec<forge_core::store::UiUse>,
 }
 
-/// The window opened a page: count it, for feature use.
+/// The window opened a page, or sends what was used since its last
+/// batch: count them, for feature use and Settings › Forge health › What
+/// you use.
 pub async fn count_page(State(shared): State<Arc<Shared>>, Json(b): Json<UseBody>) -> ApiResult {
     let page: String = b
         .page
@@ -71,10 +79,47 @@ pub async fn count_page(State(shared): State<Arc<Shared>>, Json(b): Json<UseBody
         .filter(|c| c.is_ascii_alphanumeric() || "-_/".contains(*c))
         .take(40)
         .collect();
+    let store = shared.store()?;
     if !page.is_empty() {
-        shared.store()?.count_page(&page)?;
+        store.count_page(&page)?;
     }
-    Ok(Json(json!({"ok": true})))
+    let kept = if b.uses.is_empty() {
+        0
+    } else {
+        store.count_ui_use(&b.uses)?
+    };
+    Ok(Json(json!({"ok": true, "kept": kept})))
+}
+
+#[derive(Deserialize)]
+pub struct UseRange {
+    #[serde(default)]
+    pub days: Option<i64>,
+}
+
+/// Settings › Forge health › What you use: page opens, cards seen, buttons
+/// pressed, time on each page and Ctrl+K searches over the last days.
+pub async fn use_summary(
+    State(shared): State<Arc<Shared>>,
+    Query(q): Query<UseRange>,
+) -> ApiResult {
+    let days = q
+        .days
+        .unwrap_or(30)
+        .clamp(1, forge_core::store::UI_USE_KEEP_DAYS);
+    let store = shared.store()?;
+    let since = chrono::Utc::now() - chrono::Duration::days(days - 1);
+    let pages: Vec<_> = store
+        .page_use_days_since(since)?
+        .into_iter()
+        .map(|(page, count, days)| json!({"page": page, "count": count, "days": days}))
+        .collect();
+    Ok(Json(json!({
+        "days": days,
+        "first_day": store.ui_use_first_day()?,
+        "pages": pages,
+        "uses": store.ui_use_since(since)?,
+    })))
 }
 
 /// Settings › Forge health › Web searches: counts by day, the questions that searched most,

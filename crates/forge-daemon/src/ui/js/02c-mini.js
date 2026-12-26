@@ -107,6 +107,18 @@ function miniAskBox() {
     miniSent ? h("div", { class: "small muted" }, "Asked: ", miniLink("/tasks/" + miniSent.id, {}, "#" + miniSent.id + " " + miniSent.title)) : "");
 }
 
+// The levers you reach for most, in the corner too: Pause everything for an
+// hour (or Carry on), New tasks on or held, and every control in the window.
+function miniControls() {
+  const s = status;
+  return h("div", { class: "mini-controls row small" },
+    s.pause_all ? h("button", { type: "button", class: "small primary", title: "End Pause everything", onclick: act(() => api("POST", "/api/pause-all/end"), "Everything carries on") }, "Carry on")
+      : h("button", { type: "button", class: "small", title: "Running tasks pause, nothing new starts, the apps Forge looks after wait and the graphics card is freed, for an hour", onclick: startPauseAll(60) }, "Pause 1 h"),
+    ctlNewTasks(s),
+    h("span", { style: "flex:1" }),
+    h("button", { type: "button", class: "small", title: "Open This PC › Controls in the Forge window", onclick: () => miniAsk("open:/controls", "/controls") }, "Controls"));
+}
+
 async function mini() {
   document.body.classList.add("mini-mode");
   if (!document.title.startsWith("Forge mini")) document.title = "Forge mini";
@@ -129,6 +141,7 @@ async function mini() {
       h("button", { type: "button", class: "small", title: "Bring the Forge window back", onclick: () => miniAsk("open:/", "/") }, "Open Forge"),
       h("button", { type: "button", class: "small", title: "Close this too: Forge stays in the tray. Click the tray icon to bring it back.", onclick: () => miniAsk("hide") }, "Hide")),
     miniGraphs(prefs),
+    miniControls(),
     prefs.summary ? miniSummary(prefs) : "",
     prefs.ask ? miniAskBox() : "");
 }

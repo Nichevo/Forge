@@ -34,6 +34,8 @@ mod lookback;
 pub use lookback::*;
 mod notices;
 pub use notices::*;
+mod ui_use;
+pub use ui_use::*;
 mod ai_use;
 mod code_notes;
 mod command_history;

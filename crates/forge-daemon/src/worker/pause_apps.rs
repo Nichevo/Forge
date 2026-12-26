@@ -98,7 +98,7 @@ const WANTS_GONE_SECS: i64 = 60;
 /// The app a held app waits for must have stopped this long too.
 const AHEAD_GONE_SECS: i64 = 60;
 /// The end of the reason Forge gives an app it holds for a higher one.
-pub(crate) const ORDER_WHY: &str = "(your order under Settings › GPU sharing)";
+pub(crate) const ORDER_WHY: &str = "(your order under This PC › GPU sharing)";
 
 impl PauseNow {
     /// An app Forge looks after that says it is at work now (and isn't
@@ -275,7 +275,7 @@ fn adopt_found(shared: &Shared) {
     );
     shared.add_notice_as(
         &format!("GPU: Forge now looks after {}", added.join(", ")),
-        "Found on this PC by its gpu-state.json. It is paused during games and renders, and Forge's tasks step aside while it works. Change who goes first under Settings › GPU sharing.",
+        "Found on this PC by its gpu-state.json. It is paused during games and renders, and Forge's tasks step aside while it works. Change who goes first under This PC › GPU sharing.",
         "swap_horiz",
         None,
     );

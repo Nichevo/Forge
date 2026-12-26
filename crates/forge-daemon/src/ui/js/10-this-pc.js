@@ -725,7 +725,7 @@ async function health() {
     h("div", { class: "scroll-x deep-only" }, table),
     h("p", { class: "muted small simple-only" }, "Week by week and release by release: switch to Deep."),
     tu ? toolUseSection(tu) : h("p", { class: "muted small" }, "Tool use could not be read."),
-    rep.pages.length ? h("p", { class: "small" }, h("b", {}, "Pages you opened: "), rep.pages.map(([p, n]) => p + " " + n).join(" · ")) : null,
+    await useSection(),
     h("details", { class: "health-more" }, h("summary", {}, h("b", {}, "Notifications"), " · last 30 days"), notices),
     ws && webSearchesSection(ws));
 }

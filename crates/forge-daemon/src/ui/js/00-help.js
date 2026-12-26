@@ -35,7 +35,36 @@ const HELP = {
   "What they said lately": [
     "Each outside tool's last word: waiting first, then working, then done. Done goes after two hours, and a tool not heard from for twelve hours is taken off. **Clear** takes one off now. The list starts empty after Forge restarts.",
   ],
-  // Settings › GPU sharing
+  // This PC › Controls and the quick panel (1.7.0)
+  "Controls": [
+    "Every lever for the PC on one page: holding Forge back, sharing the graphics card, Game time, Forge's limits and the checks you can run. Nothing moved away: each one still works where it was too, and the small grey line says where.",
+    "The ones you reach for most are also in the **quick panel**: click the meters at the bottom of the sidebar, pick **PC controls** in the tray's menu, or press **Ctrl+K** and type what you want, such as `pause` or `hold`.",
+  ],
+  "Hold Forge back": [
+    "**Pause everything** stops it all for a while: running tasks pause, nothing new starts, the apps Forge looks after wait and the graphics card is freed. **New tasks** off holds only new work: what is running carries on. **Quiet hours** are times nothing new starts by itself, set under Schedules.",
+  ],
+  "Sharing the graphics card": [
+    "Who is using the graphics card now, and the rules Forge follows to share it: the order apps go in, the programs it always steps aside for, and the apps it pauses while a game or render keeps the card busy. **Edit order**, **Edit list** and **Change** open the full page for each.",
+  ],
+  "Games and limits": [
+    "**Game time** holds Forge's tasks and the apps it looks after while a game runs, and can also unload models, pause OneDrive and pause GPU containers (choose those under This PC › Games). **Forge's limits** are the lines it keeps to before starting a task; they live in forge.toml under [limits].",
+  ],
+  "Checks you can run": [
+    "Checks that otherwise run by themselves: the **PC checkup** every 6 hours, the **speed test** every few days and **drive checks** daily once you allow them. Run one now when you have changed something and want to see the effect.",
+  ],
+  "This PC right now": [
+    "The quick panel: live numbers for the graphics card, CPU and RAM, who has the graphics card, Pause everything, New tasks and Game time. Close it with Esc or a click outside. **All controls** opens This PC › Controls.",
+  ],
+  "Who has the graphics card": [
+    "Forge's own tasks and each app Forge looks after, with what each is doing: working, waiting its turn, paused for you or free to run. The reasons are under This PC › GPU sharing › Right now.",
+  ],
+  // Settings › Forge health
+  "What you use": [
+    "What you open and press in this window, counted on this PC only so the layout can be reviewed on real use: pages opened and rough time on each (time stops two minutes after your last key, click or scroll), cards that came into view, buttons and switches pressed, and Ctrl+K picks and searches that found nothing.",
+    "Each is counted with where it came from: the window, Home, the quick panel, the mini view, Ctrl+K or the tray. Numbers in names are left out, so task numbers and times are not kept, and nothing is sent anywhere. Counts older than a year are removed.",
+    "**Copy for a review** puts a plain-text summary on the clipboard to paste into a chat when the layout is next looked at.",
+  ],
+  // This PC › GPU sharing
   "GPU sharing": [
     "One place for every decision about who may use the graphics card. Forge looks every 2 seconds: it steps its own tasks aside for you and for apps that go first, and asks apps that can wait (they keep a **gpu-state.json** and read a **gpu-pause.json**) to pause.",
   ],
@@ -425,7 +454,7 @@ const HELP = {
     "Programs drawing smoothly right now, from PresentMon's frame times. **Frames a second** is from the usual frame; **1% low** is the slowest frame in a hundred, as frames a second, which is what you feel as a hitch. Only the program **in front** is judged for stutters.",
   ],
   "What Forge does about a slowdown": [
-    "Each slowdown names what was busy: Forge's own model work, apps Forge looks after (the ones under Settings › GPU sharing) and the busiest other programs by CPU, RAM, GPU memory and disk.",
+    "Each slowdown names what was busy: Forge's own model work, apps Forge looks after (the ones under This PC › GPU sharing) and the busiest other programs by CPU, RAM, GPU memory and disk.",
     "**Step aside and pause my apps**: when Forge's work was part of it, Forge steps aside (and unloads its models) for ten minutes after the last one; when an app it looks after was at work, Forge pauses it. Then it counts the hitches that still came, so you can see whether it helped. Other programs are only named: Forge never closes them.",
     "A program that keeps slowing down while Forge works shows under **Worth stepping aside for**, with a button to add it to the step-aside list.",
   ],

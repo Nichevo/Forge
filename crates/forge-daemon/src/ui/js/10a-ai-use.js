@@ -287,7 +287,7 @@ function pauseAppsSection(p) {
   const week = p.week.pauses ? "Paused " + plural(p.week.pauses, "time") + " in the last 7 days, " + hm(p.week.seconds) + " in all." : "No pauses in the last 7 days.";
   return h("div", {},
     h("h2", {}, "Pause apps while the GPU is busy"),
-    h("p", { class: "small" }, h("a", { href: "#/gpu-sharing" }, "Settings › GPU sharing"), " shows every decision, who goes first and the limits."),
+    h("p", { class: "small" }, h("a", { href: "#/gpu-sharing" }, "This PC › GPU sharing"), " shows every decision, who goes first and the limits."),
     h("p", { class: "muted small" }, "When a game, a render or a program on your step-aside list keeps the GPU busy for " + Math.round(r.after_secs / 60) + " minutes, Forge asks these apps to hold their AI work and free their VRAM. It lets them carry on " + Math.round(r.resume_after_secs / 60) + " minutes after that stops. Short spikes, videos and model work (theirs, Forge's or Open WebUI's) never pause them."),
     p.apps.length ? now : "",
     p.apps.map(pauseAppCard),

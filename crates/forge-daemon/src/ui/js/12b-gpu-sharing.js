@@ -1,4 +1,4 @@
-// ---------- Settings › GPU sharing ----------
+// ---------- This PC › GPU sharing ----------
 
 // Every decision about who may use the GPU, in one place: right now, with
 // each check as the reading against its limit; who goes first; a timeline
