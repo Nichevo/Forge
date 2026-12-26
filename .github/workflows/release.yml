@@ -45,7 +45,7 @@ jobs:
           - os: ubuntu-latest
             target: linux-x86_64
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
@@ -74,7 +74,7 @@ jobs:
         run: cd target/release && zip ../../forge-${{ matrix.target }}.zip forge forged forge-desktop
       - name: Cache Inno Setup
         if: runner.os == 'Windows'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: C:\Program Files (x86)\Inno Setup 6
           key: innosetup-6
@@ -88,7 +88,7 @@ jobs:
           & $iscc "/DMyVersion=$version" installer\forge.iss
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Copy-Item dist\Forge-Setup-*.exe .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: forge-${{ matrix.target }}
           path: |
@@ -100,12 +100,12 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           path: src
           sparse-checkout: CHANGELOG.md
           sparse-checkout-cone-mode: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
       - name: Release notes from the changelog
