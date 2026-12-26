@@ -56,7 +56,13 @@ impl Store {
     /// mockups, and its log. Spend and problem records stay, so totals and
     /// the failure log don't change. Returns the tasks deleted.
     pub fn delete_epic(&self, id: i64) -> Result<Vec<i64>> {
-        let tx = self.conn.unchecked_transaction()?;
+        // Immediate: a read that later writes can hit "database is locked"
+        // at once when another connection wrote meanwhile; taking the write
+        // lock first waits its turn instead.
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
         let tasks: Vec<i64> = {
             let mut st = tx.prepare("SELECT id FROM tasks WHERE epic_id = ?1")?;
             let rows = st.query_map(params![id], |r| r.get(0))?;
