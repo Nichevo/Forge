@@ -234,6 +234,11 @@ const HELP = {
   "When you minimize Forge": [
     "What the minimize button on Forge's window does. **Keep it in the taskbar** is how Windows does it. **Hide it to the tray** takes it off the taskbar; click the Forge icon in the tray (by the clock) to bring it back. **Hide it to the tray and show the mini view** also opens a small window in the corner you pick, with the graphs you tick, what is running, what waits for you and a small ask box. Click anything on it to bring Forge back on that page; its **Hide** button closes it too. The tray icon does the hiding, so it needs to be running.",
   ],
+  "Window Dock": [
+    "Window Dock is a bar at the side of the screen with a button for each window. Pointing at Forge's button opens a small card; instead of a picture of the window it can show a view made for it, which you pick on the dock.",
+    "**Waiting for you** lists what needs you, with how long it has waited (yellow after an hour, red after a day; failed tasks are red). **Working now** shows each running task, its step and its time. **PC right now** shows the PC's numbers as bars with who uses the most. **Graphics card, last hour** draws how busy the card was, a point a minute.",
+    "Forge writes them into the same file as the dock's numbers, every 3 seconds, from what it already reads: nothing is measured twice. The file holds no tokens or passwords. A view switched off here is left out of the file.",
+  ],
   "Container profiles": [
     "Ready-made Docker setups that Python in tasks runs inside, so it can't touch the rest of your PC. Each profile lists the packages it has; the built-in `files` one can read scans, PDFs and Office files.",
   ],

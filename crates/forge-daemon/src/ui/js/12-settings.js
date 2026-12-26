@@ -218,6 +218,20 @@ async function splitSettings() {
     h("div", { class: "muted small", style: "margin-top:6px" }, "Models also keep a checklist you see live on the task page, and can suggest follow-up tasks; those wait on Home for you to start or drop."));
 }
 
+// Settings › Window Dock: a switch for each view Forge offers the side
+// dock's card, all on at first.
+function dockViewSettings() {
+  const card = h("div", { class: "card", id: "dock-views" }, h("div", { class: "muted small" }, "Loading…"));
+  const draw = (d) => refill(card,
+    d.there ? "" : h("p", { class: "muted small", style: "margin-top:0" }, "Window Dock isn't on this PC, so Forge writes nothing for it. These switches are kept for when it is."),
+    h("p", { class: "muted small", style: d.there ? "margin-top:0" : null }, "The views Forge offers the dock's card. Pick one on the dock; switch off any you don't use, so the dock offers only the rest."),
+    d.views.map((v) => h("label", { class: "row small", style: "gap:8px;align-items:flex-start;margin:6px 0;flex-wrap:nowrap;color:var(--text)" },
+      h("input", { type: "checkbox", style: "width:auto;flex:none", checked: v.on || null, onchange: (e) => api("POST", "/api/dock/views", { id: v.id, on: e.target.checked }).then((r) => { draw(r); toast(e.target.checked ? v.name + " is on" : v.name + " is off"); }).catch(handleError) }),
+      h("span", {}, h("b", {}, v.name), h("span", { class: "muted" }, " · " + v.about)))));
+  api("GET", "/api/dock/views").then(draw).catch((e) => refill(card, h("div", { class: "bad-text small" }, e.message)));
+  return card;
+}
+
 // Look back: what Forge learned from past tasks, the tools models wished
 // for, and replays that check a fix helped.
 // Look back › Schedule tools: how well each model picks the right kind of
@@ -526,6 +540,8 @@ async function settings() {
     notificationSettings(),
     h("h2", {}, "Window"),
     minimizeSettings(),
+    h("h2", {}, "Window Dock"),
+    dockViewSettings(),
     h("h2", {}, "Try Forge"),
     await trySettings(),
     h("h2", {}, "Backups"),

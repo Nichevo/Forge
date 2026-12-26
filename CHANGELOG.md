@@ -6,6 +6,12 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 1.7.0 (2026-12-26)
+
+- **Views for Window Dock's card.** When you point at Forge's button on the dock, its card can now show a view made for it instead of a picture of the window. Pick one on the dock. **Waiting for you** lists approvals, questions, epic plans, and failed tasks and slowdowns you haven't opened, with how long each has waited: yellow after an hour, red after a day, and failed tasks red. **Working now** shows each running task with its current step and how long it has worked, which ones stepped aside or wait for you, and how many are queued. **PC right now** shows CPU, RAM, the graphics card, its memory and heat as bars, each with the program using the most, plus who uses the graphics card for AI. **Graphics card, last hour** draws how busy the card was, a point a minute, under how full its memory is and who holds it.
+- A view with nothing to show says so ("Nothing is waiting"), so your pick on the dock stays put. The views come from what the dock's numbers and alerts already read, and keep up to date with the window minimized or hidden.
+- **Settings › Window Dock** has a switch for each view, all on at first, so the dock offers only the ones you use.
+- Forge now makes the dock's `feeds` folder only when the `WindowDock` folder is already there, so a PC without the dock gets no new folder.
 ## 1.6.1 (2026-12-26)
 
 - **Pause everything empties the graphics card.** Before, it unloaded only the models Forge had loaded itself. Now every Ollama model that nothing is using goes too, whoever loaded it, such as the one left open in Open WebUI. Forge looks again every 30 seconds while the pause lasts, in case an app loads one and leaves it there. A model that an app asked for in the last minute stays loaded, so a reply that is being written isn't cut off. Stepping aside for a game is unchanged: another app's model stays loaded for it.

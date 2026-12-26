@@ -22,6 +22,7 @@ mod code_notes_api;
 mod connections_api;
 pub mod desktop;
 mod dock;
+mod dock_views;
 mod docker_api;
 pub(crate) mod docs_api;
 mod editor_api;
