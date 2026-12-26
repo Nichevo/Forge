@@ -499,6 +499,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/winlog", get(crate::winlog_api::summary))
         .route("/api/pc/overview", get(crate::pccare_api::overview))
+        .route("/api/controls", get(crate::pccare_api::controls))
         .route("/api/pc/look", post(crate::pccare_api::look_now))
         .route("/api/pc/ignore", post(crate::pccare_api::ignore))
         .route("/api/pc/open", post(crate::pccare_api::open_target))
@@ -793,7 +794,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
             "/api/web-searches/limits",
             post(crate::health_api::set_web_search_limits),
         )
-        .route("/api/use", post(crate::health_api::count_page))
+        .route(
+            "/api/use",
+            post(crate::health_api::count_page).get(crate::health_api::use_summary),
+        )
         .route("/api/tool-use", get(crate::health_api::tool_use))
         .route("/api/tool-offer", post(crate::health_api::set_tool_offer))
         .route("/api/tool-pins", post(crate::health_api::set_tool_pins))

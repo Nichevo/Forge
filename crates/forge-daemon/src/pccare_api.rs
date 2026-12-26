@@ -431,6 +431,7 @@ fn run(shared: Arc<Shared>, rt: tokio::runtime::Handle) {
         if n % 8640 == 100 {
             if let Ok(s) = shared.store() {
                 let _ = s.prune_pc_care();
+                let _ = s.prune_ui_use();
             }
         }
         n += 1;
@@ -1135,4 +1136,39 @@ pub async fn speed_now(
     Ok(Json(
         json!({ "ok": true, "note": "The speed test runs in a moment and takes about 15 seconds." }),
     ))
+}
+
+/// This PC › Controls and the quick panel: Game time, the checkup, the speed
+/// test, drive checks, the apps paused while the GPU is busy and Forge's
+/// limits, in one cheap read.
+pub async fn controls(State(shared): State<Arc<Shared>>) -> ApiResult {
+    let store = shared.store()?;
+    let ign = ignored(&store);
+    let (findings, looked_at, looking, held, playing, speed_running, drives_checked) = {
+        let pc = shared.pc.locked();
+        (
+            pc.findings.clone(),
+            pc.looked_at,
+            pc.looking || pc.want_look,
+            pc.held.active,
+            pc.tracker.now().map(|p| p.game.clone()),
+            pc.speed_running || pc.want_speed,
+            pc.drives_checked.clone(),
+        )
+    };
+    let (todo, _, _) = pccare::sorted(findings, &ign);
+    let to_look = todo.len();
+    let last_speed = store.speed_tests()?.last().map(|t| t.at);
+    let cfg = &shared.env.config;
+    Ok(Json(json!({
+        "game_time": game_time(&shared),
+        "holding": held,
+        "playing": playing,
+        "checkup": {"looked_at": looked_at, "looking": looking, "to_look": to_look},
+        "speed": {"running": speed_running, "last": last_speed, "every_days": speed::EVERY_DAYS},
+        "drive_check": {"on": drives_checked.is_some(), "at": drives_checked, "windows": cfg!(windows)},
+        "pause": crate::gui_api::pause_section(&shared),
+        "limits": cfg.limits,
+        "quiet_hours": crate::worker::quiet_hours(&store).map(|(a, b)| json!([a, b])),
+    })))
 }

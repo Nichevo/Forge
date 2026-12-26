@@ -74,6 +74,7 @@ const MENU_SKIP_BENCH: usize = 5;
 const MENU_SNIP: usize = 6;
 const MENU_MINI: usize = 7;
 const MENU_CARRY_ON: usize = 8;
+const MENU_CONTROLS: usize = 9;
 /// Pause everything for 30 minutes, 1 hour, 2 hours or until you say:
 /// these four in a row.
 const MENU_PAUSE_ALL: usize = 20;
@@ -103,6 +104,8 @@ enum Command {
     /// Show the mini view in its corner.
     OpenMini,
     CloseMini,
+    /// Count a menu item picked, for Settings › Forge health › What you use.
+    Used(&'static str),
     Quit,
 }
 
@@ -439,6 +442,7 @@ fn show_menu(hwnd: HWND) {
             "Show the mini view"
         });
         let snip = wide("Snip and ask\tCtrl+Alt+S");
+        let controls = wide("PC controls");
         let hold = wide("Hold new tasks");
         let carry_on = wide(&format!(
             "Carry on now ({})",
@@ -455,6 +459,7 @@ fn show_menu(hwnd: HWND) {
         AppendMenuW(menu, MF_STRING, MENU_OPEN, open.as_ptr());
         AppendMenuW(menu, MF_STRING, MENU_MINI, mini.as_ptr());
         AppendMenuW(menu, MF_STRING, MENU_SNIP, snip.as_ptr());
+        AppendMenuW(menu, MF_STRING, MENU_CONTROLS, controls.as_ptr());
         if paused.is_some() {
             AppendMenuW(menu, MF_STRING, MENU_CARRY_ON, carry_on.as_ptr());
         } else {
@@ -499,7 +504,11 @@ fn show_menu(hwnd: HWND) {
         (chosen as usize, mini_open)
     };
     let (chosen, mini_open) = chosen;
+    if let Some(name) = menu_use_name(chosen) {
+        send(Command::Used(name));
+    }
     match chosen {
+        MENU_CONTROLS => send(Command::Open("/controls".into())),
         MENU_OPEN => send(Command::Open("/".into())),
         MENU_SNIP => send(Command::Snip),
         MENU_MINI if mini_open => send(Command::CloseMini),
@@ -522,6 +531,24 @@ fn show_menu(hwnd: HWND) {
         }
         _ => {}
     }
+}
+
+/// The name a menu item is counted by in What you use.
+fn menu_use_name(chosen: usize) -> Option<&'static str> {
+    Some(match chosen {
+        MENU_OPEN => "Tray › Open Forge",
+        MENU_MINI => "Tray › Mini view",
+        MENU_SNIP => "Tray › Snip and ask",
+        MENU_CONTROLS => "Tray › PC controls",
+        MENU_HOLD => "Tray › Hold new tasks",
+        MENU_CARRY_ON => "Tray › Carry on now",
+        n if (MENU_PAUSE_ALL..MENU_PAUSE_ALL + PAUSE_ALL_FOR.len()).contains(&n) => {
+            "Tray › Pause everything"
+        }
+        MENU_STOP_BENCH => "Tray › Stop the bench round",
+        MENU_SKIP_BENCH => "Tray › Skip tonight's bench",
+        _ => return None,
+    })
 }
 
 fn remove_icon(hwnd: HWND) {
@@ -796,6 +823,16 @@ async fn poll(paths: Paths, cfg: ForgeConfig, mut rx: mpsc::UnboundedReceiver<Co
                         .send()
                         .await;
                     tick.reset_immediately();
+                }
+                Some(Command::Used(name)) => {
+                    let token = crate::read_local_token(&paths.data_dir).unwrap_or_default();
+                    let _ = http
+                        .post(format!("{base}/api/use"))
+                        .bearer_auth(token)
+                        .json(&serde_json::json!({"uses": [{"kind": "pressed", "name": name, "source": "tray"}]}))
+                        .timeout(Duration::from_secs(5))
+                        .send()
+                        .await;
                 }
                 Some(Command::Hold(on)) => {
                     let token = crate::read_local_token(&paths.data_dir).unwrap_or_default();

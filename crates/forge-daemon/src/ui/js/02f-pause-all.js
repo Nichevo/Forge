@@ -1,6 +1,6 @@
 // Pause everything: for a while or until you say, nothing of Forge's
 // works, the apps it looks after wait and notifications stay in the bell.
-// Shown on Home, at the top of Settings › GPU sharing and in the tray.
+// Shown on Home, at the top of This PC › GPU sharing and in the tray.
 
 const PAUSE_ALL_FOR = [[30, "30 minutes"], [60, "1 hour"], [120, "2 hours"], [0, "Until I say"]];
 

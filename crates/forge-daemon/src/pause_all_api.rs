@@ -5,7 +5,7 @@
 //! - no new task starts, scheduled ones included (they wait in the queue);
 //! - running tasks pause at the end of the step they are on, and Forge's
 //!   own models are unloaded to free the graphics card;
-//! - the apps Forge looks after (Settings › GPU sharing) are asked to wait,
+//! - the apps Forge looks after (This PC › GPU sharing) are asked to wait,
 //!   with no two-hour limit;
 //! - runbooks don't start their next step;
 //! - notifications are kept in the bell's history but don't pop up.

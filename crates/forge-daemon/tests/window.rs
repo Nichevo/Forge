@@ -4716,7 +4716,7 @@ async fn forge_goes_first_holds_an_app_and_gives_it_a_turn() {
     assert_eq!(d["rules"]["turn_minutes"], 30);
 }
 
-/// Settings › GPU sharing, for screenshots: a week of stepping aside like
+/// This PC › GPU sharing, for screenshots: a week of stepping aside like
 /// a real PC's, an app paused for a game, one waiting for Forge, two more
 /// found on the PC, and a game running now. Run with
 /// `FORGE_DEMO_SECS=600 cargo test --test window demo_gpu -- --ignored --nocapture`.
@@ -4814,7 +4814,7 @@ async fn demo_gpu_sharing_for_screenshots() {
         forge_core::ai_use::pause::PauseSpan {
             from: now - Duration::minutes(2900),
             to: now - Duration::minutes(2884),
-            why: "PodcastPlayer goes first (your order under Settings › GPU sharing)".into(),
+            why: "PodcastPlayer goes first (your order under This PC › GPU sharing)".into(),
             apps: vec!["Newsdesk".into()],
             kind: "app".into(),
         },

@@ -25,6 +25,7 @@ mod gpu_sharing;
 mod inbox;
 mod memory;
 mod pause_apps;
+pub(crate) use pause_apps::pause_section;
 mod resources;
 mod rules;
 mod upkeep;

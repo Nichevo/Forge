@@ -184,7 +184,7 @@ async function tick() {
   lastPoll = Date.now();
   try {
     await refreshStatus();
-    const want = view.name === "mini" || view.name === "home" || view.name === "activity" || view.name === "board" || view.name === "system" || (view.name === "ai-use" && ++aiTicks % 10 === 0) || (view.name === "gpu-sharing" && ++gpuTicks % 5 === 0) || (view.name === "task" && (isLive(view.arg) || pairWatch === String(view.arg)))
+    const want = view.name === "mini" || view.name === "home" || view.name === "activity" || view.name === "board" || view.name === "system" || (view.name === "ai-use" && ++aiTicks % 10 === 0) || (view.name === "gpu-sharing" && ++gpuTicks % 5 === 0) || (view.name === "controls" && ++gpuTicks % 5 === 0) || (view.name === "task" && (isLive(view.arg) || pairWatch === String(view.arg)))
       || (view.name === "noticed" && noticedLooking) || (view.name === "epic" && (status.running || []).length > 0);
     if (!want) { pausedSign(false); return; }
     if (busyOnPage()) { pausedSign(heldByUnsent()); return; }
@@ -448,6 +448,7 @@ function drawSidebar() {
     }) : [h("div", { class: "gpu" }, h("div", { class: "label" }, "No GPU readings"))])
   );
   drawMeters();
+  drawPcPanel();
   const v = document.getElementById("version");
   refill(v, "Forge " + status.version,
     status.update_available && !updateWatch ? h("div", {}, h("a", { href: "#/updates" }, "Update to " + status.update_available.version)) : "");
@@ -492,10 +493,11 @@ const PAGE_GROUPS = [
   // Shown in the sidebar only once a schedule is set to Report.
   { nav: "reports", tabs: [] },
   { nav: "library", tabs: [["memory", "#/memory", "Memory"], ["docs", "#/docs", "Docs"], ["mockups", "#/mockups", "Mockups"], ["playbooks", "#/playbooks", "Playbooks"], ["tools", "#/tools", "Tools"], ["runbooks", "#/runbooks", "Runbooks"], ["oldchats", "#/oldchats", "Old chats"], ["research", "#/research", "Why Forge does this"]] },
-  // This PC is your PC's health, speed and games; the coding tools are under
-  // Code and Forge's own health under Settings.
-  { nav: "system", tabs: [["pc", "#/pc", "Overview"], ["games", "#/games", "Games"], ["slowdowns", "#/slowdowns", "Slowdowns"], ["hardware", "#/hardware", "Hardware"], ["changes", "#/changes", "Changes"], ["events", "#/events", "Windows events"], ["system", "#/system", "Live use"], ["ai-use", "#/ai-use", "AI use"], ["models", "#/models", "Models"]] },
-  { nav: "settings", tabs: [["settings", "#/settings", "General"], ["updates", "#/updates", "Updates"], ["gpu-sharing", "#/gpu-sharing", "GPU sharing"], ["connections", "#/connections", "Connections"], ["ai-tools", "#/ai-tools", "Other AI tools"], ["lookback", "#/lookback", "Look back"], ["problems", "#/problems", "Problems"], ["health", "#/health", "Forge health"]] },
+  // This PC is your PC's health, speed and games, and the controls for it
+  // (Controls, GPU sharing); the coding tools are under Code and Forge's
+  // own health under Settings.
+  { nav: "system", tabs: [["pc", "#/pc", "Overview"], ["system", "#/system", "Live use"], ["controls", "#/controls", "Controls"], ["gpu-sharing", "#/gpu-sharing", "GPU sharing"], ["games", "#/games", "Games"], ["slowdowns", "#/slowdowns", "Slowdowns"], ["hardware", "#/hardware", "Hardware"], ["changes", "#/changes", "Changes"], ["events", "#/events", "Windows events"], ["ai-use", "#/ai-use", "AI use"], ["models", "#/models", "Models"]] },
+  { nav: "settings", tabs: [["settings", "#/settings", "General"], ["updates", "#/updates", "Updates"], ["connections", "#/connections", "Connections"], ["ai-tools", "#/ai-tools", "Other AI tools"], ["lookback", "#/lookback", "Look back"], ["problems", "#/problems", "Problems"], ["health", "#/health", "Forge health"]] },
 ];
 // Detail pages and the tab they belong under.
 const PAGE_OF = { task: "tasks", codeView: "tasks", compareView: "tasks", codeLog: "epics", epic: "epics", report: "home", projectSettings: "home", studio: "mockups", capture: "home" };
@@ -520,39 +522,68 @@ const JUMP_PAGES = [
   ["Code", "#/editor", "Edit and run your own code: Python, Rust and more"], ["Preview", "#/preview", "Code: your dev server's page; click a part to change it"],
   ["Schedules", "#/schedules", "Day, week and list"], ["Quiet hours", "#/schedules", "Schedules"], ["Reports", "#/reports", "Schedules set to Report, read like news"],
   ["Memory", "#/memory", "Library"], ["Docs", "#/docs", "Library"], ["Mockups", "#/mockups", "Library"], ["Playbooks", "#/playbooks", "Library"], ["Tools", "#/tools", "Library: ready-made commands for Docker, Git, Ollama, uv, WSL, the GPU and conda, and My tools"], ["Runbooks", "#/runbooks", "Library: jobs done in steps, saved to do again"], ["Old chats", "#/oldchats", "Library: chats brought in from Open WebUI, ChatGPT and Claude"], ["Why Forge does this", "#/research", "Library: the research behind Forge's choices"],
-  ["This PC", "#/pc", "Overview: your PC's health, what's worth fixing"], ["PC checkup", "#/pc", "This PC › Overview: settings that hold your PC back"], ["Live use", "#/system", "This PC: CPU, RAM, GPU and network right now"], ["Games", "#/games", "This PC: how each game runs, Game time while you play"], ["Game time", "#/games", "This PC › Games: what Forge holds off while you play"], ["Hardware", "#/hardware", "This PC: graphics card, drives and network health"], ["Drive health", "#/hardware", "This PC › Hardware"], ["Network", "#/hardware", "This PC › Hardware: ping and connections"], ["Changes", "#/changes", "This PC: drivers, updates and new programs, and speed over time"], ["Speed test", "#/changes", "This PC › Changes: speed over time"], ["AI use", "#/ai-use", "This PC: every app's model use, driver resets and crashes"], ["Windows events", "#/events", "This PC: the Windows event logs in plain words, with trends"], ["Event log", "#/events", "This PC: Windows events"], ["Slowdowns", "#/slowdowns", "This PC: stutters, freezes and strain you felt, what was busy, what Forge did"], ["Stutters", "#/slowdowns", "This PC: Slowdowns"], ["Models", "#/models", "This PC"], ["Forge health", "#/health", "Settings: how Forge is doing, tool use"], ["Containers", "#/containers", "Code"], ["Programs", "#/programs", "Code: programs Forge starts again after a crash or a reboot"], ["Terminal", "#/terminal", "Code: every command as it runs, and your own shells (Ctrl+`)"], ["Command history", "#/history", "Code: every command run, 90 days: rerun or save as a tool"], ["Environments", "#/environments", "Code: your conda environments"],
-  ["Settings", "#/settings", "General"], ["Updates", "#/updates", "Settings"], ["Check for updates", "#/updates", "Settings"], ["GPU sharing", "#/gpu-sharing", "Settings"], ["Pause apps for games", "#/gpu-sharing", "Settings"], ["Connections", "#/connections", "Settings"], ["Other AI tools", "#/ai-tools", "Settings: connect Claude Code, Gemini, Codex, Cursor; house rules"], ["Connect Claude Code", "#/ai-tools", "Settings"], ["House rules", "#/ai-tools", "Settings: rules every connected tool gets"], ["Look back", "#/lookback", "Settings"], ["Problems", "#/problems", "Settings"],
+  ["This PC", "#/pc", "Overview: your PC's health, what's worth fixing"], ["Controls", "#/controls", "This PC: every lever for the PC on one page"], ["PC controls", "#/controls", "This PC › Controls: pause, new tasks, Game time, who goes first, limits, checks"],
+  ["GPU sharing", "#/gpu-sharing", "This PC: who may use the graphics card, and why"], ["Pause apps for games", "#/gpu-sharing", "This PC › GPU sharing"], ["Who goes first", "#/gpu-sharing", "This PC › GPU sharing"], ["PC checkup", "#/pc", "This PC › Overview: settings that hold your PC back"], ["Live use", "#/system", "This PC: CPU, RAM, GPU and network right now"], ["Games", "#/games", "This PC: how each game runs, Game time while you play"], ["Game time", "#/games", "This PC › Games: what Forge holds off while you play"], ["Hardware", "#/hardware", "This PC: graphics card, drives and network health"], ["Drive health", "#/hardware", "This PC › Hardware"], ["Network", "#/hardware", "This PC › Hardware: ping and connections"], ["Changes", "#/changes", "This PC: drivers, updates and new programs, and speed over time"], ["Speed test", "#/changes", "This PC › Changes: speed over time"], ["AI use", "#/ai-use", "This PC: every app's model use, driver resets and crashes"], ["Windows events", "#/events", "This PC: the Windows event logs in plain words, with trends"], ["Event log", "#/events", "This PC: Windows events"], ["Slowdowns", "#/slowdowns", "This PC: stutters, freezes and strain you felt, what was busy, what Forge did"], ["Stutters", "#/slowdowns", "This PC: Slowdowns"], ["Models", "#/models", "This PC"], ["Forge health", "#/health", "Settings: how Forge is doing, tool use"], ["Containers", "#/containers", "Code"], ["Programs", "#/programs", "Code: programs Forge starts again after a crash or a reboot"], ["Terminal", "#/terminal", "Code: every command as it runs, and your own shells (Ctrl+`)"], ["Command history", "#/history", "Code: every command run, 90 days: rerun or save as a tool"], ["Environments", "#/environments", "Code: your conda environments"],
+  ["Settings", "#/settings", "General"], ["Updates", "#/updates", "Settings"], ["Check for updates", "#/updates", "Settings"], ["Connections", "#/connections", "Settings"], ["Other AI tools", "#/ai-tools", "Settings: connect Claude Code, Gemini, Codex, Cursor; house rules"], ["Connect Claude Code", "#/ai-tools", "Settings"], ["House rules", "#/ai-tools", "Settings: rules every connected tool gets"], ["Look back", "#/lookback", "Settings"], ["Problems", "#/problems", "Settings"],
   ["Morning report", "#/report", "Home"], ["New project", "#/projects/new", "Projects"], ["Quick capture", "#/capture", "Press N"],
 ];
 let jumpTasks = null;
+// Things Ctrl+K can do, not only open: shown once you type. Each is
+// [words, what it does, a few more words to match].
+function jumpActions() {
+  const s = status || {};
+  const pause = (m, label) => ["Pause everything " + label, () => startPauseAll(m)(), "Action: tasks pause, apps wait, the graphics card is freed · pause stop focus"];
+  const list = [["Open the quick panel", () => openPcPanel(), "Action: live numbers, who has the GPU, pause, new tasks · pc controls"]];
+  if (s.pause_all) list.push(["Carry on now", () => act(() => api("POST", "/api/pause-all/end"), "Everything carries on")(), "Action: end Pause everything · resume unpause"]);
+  else list.push(pause(30, "for 30 minutes"), pause(60, "for 1 hour"), pause(120, "for 2 hours"), pause(0, "until I say"));
+  list.push(s.on_hold ? ["Start new tasks again", () => act(() => api("POST", "/api/hold", { on_hold: false }), "New tasks start again")(), "Action: new tasks on · hold resume"]
+    : ["Hold new tasks", () => act(() => api("POST", "/api/hold", { on_hold: true }), "New tasks are on hold")(), "Action: running tasks carry on, nothing new starts · hold pause"]);
+  list.push(["Run a PC checkup", () => act(() => api("POST", "/api/pc/look"), "Checking: it takes about half a minute")(), "Action: settings that hold your PC back · check health"],
+    ["Run a speed test", () => act(async () => { const r = await api("POST", "/api/pc/speed"); if (r.ok === false) throw new Error(r.note); return r; }, (r) => r.note || "Speed test started")(), "Action: This PC › Changes · speed"]);
+  return list;
+}
 function openJump() {
   if (!token || document.getElementById("jump-box")) return;
-  const input = h("input", { type: "text", placeholder: "Go to a page or task…", "aria-label": "Search pages and tasks", autocomplete: "off" });
+  const input = h("input", { type: "text", placeholder: "Go to a page or task, or do something (pause, hold)…", "aria-label": "Search pages and tasks", autocomplete: "off" });
   const list = h("div", { class: "jump-list", role: "listbox" });
-  let rows = [], sel = 0;
-  const close = () => { box.remove(); };
-  const go = (href) => { close(); if (location.hash === href) render(true); else location.hash = href; };
+  let rows = [], sel = 0, lastQ = "", picked = false;
+  const close = () => {
+    // A search that found nothing, for What you use.
+    if (!picked && lastQ.length >= 3 && !rows.length) useNote("missed", lastQ.slice(0, 40), "ctrlk");
+    box.remove();
+  };
+  const go = (href, name) => {
+    picked = true;
+    useNote("jump", name && name.startsWith("#") ? "A task" : name, "ctrlk");
+    close();
+    if (typeof href === "function") { href(); return; }
+    if (location.hash === href) render(true); else location.hash = href;
+  };
   const draw = () => {
     const q = input.value.trim().toLowerCase();
+    lastQ = q;
+    const words = q.split(/\s+/).filter(Boolean);
+    const matches = (n, w) => words.every((x) => n.toLowerCase().includes(x) || w.toLowerCase().includes(x));
+    const actions = q ? jumpActions().filter(([n, , w]) => matches(n, w)).map(([n, fn]) => [n, fn, "Action"]) : [];
     const pages = JUMP_PAGES.filter(([n, , w]) => !q || n.toLowerCase().includes(q) || w.toLowerCase().includes(q)).map(([n, href, w]) => [n, href, w]);
     const tasks = (jumpTasks || []).filter((t) => q && (String(t.id) === q.replace("#", "") || t.title.toLowerCase().includes(q))).slice(0, 8)
       .map((t) => ["#" + t.id + " " + t.title, "#/tasks/" + t.id, t.status]);
-    rows = pages.concat(tasks).slice(0, 14);
+    rows = actions.slice(0, 4).concat(pages, tasks).slice(0, 14);
     sel = Math.min(sel, Math.max(0, rows.length - 1));
     refill(list, ...(rows.length ? rows.map(([n, href, w], i) => h("button", { type: "button", class: "jump-row" + (i === sel ? " on" : ""), role: "option", "aria-selected": i === sel ? "true" : "false",
-      onclick: () => go(href) }, h("span", {}, n), h("span", { class: "muted small" }, w)))
+      onclick: () => go(href, n) }, h("span", {}, n), h("span", { class: "muted small" }, w)))
       : [h("div", { class: "muted small", style: "padding:10px 14px" }, "Nothing matches.")]));
   };
   input.addEventListener("input", () => { sel = 0; draw(); });
   input.addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown") { sel = Math.min(rows.length - 1, sel + 1); draw(); e.preventDefault(); }
     else if (e.key === "ArrowUp") { sel = Math.max(0, sel - 1); draw(); e.preventDefault(); }
-    else if (e.key === "Enter" && rows[sel]) { go(rows[sel][1]); e.preventDefault(); }
+    else if (e.key === "Enter" && rows[sel]) { go(rows[sel][1], rows[sel][0]); e.preventDefault(); }
     else if (e.key === "Escape") { close(); e.preventDefault(); }
   });
   const box = h("div", { id: "jump-box", onclick: (e) => { if (e.target === box) close(); } },
     h("div", { class: "jump-panel", role: "dialog", "aria-label": "Jump to" }, input, list,
-      h("div", { class: "jump-foot muted small" }, "↑ ↓ to pick · Enter to open · Esc to close")));
+      h("div", { class: "jump-foot muted small" }, "↑ ↓ to pick · Enter to open or do · Esc to close")));
   document.body.append(box);
   draw();
   input.focus();
@@ -587,8 +618,10 @@ function route() {
   if (view.arg) view.arg = decodeURIComponent(view.arg);
   document.body.classList.toggle("mini-mode", view.name === "mini");
   if (view.name === "task" && status) markRead([Number(view.arg)]).catch(() => {});
-  // Which pages get opened, for Health › Tool and feature use.
+  // Which pages get opened, and for how long, for Health › What you use.
+  useOnRoute(view.name);
   if (token) api("POST", "/api/use", { page: view.name }).catch(() => {});
+  if (pcPanelOpen) closePcPanel();
   const section = pageGroup(view.name).nav;
   for (const a of document.querySelectorAll("#nav a[data-view]")) {
     a.classList.toggle("active", a.dataset.view === section);
@@ -601,7 +634,7 @@ let renderSeq = 0;
 async function render(fresh) {
   if (!status) return;
   const seq = ++renderSeq;
-  const views = { mini, research, oldchats: oldChatsPage, home, inbox, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, reports: reportsPage, playbooks, models, memory, docs: docsPage, containers, terminal: terminalPage, tools: toolsPage, runbooks: runbooksPage, history: historyPage, environments: environmentsPage, programs: programsPage, health, system, "ai-use": aiUsePage, events: winlogPage, slowdowns: slowdownsPage, pc: pcOverview, games: pcGames, hardware: pcHardware, changes: pcChanges, problems, settings, updates: updatesPage, "gpu-sharing": gpuSharingPage, "ai-tools": aiToolsPage, schedules, editor: codePage, preview: previewPage, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
+  const views = { mini, research, oldchats: oldChatsPage, home, inbox, activity, board, noticed: noticedPage, connections: connectionsPage, tasks, task, epics, epic, report, reports: reportsPage, playbooks, models, memory, docs: docsPage, containers, terminal: terminalPage, tools: toolsPage, runbooks: runbooksPage, history: historyPage, environments: environmentsPage, programs: programsPage, health, system, "ai-use": aiUsePage, events: winlogPage, slowdowns: slowdownsPage, pc: pcOverview, games: pcGames, hardware: pcHardware, changes: pcChanges, problems, settings, updates: updatesPage, "gpu-sharing": gpuSharingPage, controls: controlsPage, "ai-tools": aiToolsPage, schedules, editor: codePage, preview: previewPage, lookback, projectSettings, mockups, studio, capture, codeView, compareView, codeLog };
   const fn = views[view.name] || home;
   try {
     let node = await fn(view.arg, fresh);
@@ -629,6 +662,7 @@ async function render(fresh) {
       else if (el && v) el.value = v;
     }
     putPlace(main, before);
+    useWatchCards(main);
     // Deep opens its sections when the page or the switch changes; after
     // that, what you open or close stays as you left it.
     const deepKey = view.name + "/" + view.arg + "/" + deep;
