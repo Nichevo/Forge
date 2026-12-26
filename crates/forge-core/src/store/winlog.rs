@@ -30,7 +30,13 @@ impl Store {
     /// `WIN_EVENTS_PER_DAY` of one kind on one day, an event is counted on
     /// the newest one kept instead.
     pub fn add_win_events(&self, events: &[LogEvent]) -> Result<Vec<LogEvent>> {
-        let tx = self.conn.unchecked_transaction()?;
+        // Immediate: a read that later writes can hit "database is locked"
+        // at once when another connection wrote meanwhile; taking the write
+        // lock first waits its turn instead.
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
         let mut new = Vec::new();
         // Kept so far per kind, thing and UTC day, counted once each.
         let mut kept: std::collections::HashMap<(String, String, String), i64> =

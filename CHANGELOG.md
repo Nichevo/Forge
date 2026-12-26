@@ -6,6 +6,13 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 1.8.1 (2026-12-26)
+
+- **Forge tells you when its window crashes.** Forge's window is drawn by Edge. When Edge crashes, the window closes or goes blank while Forge's service and your tasks carry on, and until now nothing said so. Forge now notices the crash files Edge leaves in the window's own folder, within half a minute. It puts the crash on Problems (which parts of Edge crashed, Edge's version, and where the files are) and pops up "Forge's window crashed". Click the pop-up and the window opens again. A crash found later, after an update or a restart, goes on Problems without a pop-up.
+- **This PC › AI use credits each model to the right app.** A model Forge loaded for its own background work, such as a score, quick chat or the bench, could be listed under whichever app was connected to Ollama at the time. A model that one app (say Newsdesk) said it was using could also be listed under another app that was only connected. Forge's own calls now name their models, and a model an app says it is at work with in its gpu-state.json stays that app's.
+- **Quieter service log.** A Windows event log that needs admin to read was written to forged.log every five minutes, over four lines with no time. It is now one line with the time, once.
+- **No more "database is locked" when keeping Windows events.** Keeping events, binning tasks and changing epics now wait their turn for the database instead of failing when another part of Forge was writing at the same moment.
+
 ## 1.8.0 (2026-12-26)
 
 - **A quick panel for the PC.** Click the CPU, RAM and graphics card meters at the bottom of the sidebar and a small panel opens beside them: live numbers for the graphics card, its memory, the CPU and RAM, who has the graphics card (Forge's tasks and each app Forge looks after, with what each is doing), Pause everything, the New tasks switch and Game time, plus links to all controls, GPU sharing, Slowdowns, AI use and PC health. Esc or a click outside closes it. Before, the meters only opened Live use; Live use is now one link inside the panel.

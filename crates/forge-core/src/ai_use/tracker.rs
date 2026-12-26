@@ -33,8 +33,12 @@ pub struct Tick {
     pub conns: Vec<(String, u16)>,
     /// Models Ollama has loaded: name and `expires_at`.
     pub models: Vec<(String, Option<String>)>,
-    /// Models Forge's running tasks use now.
+    /// Models Forge's running tasks and its own background calls use now.
     pub forge_models: Vec<String>,
+    /// Apps that say (in their gpu-state.json) they are at work with a
+    /// model: app key and model. A model one app claims is not credited to
+    /// another app that happens to be connected too.
+    pub claims: Vec<(String, String)>,
     pub gpu_util: Option<u32>,
     pub power_w: Option<f64>,
     /// The program holding the most VRAM that isn't Forge or Ollama, as a
@@ -78,15 +82,13 @@ impl Tracker {
             .collect();
         let first_look = self.expires.is_empty() && dt == 0.0;
         self.expires = t.models.iter().cloned().collect();
-        let not_forge: Vec<&String> = asked
-            .iter()
-            .filter(|m| !t.forge_models.contains(m))
-            .collect();
+        let forge = |m: &String| t.forge_models.iter().any(|f| same_model(f, m));
+        let not_forge: Vec<&String> = asked.iter().filter(|m| !forge(m)).collect();
         let loaded_not_forge: Vec<&String> = t
             .models
             .iter()
             .map(|(n, _)| n)
-            .filter(|m| !t.forge_models.contains(m))
+            .filter(|m| !forge(m))
             .collect();
 
         let mut apps: BTreeMap<&str, BTreeSet<u16>> = BTreeMap::new();
@@ -111,6 +113,23 @@ impl Tracker {
         };
 
         for app in &active {
+            // Models another connected app says it is using are that app's.
+            let others_claim = |m: &String| {
+                t.claims
+                    .iter()
+                    .any(|(a, c)| a != app && active.contains(a) && same_model(c, m))
+                    && !t.claims.iter().any(|(a, c)| a == app && same_model(c, m))
+            };
+            let not_forge: Vec<&String> = not_forge
+                .iter()
+                .copied()
+                .filter(|m| !others_claim(m))
+                .collect();
+            let loaded_not_forge: Vec<&String> = loaded_not_forge
+                .iter()
+                .copied()
+                .filter(|m| !others_claim(m))
+                .collect();
             let model = if app == UNKNOWN_GPU {
                 None
             } else if not_forge.len() == 1 || (!first_look && !not_forge.is_empty()) {
@@ -236,6 +255,17 @@ impl Tracker {
     }
 }
 
+/// The same model, with or without Ollama's `:latest`.
+pub fn same_model(a: &str, b: &str) -> bool {
+    let bare = |s: &str| {
+        s.trim()
+            .strip_suffix(":latest")
+            .unwrap_or(s.trim())
+            .to_string()
+    };
+    bare(a) == bare(b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,10 +289,39 @@ mod tests {
                 .map(|(m, e)| (m.to_string(), Some(e.to_string())))
                 .collect(),
             forge_models: forge.iter().map(|s| s.to_string()).collect(),
+            claims: Vec::new(),
             gpu_util: Some(util),
             power_w: Some(400.0),
             gpu_hint: Some("vmmem".into()),
         }
+    }
+
+    #[test]
+    fn a_model_another_app_claims_is_not_credited_to_a_bystander() {
+        let mut t = Tracker::new();
+        let both = [("app:Newsdesk", 5001), ("app:NewsletterHelper", 5002)];
+        let claims = vec![("app:Newsdesk".to_string(), "qwen3.6:35b".to_string())];
+        let mut first = tick(0, &both, &[("qwen3.6:35b", "a1")], &[], 0);
+        first.claims = claims.clone();
+        t.tick(&first);
+        // Newsdesk asks its model while the helper sits connected.
+        let mut look = tick(2, &both, &[("qwen3.6:35b", "a2")], &[], 90);
+        look.claims = claims;
+        t.tick(&look);
+        let now = t.open_runs();
+        assert_eq!(now.len(), 1, "{now:?}");
+        assert_eq!(now[0].app, "app:Newsdesk");
+        assert_eq!(now[0].model, "qwen3.6:35b");
+    }
+
+    #[test]
+    fn forge_background_models_are_not_an_apps() {
+        let mut t = Tracker::new();
+        let conn = [("app:NewsletterHelper", 5002)];
+        t.tick(&tick(0, &conn, &[("bge-m3:latest", "a1")], &["bge-m3"], 0));
+        // Forge's own call names it without :latest.
+        t.tick(&tick(2, &conn, &[("bge-m3:latest", "a2")], &["bge-m3"], 90));
+        assert!(t.open_runs().is_empty(), "{:?}", t.open_runs());
     }
 
     #[test]

@@ -138,7 +138,14 @@ async fn read_log(
                 let (st, note) = read::error_state(&e.to_string());
                 state.status = st.into();
                 state.note = note;
-                eprintln!("Windows events: reading {log}: {e:#}");
+                // Once per log and reason, not every five minutes: a log
+                // that needs admin stays that way.
+                if first_time(log, st) {
+                    forge_core::log_err!(
+                        "Windows events: reading {log}: {} (Forge skips it from now on and says so on This PC › Windows events)",
+                        first_words(&e.to_string())
+                    );
+                }
                 break;
             }
         };
@@ -156,7 +163,7 @@ async fn read_log(
             Err(e) => {
                 state.status = "error".into();
                 state.note = format!("Couldn't keep its events: {e:#}");
-                eprintln!("Windows events: keeping {log}: {e:#}");
+                forge_core::log_err!("Windows events: keeping {log}: {e:#}");
                 break;
             }
         }
@@ -177,6 +184,22 @@ async fn read_log(
     all_new
 }
 
+/// Logs and reasons already written to the service log.
+static REPORTED: LazyLock<std::sync::Mutex<BTreeSet<String>>> = LazyLock::new(Default::default);
+
+fn first_time(log: &str, status: &str) -> bool {
+    REPORTED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(format!("{log}|{status}"))
+}
+
+/// wevtutil's error on one line: "Failed to open event query. Access is
+/// denied." rather than four lines with blanks between.
+fn first_words(err: &str) -> String {
+    err.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Read the logs every five minutes. The first look reads 90 days back
 /// and doesn't notify; later ones notify about new events that need you.
 pub(crate) async fn watch(shared: Arc<Shared>) {
@@ -191,7 +214,7 @@ pub(crate) async fn watch(shared: Arc<Shared>) {
             if is_on(&store) {
                 let had_cursor = store.get_setting(CURSOR_KEY).ok().flatten().is_some();
                 if let Err(e) = look(&shared, !first || had_cursor).await {
-                    eprintln!("Windows events: {e:#}");
+                    forge_core::log_err!("Windows events: {e:#}");
                 }
                 first = false;
             }

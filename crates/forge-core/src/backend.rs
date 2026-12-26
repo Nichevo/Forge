@@ -697,7 +697,7 @@ impl Backend {
 
     /// Turn texts into vectors with an embedding model, one per text.
     pub async fn embed(&self, model: &str, input: &[String]) -> Result<Vec<Vec<f32>>> {
-        let _busy = self.config.is_local().then(OwnWork::start);
+        let _busy = self.config.is_local().then(|| OwnWork::start(model));
         self.note_own_model(model);
         let out = match &self.client {
             Client::Ollama(c) => c.embed(model, input).await?,
@@ -756,7 +756,7 @@ impl Backend {
         options: &ChatOptions,
         on_token: impl FnMut(&str),
     ) -> Result<ChatResult> {
-        let _busy = self.config.is_local().then(OwnWork::start);
+        let _busy = self.config.is_local().then(|| OwnWork::start(model));
         self.note_own_model(model);
         match &self.client {
             Client::Ollama(c) => c.chat(model, messages, tools, options, on_token).await,
@@ -810,23 +810,65 @@ pub fn forge_used(url: &str, model: &str) -> bool {
 static OWN_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static OWN_LAST_END_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
-struct OwnWork;
+struct OwnWork {
+    model: String,
+}
+
+/// Each model Forge's own calls on this PC use: how many are out now, and
+/// when the last one ended (ms).
+fn own_now() -> &'static std::sync::Mutex<std::collections::HashMap<String, (usize, i64)>> {
+    static NOW: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, (usize, i64)>>,
+    > = std::sync::OnceLock::new();
+    NOW.get_or_init(Default::default)
+}
 
 impl OwnWork {
-    fn start() -> OwnWork {
+    fn start(model: &str) -> OwnWork {
         OWN_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        OwnWork
+        own_now()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(model.to_string())
+            .or_insert((0, 0))
+            .0 += 1;
+        OwnWork {
+            model: model.to_string(),
+        }
     }
 }
 
 impl Drop for OwnWork {
     fn drop(&mut self) {
-        OWN_LAST_END_MS.store(
-            chrono::Utc::now().timestamp_millis(),
-            std::sync::atomic::Ordering::SeqCst,
-        );
+        let now = chrono::Utc::now().timestamp_millis();
+        if let Some(e) = own_now()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&self.model)
+        {
+            e.0 = e.0.saturating_sub(1);
+            e.1 = now;
+        }
+        OWN_LAST_END_MS.store(now, std::sync::atomic::Ordering::SeqCst);
         OWN_CALLS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
+}
+
+/// The models Forge is asking on this PC now, or asked within `within`:
+/// tasks and background work alike (scores, quick chat, the bench), so
+/// This PC › AI use doesn't credit them to another app that happened to be
+/// connected to Ollama at the time.
+pub fn own_models_now(within: std::time::Duration) -> Vec<String> {
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut out: Vec<String> = own_now()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(_, (out, end))| *out > 0 || (*end > 0 && now - end < within.as_millis() as i64))
+        .map(|(m, _)| m.clone())
+        .collect();
+    out.sort();
+    out
 }
 
 /// Is Forge asking a model on this PC now, or did it within `within`?
@@ -886,10 +928,14 @@ cloud = true
     #[test]
     fn own_model_work_counts_while_out_and_just_after() {
         {
-            let _w = OwnWork::start();
+            let _w = OwnWork::start("own-test:1b");
             assert!(own_model_work(std::time::Duration::ZERO));
+            assert!(own_models_now(std::time::Duration::ZERO).contains(&"own-test:1b".to_string()));
         }
         assert!(own_model_work(std::time::Duration::from_secs(60)));
+        assert!(
+            own_models_now(std::time::Duration::from_secs(60)).contains(&"own-test:1b".to_string())
+        );
     }
 
     #[test]

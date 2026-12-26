@@ -82,7 +82,13 @@ impl Store {
     /// Delete a task and everything kept about it (its runs, their events,
     /// notes, approvals, mockups). Its files stay where they are.
     pub fn delete_task(&self, id: i64) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        // Immediate: a read that later writes can hit "database is locked"
+        // at once when another connection wrote meanwhile; taking the write
+        // lock first waits its turn instead.
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
         const IN_RUNS: &str = "(SELECT id FROM runs WHERE task_id = ?1)";
         for sql in [
             "UPDATE tasks SET after_task = NULL WHERE after_task = ?1".to_string(),
