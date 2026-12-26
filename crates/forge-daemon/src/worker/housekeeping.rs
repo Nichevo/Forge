@@ -67,8 +67,81 @@ pub(crate) async fn run_schedules(shared: Arc<Shared>) {
                 shared.error("crash files", &e);
             }
         }
+        // Edge, which draws the window, crashed: say so, and offer it again.
+        if let Err(e) = window_crashes(&shared).await {
+            shared.error("window crash check", &e);
+        }
         tokio::time::sleep(Duration::from_secs(30)).await;
     }
+}
+
+/// Look for crash dumps Edge left in the window's profile since the last
+/// look. Each crash goes on Problems; a recent one also pops up, and
+/// pressing it opens the window again.
+async fn window_crashes(shared: &Shared) -> Result<()> {
+    use forge_core::window_crash as wc;
+    let store = shared.store()?;
+    let seen: Option<chrono::DateTime<Utc>> = store
+        .get_setting(wc::SEEN_KEY)?
+        .and_then(|v| serde_json::from_value(v).ok());
+    let crashes = wc::new_crashes(&shared.paths.data_dir, seen);
+    let Some(newest) = crashes.last().map(|c| c.last) else {
+        return Ok(());
+    };
+    store.set_setting(wc::SEEN_KEY, &serde_json::to_value(newest)?)?;
+    drop(store);
+    for c in &crashes {
+        let when =
+            c.at.with_timezone(&chrono::Local)
+                .format("%-I:%M %P on %a %-d %b")
+                .to_string();
+        let what = wc::parts_in_words(&c.parts);
+        let whole = wc::whole_window(c);
+        let mut detail = format!(
+            "Edge, which draws Forge's window, crashed at {when}: {what}.{}\n\
+             Forge's service and your tasks were not affected. ",
+            c.version
+                .as_deref()
+                .map(|v| format!(" Edge version {v}."))
+                .unwrap_or_default(),
+        );
+        detail.push_str(if whole {
+            "The window closed or went blank. Open it again from the tray icon or the Start menu."
+        } else {
+            "Only part of the window was hit; if a page is blank, press Reload on it."
+        });
+        detail.push_str(&format!(
+            "\nEdge's crash files are in {}.",
+            wc::reports_dir(&shared.paths.data_dir).display()
+        ));
+        let p = forge_core::problems::NewProblem::new(
+            forge_core::problems::Level::Warning,
+            "window",
+            "Forge's window crashed (Edge)",
+        )
+        .detail(detail)
+        .context(serde_json::json!({
+            "parts": c.parts,
+            "edge_version": c.version,
+            "whole_window": whole,
+        }));
+        shared.problem(p);
+        // Only a crash from the last hour pops up: older ones (found after
+        // an update or a restart) are on Problems.
+        if Utc::now() - c.last < chrono::Duration::hours(1) {
+            shared
+                .notify(
+                    "Forge's window crashed",
+                    &format!(
+                        "Edge, which draws it, crashed at {}. Your tasks kept running. Click here to open the window again.",
+                        c.at.with_timezone(&chrono::Local).format("%-I:%M %P")
+                    ),
+                    "warning",
+                )
+                .await;
+        }
+    }
+    Ok(())
 }
 
 /// Forget PC readings older than `[limits] keep_samples_days` (0: keep).

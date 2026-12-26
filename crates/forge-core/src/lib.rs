@@ -140,6 +140,7 @@ pub mod vocab;
 pub mod waiting;
 pub mod walkthrough;
 pub mod web_searches;
+pub mod window_crash;
 pub mod winlog;
 pub mod workspace;
 
