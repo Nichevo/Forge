@@ -661,6 +661,24 @@ impl Backend {
         Ok(out)
     }
 
+    /// Unload every model in memory except the ones in `keep` (in use
+    /// right now), whoever loaded it: for when you pause everything.
+    /// Returns the models unloaded.
+    pub async fn unload_idle(&self, keep: &[String]) -> Result<Vec<String>> {
+        let Client::Ollama(c) = &self.client else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for m in c.running_models().await? {
+            if keep.contains(&m.name) {
+                continue;
+            }
+            c.unload(&m.name).await?;
+            out.push(m.name);
+        }
+        Ok(out)
+    }
+
     /// Unload every model this backend has in memory, to free the GPU.
     /// Only for when you ask for it (`forge image` from the command line);
     /// Forge's own stepping aside uses [`Backend::unload_own`].

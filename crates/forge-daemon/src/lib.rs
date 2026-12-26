@@ -508,6 +508,12 @@ impl Shared {
         worker::read_app_logs_once(self);
     }
 
+    /// Unload every idle Ollama model, as Forge does every 30 seconds
+    /// while everything is paused: for tests.
+    pub async fn unload_idle_models(&self) {
+        worker::unload_idle_models(self).await;
+    }
+
     /// Decide on pausing apps for one reading at `now`, as the sampler
     /// does every 2 seconds: for tests.
     pub fn pause_apps_tick(

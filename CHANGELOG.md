@@ -6,6 +6,10 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 1.6.1 (2026-12-26)
+
+- **Pause everything empties the graphics card.** Before, it unloaded only the models Forge had loaded itself. Now every Ollama model that nothing is using goes too, whoever loaded it, such as the one left open in Open WebUI. Forge looks again every 30 seconds while the pause lasts, in case an app loads one and leaves it there. A model that an app asked for in the last minute stays loaded, so a reply that is being written isn't cut off. Stepping aside for a game is unchanged: another app's model stays loaded for it.
+
 ## 1.6.0 (2026-12-25)
 
 - **Who uses the graphics card, on the dock.** Pointing at GPU on the dock now lists the programs using the graphics card most (up to three at 1% or more) before the watts, and pointing at VRAM lists the ones holding the most graphics memory (up to three of 256 MB or more) under the total. They use the same names as CPU and RAM: Forge, Model server and the other programs. When the programs add up to at least 1 GB less than is in use, as with work in Docker or WSL, an **Unknown** line says how much.

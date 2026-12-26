@@ -7,6 +7,8 @@ use super::*;
 pub(crate) async fn watch_stepping_aside(shared: Arc<Shared>) {
     let mut told = false;
     let mut unloaded = false;
+    // While everything is paused: when idle models were last swept out.
+    let mut swept: Option<std::time::Instant> = None;
     loop {
         tokio::time::sleep(Duration::from_secs(3)).await;
         let why = shared.stepping_aside.locked().clone();
@@ -16,6 +18,7 @@ pub(crate) async fn watch_stepping_aside(shared: Arc<Shared>) {
             }
             told = false;
             unloaded = false;
+            swept = None;
             *shared.aside_freed_mb.locked() = 0;
             continue;
         };
@@ -28,9 +31,19 @@ pub(crate) async fn watch_stepping_aside(shared: Arc<Shared>) {
             .locked()
             .values()
             .all(|(t, _)| t.paused.is_some());
-        // Pausing everything always frees the graphics card.
-        let free_gpu = shared.env.config.limits.unload_when_stepping_aside
-            || crate::pause_all_api::active(&shared).is_some();
+        // Pausing everything always frees the graphics card, and every
+        // Ollama model nobody is using goes too, whoever loaded it (the
+        // one left open in Open WebUI, say). Looked at again every 30
+        // seconds, as an app may load one and leave it.
+        let pause_all = crate::pause_all_api::active(&shared).is_some();
+        if pause_all && all_paused && swept.is_none_or(|t| t.elapsed() >= IDLE_SWEEP) {
+            swept = Some(std::time::Instant::now());
+            unload_idle_models(&shared).await;
+        }
+        if !pause_all {
+            swept = None;
+        }
+        let free_gpu = shared.env.config.limits.unload_when_stepping_aside || pause_all;
         if !unloaded && all_paused && free_gpu {
             unloaded = true;
             // Only Forge's own models: one another app is using (the model
@@ -76,6 +89,51 @@ pub(crate) async fn watch_stepping_aside(shared: Arc<Shared>) {
                     }
                 }
             }
+        }
+    }
+}
+
+/// How often idle models are swept out while everything is paused.
+const IDLE_SWEEP: Duration = Duration::from_secs(30);
+/// A model asked within this long counts as in use: it stays loaded.
+const IN_USE_SECS: i64 = 60;
+
+/// Models some app asked Ollama for in the last [`IN_USE_SECS`], or is
+/// asking now.
+pub(crate) fn models_in_use(shared: &Shared) -> Vec<String> {
+    let recent = Utc::now() - chrono::Duration::seconds(IN_USE_SECS);
+    let now = shared.ai_now.locked();
+    now.runs
+        .iter()
+        .chain(now.log_busy.iter().map(|(r, _)| r))
+        .filter(|r| r.source == "Ollama" && (r.ended_at >= recent || r.outcome == "running"))
+        .flat_map(|r| r.model.split(", ").map(str::to_string).collect::<Vec<_>>())
+        .filter(|m| !m.is_empty())
+        .collect()
+}
+
+/// Everything is paused: unload every Ollama model on this PC that no
+/// app is using, not only Forge's.
+pub(crate) async fn unload_idle_models(shared: &Shared) {
+    let keep = models_in_use(shared);
+    for b in shared
+        .env
+        .config
+        .backends
+        .iter()
+        .filter(|b| b.is_local() && b.kind == BackendKind::Ollama)
+    {
+        let Ok(backend) = Backend::connect(b) else {
+            continue;
+        };
+        match backend.unload_idle(&keep).await {
+            Ok(gone) if !gone.is_empty() => forge_core::log_err!(
+                "everything is paused: unloaded {} from {}, nobody was using them",
+                gone.join(", "),
+                b.name
+            ),
+            Ok(_) => {}
+            Err(e) => forge_core::log_err!("could not unload idle models from {}: {e:#}", b.name),
         }
     }
 }
