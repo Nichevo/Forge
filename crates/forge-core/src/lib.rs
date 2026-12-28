@@ -40,6 +40,7 @@ pub mod everyday;
 pub mod explain;
 pub mod fact_keeper;
 pub mod feedback;
+pub mod findings;
 pub mod forgeignore;
 pub mod freehand;
 pub mod gpu_counters;
