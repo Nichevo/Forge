@@ -15,6 +15,7 @@ mod api;
 mod auth;
 mod bench_api;
 mod bin_api;
+mod blockout_api;
 mod carry_on_api;
 mod clips_api;
 mod code_api;
@@ -280,6 +281,8 @@ pub struct Shared {
     pub(crate) on_hold: Mutex<bool>,
     /// Pause everything: in force until its time, or until you say.
     pub(crate) pause_all: Mutex<Option<pause_all_api::PauseAll>>,
+    /// Block-out times, read from the store once and after a change.
+    pub(crate) blockouts: Mutex<Option<Vec<forge_core::ai_use::blockout::Blockout>>>,
     /// Model downloads, by "backend/model".
     pub(crate) pulls: Mutex<HashMap<String, models_api::Pull>>,
     /// Runs whose answers are being scored now.
@@ -485,6 +488,7 @@ impl Shared {
             tray_report: Mutex::new(None),
             on_hold: Mutex::new(false),
             pause_all: Mutex::new(None),
+            blockouts: Mutex::new(None),
             pulls: Mutex::new(HashMap::new()),
             scoring: Mutex::new(std::collections::HashSet::new()),
             refreshing_note: Mutex::new(std::collections::HashSet::new()),

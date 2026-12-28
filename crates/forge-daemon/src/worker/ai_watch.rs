@@ -334,11 +334,16 @@ impl Watch {
             .apps
             .iter()
             .filter(|a| a.running)
-            .filter_map(|a| {
-                let st = a.state.as_ref()?;
-                let m = st.model.as_deref()?.trim();
-                (st.busy && !m.is_empty())
-                    .then(|| (format!("app:{}", a.app.name.trim()), m.to_string()))
+            .flat_map(|a| {
+                // Every model it has at work (Worldmodel can run two).
+                let app = format!("app:{}", a.app.name.trim());
+                a.state
+                    .as_ref()
+                    .filter(|st| st.busy)
+                    .map(|st| st.models_now())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(move |m| (app.clone(), m))
             })
             .collect();
         let tick = Tick {

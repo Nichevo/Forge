@@ -17,6 +17,7 @@ const GPU_TONES = {
   paused: ["#c0392b", "App paused for you"],
   held: ["#1d9a8a", "App waiting its turn"],
   miss: ["#b7791f", "Heavy use, too short to pause"],
+  blocked: ["#5b4fc7", "Your block-out times"],
 };
 
 // act() that shows what the action says it did.
@@ -43,7 +44,11 @@ function gpuWho(title, state, tone, lines) {
 function gpuAppState(a) {
   if (!a.found) return ["folder not found", "paused", ["Forge keeps looking in " + a.path + "."]];
   if (!a.knows_pausing) return ["can't be paused yet", "waiting", ["There is no gpu-state.json in its folder yet."]];
-  const work = a.busy ? "Busy now" + (a.model ? " with " + a.model : "") + "." : a.running ? "Idle." : "Not running (no word from it for over 2 minutes).";
+  const models = a.models && a.models.length ? a.models : a.model ? [a.model] : [];
+  const calls = a.calls > 1 ? " (" + a.calls + " calls at once)" : "";
+  const work = a.busy ? "Busy now" + (models.length ? " with " + models.join(" and ") : "") + calls + "." : a.running ? "Idle." : "Not running (no word from it for over 2 minutes).";
+  if (a.pause_ignored) return ["ignores pauses", "waiting", ["Its own setting to let other programs pause it is off, so Forge can't pause it. Forge's tasks step aside for it instead.", work]];
+  if (a.blocked) return ["blocked out", "failed", ["Since " + gpuWhen(a.blocked.since) + ": " + a.blocked.why.replace(/ \(your block-out times under GPU sharing\)$/, "") + ".", work]];
   if (a.held) return ["waiting for " + (a.held.behind || "Forge"), "running", ["Since " + gpuWhen(a.held.since) + ": " + a.held.why + ".", "It finished the step it was on first.", work]];
   if (a.paused_by_forge) return ["paused for you", "failed", ["Paused by Forge" + (a.until ? ", ends by itself at " + gpuWhen(a.until) + " if Forge stops" : "") + ".", work]];
   if (a.paused_by) return ["paused by " + a.paused_by, "paused", [work]];
@@ -67,7 +72,7 @@ function gpuRightNow(d) {
   const n = d.now;
   if (!n) return empty("No reading of this PC yet. Forge takes one every 2 seconds.");
   const f = n.forge;
-  const forgeState = !f.on ? ["never steps aside", "paused"] : f.stepping_aside ? ["stepping aside", "waiting"] : f.generating ? ["working", "running"] : f.wants ? ["has work", "running"] : ["nothing to do", "paused"];
+  const forgeState = d.forge_blocked ? ["blocked out", "failed"] : !f.on ? ["never steps aside", "paused"] : f.stepping_aside ? ["stepping aside", "waiting"] : f.generating ? ["working", "running"] : f.wants ? ["has work", "running"] : ["nothing to do", "paused"];
   const forgeLines = [
     f.stepping_aside && "Because " + f.stepping_aside + ".",
     f.paused_tasks ? plural(f.paused_tasks, "task") + " paused until it can carry on." : "",
@@ -310,6 +315,88 @@ function gpuRules(d) {
       h("button", { onclick: gact(async () => { await api("POST", "/api/gpu-sharing/rules", { reset: true }); return "Back to forge.toml's values"; }) }, "Back to forge.toml's values")));
 }
 
+// Block-out times: windows of the week when the apps you pick, Forge's
+// tasks, or both keep off the GPU. Times are this PC's own.
+const GPU_DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+let gpuBlockEdit = null;
+
+function gpuBlockWhen(local) {
+  // "YYYY-MM-DDTHH:MM" in this PC's time.
+  const d = new Date(local);
+  return gpuWhen(d.toISOString());
+}
+
+function gpuBlockWho(b, d) {
+  const apps = b.apps.includes("*") ? ["every app Forge looks after"] : b.apps.map((k) => (d.order.find((o) => o.key === k) || { name: k }).name);
+  const who = [b.forge ? "Forge's tasks" : "", apps.length ? apps.join(", ") : ""].filter(Boolean);
+  return who.join(" and ");
+}
+
+function gpuBlockForm(d, b) {
+  // Kept through the page's refresh every few seconds.
+  const k = "gpu-bo-" + (b.id || "new") + "-";
+  const name = h("input", { "data-keep": k + "name", value: b.name || "", placeholder: "Name (optional), e.g. Evenings", maxlength: "60", style: "max-width:360px" });
+  const from = h("input", { type: "time", "data-keep": k + "from", value: b.from, "aria-label": "From", style: "width:140px;flex:none" });
+  const to = h("input", { type: "time", "data-keep": k + "to", value: b.to, "aria-label": "To", style: "width:140px;flex:none" });
+  const days = GPU_DAYS.map((n, i) => {
+    const c = h("input", { type: "checkbox", "data-keep": k + "day" + i, checked: b.days.includes(i) });
+    return [c, h("label", { class: "row small", style: "gap:4px" }, c, n)];
+  });
+  const setDays = (list) => days.forEach(([c], i) => { c.checked = list.includes(i); });
+  const forge = h("input", { type: "checkbox", "data-keep": k + "forge", checked: b.forge });
+  const all = h("input", { type: "checkbox", "data-keep": k + "all", checked: b.apps.includes("*") });
+  // Every app in your order, looked at by the sampler or not yet.
+  const apps = d.order.filter((o) => !o.forge).map((a) => {
+    const key = a.key;
+    const c = h("input", { type: "checkbox", "data-keep": k + "app-" + key, checked: b.apps.includes("*") || b.apps.includes(key), disabled: b.apps.includes("*") });
+    return [key, c, h("label", { class: "row small" }, c, a.name)];
+  });
+  all.addEventListener("change", () => apps.forEach(([, c]) => { c.disabled = all.checked; if (all.checked) c.checked = true; }));
+  // A refresh puts back the ticks after this runs: keep the app boxes in step.
+  setTimeout(() => apps.forEach(([, c]) => { c.disabled = all.checked; }), 0);
+  const save = gact(async () => {
+    const picked = all.checked ? ["*"] : apps.filter(([, c]) => c.checked).map(([k]) => k);
+    const body = { id: b.id || 0, name: name.value, on: b.on !== false, from: from.value, to: to.value, forge: forge.checked, apps: picked,
+      days: days.map(([c], i) => (c.checked ? i : -1)).filter((i) => i >= 0) };
+    const r = await api("POST", "/api/gpu-sharing/blockouts", { blockout: body });
+    gpuBlockEdit = null;
+    return r.note;
+  });
+  return h("div", { class: "card" },
+    h("h3", { style: "margin-top:0" }, b.id ? "Change block-out" : "New block-out"),
+    h("div", { class: "row" }, name),
+    h("div", { class: "row", style: "flex-wrap:nowrap;align-items:center" }, h("span", {}, "From"), from, h("span", {}, "to"), to),
+    h("p", { class: "muted small", style: "margin-top:4px" }, "This PC's clock. An end before the start runs past midnight; the same time is the whole day."),
+    h("div", { class: "row" }, days.map(([, l]) => l),
+      h("button", { class: "small", onclick: () => setDays([0, 1, 2, 3, 4]) }, "Weekdays"),
+      h("button", { class: "small", onclick: () => setDays([5, 6]) }, "Weekends"),
+      h("button", { class: "small", onclick: () => setDays([0, 1, 2, 3, 4, 5, 6]) }, "Every day")),
+    h("div", { class: "muted small", style: "margin-top:8px" }, "What keeps off the GPU:"),
+    h("div", { class: "row" }, h("label", { class: "row small" }, forge, "Forge's tasks"), h("label", { class: "row small" }, all, "Every app Forge looks after"), apps.map(([, , l]) => l)),
+    h("p", { class: "muted small" }, "Apps are paused as for a game: the call they are on stops and their models are unloaded, even ones set to Never pause. Forge's tasks finish the step they are on, then wait, and none start on this PC; work for your other PC or the cloud goes on."),
+    h("div", { class: "row" }, h("button", { class: "primary", onclick: save }, b.id ? "Save" : "Add block-out"),
+      h("button", { onclick: () => { gpuBlockEdit = null; render(); } }, "Cancel")));
+}
+
+function gpuBlockouts(d) {
+  const list = d.blockouts || [];
+  const fresh = { id: 0, name: "", on: true, days: [0, 1, 2, 3, 4], from: "18:00", to: "22:00", forge: false, apps: ["*"] };
+  const row = (b) => {
+    const state = !b.on ? ["off", "paused"] : b.active ? ["on now", "failed"] : ["waiting", "done"];
+    const when = b.active ? "Until " + gpuBlockWhen(b.ends) + "." : b.on && b.next ? "Next from " + gpuBlockWhen(b.next) + "." : "";
+    return h("div", { class: "card gpu-rank" + (b.on ? "" : " off") }, h("div", { class: "row spread" },
+      h("div", {}, h("b", {}, b.label), " ", h("span", { class: "pill " + state[1] }, state[0]),
+        h("div", { class: "muted small" }, (b.name ? b.words + ". " : "") + "Keeps " + gpuBlockWho(b, d) + " off the GPU. " + when)),
+      h("div", { class: "row", style: "flex-wrap:nowrap" },
+        h("button", { class: "small", onclick: gact(async () => (await api("POST", "/api/gpu-sharing/blockouts", { blockout: Object.assign({}, b, { on: !b.on }) })).note) }, b.on ? "Turn off" : "Turn on"),
+        h("button", { class: "small", onclick: () => { gpuBlockEdit = b; render(); } }, "Change"),
+        h("button", { class: "small danger", onclick: gact(async () => (await api("POST", "/api/gpu-sharing/blockouts/remove", { id: b.id })).note) }, "Remove"))));
+  };
+  return h("div", {},
+    list.length ? list.map(row) : h("p", { class: "muted small" }, "None yet. Add one to keep apps, Forge's tasks or both off the graphics card at set times, such as weekday evenings."),
+    gpuBlockEdit ? gpuBlockForm(d, gpuBlockEdit) : h("button", { onclick: () => { gpuBlockEdit = fresh; render(); } }, "Add a block-out time"));
+}
+
 async function gpuSharingPage() {
   const d = await api("GET", "/api/gpu-sharing?range=" + gpuRange);
   const w = d.week;
@@ -324,6 +411,8 @@ async function gpuSharingPage() {
     gpuRightNow(d),
     h("h2", {}, "Who goes first"),
     gpuOrder(d),
+    h("h2", {}, "Block-out times"),
+    gpuBlockouts(d),
     h("h2", {}, "Fair go"),
     gpuFair(d),
     h("div", { class: "row spread" }, h("h2", {}, "Decisions"), chips),
@@ -331,6 +420,7 @@ async function gpuSharingPage() {
       tile("Forge stood aside, 7 days", hm(w.aside_seconds), plural(w.aside_times, "time") + (w.aside_waited ? ", " + w.aside_waited + " with a task waiting" : ", no task waiting")),
       tile("Apps paused for you", hm(w.paused_seconds), "games, renders, your list"),
       tile("Apps waited for Forge", hm(w.held_seconds), "apps set to Forge goes first"),
+      w.blockout_seconds ? tile("Apps blocked out", hm(w.blockout_seconds), "your block-out times") : "",
       tile("Not paused", String(w.near_misses), "heavy use too short to act on")),
     gpuTimeline(d),
     gpuDecisions(d),

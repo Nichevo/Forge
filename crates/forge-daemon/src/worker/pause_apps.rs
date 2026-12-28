@@ -60,6 +60,8 @@ pub(crate) struct PauseNow {
     pub clash_since: HashMap<String, DateTime<Utc>>,
     /// The apps are paused because you paused everything.
     pub for_all: bool,
+    /// Apps paused for a block-out time now, by key.
+    pub blocked: HashMap<String, Hold>,
 }
 
 /// An app waiting for Forge's tasks, or for an app higher in your order.
@@ -109,7 +111,9 @@ impl PauseNow {
             .filter(|a| a.running && !self.holds.contains_key(&a.app.key()))
             .find_map(|a| {
                 let s = a.state.as_ref().filter(|s| s.busy)?;
-                let what = match (&s.model, s.engine.as_ref().or(s.provider.as_ref())) {
+                let models = s.models_now();
+                let m = (!models.is_empty()).then(|| models.join(" and "));
+                let what = match (&m, s.engine.as_ref().or(s.provider.as_ref())) {
                     (Some(m), Some(e)) => format!(" with {m} ({e})"),
                     (Some(m), None) => format!(" with {m}"),
                     (None, Some(e)) => format!(" ({e})"),
@@ -127,7 +131,9 @@ impl PauseNow {
             .filter(|a| a.running && !self.holds.contains_key(&a.app.key()))
             .filter_map(|a| {
                 let s = a.state.as_ref().filter(|s| s.busy)?;
-                let what = match (&s.model, s.engine.as_ref().or(s.provider.as_ref())) {
+                let models = s.models_now();
+                let m = (!models.is_empty()).then(|| models.join(" and "));
+                let what = match (&m, s.engine.as_ref().or(s.provider.as_ref())) {
                     (Some(m), _) => format!("at work with {m}"),
                     (None, Some(e)) => format!("at work ({e})"),
                     (None, None) => "at work".to_string(),
@@ -417,6 +423,7 @@ pub(crate) fn pause_for_heavy_use_at(
             Some(now - chrono::Duration::seconds(rules.resume_after_secs as i64 + 1));
     }
     p.heavy = heavy.clone();
+    blockouts(shared, p, &rules, now);
     let step = p.pauser.step(now, heavy.as_deref(), &rules);
     if let Some((why, at, seconds)) = p.pauser.missed.take() {
         let m = pause::NearMiss { at, seconds, why };
@@ -427,7 +434,7 @@ pub(crate) fn pause_for_heavy_use_at(
     match step {
         Step::Stay => {}
         Step::Pause(why) => {
-            let names = write_all(&p.apps, &why, now, &rules);
+            let names = write_all(&p.apps, &p.blocked, &why, now, &rules);
             forge_core::log_err!("paused {} for the GPU: {why}", names.join(", "));
             if !names.is_empty() {
                 let when = if p.for_all {
@@ -457,7 +464,7 @@ pub(crate) fn pause_for_heavy_use_at(
                 .as_ref()
                 .map(|(w, _)| w.clone())
                 .unwrap_or_default();
-            let names = write_all(&p.apps, &why, now, &rules);
+            let names = write_all(&p.apps, &p.blocked, &why, now, &rules);
             if !names.is_empty() && p.open.is_none() {
                 p.open = Some((why.clone(), now));
             }
@@ -471,6 +478,11 @@ pub(crate) fn pause_for_heavy_use_at(
             for a in &p.apps {
                 if let Some(h) = p.holds.get_mut(&a.app.key()) {
                     // Still waiting for Forge: write it as Forge's hold.
+                    h.written = now - chrono::Duration::hours(1);
+                    continue;
+                }
+                if let Some(h) = p.blocked.get_mut(&a.app.key()) {
+                    // Still in a block-out: write that again.
                     h.written = now - chrono::Duration::hours(1);
                     continue;
                 }
@@ -508,6 +520,9 @@ pub(crate) fn pause_for_heavy_use_at(
     }
     forge_first(shared, p, wants.as_deref(), &rules, now);
     app_priority(shared, p, &rules, now);
+    // A hold that ended or a pause that resumed may have taken a
+    // block-out's file away: put it back now, not minutes later.
+    blockouts(shared, p, &rules, now);
     keep_own_runs(shared, p, r, now);
     tidy_expired(&p.apps, now);
 }
@@ -612,10 +627,12 @@ fn forge_first(
     let mut ended: Vec<(Hold, bool)> = Vec::new();
     for a in &p.apps {
         let key = a.app.key();
+        // An app that ignores pause files, or is blocked out, isn't held.
         let wanted = a.app.on
             && pause::first_in(&p.order, &key) == First::Forge
             && a.found
-            && a.state.is_some();
+            && a.state.as_ref().is_some_and(|s| !s.pause_ignored)
+            && !p.blocked.contains_key(&key);
         let theirs = a
             .pause
             .as_ref()
@@ -631,7 +648,7 @@ fn forge_first(
                 if !wanted || theirs || gone || given || (now - h.since).num_seconds() >= max =>
             {
                 let turn = wanted && !gone && !theirs && !given;
-                if !heavy && !theirs {
+                if !heavy && !theirs && !p.blocked.contains_key(&key) {
                     let _ = pause::clear_pause(std::path::Path::new(&a.path));
                 }
                 if turn {
@@ -732,6 +749,7 @@ fn app_priority(shared: &Shared, p: &mut PauseNow, rules: &PauseRules, now: Date
                 && a.state.as_ref().is_some_and(|s| s.busy)
                 && !theirs(a)
                 && !p.holds.contains_key(&a.app.key())
+                && !p.blocked.contains_key(&a.app.key())
         })
         .map(|a| a.app.key())
         .collect();
@@ -769,13 +787,16 @@ fn app_priority(shared: &Shared, p: &mut PauseNow, rules: &PauseRules, now: Date
         let ahead_gone = h
             .ahead_idle
             .is_some_and(|t| (now - t).num_seconds() >= AHEAD_GONE_SECS);
-        let wanted = a.app.on && a.found && a.state.is_some();
+        let wanted = a.app.on
+            && a.found
+            && a.state.as_ref().is_some_and(|s| !s.pause_ignored)
+            && !p.blocked.contains_key(&key);
         let given = p.turns.contains_key(&key);
         let moved = rank(p, &ahead_key) >= rank(p, &key);
         let long = (now - h.since).num_seconds() >= max;
         if !wanted || theirs(a) || ahead_gone || given || moved || long {
             let turn = long && wanted && !theirs(a) && !given && !ahead_gone && !moved;
-            if !heavy && !theirs(a) {
+            if !heavy && !theirs(a) && !p.blocked.contains_key(&key) {
                 let _ = pause::clear_pause(std::path::Path::new(&a.path));
             }
             if turn {
@@ -814,7 +835,12 @@ fn app_priority(shared: &Shared, p: &mut PauseNow, rules: &PauseRules, now: Date
             if (now - since).num_seconds() < rules.clash_secs as i64 {
                 continue;
             }
-            let Some(a) = p.apps.iter().find(|a| a.app.key() == *k) else {
+            let Some(a) = p
+                .apps
+                .iter()
+                .find(|a| a.app.key() == *k)
+                .filter(|a| !a.state.as_ref().is_some_and(|s| s.pause_ignored))
+            else {
                 continue;
             };
             let higher = name_of(&top);
@@ -872,12 +898,17 @@ fn app_priority(shared: &Shared, p: &mut PauseNow, rules: &PauseRules, now: Date
 /// there, unless someone else has paused it. Returns their names.
 fn write_all(
     apps: &[AppNow],
+    blocked: &HashMap<String, Hold>,
     why: &str,
     now: DateTime<Utc>,
     rules: &forge_core::ai_use::pause::PauseRules,
 ) -> Vec<String> {
     let mut names = Vec::new();
-    for a in apps.iter().filter(|a| a.app.on && a.found) {
+    // An app in a block-out keeps that pause and its reason.
+    for a in apps
+        .iter()
+        .filter(|a| a.app.on && a.found && !blocked.contains_key(&a.app.key()))
+    {
         if a.pause
             .as_ref()
             .is_some_and(|f| !f.is_forges() && !f.expired(now))
@@ -902,10 +933,11 @@ fn adopt_or_tidy(p: &mut PauseNow, now: DateTime<Utc>) {
         let Some(f) = a.pause.as_ref().filter(|f| f.is_forges()) else {
             continue;
         };
-        let hold = f
-            .reason
-            .as_deref()
-            .is_some_and(|r| r.starts_with(HOLD_WHY) || r.ends_with(ORDER_WHY));
+        let hold = f.reason.as_deref().is_some_and(|r| {
+            r.starts_with(HOLD_WHY)
+                || r.ends_with(ORDER_WHY)
+                || r.ends_with(forge_core::ai_use::blockout::WHY_END)
+        });
         if f.expired(now) || !a.app.on || hold {
             let _ = pause::clear_pause(std::path::Path::new(&a.path));
             continue;
@@ -938,5 +970,99 @@ fn tidy_expired(apps: &[AppNow], now: DateTime<Utc>) {
         if expired {
             let _ = pause::clear_pause(std::path::Path::new(&a.path));
         }
+    }
+}
+
+/// Block-out times: every app in one that is on now is paused (as for a
+/// game: its call stops and its models are unloaded), whatever else is
+/// going on, and carries on when it ends. The pause file is renewed every
+/// few minutes, so if Forge stops the app carries on by itself.
+fn blockouts(shared: &Shared, p: &mut PauseNow, rules: &PauseRules, now: DateTime<Utc>) {
+    let list = crate::blockout_api::list(shared);
+    let local = crate::blockout_api::local(now);
+    let every = (rules.hold_minutes.max(4) * 60 / 4) as i64;
+    let mut ended = Vec::new();
+    for a in &p.apps {
+        let key = a.app.key();
+        let path = std::path::Path::new(&a.path);
+        let theirs = a
+            .pause
+            .as_ref()
+            .is_some_and(|f| !f.is_forges() && !f.expired(now));
+        let why = forge_core::ai_use::blockout::app_why(&list, &key, local)
+            .filter(|_| a.found && !theirs);
+        match (why, p.blocked.get(&key).cloned()) {
+            (Some(why), held) => {
+                let fresh = held
+                    .as_ref()
+                    .is_some_and(|h| h.why == why && (now - h.written).num_seconds() < every);
+                // Its file as Forge last wrote it, unless a hold or the
+                // end of a pause took it away.
+                let there = a
+                    .pause
+                    .as_ref()
+                    .is_some_and(|f| f.is_forges() && f.reason.as_deref() == Some(why.as_str()));
+                if fresh && there {
+                    continue;
+                }
+                if let Err(e) = pause::write_pause(path, &why, now, rules) {
+                    forge_core::log_err!("could not pause {} for a block-out: {e:#}", a.app.name);
+                    continue;
+                }
+                p.holds.remove(&key);
+                let since = held.as_ref().map_or(now, |h| h.since);
+                if held.is_none() {
+                    forge_core::log_err!("paused {}: {why}", a.app.name);
+                    shared.add_notice_as(
+                        &format!("GPU: paused {}", a.app.name.trim()),
+                        &format!("For your {why}. It carries on when that ends."),
+                        "event_busy",
+                        None,
+                    );
+                }
+                p.blocked.insert(
+                    key,
+                    Hold {
+                        name: a.app.name.trim().to_string(),
+                        since,
+                        why,
+                        behind: None,
+                        written: now,
+                        ahead_idle: None,
+                    },
+                );
+            }
+            (None, Some(h)) => {
+                // A game or your pause of everything still keeps it paused.
+                if p.pauser.paused.is_none() && !theirs {
+                    let _ = pause::clear_pause(path);
+                }
+                p.blocked.remove(&key);
+                ended.push(h);
+            }
+            (None, None) => {}
+        }
+    }
+    // Apps no longer looked after.
+    let keys: Vec<String> = p.apps.iter().map(|a| a.app.key()).collect();
+    p.blocked.retain(|k, _| keys.contains(k));
+    for h in ended {
+        forge_core::log_err!("{} carries on: its block-out ended", h.name);
+        let span = PauseSpan {
+            from: h.since,
+            to: now,
+            why: h.why.clone(),
+            apps: vec![h.name.clone()],
+            kind: "blockout".into(),
+        };
+        if let Err(e) = shared.store().and_then(|s| pause::keep(&s, span)) {
+            forge_core::log_err!("could not keep the block-out: {e:#}");
+        }
+        shared.add_notice_as(
+            &format!("GPU: {} carries on", h.name),
+            "Its block-out time has ended.",
+            "arrow_forward",
+            None,
+        );
     }
 }

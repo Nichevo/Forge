@@ -46,6 +46,9 @@ pub fn kind_of(why: &str) -> (&'static str, Option<String>) {
     if w.contains("on battery") {
         return ("battery", None);
     }
+    if w.contains("block-out") {
+        return ("blockout", None);
+    }
     if w.contains("step-aside list") {
         return (
             "listed",
@@ -89,6 +92,7 @@ pub fn kind_label(kind: &str) -> &'static str {
         "gpu" => "the GPU busy with something else",
         "vram" => "other programs holding VRAM",
         "battery" => "running on battery",
+        "blockout" => "your block-out times",
         _ => "other reasons",
     }
 }

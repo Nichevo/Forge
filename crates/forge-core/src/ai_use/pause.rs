@@ -456,11 +456,19 @@ pub struct AppState {
     /// What runs: `whisper` or `ollama` (PodcastPlayer).
     pub engine: Option<String>,
     pub model: Option<String>,
+    /// Every model it has at work now, when it can run more than one
+    /// at once (Worldmodel); `model` is the newest.
+    pub models: Vec<String>,
+    /// How many model calls it has going now (Worldmodel).
+    pub calls: Option<u32>,
     pub paused: bool,
     pub paused_by: Option<String>,
     pub paused_since: Option<String>,
     pub paused_until: Option<String>,
     pub pause_file_expired: bool,
+    /// The app's own setting to let other programs pause it is off: a
+    /// pause file is there but not obeyed (Worldmodel).
+    pub pause_ignored: bool,
     pub ts: Option<String>,
 }
 
@@ -487,6 +495,28 @@ impl AppState {
         self.app
             .clone()
             .filter(|a| !a.chars().next().is_some_and(|c| c.is_ascii_digit()))
+    }
+
+    /// The models it has at work now: `models`, or `model` when it only
+    /// names one.
+    pub fn models_now(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .models
+            .iter()
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty())
+            .collect();
+        if let Some(m) = self
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            if !out.iter().any(|o| o == m) {
+                out.push(m.to_string());
+            }
+        }
+        out
     }
 
     /// The app is running: it rewrites the file at least once a minute.
@@ -943,6 +973,39 @@ mod tests {
         let s = read_state(&dir).unwrap();
         assert!(s.busy && s.running(now) && !s.running(now + Duration::minutes(5)));
         assert_eq!(s.model.as_deref(), Some("devstral:24b"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worldmodels_state_with_its_extra_fields_is_read() {
+        let dir = std::env::temp_dir().join(format!("forge-wm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let wm = dir.join("Worldmodel");
+        std::fs::create_dir_all(&wm).unwrap();
+        std::fs::write(
+            wm.join(STATE_FILE),
+            r#"{"v": 1, "helper": "0.1.0", "app": "worldmodel", "pid": 12345, "busy": true,
+ "busySince": "2026-12-28T00:19:00.000Z", "provider": "ollama", "model": "qwen3.6:35b",
+ "models": ["gemma4:12b", "qwen3.6:35b"], "calls": 2, "paused": false, "pausedBy": null,
+ "pausedSince": null, "pausedUntil": null, "pauseFileExpired": false,
+ "pauseIgnored": true, "ts": "2026-12-28T00:20:01.000Z"}"#,
+        )
+        .unwrap();
+        let found = find_apps(&dir);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, "Worldmodel");
+        let s = found[0].2.clone().expect("parses");
+        assert_eq!(s.name().as_deref(), Some("worldmodel"));
+        assert_eq!(s.version().as_deref(), Some("0.1.0"));
+        assert_eq!(s.calls, Some(2));
+        assert!(s.pause_ignored && s.busy);
+        assert_eq!(s.models_now(), ["gemma4:12b", "qwen3.6:35b"]);
+        // Newsdesk's state, with only `model`, still gives that one.
+        let one = AppState {
+            model: Some("qwen3.8:14b".into()),
+            ..Default::default()
+        };
+        assert_eq!(one.models_now(), ["qwen3.8:14b"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

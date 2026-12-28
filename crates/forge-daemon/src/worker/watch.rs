@@ -43,7 +43,9 @@ pub(crate) async fn watch_stepping_aside(shared: Arc<Shared>) {
         if !pause_all {
             swept = None;
         }
-        let free_gpu = shared.env.config.limits.unload_when_stepping_aside || pause_all;
+        // A block-out time frees it of Forge's own models too.
+        let blocked = crate::blockout_api::forge_why_at(&shared, chrono::Utc::now()).is_some();
+        let free_gpu = shared.env.config.limits.unload_when_stepping_aside || pause_all || blocked;
         if !unloaded && all_paused && free_gpu {
             unloaded = true;
             // Only Forge's own models: one another app is using (the model
@@ -463,7 +465,9 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                 let named = why.as_ref().map(|a| name_gpu_users(&shared, a));
                 // You paused everything: that comes first, whatever else
                 // is going on, and whether or not stepping aside is on.
-                let all = crate::pause_all_api::aside_why(&shared);
+                // So does a block-out time with Forge's tasks in it.
+                let all = crate::pause_all_api::aside_why(&shared)
+                    .or_else(|| crate::blockout_api::aside_why(&shared));
                 let (why, named) = match all {
                     Some(a) => (Some(a.clone()), Some(a.why)),
                     None => (why, named),

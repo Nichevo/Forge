@@ -76,6 +76,10 @@ const HELP = {
     "Move **Forge's tasks** and each app up or down. Forge's tasks step aside for apps above them; apps below them finish the step they are on, then wait while Forge's tasks run. When two apps are at work at once, the lower one finishes its step and waits until the higher one has been idle for a minute.",
     "Nobody waits longer than the most you set under Sharing limits in one go: then it gets a turn with nobody holding it. **Let it run now** gives a waiting app its turn at once. **Never pause it** keeps an app running whatever happens.",
   ],
+  "Block-out times": [
+    "Set times of the week when the apps you pick, **Forge's tasks**, or both keep off the graphics card, such as weekday evenings. Times are this PC's clock. An end earlier than the start runs past midnight, and the same start and end means the whole day.",
+    "While one is on, its apps are paused through their gpu-pause.json, as for a game (even ones set to Never pause), and carry on by themselves when it ends. Forge's tasks finish the step they are on and wait, and no new task starts on this PC; tasks for your other PC or the cloud go on. **Turn off** keeps one without it doing anything.",
+  ],
   "Fair go": [
     "Over the last 7 days, for each one in your order: time on the GPU, time spent waiting for Forge or an app higher up, the longest single wait, and time paused for you. For Forge's tasks, waiting is time spent stepping aside.",
     "If something low in the order waits a lot and gets little GPU time, move it up, or lower the longest wait under Sharing limits.",

@@ -9,6 +9,7 @@
 //! anywhere.
 
 pub mod applog;
+pub mod blockout;
 pub mod pause;
 pub mod probe;
 pub mod sharing;
