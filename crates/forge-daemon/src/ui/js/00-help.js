@@ -630,6 +630,12 @@ const HELP = {
     "Questions, approvals and choices waiting for you, newest first. The first two have their buttons right here: **Allow** or **Refuse** an action, or answer a question. Press any other line to open it in the Inbox.",
     "**Reminders** you asked for show here when their moment comes. **Ask Forge about it** puts the note in the ask box, **Later…** picks another moment, **Not yet** keeps waiting when Forge took other work for the moment you meant, and **Done** ticks it off. Forge never acts on a reminder by itself.",
   ],
+  "Its suggestions": [
+    "Follow-up tasks this task suggested while it worked (at most 3). Tick the ones you want and **Put the ticked ones in the reply box**: they go in as one message you can read and change, and the task carries on with them in the same folder, with what it already knows. Nothing is sent until you press Send; then the ones you picked leave the suggestions. **Start** and **Drop** on each one in the Inbox still work as before.",
+  ],
+  "Pick several suggestions": [
+    "Every suggested follow-up waiting in the Inbox, with a tick box each. **Put the ticked ones in the ask box** writes them as one ask on Home; you read it, pick its options and start it yourself. Once it starts, the ones you picked leave the suggestions.",
+  ],
   "Working now": [
     "What is running on each PC now, with the step it is on and its model, then the next few queued tasks and what each waits for. **Board** shows the same by place, and lets you move waiting work to another PC.",
     "**About 12 min left** is a guess. It rests on how far the model says it is (trusted from 20% on), the pace of the checklist lines it finished, and how long the last 15 tasks of the same kind on the same model took. Early on the past tasks count most. It turns amber as **taking longer than usual** once the task runs past it, and shows nothing when Forge has nothing to go on. An epic's page adds up its steps still to come the same way.",

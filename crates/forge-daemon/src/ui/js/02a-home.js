@@ -251,6 +251,8 @@ async function homeAskCard(here) {
       return { said: "Kept: " + r.text + ", " + momentWords(r) };
     }
     noteAsked();
+    // Suggestions picked into the box go with this ask.
+    if (k !== "quick") takeSuggestions("ask");
     if (k === "quick") {
       box.value = ""; homeKind = "";
       return sendQuick(text);
