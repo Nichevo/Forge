@@ -5540,3 +5540,260 @@ async fn demo_kept_checks_for_screenshots() {
         .unwrap_or(5);
     tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
 }
+
+/// What 1.11 adds: two running tasks with a time-left guess (one from its
+/// checklist, one from past tasks), Claude Code on Home with its step and
+/// helpers, a finished task with three suggestions to tick, and a task
+/// folder with pictures. Returns (running task, finished task, folder).
+async fn demo_111(
+    shared: &Arc<Shared>,
+    c: &Client,
+    pictures: Option<&std::path::Path>,
+) -> (i64, i64, std::path::PathBuf) {
+    use forge_core::store::{NewTask, TaskStatus};
+    let folder = std::env::temp_dir().join(format!("forge-111-shop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(folder.join("shots")).unwrap();
+    match pictures {
+        Some(from) => {
+            for rel in [
+                "shots/checkout-desktop.png",
+                "shots/checkout-phone.png",
+                "load-times.png",
+            ] {
+                if std::fs::copy(from.join(rel), folder.join(rel)).is_ok() {
+                    let when = std::fs::metadata(from.join(rel))
+                        .unwrap()
+                        .modified()
+                        .unwrap();
+                    std::fs::File::options()
+                        .write(true)
+                        .open(folder.join(rel))
+                        .unwrap()
+                        .set_modified(when)
+                        .unwrap();
+                }
+            }
+        }
+        None => {
+            std::fs::write(
+                folder.join("shots/checkout.png"),
+                b"\x89PNG\r\n\x1a\nnot really",
+            )
+            .unwrap();
+            std::fs::write(folder.join("notes.txt"), b"not a picture").unwrap();
+        }
+    }
+    let (build, add_search) = {
+        let store = shared.store().unwrap();
+        store
+            .set_project("shop-app", Some(&folder.to_string_lossy()), None)
+            .unwrap();
+        let new = |title: &str| {
+            store
+                .add_task(&NewTask {
+                    project: "shop-app".into(),
+                    title: title.into(),
+                    spec: title.into(),
+                    kind: Some("code".into()),
+                    ..Default::default()
+                })
+                .unwrap()
+                .id
+        };
+        let build = new("Build the checkout page");
+        store
+            .set_task_workspace(build, &folder.to_string_lossy(), None)
+            .unwrap();
+        store.set_task_status(build, TaskStatus::Running).unwrap();
+        let tidy = new("Tidy the product photos");
+        store.set_task_status(tidy, TaskStatus::Running).unwrap();
+        let add_search = new("Add a search box to the shop");
+        store.set_task_status(add_search, TaskStatus::Done).unwrap();
+        store
+            .add_note(
+                add_search,
+                "you",
+                "message",
+                "Add a search box to the shop's header.",
+            )
+            .unwrap();
+        for (title, spec, why) in [
+            (
+                "Search as you type",
+                "Show matches under the box while typing, after 2 letters.",
+                "the box only searches on Enter",
+            ),
+            (
+                "Remember recent searches",
+                "Keep the last 5 searches and offer them when the box is empty.",
+                "people repeat searches",
+            ),
+            (
+                "Test search on a phone",
+                "Check the box at 375 px wide; it may hide the basket icon.",
+                "the header is tight on small screens",
+            ),
+        ] {
+            let s = store
+                .add_task(&NewTask {
+                    project: "shop-app".into(),
+                    title: title.into(),
+                    spec: spec.into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            store
+                .add_note(
+                    s.id,
+                    "qwen3-coder:30b",
+                    forge_core::runner::SUGGESTED_NOTE,
+                    &format!(
+                        "Suggested by task #{add_search} \"Add a search box to the shop\": {why}"
+                    ),
+                )
+                .unwrap();
+            store
+                .add_note(add_search, "forge", "message", &format!("Suggested a follow-up task #{} \"{title}\". It waits on Home for you to start or drop.", s.id))
+                .unwrap();
+        }
+        let list = json!([
+            {"text": "Read the basket code", "state": "done"},
+            {"text": "Lay out the page", "state": "done"},
+            {"text": "Card form with checks", "state": "done"},
+            {"text": "Wire up the pay button", "state": "doing"},
+            {"text": "Phone layout", "state": "todo"},
+            {"text": "Screenshot both widths", "state": "todo"}
+        ]);
+        store
+            .add_note(build, "qwen3-coder:30b", "checklist", &list.to_string())
+            .unwrap();
+        shared.demo_running(
+            build,
+            "qwen3-coder:30b",
+            14,
+            Some(1500.0),
+            Some(&list),
+            Some("Wiring up the pay button"),
+        );
+        shared.demo_running(
+            tidy,
+            "gemma3:27b",
+            4,
+            Some(600.0),
+            None,
+            Some("Reading photos/ (48 files)"),
+        );
+        (build, add_search)
+    };
+    for body in [
+        json!({"tool": "Claude Code", "state": "working", "note": "Fix the login redirect after sign-out", "folder": "C:/code/shop-app", "session": "a1"}),
+        json!({"tool": "Claude Code", "state": "working", "folder": "C:/code/shop-app", "session": "a1", "doing": "Started a helper: review auth.rs", "helpers": 1}),
+        json!({"tool": "Claude Code", "state": "working", "folder": "C:/code/shop-app", "session": "a1", "doing": "Started a helper: run the tests", "helpers": 1}),
+        json!({"tool": "Claude Code", "state": "working", "folder": "C:/code/shop-app", "session": "a1", "doing": "Editing auth.rs"}),
+    ] {
+        let (code, _) = c.post("/api/outside", body).await;
+        assert_eq!(code, 200);
+    }
+    (build, add_search, folder)
+}
+
+#[tokio::test]
+async fn running_tasks_show_time_left_suggestions_and_pictures() {
+    let paths = temp_paths("eta");
+    let (base, shared) = start(paths.clone()).await;
+    let c = local_client(base, &paths).await;
+    let (build, add_search, _folder) = demo_111(&shared, &c, None).await;
+    let (_, s) = c.get("/api/status").await;
+    let run = s["running"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["task_id"] == build)
+        .unwrap()
+        .clone();
+    // Three of six lines in 13 minutes, a minute since the last: the pace
+    // says about 12 more, blended with the usual 25 minutes.
+    let eta = &run["eta"];
+    assert!(eta["text"].as_str().unwrap().ends_with("min left"), "{eta}");
+    assert!(eta["from"].as_str().unwrap().contains("checklist"));
+    assert!(!eta["over"].as_bool().unwrap());
+    // Claude Code says its step and its helpers.
+    let cc = s["outside"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["tool"] == "Claude Code")
+        .unwrap()
+        .clone();
+    assert_eq!(cc["doing"], "Editing auth.rs");
+    assert_eq!(cc["helpers"], 2);
+    assert_eq!(cc["note"], "Fix the login redirect after sign-out");
+    // Closing it takes it off.
+    c.post("/api/outside", json!({"tool": "Claude Code", "state": "ended", "folder": "C:/code/shop-app", "session": "a1"})).await;
+    let (_, s) = c.get("/api/status").await;
+    assert!(!s["outside"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|o| o["tool"] == "Claude Code"));
+    // The finished task lists its three suggestions.
+    let (_, t) = c.get(&format!("/api/tasks/{add_search}")).await;
+    assert_eq!(t["suggestions"].as_array().unwrap().len(), 3);
+    // Pictures: only pictures, only from inside the folder.
+    let (_, p) = c.get(&format!("/api/tasks/{build}/pictures")).await;
+    let list = p["pictures"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{p}");
+    assert_eq!(list[0]["rel"], "shots/checkout.png");
+    let ok = c
+        .http
+        .get(format!(
+            "{}/api/tasks/{build}/pictures/file?rel=shots/checkout.png",
+            c.base
+        ))
+        .bearer_auth(&c.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status().as_u16(), 200);
+    assert_eq!(ok.headers()["content-type"], "image/png");
+    for bad in ["../forge.db", "notes.txt", "shots/../../x.png"] {
+        let r = c
+            .http
+            .get(format!(
+                "{}/api/tasks/{build}/pictures/file?rel={bad}",
+                c.base
+            ))
+            .bearer_auth(&c.token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 404, "{bad}");
+    }
+    let (_, p) = c.get("/api/projects/shop-app/pictures").await;
+    assert_eq!(p["pictures"].as_array().unwrap().len(), 1);
+}
+
+/// 1.11's screens with sample data: run with
+/// `FORGE_DEMO_SECS=600 FORGE_DEMO_PICS=<folder> cargo test --test window demo_111 -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore]
+async fn demo_111_for_screenshots() {
+    let paths = temp_paths("demo111");
+    let (base, shared) = start(paths.clone()).await;
+    let c = local_client(base.clone(), &paths).await;
+    let pics = std::env::var("FORGE_DEMO_PICS")
+        .ok()
+        .map(std::path::PathBuf::from);
+    let (build, add_search, _) = demo_111(&shared, &c, pics.as_deref()).await;
+    let (epic_task, epic) = demo_049(&shared).await;
+    println!(
+        "DEMO {base}/#token={} build {build} search {add_search} epic {epic} epic_task {epic_task}",
+        c.token
+    );
+    let secs: u64 = std::env::var("FORGE_DEMO_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
+    tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+}

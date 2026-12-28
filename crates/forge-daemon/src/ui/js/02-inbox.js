@@ -282,7 +282,7 @@ async function inbox() {
       toRead.length && !readFiltered(toRead).length ? "Nothing here with this filter." : null, undefined, toRead.length > 1 ? readChips(toRead) : null],
     ["Forge noticed", noticed.map((f) => ({ key: "n:" + f.id, tag: ["Noticed", "plain"], title: f.title, sub: f.detail || f.fix || "", at: f.found_at, f }))],
     ["Suggested", suggested.map((t) => ({ key: "s:" + t.id, tag: ["Suggested", "plain"], title: "#" + t.id + " " + t.title, sub: t.why || "", project: t.project, t })), null, undefined,
-      suggested.length > 1 ? h("button", { type: "button", class: "link small ib-pick-several", style: "margin:0 8px 4px", onclick: () => { inboxSel = "s:pick"; render(); } }, "Pick several…") : null],
+      suggested.length > 1 ? h("button", { type: "button", class: "link small ib-pick-several", style: "margin:0 12px 4px", onclick: () => { inboxSel = "s:pick"; render(); } }, "Pick several…") : null],
     ["Working", [...running.map((r) => ({ key: "run:" + r.task_id, tag: [r.backend, "work"], title: "#" + r.task_id + " " + r.title, sub: r.paused ? "Paused while Forge steps aside" : r.step ? r.step + (r.steps ? " · step " + r.steps : "") : "Starting…", at: r.started_at, project: tp[String(r.task_id)], r })),
       ...(s.paused || []).filter((t) => inProject(t.project)).map((t) => ({ key: "p:" + t.id, tag: ["Paused", "plain"], title: "#" + t.id + " " + t.title, sub: "Paused by you", at: t.updated_at, project: t.project, paused: t }))],
       queuedSummary(queuedHere, here)],

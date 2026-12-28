@@ -1154,7 +1154,7 @@ function suggestionPicker(list, where) {
     }
   };
   return h("div", { class: "card suggestion-picker" },
-    h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, toReply ? "Its suggestions" : "Pick several suggestions"), h("span", { class: "muted small" }, plural(list.length, "waiting"))),
+    h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, toReply ? "Its suggestions" : "Pick several suggestions"), h("span", { class: "muted small" }, list.length + " waiting")),
     h("p", { class: "muted small", style: "margin:4px 0 8px" }, toReply
       ? "Follow-ups this task suggested. Tick the ones you want and put them in the reply box: it carries on with them, in the same folder and with what it already knows."
       : "Tick the ones you want and put them in the ask box as one task. You read it and start it yourself."),
