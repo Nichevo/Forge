@@ -21,6 +21,15 @@ const HELP = {
     "Anything wrong goes back to the model first, so what you see here is what is left. A page that doesn't open or work, or a document that can't be read, hands the task back once.",
     "Turn any of these off in Settings › Feedback loop.",
   ],
+  "Checks and the reviewer's points": [
+    "Forge doesn't take a passing or failing check at its word. A check that **fails** is run again on its own up to 3 times before the work goes back. Passing every time means a busy PC or a flaky test, not a broken step, so it counts as passed and is listed under Settings › Feedback loop › Flaky checks. Failing again means the failure is real.",
+    "When a step **changes its tests or the check** (pytest.ini, ruff.toml, the guardrails kit…), Forge also runs the check with those files as they were before the step, on the new code, and counts the tests in the files it changed. Fewer tests (a skipped one counts as gone), or old tests that fail, hand the work back once; if it happens again you see it here instead. Sometimes the ask really means a test should change: then the answer should say which and why.",
+    "When the reviewer hands work back, each of its points gets a **number**. The next try must answer each one: fixed, rejected with a reason, or later. A point it skips, a rejection with no reason, or \"fixed\" from a coding step that changed no files counts as still open. The reviewer reads the answers with the new work.",
+    "Turn each of these off in Settings › Feedback loop.",
+  ],
+  "Flaky checks": [
+    "Checks that failed and then passed 3 times in a row when Forge ran them again on their own. The work counted as done, but a test that does this often is worth fixing: it can hide a real failure one day. Press **Fixed** to take one off the list.",
+  ],
   "Helpers": [
     "Tasks get a tool, **look_into**: they hand a question to a helper with a fresh, empty context window. The helper can only read (files, searches, web pages, docs, memory), and each thing it does goes through the task's own permissions; anything that would need your OK is skipped and noted. It gives back a short report with where each fact came from.",
     "This keeps the task's own window for the work instead of pages of search results, which matters most for small local models. On a task's page, **How the helper looked** under the step shows its model, calls, time and tokens; its tokens count to the task.",

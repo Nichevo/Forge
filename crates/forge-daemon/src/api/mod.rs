@@ -918,6 +918,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
             post(crate::feedback_api::save_settings),
         )
         .route("/api/feedback/run", post(crate::feedback_api::run_now))
+        .route(
+            "/api/feedback/flaky/clear",
+            post(crate::feedback_api::clear_flaky),
+        )
         .route("/api/feedback/replay", post(crate::feedback_api::replay))
         .route("/api/findings/:id/apply", post(crate::feedback_api::apply))
         .route(

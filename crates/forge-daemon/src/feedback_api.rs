@@ -50,7 +50,23 @@ pub async fn overview(State(shared): State<Arc<Shared>>) -> ApiResult {
         "replay_ready": replay_ready,
         "cloud": cfg.cloud.backend,
         "skills": forge_core::reputation::SKILLS,
+        "flaky": forge_core::checks::rerun::list(&store)?,
     })))
+}
+
+#[derive(Deserialize)]
+pub struct FlakyKey {
+    project: String,
+    command: String,
+}
+
+/// Take a check off the flaky list, once it is fixed.
+pub async fn clear_flaky(State(shared): State<Arc<Shared>>, Json(k): Json<FlakyKey>) -> ApiResult {
+    let store = shared.store()?;
+    forge_core::checks::rerun::clear(&store, &k.project, &k.command)?;
+    Ok(Json(
+        json!({"flaky": forge_core::checks::rerun::list(&store)?}),
+    ))
 }
 
 pub async fn save_settings(
@@ -140,6 +156,7 @@ pub fn for_task(shared: &Shared, store: &Store, task: &Task, local: bool) -> any
     let mut proof = Value::Null;
     let mut shown = Value::Null;
     let mut facts: Vec<Value> = Vec::new();
+    let mut checked = Value::Null;
     if let Some(run) = store
         .list_runs(Some(task.id))?
         .into_iter()
@@ -156,6 +173,7 @@ pub fn for_task(shared: &Shared, store: &Store, task: &Task, local: bool) -> any
         {
             facts = facts_waiting(shared, store, &e.data)?;
         }
+        checked = checks_of(&events);
         if let Some(e) = events.into_iter().rev().find(|e| e.kind == "proof") {
             proof = e.data;
         }
@@ -167,7 +185,40 @@ pub fn for_task(shared: &Shared, store: &Store, task: &Task, local: bool) -> any
         }
         None => None,
     };
-    Ok(json!({"proof": proof, "shown": shown, "ask_claude": open, "facts": facts}))
+    let points = forge_core::findings::load(store, task.id)?;
+    Ok(
+        json!({"proof": proof, "shown": shown, "ask_claude": open, "facts": facts,
+        "checked": checked, "points": points}),
+    )
+}
+
+/// What the last run's check found: run again on its own (busy or
+/// broken), and what the step did to its tests and check.
+fn checks_of(events: &[forge_core::store::RunEvent]) -> Value {
+    let check = events.iter().rev().find(|e| e.kind == "check");
+    let rerun = check
+        .map(|e| e.data["rerun"].clone())
+        .filter(|r| !r.is_null());
+    let kept = events
+        .iter()
+        .rev()
+        .find(|e| e.kind == forge_core::checks::kept::EVENT)
+        .map(|e| e.data.clone());
+    if rerun.is_none() && kept.is_none() {
+        return Value::Null;
+    }
+    let loosened = kept
+        .as_ref()
+        .and_then(|k| serde_json::from_value::<forge_core::checks::kept::Kept>(k.clone()).ok())
+        .map(|k| (k.loosened(), k.findings()));
+    json!({
+        "command": check.map(|e| e.data["command"].clone()),
+        "passed": check.map(|e| e.data["passed"].clone()),
+        "rerun": rerun,
+        "kept": kept,
+        "loosened": loosened.as_ref().map(|l| l.0),
+        "kept_words": loosened.map(|l| l.1),
+    })
 }
 
 /// Facts noticed in a run that still wait for your answer.

@@ -792,6 +792,7 @@ async function task(id, fresh) {
     !running && d.feedback && d.feedback.ask_claude && askClaudeCard(t, d.feedback.ask_claude),
     !running && await scoreSection(t, runs),
     !running && d.feedback && d.feedback.shown && shownCard(d.feedback.shown),
+    !running && d.feedback && checkedCard(d.feedback),
     !running && d.feedback && (d.feedback.facts || []).length > 0 && factsCard(d.feedback.facts),
     (() => {
       // The conversation, with what it is doing now and its checklist
@@ -1033,6 +1034,49 @@ function shownCard({ run, report: r }) {
       list(d.missing || [])));
   }
   return rows.length ? h("div", { class: "card shown-card" }, h("h3", { style: "margin-top:0" }, "What Forge looked at itself"), rows) : null;
+}
+
+// The check run again on its own, what the step did to its tests, and
+// the reviewer's numbered points with their answers.
+function checkedCard(f) {
+  const c = f.checked, points = f.points || [];
+  if (!c && !points.length) return null;
+  const mark = (ok) => h("span", { class: "shown-mark " + (ok ? "ok" : "bad"), "aria-label": ok ? "Fine" : "Look at this" }, ok ? "✓" : "!");
+  const row = (ok, title, ...more) => h("div", { class: "shown-row" }, mark(ok), h("div", { class: "grow" }, h("div", {}, title), more));
+  const rows = [];
+  if (c && c.rerun) {
+    const r = c.rerun, flaky = r.runs === 3 && r.passes === 3;
+    rows.push(row(flaky, flaky
+      ? "The check failed once, then passed 3 times in a row on its own: it looks flaky or upset by a busy PC, so it counted as passed"
+      : r.passes ? `The check failed, passed ${r.passes} of ${r.runs} times on its own, then failed again: it counts as failed`
+        : "The check failed, and failed again on its own: a real failure"));
+  }
+  if (c && c.kept) {
+    const k = c.kept;
+    const files = [...(k.test_files || []), ...(k.check_files || []), ...(k.kit_changed ? [".forge/guardrails.py"] : [])];
+    const count = k.tests_before || k.tests_after ? ` (${k.tests_before} tests before, ${k.tests_after} after)` : "";
+    rows.push(c.loosened
+      ? row(false, "This step changed its tests or check, and they look loosened" + count,
+        h("ul", { class: "small shown-list" }, (c.kept_words || []).map((w) => {
+          const [first, ...rest] = w.split("\n");
+          return h("li", {}, first, rest.length > 0 && h("pre", { class: "mono small", style: "white-space:pre-wrap;margin:4px 0 0" }, rest.join("\n")));
+        })),
+        files.length > 0 && h("div", { class: "muted small" }, "Changed: " + files.join(", ")))
+      : row(true, k.old_check ? "This step changed its tests or check; the check still passes with them as they were" + count
+        : "This step changed its tests" + count + "; none are gone",
+        files.length > 0 && h("div", { class: "muted small" }, "Changed: " + files.join(", ")),
+        k.old_check_error && h("div", { class: "muted small" }, "The old check couldn't run: " + k.old_check_error)));
+  }
+  if (points.length) {
+    const said = { fixed: "Fixed", rejected: "Rejected", later: "Later", none: "Not answered" };
+    const open = points.filter((p) => !p.answer || p.answer.counts === "open").length;
+    rows.push(row(!open, open ? `The reviewer's points: ${open} of ${points.length} still open` : `The reviewer's points: all ${points.length} answered`,
+      h("ol", { class: "small shown-list points-list" }, points.map((p) => h("li", { value: String(p.n) },
+        h("div", {}, p.text),
+        h("div", { class: "muted" }, !p.answer ? "Waiting for the next try's answer"
+          : said[p.answer.said] + (p.answer.reason ? ": " + p.answer.reason : "") + (p.answer.why && p.answer.counts === "open" && p.answer.said !== "none" ? " (counted as open: " + p.answer.why + ")" : "")))))));
+  }
+  return rows.length ? h("div", { class: "card shown-card" }, h("h3", { style: "margin-top:0" }, "Checks and the reviewer's points"), rows) : null;
 }
 
 // Ask Claude for help: one question, the whole task, or keep it local.
