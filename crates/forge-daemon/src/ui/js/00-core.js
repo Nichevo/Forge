@@ -109,6 +109,13 @@ function ago(iso) {
   return Math.floor(s / 86400) + " d ago";
 }
 
+// A running task's time-left guess as a small label: "about 12 min left",
+// amber once it runs past the guess. Nothing when Forge has nothing to go on.
+function etaLabel(eta) {
+  if (!eta || !eta.text) return "";
+  return h("span", { class: "eta" + (eta.over ? " over" : ""), title: "A guess from " + (eta.from || "past tasks") + "." }, eta.text);
+}
+
 // Task statuses in words that say who it waits on.
 const STATUS_WORDS = { running: "working", "handed-back": "will try again", waiting: "waiting for you", paused: "paused", done: "finished", "needs-review": "needs review" };
 function pill(s, closed) {

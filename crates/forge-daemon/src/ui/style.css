@@ -584,6 +584,10 @@ a.sibling.this { background: var(--panel-2); }
 .task-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 20px; align-items: start; }
 .task-side { position: sticky; top: 16px; margin-top: 24px; }
 .working-now .wn-label { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.eta { color: var(--muted); }
+.eta.over { color: var(--warn); }
+.working-now .wn-eta { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.wn-bar.over > div { background: var(--warn); }
 .working-now .wn-step { margin: 6px 0 2px; font-size: 14px; overflow-wrap: anywhere; }
 .wn-item { display: flex; gap: 8px; font-size: 14px; padding: 2px 0; }
 .wn-item.todo { color: var(--muted); }
@@ -1897,3 +1901,7 @@ body.mini-mode #main { padding: 0; max-width: none; }
 .ctl-also { font-size: 11px; }
 .mini-controls { gap: 8px; align-items: center; padding: 4px 0; }
 @media (max-width: 760px) { #pc-panel { left: 8px; right: 8px; width: auto; max-width: none; } .ctl-grid { grid-template-columns: 1fr; } .ctl-row { flex-wrap: wrap; } .ctl-do { max-width: none; } }
+
+/* Newest pictures in a task's or project's folder. */
+.newest-pics .newest-pic-btn { display: block; width: 100%; margin-top: 8px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); cursor: zoom-in; overflow: hidden; }
+.newest-pics .newest-pic { display: block; width: 100%; max-height: 360px; object-fit: contain; }

@@ -696,6 +696,32 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// How long the latest runs that finished a task took, in seconds,
+    /// newest first: tasks of this kind, on this model when one is given.
+    /// Only runs that came to `done`, so a failed try doesn't count.
+    pub fn done_run_secs(&self, kind: &str, model: Option<&str>, limit: i64) -> Result<Vec<f64>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT started_at, finished_at FROM runs
+             WHERE kind = ?1 AND (?2 IS NULL OR model = ?2) AND status = 'succeeded'
+               AND outcome = 'done' AND finished_at IS NOT NULL
+             ORDER BY id DESC LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![kind, model, limit], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (a, b) = row?;
+            if let (Ok(a), Ok(b)) = (parse_time(&a), parse_time(&b)) {
+                let secs = (b - a).num_milliseconds() as f64 / 1000.0;
+                if secs > 0.0 {
+                    out.push(secs);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// Runs that finished after `since`, the first to finish first.
     pub fn runs_finished_since(&self, since: DateTime<Utc>, limit: i64) -> Result<Vec<Run>> {
         let mut stmt = self.conn.prepare(&format!(

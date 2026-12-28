@@ -281,14 +281,15 @@ async function inbox() {
     ["To read", readFiltered(toRead).map((t) => ({ key: "r:" + t.id, tag: [t.status === "done" ? "Done" : t.status === "failed" ? "Failed" : "Check", t.status === "done" ? "ok" : "risky"], title: "#" + t.id + " " + t.title, sub: "Finished " + ago(t.updated_at), at: t.updated_at, project: t.project, t, star: true })),
       toRead.length && !readFiltered(toRead).length ? "Nothing here with this filter." : null, undefined, toRead.length > 1 ? readChips(toRead) : null],
     ["Forge noticed", noticed.map((f) => ({ key: "n:" + f.id, tag: ["Noticed", "plain"], title: f.title, sub: f.detail || f.fix || "", at: f.found_at, f }))],
-    ["Suggested", suggested.map((t) => ({ key: "s:" + t.id, tag: ["Suggested", "plain"], title: "#" + t.id + " " + t.title, sub: t.why || "", project: t.project, t }))],
+    ["Suggested", suggested.map((t) => ({ key: "s:" + t.id, tag: ["Suggested", "plain"], title: "#" + t.id + " " + t.title, sub: t.why || "", project: t.project, t })), null, undefined,
+      suggested.length > 1 ? h("button", { type: "button", class: "link small ib-pick-several", style: "margin:0 12px 4px", onclick: () => { inboxSel = "s:pick"; render(); } }, "Pick several…") : null],
     ["Working", [...running.map((r) => ({ key: "run:" + r.task_id, tag: [r.backend, "work"], title: "#" + r.task_id + " " + r.title, sub: r.paused ? "Paused while Forge steps aside" : r.step ? r.step + (r.steps ? " · step " + r.steps : "") : "Starting…", at: r.started_at, project: tp[String(r.task_id)], r })),
       ...(s.paused || []).filter((t) => inProject(t.project)).map((t) => ({ key: "p:" + t.id, tag: ["Paused", "plain"], title: "#" + t.id + " " + t.title, sub: "Paused by you", at: t.updated_at, project: t.project, paused: t }))],
       queuedSummary(queuedHere, here)],
     ["Queued", queuedHere.slice(0, 8).map((t) => ({ key: "q:" + t.id, tag: ["Queued", "plain"], title: "#" + t.id + " " + t.title, sub: t.bump ? "starts next" : t.why || waitingReason(t) || "waiting for room", project: t.project, t }))],
     ["Done", doneShown ? earlierRows : [], null, earlierRows.length],
   ];
-  const items = [{ key: "new" }, ...groups.flatMap((g) => g[1])];
+  const items = [{ key: "new" }, ...groups.flatMap((g) => g[1]), ...(suggested.length > 1 ? [{ key: "s:pick", pickAll: suggested }] : [])];
   let at = items.findIndex((i) => i.key === inboxSel);
   if (at < 0) {
     // What you had picked is gone (answered, say): take the row that moved
@@ -415,6 +416,7 @@ async function inboxPane(it, ctx) {
   if (it.scoutModel) return scoutDecideCard(it.scoutModel);
   if (it.budget) return budgetDecideCard(it.budget);
   if (it.lineupCard) return lineupDecideCard(it.lineupCard, (await api("GET", "/api/lineup")).skills);
+  if (it.pickAll) return suggestionPicker(it.pickAll, "ask");
   if (it.key.startsWith("s:")) return suggestedCards([it.t])[0];
   if (it.r) {
     const r = it.r;

@@ -90,6 +90,8 @@ pub(crate) struct Job {
     pub waiting: bool,
     /// Stepped aside for another program.
     pub paused: bool,
+    /// Its time-left guess, e.g. "about 12 min left".
+    pub left: Option<String>,
 }
 
 /// What the views are made from.
@@ -131,6 +133,14 @@ pub(crate) fn views(
             active: t.clock.active(),
             waiting: t.waiting,
             paused: t.paused.is_some(),
+            // Short, for the card's value column.
+            left: t.eta().map(|e| {
+                if e.over {
+                    "longer than usual".to_string()
+                } else {
+                    e.text.replace("about ", "~")
+                }
+            }),
         })
         .collect();
     jobs.sort_by_key(|j| j.started);
@@ -304,8 +314,11 @@ fn job_rows(j: &Job) -> Vec<Value> {
         Some(&value),
         Some(level),
     )];
-    if let Some(step) = j.step.as_deref().filter(|s| !s.trim().is_empty()) {
-        out.push(row(&format!("· {}", step.trim()), None, None));
+    let step = j.step.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    match (step, j.left.as_deref()) {
+        (Some(step), left) => out.push(row(&format!("· {step}"), left, None)),
+        (None, Some(left)) => out.push(row(&format!("· {left}"), None, None)),
+        (None, None) => {}
     }
     out
 }
@@ -529,6 +542,7 @@ mod tests {
             active: Duration::from_secs(12 * 60),
             waiting: false,
             paused: false,
+            left: None,
         }
     }
 

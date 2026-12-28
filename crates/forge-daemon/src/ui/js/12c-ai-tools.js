@@ -21,23 +21,27 @@ function aiToolCard(t) {
     t.problem ? h("div", { class: "small bad" }, t.problem) : "",
     hooks && !t.connected ? h("label", { class: "row small", style: "gap:6px;margin:6px 0 0" }, hooks, "Also tell Forge when it is working, waiting for you or done (shows on Home)") : "",
     h("div", { class: "row", style: "gap:8px;margin-top:8px" },
-      !t.connected || (t.hooks && !t.reports_in)
+      !t.connected || (t.hooks && (!t.reports_in || t.hooks_old))
         ? h("button", { class: "primary", disabled: !t.found && !t.connected ? "disabled" : null,
-            title: t.found ? "Backs up its settings file, then adds Forge as an MCP server" : "Install " + t.name + " first",
-            onclick: act(() => api("POST", "/api/connect", { id: t.id, hooks: hooks ? hooks.checked : t.hooks }), done) }, t.connected ? "Add reporting in" : "Connect")
+            title: t.hooks_old ? "Backs up its settings file, then swaps Forge's hooks for ones that also say each step it takes, how many helpers it has at work, and when you close it" : t.found ? "Backs up its settings file, then adds Forge as an MCP server" : "Install " + t.name + " first",
+            onclick: act(() => api("POST", "/api/connect", { id: t.id, hooks: hooks ? hooks.checked : t.hooks }), done) }, t.hooks_old ? "Update reporting in" : t.connected ? "Add reporting in" : "Connect")
         : "",
       t.connected ? h("button", { title: "Takes out only what Forge added; the rest of its settings stay", onclick: act(() => api("POST", "/api/connect/remove", { id: t.id }), done) }, "Disconnect") : ""));
 }
 
 function outsideRow(x, withDismiss) {
-  const when = x.state === "done" ? "done " + ago(x.at) : x.state === "waiting" ? "waiting since " + ago(x.since) : "working, last word " + ago(x.at);
+  const when = x.state === "done" ? "done " + ago(x.at) : x.state === "waiting" ? "waiting since " + ago(x.since)
+    : x.quiet_minutes ? "no word for " + x.quiet_minutes + " min" : x.detailed ? "working since " + ago(x.since).replace(" ago", "") : "working, last word " + ago(x.at);
+  const doing = x.state !== "done" && [x.doing, x.helpers ? plural(x.helpers, "helper") + " at work" : ""].filter(Boolean).join(" · ");
   const folder = (x.folder || "").split(/[\\/]/).filter(Boolean).pop();
   return h("div", { class: "row spread outside-row" },
     h("span", { style: "min-width:0" }, h("span", { class: "ib-tag " + (x.state === "waiting" ? "q" : x.state === "done" ? "ok" : "") }, x.state === "waiting" ? "Waiting" : x.state === "done" ? "Done" : "Working"),
       " ", h("b", {}, x.tool), folder ? h("span", { class: "muted" }, " in " + folder) : "",
-      x.note ? h("div", { class: "muted small" }, x.note) : ""),
+      x.note ? h("div", { class: "muted small" }, x.note) : "",
+      doing ? h("div", { class: "small outside-doing" }, doing) : "",
+      x.quiet_minutes ? h("div", { class: "small warn-text" }, "It may have been closed without saying so. Clear takes it off.") : ""),
     h("span", { class: "row", style: "gap:8px;flex:none" }, h("span", { class: "muted small" }, when),
-      withDismiss ? h("button", { class: "link small", title: "Take it off the list: you dealt with it", onclick: act(() => api("POST", "/api/outside/dismiss", { key: x.key }), "Taken off") }, "Clear") : ""));
+      withDismiss || x.quiet_minutes ? h("button", { class: "link small", title: "Take it off the list: you dealt with it", onclick: act(() => api("POST", "/api/outside/dismiss", { key: x.key }), "Taken off") }, "Clear") : ""));
 }
 
 async function aiToolsPage() {

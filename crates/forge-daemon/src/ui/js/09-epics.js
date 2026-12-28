@@ -176,7 +176,8 @@ async function epic(id) {
     h("div", { class: "row spread" }, h("h1", {}, "Epic #" + e.id + " " + e.goal), h("span", {}, e.archived && h("span", { class: "pill", style: "margin-right:6px" }, "archived"), pill(c.status))),
     h("div", { class: "banner" + (c.status === "stuck" ? " warn" : "") },
       e.proposal && e.proposal.kind === "replan" ? (e.proposal.goal_change ? "You changed or added to the goal, so the plan was built on: what is there stays, with new steps for the change. Approve it to go on; until then the steps carry on as they were." : "A step could not be done, so the rest was re-planned. Approve the new steps to go on.") : c.status === "paused" && c.budget && c.budget.budget.paused ? "Paused: it used its whole " + c.budget.by + " budget. Raise the budget below, or carry on past it from the Inbox." : EPIC_STATUS[c.status] || c.status,
-      c.status === "stuck" && lastStuck ? " " + lastStuck.text : ""),
+      c.status === "stuck" && lastStuck ? " " + lastStuck.text : "",
+      live && c.left && h("span", { class: "eta-epic", title: "A guess from " + c.left.from + "." }, " · " + c.left.text.replace(" left", "") + " to go" + (c.left.steps ? " for the " + plural(c.left.steps, "step") + " not started yet and the running ones" : " for the running steps"))),
     approvals.length + waiting.length > 0 && h("div", { class: "epic-waiting" },
       h("h2", {}, "Waiting for you", h("span", { class: "h2-note" }, "answer here, or open the step")),
       approvals.map(approvalCard),
@@ -821,5 +822,6 @@ function epicWorkingNow(e, mine) {
       h("button", { type: "button", class: "small", title: "Shows this epic's commands, and a shell inside its container", onclick: () => setTermOpen(true) }, "Open the terminal")),
     now.map((r) => h("div", { class: "epic-now-row" },
       h("a", { href: "#/tasks/" + r.task_id }, "#" + r.task_id + " " + r.title),
-      r.live ? h("button", { type: "button", class: "link", title: "Show it in the Terminal panel", onclick: () => openTerminal(r.live.id) }, liveLine(r)) : h("span", { class: "muted small" }, r.step || "Starting…"))));
+      r.live ? h("button", { type: "button", class: "link", title: "Show it in the Terminal panel", onclick: () => openTerminal(r.live.id) }, liveLine(r)) : h("span", { class: "muted small" }, r.step || "Starting…"),
+      r.eta && h("span", { class: "small" }, etaLabel(r.eta)))));
 }

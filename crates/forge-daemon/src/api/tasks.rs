@@ -753,7 +753,7 @@ pub(super) async fn get_task(
         .map(|(t, _)| {
             (
                 Some(t.live.clone()),
-                json!({"step": t.step, "steps": t.steps, "context": t.context, "started_at": t.started_at}),
+                json!({"step": t.step, "steps": t.steps, "context": t.context, "started_at": t.started_at, "eta": t.eta()}),
             )
         })
         .unwrap_or((None, Value::Null));
@@ -844,11 +844,43 @@ pub(super) async fn get_task(
                 )?)
             },
         }),
+        // Follow-ups it suggested that wait to be started or dropped.
+        "suggestions": suggestions_of(&store, &notes)?,
         "conversation": conversation(&shared, &store, &task)?,
         // The thinking level picked for it, and whether its model can think.
         "think": forge_core::think::for_task(&store, id)?,
         "can_think": can_think(&store, &task, runs.iter().max_by_key(|r| r.id).map(|r| r.model.as_str())),
     })))
+}
+
+/// The follow-up tasks a task suggested that are still waiting for you to
+/// start or drop, from its "Suggested a follow-up task #N" notes.
+fn suggestions_of(store: &Store, notes: &[forge_core::store::Note]) -> anyhow::Result<Vec<Value>> {
+    let mut out = Vec::new();
+    for n in notes {
+        let Some(rest) = n
+            .body
+            .strip_prefix("Suggested a follow-up task #")
+            .filter(|_| n.kind == "message" && n.author == "forge")
+        else {
+            continue;
+        };
+        let id: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        let Ok(id) = id.parse::<i64>() else { continue };
+        if let Some(t) = store
+            .get_task(id)?
+            .filter(|t| t.status == TaskStatus::Ready)
+        {
+            let why = store
+                .list_notes(id)?
+                .into_iter()
+                .find(|n| n.kind == forge_core::runner::SUGGESTED_NOTE)
+                .map(|n| n.body)
+                .unwrap_or_default();
+            out.push(json!({"id": t.id, "title": t.title, "spec": t.spec, "why": why, "project": t.project}));
+        }
+    }
+    Ok(out)
 }
 
 /// Whether a thinking level means anything for this task: its model (or

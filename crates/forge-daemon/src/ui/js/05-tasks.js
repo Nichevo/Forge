@@ -650,6 +650,7 @@ function replyBox(t, run) {
     const follow = !asks && !running && t.status !== "queued" && !forYou;
     const r = await api("POST", `/api/tasks/${t.id}/notes`, { kind: asks ? "answer" : "message", body, run: follow, remember: asks && keep.checked });
     box.value = "";
+    await takeSuggestions(key);
     return r;
   }, (r) => r.remembered && r.remembered.error ? "Sent, but not remembered: " + r.remembered.error : r.remembered && r.remembered.id ? "Sent and remembered" : r.handed_to_model ? "Sent; a model takes it from here" : r.requeued ? "Sent; the task carries on" : "Sent");
   box.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(e); });
@@ -803,10 +804,12 @@ async function task(id, fresh) {
       const main = h("div", { class: "task-main" },
         h("h2", {}, "Conversation"),
         workTrail(taskTrail(t, d.conversation || [], runs)),
-        h("div", { class: "card chat-card" }, chatView(t, d.conversation || [], false, d.live === null ? undefined : d.live)));
+        h("div", { class: "card chat-card" }, chatView(t, d.conversation || [], false, d.live === null ? undefined : d.live)),
+        !running && t.status !== "waiting" && (d.suggestions || []).length ? suggestionPicker(d.suggestions, "reply-" + t.id) : null);
       return panel ? h("div", { class: "task-grid" }, main, h("div", { class: "task-side" }, panel)) : main;
     })(),
     t.workspace && codeLink(t, running),
+    t.workspace && await newestPicturesCard("/api/tasks/" + id, "task-" + id),
     (t.branch || String(t.batch || "").startsWith("race-")) ? await raceCard(t) : null,
     t.branch && !running && changesSection(t),
     !t.branch && t.workspace && await snapshotSection(t, running),
@@ -973,6 +976,7 @@ function workingNow(t, d) {
       h("div", { class: "wn-label" }, "Working now"),
       h("div", { class: "wn-step" }, now.step || "Thinking…"),
       h("div", { class: "muted small" }, [now.steps ? now.steps + (now.steps === 1 ? " step" : " steps") : "", now.started_at && "started " + ago(now.started_at)].filter(Boolean).join(" · ")),
+      now.eta && h("div", { class: "wn-eta" }, etaLabel(now.eta), h("div", { class: "wn-bar" + (now.eta.over ? " over" : "") }, h("div", { style: `width:${Math.max(2, Math.round(100 * (now.eta.share || 0)))}%` }))),
       contextGauge(now.context)),
     items.length > 0 && h("div", { style: now ? "margin-top:12px" : "" },
       h("div", { class: "wn-label" }, "Its checklist", h("span", { class: "muted" }, " · " + done + " of " + items.length + " done")),
@@ -1109,6 +1113,63 @@ function suggestedCards(list) {
       h("button", { class: "primary", onclick: act(() => api("POST", `/api/tasks/${t.id}/queue`), "Started") }, "Start"),
       h("button", { onclick: act(() => api("POST", `/api/tasks/${t.id}/drop`), "Dropped") }, "Drop"),
       h("a", { href: "#/tasks/" + t.id, class: "small" }, "Open"))));
+}
+
+// Suggestions ticked into a box, waiting for it to be sent: the reply box
+// of a task ("reply-<id>") or the ask box ("ask"). Sending drops them, as
+// their work now goes with your message.
+const suggestionsTaken = new Map();
+
+// What ticked suggestions say in a box.
+function suggestionsAsk(list) {
+  const line = (t) => t.title + (t.spec && t.spec.trim() !== t.title.trim() ? ": " + shortText(t.spec.replace(/\s+/g, " "), 240) : "");
+  return list.length === 1 ? "Please carry out this suggestion: " + line(list[0])
+    : "Please carry out these suggestions:\n" + list.map((t) => "- " + line(t)).join("\n");
+}
+
+// Tick several suggested follow-ups, then put them in one box to read and
+// send yourself: the task's reply box (it carries on with them) or the
+// ask box (one new task for all of them). Nothing is sent by itself.
+function suggestionPicker(list, where) {
+  if (!list.length) return null;
+  const ticks = list.map((t) => ({ t, box: h("input", { type: "checkbox", style: "width:auto", "aria-label": "Pick #" + t.id + " " + t.title }) }));
+  const toReply = where.startsWith("reply-");
+  const put = () => {
+    const picked = ticks.filter((x) => x.box.checked).map((x) => x.t);
+    if (!picked.length) { toast("Tick one or more first.", true); return; }
+    const text = suggestionsAsk(picked);
+    suggestionsTaken.set(where, [...new Set([...(suggestionsTaken.get(where) || []), ...picked.map((t) => t.id)])]);
+    if (toReply) {
+      const box = document.querySelector('[data-keep="' + where + '"]');
+      if (!box) { toast("The reply box isn't on this page.", true); return; }
+      box.value = box.value.trim() ? box.value.trimEnd() + "\n\n" + text : text;
+      box.focus();
+      box.scrollIntoView({ block: "nearest" });
+      toast("In the reply box: read it, change it if you like, then send");
+    } else {
+      if (!currentProject && picked[0].project) askProjectPick = picked[0].project;
+      homeKind = "";
+      askFill = text;
+      goNewAsk();
+    }
+  };
+  return h("div", { class: "card suggestion-picker" },
+    h("div", { class: "row spread" }, h("h3", { style: "margin:0" }, toReply ? "Its suggestions" : "Pick several suggestions"), h("span", { class: "muted small" }, list.length + " waiting")),
+    h("p", { class: "muted small", style: "margin:4px 0 8px" }, toReply
+      ? "Follow-ups this task suggested. Tick the ones you want and put them in the reply box: it carries on with them, in the same folder and with what it already knows."
+      : "Tick the ones you want and put them in the ask box as one task. You read it and start it yourself."),
+    ticks.map(({ t, box }) => h("label", { class: "row suggestion-pick", style: "gap:8px;align-items:flex-start;margin:4px 0" }, box,
+      h("span", { class: "grow" }, h("b", {}, "#" + t.id + " " + t.title), t.why ? h("div", { class: "muted small" }, t.why.replace(/^Suggested by task #\d+ "[^"]*":? ?/, "")) : ""))),
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("button", { class: "primary", onclick: put }, toReply ? "Put the ticked ones in the reply box" : "Put the ticked ones in the ask box"),
+      h("span", { class: "muted small" }, "Once you send it, the ones you picked leave the suggestions.")));
+}
+
+// Drop the suggestions that went out with this box's message.
+function takeSuggestions(where) {
+  const ids = suggestionsTaken.get(where) || [];
+  suggestionsTaken.delete(where);
+  return Promise.all(ids.map((id) => api("POST", `/api/tasks/${id}/drop`).catch(() => null)));
 }
 
 // A waiting task on Home, answered right there: its question with answers

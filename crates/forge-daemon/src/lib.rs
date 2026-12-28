@@ -52,6 +52,7 @@ mod outside_api;
 mod pairing;
 mod pause_all_api;
 mod pccare_api;
+mod pictures_api;
 mod plan_api;
 mod preview_api;
 mod programs_api;
@@ -153,6 +154,17 @@ pub struct RunningTask {
     /// place: it does not count against `max_running` or `max_parallel`,
     /// and when you answer it waits for a turn before carrying on.
     pub waiting: bool,
+    /// How long tasks like it usually take on its model, in seconds.
+    #[serde(skip)]
+    pub typical_secs: Option<f64>,
+    /// Its checklist, for the time-left guess.
+    #[serde(skip)]
+    pub plan: Option<forge_core::eta::Plan>,
+    /// How far it says it is (0 to 1), and the working time when it said so.
+    #[serde(skip)]
+    pub percent: Option<(f64, f64)>,
+    /// The time-left guess, filled in when shown.
+    pub eta: Option<forge_core::eta::Eta>,
 }
 
 /// How long a run has been working, leaving out the time it waited for
@@ -198,7 +210,42 @@ impl RunningTask {
     pub fn snapshot(&self) -> Self {
         let mut t = self.clone();
         t.web_mb = self.net_bytes.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1_048_576.0;
+        t.eta = self.eta();
         t
+    }
+
+    /// How long it may still take, if Forge has anything to go on. None
+    /// while it waits for you or steps aside: its clock is stopped.
+    pub fn eta(&self) -> Option<forge_core::eta::Eta> {
+        if self.waiting || self.paused.is_some() {
+            return None;
+        }
+        forge_core::eta::estimate(&forge_core::eta::Progress {
+            elapsed: self.clock.active().as_secs_f64(),
+            typical: self.typical_secs,
+            plan: self.plan,
+            percent: self.percent,
+        })
+    }
+
+    /// A checklist the model sent: lines done and in all, and when the
+    /// last one was finished.
+    pub fn saw_checklist(&mut self, items: &serde_json::Value) {
+        let list = items.as_array().map(Vec::as_slice).unwrap_or_default();
+        let total = list.len() as u32;
+        let done = list.iter().filter(|i| i["state"] == "done").count() as u32;
+        let at = self.clock.active().as_secs_f64();
+        let mut plan = self.plan.unwrap_or(forge_core::eta::Plan {
+            done_at_start: done,
+            ..Default::default()
+        });
+        if done > plan.done && done > plan.done_at_start {
+            plan.last_done_at = Some(at);
+        }
+        plan.done = done;
+        plan.total = total;
+        plan.done_at_start = plan.done_at_start.min(done);
+        self.plan = Some(plan);
     }
 }
 
@@ -445,6 +492,71 @@ pub struct UpdateCheck {
 }
 
 impl Shared {
+    /// Show a task as running, for tests and sample windows: it started
+    /// `minutes` ago, tasks like it took `typical` seconds, and its
+    /// checklist and step are as given. Nothing runs; it stays until the
+    /// service stops.
+    #[doc(hidden)]
+    pub fn demo_running(
+        &self,
+        task_id: i64,
+        model: &str,
+        minutes: u64,
+        typical: Option<f64>,
+        checklist: Option<&serde_json::Value>,
+        step: Option<&str>,
+    ) {
+        let title = self
+            .store()
+            .ok()
+            .and_then(|s| s.get_task(task_id).ok().flatten())
+            .map(|t| t.title)
+            .unwrap_or_default();
+        let ago = std::time::Duration::from_secs(minutes * 60);
+        let clock = RunClock {
+            started: std::time::Instant::now()
+                .checked_sub(ago)
+                .unwrap_or_else(std::time::Instant::now),
+            paused: Mutex::new((std::time::Duration::ZERO, None)),
+        };
+        let mut t = RunningTask {
+            task_id,
+            title,
+            backend: "local".into(),
+            model: model.into(),
+            started_at: Utc::now() - chrono::Duration::minutes(minutes as i64),
+            live: String::new(),
+            net_bytes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            web_mb: 0.0,
+            clock: Arc::new(clock),
+            paused: None,
+            context: None,
+            step: step.map(str::to_string),
+            steps: 12,
+            waiting: false,
+            typical_secs: typical,
+            plan: None,
+            percent: None,
+            eta: None,
+        };
+        if let Some(list) = checklist {
+            // As if the lines done so far were finished one by one, the
+            // last a minute ago.
+            let done = list
+                .as_array()
+                .map_or(0, |a| a.iter().filter(|i| i["state"] == "done").count())
+                as u32;
+            t.plan = Some(forge_core::eta::Plan {
+                done,
+                total: list.as_array().map_or(0, Vec::len) as u32,
+                done_at_start: 0,
+                last_done_at: Some(ago.as_secs_f64() - 60.0),
+            });
+        }
+        let handle = tokio::spawn(std::future::pending::<()>()).abort_handle();
+        self.running.locked().insert(task_id, (t, handle));
+    }
+
     pub fn new(paths: Paths, config: ForgeConfig) -> Self {
         let secrets = Arc::new(Secrets::new(config.secrets.clone()));
         Self {

@@ -9,7 +9,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use chrono::{Duration, Utc};
-use forge_core::store::{Device, TaskStatus};
+use forge_core::store::{Device, Store, Task, TaskStatus};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -273,8 +273,10 @@ pub async fn get_epic(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
     let diff = forge_core::epics::diff(&store, id)?;
     let rules = forge_core::allow::CommandRules::load(&store);
     let budget = forge_core::epic_budget::standing(&store, &shared.env.config, id)?;
+    let left = epic_time_left(&shared, &store, &coverage.tasks)?;
     drop(store);
     let mut out = json!(coverage);
+    out["left"] = left;
     out["log"] = json!(log);
     out["diff"] = json!(diff);
     out["budget"] = json!(budget);
@@ -307,6 +309,56 @@ pub async fn get_epic(State(shared): State<Arc<Shared>>, Path(id): Path<i64>) ->
         "planned": planned,
     });
     Ok(Json(out))
+}
+
+/// How long an epic's steps that aren't done may take: the steps still to
+/// start at the middle time its finished steps took, plus what its running
+/// steps have left. Null when there's nothing to go on.
+fn epic_time_left(shared: &Shared, store: &Store, tasks: &[Task]) -> Result<Value, ApiError> {
+    let mut finished = Vec::new();
+    let mut waiting = 0;
+    for t in tasks.iter().filter(|t| t.role.as_deref() != Some("you")) {
+        match t.status {
+            TaskStatus::Done => {
+                // The run that finished it.
+                if let Some(r) = store
+                    .list_runs(Some(t.id))?
+                    .into_iter()
+                    .find(|r| r.outcome.as_deref() == Some("done"))
+                {
+                    if let Some(end) = r.finished_at {
+                        finished.push((end - r.started_at).num_milliseconds() as f64 / 1000.0);
+                    }
+                }
+            }
+            TaskStatus::Queued | TaskStatus::HandedBack => waiting += 1,
+            _ => {}
+        }
+    }
+    let ids: std::collections::HashSet<i64> = tasks.iter().map(|t| t.id).collect();
+    let running: Vec<f64> = shared
+        .running
+        .locked()
+        .values()
+        .filter(|(t, _)| ids.contains(&t.task_id))
+        .filter_map(|(t, _)| t.eta())
+        .map(|e| e.left_secs.max(0) as f64)
+        .collect();
+    Ok(
+        match forge_core::eta::epic_left(&finished, waiting, &running) {
+            Some(secs) => json!({
+                "secs": secs.round() as i64,
+                "text": forge_core::eta::left_text(secs),
+                "steps": waiting,
+                "from": if finished.is_empty() {
+                    "its running steps".to_string()
+                } else {
+                    format!("the middle time of its {} finished steps", finished.len())
+                },
+            }),
+            None => Value::Null,
+        },
+    )
 }
 
 #[derive(Deserialize)]

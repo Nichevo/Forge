@@ -251,6 +251,8 @@ async function homeAskCard(here) {
       return { said: "Kept: " + r.text + ", " + momentWords(r) };
     }
     noteAsked();
+    // Suggestions picked into the box go with this ask.
+    if (k !== "quick") takeSuggestions("ask");
     if (k === "quick") {
       box.value = ""; homeKind = "";
       return sendQuick(text);
@@ -505,7 +507,7 @@ async function home() {
     working: () => [h("h3", {}, "Working now"), link("#/board", "Board"),
       h("div", { class: "hb-body" },
         running.length ? running.map((x) => h("a", { class: "hb-run", href: "#/tasks/" + x.task_id },
-          h("span", { class: "row spread" }, h("b", {}, "#" + x.task_id + " " + x.title), h("span", { class: "muted small" }, ago(x.started_at))),
+          h("span", { class: "row spread" }, h("b", {}, "#" + x.task_id + " " + x.title), h("span", { class: "muted small" }, x.eta ? etaLabel(x.eta) : ago(x.started_at))),
           h("span", { class: "muted small" }, x.paused ? "Paused while Forge steps aside" : [x.step ? x.step + (x.steps ? " · step " + x.steps : "") : "Starting…", x.model].filter(Boolean).join(" · ")),
           liveLine(x)))
           : h("div", { class: "muted small" }, s.on_hold ? "Nothing is running: new tasks are on hold." : "Nothing is running."),
@@ -579,6 +581,7 @@ async function home() {
     here && projectExtras(here),
     here && await projectSummaryCard(here.name),
     here && here.root && await savedCommandsCard(here.name, false),
+    here && here.root && await newestPicturesCard("/api/projects/" + encodeURIComponent(here.name), "project-" + here.name),
     h("div", { class: "home-grid" }, shown.map(boxEl)),
     homeEdit && layout.hidden.length ? h("div", { class: "row small", style: "gap:8px;flex-wrap:wrap" }, h("span", { class: "muted" }, "Hidden:"),
       layout.hidden.map((k) => h("button", { class: "small", onclick: () => saveHomeLayout({ ...layout, hidden: layout.hidden.filter((x) => x !== k) }) }, "Show " + names[k]))) : "",

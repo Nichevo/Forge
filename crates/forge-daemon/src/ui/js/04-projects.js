@@ -445,3 +445,51 @@ function alwaysButton(id, d) {
       (r) => (r.also_allowed || []).length ? "Allowed, and " + r.also_allowed.length + " more like it" : "Allowed, and always from now on"),
   }, "Always allow ", h("code", {}, kinds.join(", ")));
 }
+
+// ---------- newest pictures ----------
+
+// The newest pictures in a task's or a project's folder: screenshots,
+// renders, charts, mockups. The newest shows large; ‹ and › leaf through
+// the last twelve, and pressing it opens it full size. Nothing shows when
+// the folder has none.
+const pictureCache = new Map(); // "<url>|<modified>" -> object URL
+const pictureAt = new Map(); // card key -> index leafed to
+async function pictureBlobUrl(url) {
+  if (pictureCache.has(url)) return pictureCache.get(url);
+  const res = await fetch(url, { headers: { Authorization: "Bearer " + token } });
+  if (!res.ok) throw new Error("Couldn't load the picture (" + res.status + ").");
+  const u = URL.createObjectURL(await res.blob());
+  if (pictureCache.size > 60) {
+    const [k, v] = pictureCache.entries().next().value;
+    URL.revokeObjectURL(v);
+    pictureCache.delete(k);
+  }
+  pictureCache.set(url, u);
+  return u;
+}
+
+async function newestPicturesCard(base, key) {
+  let d;
+  try { d = await api("GET", base + "/pictures"); } catch { return null; }
+  const list = d.pictures || [];
+  if (!list.length) return null;
+  const at = Math.min(pictureAt.get(key) || 0, list.length - 1);
+  const p = list[at];
+  const url = base + "/pictures/file?rel=" + encodeURIComponent(p.rel) + "&v=" + encodeURIComponent(p.modified);
+  const img = h("img", { class: "newest-pic", alt: p.name, title: "Open " + p.rel + " full size" });
+  pictureBlobUrl(url).then((u) => { img.src = u; }).catch(() => { img.alt = "Couldn't load " + p.name; });
+  const open = () => pictureBlobUrl(url).then((u) => window.open(u, "_blank", "noopener")).catch((e) => toast(e.message, true));
+  const leaf = (by) => () => { pictureAt.set(key, Math.max(0, Math.min(list.length - 1, at + by))); render(); };
+  return h("div", { class: "card newest-pics" },
+    h("div", { class: "row spread" },
+      h("h3", { style: "margin:0" }, "Newest pictures"),
+      h("span", { class: "row small", style: "gap:6px" },
+        list.length > 1 && h("button", { type: "button", class: "small", disabled: at >= list.length - 1 ? "disabled" : null, title: "Older", "aria-label": "Older picture", onclick: leaf(1) }, "‹"),
+        h("span", { class: "muted" }, (at + 1) + " of " + list.length),
+        list.length > 1 && h("button", { type: "button", class: "small", disabled: at === 0 ? "disabled" : null, title: "Newer", "aria-label": "Newer picture", onclick: leaf(-1) }, "›"))),
+    h("button", { type: "button", class: "newest-pic-btn", onclick: open }, img),
+    h("div", { class: "muted small row spread", style: "margin-top:4px" },
+      h("span", { class: "mono", style: "overflow-wrap:anywhere" }, p.rel),
+      h("span", {}, ago(p.modified) + " · " + (p.bytes >= 1048576 ? (p.bytes / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(p.bytes / 1024)) + " KB"))),
+    d.found && d.found.cut_short && h("div", { class: "muted small" }, "The folder is very big, so Forge looked at its first " + d.found.looked_at.toLocaleString() + " files."));
+}

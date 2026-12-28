@@ -54,6 +54,8 @@ pub struct Standing {
     pub found: bool,
     pub connected: bool,
     pub reports_in: bool,
+    /// Its hooks are from an older Forge: Connect again to update them.
+    pub hooks_old: bool,
     /// Why it couldn't be read, if it couldn't.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
@@ -182,8 +184,11 @@ pub fn has_server(doc: &Value) -> bool {
     doc.get("mcpServers").and_then(|m| m.get(SERVER)).is_some()
 }
 
-/// Claude Code's hooks for working / waiting / done.
-fn hook_events(forge: &str) -> [(&'static str, String); 3] {
+/// Claude Code's hooks: working when you send a prompt and at each tool
+/// step (with what the step is, and helpers started), waiting when it
+/// asks you, a helper finished, done when the turn ends, and the session
+/// ended when you close it.
+fn hook_events(forge: &str) -> [(&'static str, String); 6] {
     let q = if forge.contains(' ') {
         format!("\"{forge}\"")
     } else {
@@ -192,9 +197,23 @@ fn hook_events(forge: &str) -> [(&'static str, String); 3] {
     let cmd = |state: &str| format!("{q}{HOOK_MARK}{state} --tool \"Claude Code\" --stdin");
     [
         ("UserPromptSubmit", cmd("working")),
+        ("PreToolUse", cmd("working")),
+        ("SubagentStop", cmd("working")),
         ("Notification", cmd("waiting")),
         ("Stop", cmd("done")),
+        ("SessionEnd", cmd("ended")),
     ]
+}
+
+/// Forge's hooks are there but from before 1.11 (no tool steps, no
+/// session end): Connect again to update them.
+pub fn hooks_old(doc: &Value) -> bool {
+    has_hooks(doc)
+        && !["PreToolUse", "SessionEnd"].iter().all(|e| {
+            doc["hooks"][*e]
+                .as_array()
+                .is_some_and(|a| a.iter().any(is_ours))
+        })
 }
 
 fn is_ours(group: &Value) -> bool {
@@ -354,15 +373,15 @@ pub fn standing(t: &Target) -> Standing {
             None,
         ),
     };
-    let reports_in = t
-        .hooks_path
-        .as_deref()
-        .is_some_and(|p| read_json(p).is_ok_and(|v| has_hooks(&v)));
+    let hooks_doc = t.hooks_path.as_deref().and_then(|p| read_json(p).ok());
+    let reports_in = hooks_doc.as_ref().is_some_and(has_hooks);
+    let old_hooks = hooks_doc.as_ref().is_some_and(hooks_old);
     Standing {
         target: t.clone(),
         found,
         connected,
         reports_in,
+        hooks_old: old_hooks,
         problem,
     }
 }
@@ -501,6 +520,15 @@ mod tests {
         assert!(cmd.starts_with("\"C:/Program Files/Forge/forge.exe\" outside waiting"));
         // Again: no doubles.
         assert!(!add_hooks(&mut v, "C:/Program Files/Forge/forge.exe").unwrap());
+        assert!(!hooks_old(&v));
+        assert!(v["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .contains(" outside working "));
+        // Hooks from before 1.11 had no tool steps: they read as old.
+        let mut older = v.clone();
+        older["hooks"].as_object_mut().unwrap().remove("PreToolUse");
+        assert!(hooks_old(&older));
         assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 2);
         assert!(remove_hooks(&mut v));
         assert_eq!(v, json!({"hooks": {"Stop": [mine]}}));
