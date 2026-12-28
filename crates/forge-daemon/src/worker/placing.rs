@@ -149,6 +149,13 @@ pub(super) async fn try_start(
         shared.set_waiting_reason(task.id, Some(hold_reason(shared)));
         return Ok(());
     }
+    // A block-out time keeps Forge's tasks off this PC's graphics card.
+    if cfg.is_local() {
+        if let Some(why) = crate::blockout_api::start_held(shared) {
+            shared.set_waiting_reason(task.id, Some(why));
+            return Ok(());
+        }
+    }
     if let Err(why) = check_room(shared, &backend, &choice.model).await {
         shared.set_waiting_reason(task.id, Some(why));
         return Ok(());
@@ -271,7 +278,12 @@ pub(super) async fn place_on_workers(
     }
     let mut why_not = Vec::new();
     let mut started = false;
+    let blocked = crate::blockout_api::start_held(shared);
     for cfg in workers {
+        if let Some(why) = blocked.as_ref().filter(|_| cfg.is_local()) {
+            why_not.push(format!("{}: {why}", cfg.name));
+            continue;
+        }
         let backend = match Backend::connect_with(cfg, Some(&shared.env.secrets)) {
             Ok(b) => b,
             Err(e) => {

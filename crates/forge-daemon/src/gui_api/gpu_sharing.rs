@@ -50,9 +50,19 @@ fn stretches(runs: &[&AiRun], tone: &str) -> Vec<Value> {
         .collect()
 }
 
+/// The tone of an app's pause: for you, a block-out, or waiting its turn.
+fn pause_tone(kind: &str) -> &'static str {
+    match kind {
+        "heavy" => "paused",
+        "blockout" => "blocked",
+        _ => "held",
+    }
+}
+
 /// The tone of a step-aside reason: you (a game, your list) or apps.
 fn aside_tone(kind: &str) -> &'static str {
     match kind {
+        "blockout" => "blocked",
         "full-screen" | "listed" | "battery" => "you",
         "other" | "gpu" => "app",
         _ => "busy",
@@ -92,9 +102,14 @@ pub async fn gpu_sharing(
 
     // Right now.
     let reading = shared.readings.locked().back().cloned();
-    let (seen, holds, turns) = {
+    let (seen, holds, turns, blocked) = {
         let p = shared.pausing.locked();
-        (p.seen.clone(), p.holds.clone(), p.turns.clone())
+        (
+            p.seen.clone(),
+            p.holds.clone(),
+            p.turns.clone(),
+            p.blocked.clone(),
+        )
     };
     let aside_now = shared.stepping_aside.locked().clone();
     let paused_tasks = shared
@@ -141,6 +156,7 @@ pub async fn gpu_sharing(
         a["rank"] = json!(pause::rank_in(&order, &key));
         a["held"] = json!(holds.get(&key));
         a["turn_until"] = json!(turns.get(&key));
+        a["blocked"] = json!(blocked.get(&key));
     }
     let added: Vec<String> = all
         .iter()
@@ -164,6 +180,15 @@ pub async fn gpu_sharing(
                 why: why.clone(),
                 apps: p.paused_apps.clone(),
                 kind: "heavy".into(),
+            });
+        }
+        for h in p.blocked.values() {
+            pauses.push(pause::PauseSpan {
+                from: h.since,
+                to: now,
+                why: h.why.clone(),
+                apps: vec![h.name.clone()],
+                kind: "blockout".into(),
             });
         }
         for h in p.holds.values() {
@@ -204,14 +229,7 @@ pub async fn gpu_sharing(
         let paused: Vec<Value> = pauses
             .iter()
             .filter(|p| p.to >= since && p.apps.iter().any(|a| pause::same_app(a, name)))
-            .map(|p| {
-                span(
-                    p.from,
-                    p.to,
-                    &p.why,
-                    if p.kind == "heavy" { "paused" } else { "held" },
-                )
-            })
+            .map(|p| span(p.from, p.to, &p.why, pause_tone(&p.kind)))
             .collect();
         let mut spans = stretches(list, "app");
         spans.extend(paused);
@@ -229,14 +247,7 @@ pub async fn gpu_sharing(
         let spans: Vec<Value> = pauses
             .iter()
             .filter(|p| p.to >= since && p.apps.iter().any(|n| pause::same_app(n, &a.name)))
-            .map(|p| {
-                span(
-                    p.from,
-                    p.to,
-                    &p.why,
-                    if p.kind == "heavy" { "paused" } else { "held" },
-                )
-            })
+            .map(|p| span(p.from, p.to, &p.why, pause_tone(&p.kind)))
             .collect();
         lanes.push(json!({"name": a.name, "kind": "app", "spans": spans}));
     }
@@ -260,6 +271,7 @@ pub async fn gpu_sharing(
                 "waited for {}",
                 p.why.split(" goes first").next().unwrap_or("an app")
             ),
+            "blockout" => "paused for a block-out".to_string(),
             _ => "paused".to_string(),
         };
         decisions.push((
@@ -268,7 +280,7 @@ pub async fn gpu_sharing(
                 "at": p.from, "seconds": (p.to - p.from).num_seconds().max(0),
                 "who": p.apps.join(", "),
                 "did": did,
-                "why": p.why, "tone": if p.kind == "heavy" { "paused" } else { "held" }, "note": "",
+                "why": p.why, "tone": pause_tone(&p.kind), "note": "",
             }),
         ));
     }
@@ -308,9 +320,21 @@ pub async fn gpu_sharing(
         .filter(|(_, f)| !removed.contains(&f.to_ascii_lowercase()))
         .cloned()
         .collect();
-    let findings = sharing::findings(
+    let mut findings = sharing::findings(
         &aside_log, &pauses, &misses, &limits, &app_list, &suggest, now,
     );
+    // An app whose own setting makes it ignore pause files.
+    for a in &apps {
+        if a["pause_ignored"].as_bool() == Some(true) && a["running"].as_bool() == Some(true) {
+            let name = a["name"].as_str().unwrap_or("An app");
+            findings.insert(0, sharing::Finding {
+                title: format!("{name} ignores pauses"),
+                detail: format!("Its own setting to let other programs pause it is off, so Forge's pauses (for games, block-out times or Forge's tasks) do nothing and Forge's tasks step aside for it instead. Turn that setting on in {name} (in Worldmodel: Settings › Local AI › Let other programs pause the local AI)."),
+                fix: None,
+                fix_label: None,
+            });
+        }
+    }
 
     // A fair go: each one's GPU time and waiting over the week.
     let week_runs = if hours >= 24 * 7 {
@@ -349,9 +373,12 @@ pub async fn gpu_sharing(
             "aside_waited": wk_aside.iter().filter(|s| s.work_waited).count(),
             "paused_seconds": sum("heavy"),
             "held_seconds": sum("forge") + sum("app"),
+            "blockout_seconds": sum("blockout"),
             "near_misses": misses.iter().filter(|m| m.at >= week).count(),
         },
         "findings": findings,
+        "blockouts": crate::blockout_api::section(&shared),
+        "forge_blocked": crate::blockout_api::forge_why_at(&shared, now),
         "rules": rules,
         "rules_default": shared.env.config.ai_use.pause,
         "limits": {

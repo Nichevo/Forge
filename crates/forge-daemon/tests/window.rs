@@ -5300,3 +5300,148 @@ async fn pausing_everything_unloads_idle_models_forge_did_not_load() {
     );
     c.post("/api/pause-all/end", json!({})).await;
 }
+
+#[tokio::test]
+async fn a_block_out_time_pauses_its_apps_and_keeps_forge_off_the_gpu() {
+    let paths = temp_paths("gpu-blockout");
+    let (base, shared) = start(paths.clone()).await;
+    let token = read_local_token(&paths.data_dir).unwrap();
+    let c = reqwest::Client::new();
+    let get = |path: &str| c.get(format!("{base}{path}")).bearer_auth(&token).send();
+    let post = |path: &str, body: Value| {
+        c.post(format!("{base}{path}"))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+    };
+    let t0 = chrono::Utc::now();
+    let at = |s: i64| t0 + chrono::Duration::seconds(s);
+    let dir = |n: &str| {
+        let d = paths.data_dir.join(n);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    };
+    let (wm, news) = (dir("Worldmodel"), dir("Newsdesk"));
+    // Worldmodel's state, with its extra fields.
+    let state = |d: &std::path::Path, s: i64, ignored: bool| {
+        std::fs::write(
+            d.join("gpu-state.json"),
+            json!({"v": 1, "helper": "0.1.0", "app": "worldmodel", "busy": true, "provider": "ollama",
+                   "model": "qwen3.6:35b", "models": ["gemma4:12b", "qwen3.6:35b"], "calls": 2,
+                   "paused": false, "pauseIgnored": ignored, "ts": at(s).to_rfc3339()})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    state(&wm, 0, false);
+    state(&news, 0, false);
+    for (n, d) in [("Worldmodel", &wm), ("Newsdesk", &news)] {
+        let r = post(
+            "/api/ai-use/pause-apps",
+            json!({"name": n, "folder": d.display().to_string()}),
+        )
+        .await
+        .unwrap();
+        assert!(r.status().is_success());
+    }
+    let paused = |d: &std::path::Path| -> Option<Value> {
+        let t = std::fs::read_to_string(d.join("gpu-pause.json")).ok()?;
+        serde_json::from_str(&t).ok()
+    };
+    // A bad one is refused in words.
+    let r = post(
+        "/api/gpu-sharing/blockouts",
+        json!({"blockout": {"from": "6pm", "to": "22:00", "apps": ["worldmodel"]}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(r.status(), 400);
+    // All day, every day, for Worldmodel and Forge's tasks: on now.
+    let r: Value = post(
+        "/api/gpu-sharing/blockouts",
+        json!({"blockout": {"name": "Focus", "from": "00:00", "to": "00:00",
+                            "days": [0, 1, 2, 3, 4, 5, 6], "forge": true, "apps": ["Worldmodel"]}}),
+    )
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert!(r["note"].as_str().unwrap().contains("on now"), "{r}");
+    let id = r["blockout"]["id"].as_u64().unwrap();
+    let quiet = gpu_reading(3, 2_500, false);
+    for s in [2, 4] {
+        state(&wm, s, false);
+        state(&news, s, false);
+        shared.pause_apps_tick_wanting(&quiet, None, at(s));
+    }
+    let f = paused(&wm).expect("Worldmodel is paused");
+    assert_eq!(f["by"], "Forge");
+    assert_eq!(f["now"], true);
+    assert!(
+        f["reason"]
+            .as_str()
+            .unwrap()
+            .contains("block-out \"Focus\""),
+        "{f}"
+    );
+    assert!(paused(&news).is_none(), "Newsdesk isn't in it");
+    let d: Value = get("/api/gpu-sharing").await.unwrap().json().await.unwrap();
+    assert!(
+        d["forge_blocked"].as_str().unwrap().contains("Focus"),
+        "{}",
+        d["forge_blocked"]
+    );
+    assert_eq!(d["blockouts"][0]["active"], true);
+    let w = d["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "Worldmodel")
+        .unwrap()
+        .clone();
+    assert!(w["blocked"]["why"].as_str().is_some(), "{w}");
+    assert_eq!(w["models"], json!(["gemma4:12b", "qwen3.6:35b"]));
+    assert_eq!(w["calls"], 2);
+    // Turned off: Worldmodel carries on, and it's on the record.
+    let mut b = d["blockouts"][0].clone();
+    b["on"] = json!(false);
+    let r = post("/api/gpu-sharing/blockouts", json!({ "blockout": b }))
+        .await
+        .unwrap();
+    assert!(r.status().is_success());
+    state(&wm, 6, false);
+    shared.pause_apps_tick_wanting(&quiet, None, at(6));
+    assert!(paused(&wm).is_none(), "carries on once it is off");
+    let d: Value = get("/api/gpu-sharing").await.unwrap().json().await.unwrap();
+    assert!(d["forge_blocked"].is_null());
+    assert!(
+        d["decisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["did"] == "paused for a block-out" && x["tone"] == "blocked"),
+        "{}",
+        d["decisions"]
+    );
+    // An app whose own setting ignores pauses is named in Worth a look.
+    state(&wm, 8, true);
+    shared.pause_apps_tick_wanting(&quiet, None, at(8));
+    let d: Value = get("/api/gpu-sharing").await.unwrap().json().await.unwrap();
+    assert!(
+        d["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["title"] == "Worldmodel ignores pauses"),
+        "{}",
+        d["findings"]
+    );
+    let r: Value = post("/api/gpu-sharing/blockouts/remove", json!({ "id": id }))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r["removed"], true);
+}
