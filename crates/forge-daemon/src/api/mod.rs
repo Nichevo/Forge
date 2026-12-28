@@ -233,6 +233,22 @@ pub fn router(shared: Arc<Shared>) -> Router {
             get(crate::projects_api::overview).post(crate::projects_api::save),
         )
         .route(
+            "/api/projects/:name/pictures",
+            get(crate::pictures_api::for_project),
+        )
+        .route(
+            "/api/projects/:name/pictures/file",
+            get(crate::pictures_api::project_file),
+        )
+        .route(
+            "/api/tasks/:id/pictures",
+            get(crate::pictures_api::for_task),
+        )
+        .route(
+            "/api/tasks/:id/pictures/file",
+            get(crate::pictures_api::task_file),
+        )
+        .route(
             "/api/projects/:name/branches",
             get(crate::projects_api::branches).post(crate::projects_api::clean_branches),
         )

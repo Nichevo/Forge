@@ -1901,3 +1901,7 @@ body.mini-mode #main { padding: 0; max-width: none; }
 .ctl-also { font-size: 11px; }
 .mini-controls { gap: 8px; align-items: center; padding: 4px 0; }
 @media (max-width: 760px) { #pc-panel { left: 8px; right: 8px; width: auto; max-width: none; } .ctl-grid { grid-template-columns: 1fr; } .ctl-row { flex-wrap: wrap; } .ctl-do { max-width: none; } }
+
+/* Newest pictures in a task's or project's folder. */
+.newest-pics .newest-pic-btn { display: block; width: 100%; margin-top: 8px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); cursor: zoom-in; overflow: hidden; }
+.newest-pics .newest-pic { display: block; width: 100%; max-height: 360px; object-fit: contain; }

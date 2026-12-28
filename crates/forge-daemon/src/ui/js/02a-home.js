@@ -581,6 +581,7 @@ async function home() {
     here && projectExtras(here),
     here && await projectSummaryCard(here.name),
     here && here.root && await savedCommandsCard(here.name, false),
+    here && here.root && await newestPicturesCard("/api/projects/" + encodeURIComponent(here.name), "project-" + here.name),
     h("div", { class: "home-grid" }, shown.map(boxEl)),
     homeEdit && layout.hidden.length ? h("div", { class: "row small", style: "gap:8px;flex-wrap:wrap" }, h("span", { class: "muted" }, "Hidden:"),
       layout.hidden.map((k) => h("button", { class: "small", onclick: () => saveHomeLayout({ ...layout, hidden: layout.hidden.filter((x) => x !== k) }) }, "Show " + names[k]))) : "",

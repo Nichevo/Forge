@@ -72,6 +72,7 @@ pub mod modelcards;
 pub mod models;
 pub mod moments;
 pub mod monitor;
+pub mod newest_pictures;
 pub mod next_ask;
 pub mod noticed;
 pub mod ocr;

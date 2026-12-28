@@ -809,6 +809,7 @@ async function task(id, fresh) {
       return panel ? h("div", { class: "task-grid" }, main, h("div", { class: "task-side" }, panel)) : main;
     })(),
     t.workspace && codeLink(t, running),
+    t.workspace && await newestPicturesCard("/api/tasks/" + id, "task-" + id),
     (t.branch || String(t.batch || "").startsWith("race-")) ? await raceCard(t) : null,
     t.branch && !running && changesSection(t),
     !t.branch && t.workspace && await snapshotSection(t, running),

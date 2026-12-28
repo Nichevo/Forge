@@ -630,6 +630,9 @@ const HELP = {
     "Questions, approvals and choices waiting for you, newest first. The first two have their buttons right here: **Allow** or **Refuse** an action, or answer a question. Press any other line to open it in the Inbox.",
     "**Reminders** you asked for show here when their moment comes. **Ask Forge about it** puts the note in the ask box, **Later…** picks another moment, **Not yet** keeps waiting when Forge took other work for the moment you meant, and **Done** ticks it off. Forge never acts on a reminder by itself.",
   ],
+  "Newest pictures": [
+    "The newest pictures in this folder (PNG, JPEG, WebP, GIF or BMP): screenshots, renders, charts or mockups a task made, or ones you put there. **‹** and **›** leaf through the last twelve; press the picture to open it full size. Forge looks only inside the folder, never your whole home folder or a drive, skips folders like .git and node_modules, and looks through a big folder less often. The pictures stay on this PC.",
+  ],
   "Its suggestions": [
     "Follow-up tasks this task suggested while it worked (at most 3). Tick the ones you want and **Put the ticked ones in the reply box**: they go in as one message you can read and change, and the task carries on with them in the same folder, with what it already knows. Nothing is sent until you press Send; then the ones you picked leave the suggestions. **Start** and **Drop** on each one in the Inbox still work as before.",
   ],

@@ -52,6 +52,7 @@ mod outside_api;
 mod pairing;
 mod pause_all_api;
 mod pccare_api;
+mod pictures_api;
 mod plan_api;
 mod preview_api;
 mod programs_api;
