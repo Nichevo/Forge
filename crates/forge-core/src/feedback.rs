@@ -34,6 +34,15 @@ pub struct FeedbackSettings {
     /// copy of the branch (the changes plus new files, nothing left over),
     /// so work that only passes thanks to leftovers is caught.
     pub fresh_check: bool,
+    /// When a step changed its tests or the check, run the check with those
+    /// files as they were too, and count the tests (`checks/kept.rs`).
+    pub kept_checks: bool,
+    /// Run a failed check again on its own up to three times, to tell a
+    /// busy PC or a flaky test from a real failure (`checks/rerun.rs`).
+    pub rerun_red: bool,
+    /// Number the reviewer's points and have the next try answer each one
+    /// (`findings.rs`).
+    pub answer_points: bool,
     /// Look for an answer's quotations and links in what the run read.
     pub check_sources: bool,
     /// Open a web page the task built or changed, on a phone's and a
@@ -72,6 +81,9 @@ impl Default for FeedbackSettings {
             proof: true,
             guess_check: true,
             fresh_check: true,
+            kept_checks: true,
+            rerun_red: true,
+            answer_points: true,
             check_sources: true,
             check_pages: true,
             read_back: true,

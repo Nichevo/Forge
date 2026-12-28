@@ -5445,3 +5445,98 @@ async fn a_block_out_time_pauses_its_apps_and_keeps_forge_off_the_gpu() {
         .unwrap();
     assert_eq!(r["removed"], true);
 }
+
+/// A task whose check was run again on its own, whose step dropped a test,
+/// and whose reviewer's points were answered, for screenshots:
+/// `FORGE_DEMO_SECS=600 cargo test --test window demo_kept_checks -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore]
+async fn demo_kept_checks_for_screenshots() {
+    use forge_core::store::{NewTask, RunStatus, TaskStatus};
+    let paths = temp_paths("demo-kept");
+    let (base, shared) = start(paths.clone()).await;
+    let mut store = shared.store().unwrap();
+    store
+        .set_project("snowboard-game", None, Some("python -m pytest -q"))
+        .unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "snowboard-game".into(),
+            title: "Add a dodge roll to the snowboarder".into(),
+            kind: Some("code".into()),
+            reviewer: Some("gemma3:27b".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let v = forge_core::review::Verdict {
+        accept: false,
+        reasons: vec![
+            "roll() doesn't slow the rider down while tucked".into(),
+            "There is no test for rolling at zero speed".into(),
+        ],
+        unmet: vec!["The roll lasts 0.4 s".into()],
+    };
+    forge_core::findings::add(&store, task.id, "gemma3:27b", &v).unwrap();
+    let run = store
+        .start_run(task.id, "local", "qwen3:32b", None)
+        .unwrap();
+    forge_core::findings::settle(
+        &store,
+        task.id,
+        run,
+        "## Reviewer's points\n1. fixed: speed drops to 80% while tucked\n2. rejected: test_roll_still covers zero speed already\n",
+        Some(true),
+    )
+    .unwrap();
+    store
+        .add_event(
+            run,
+            "check",
+            &json!({"command": "python -m pytest -q", "passed": true, "output": "", "rerun": {"passes": 3, "runs": 3}}),
+        )
+        .unwrap();
+    let kept = forge_core::checks::kept::Kept {
+        test_files: vec!["tests/test_game.py".into()],
+        tests_before: 4,
+        tests_after: 3,
+        gone: vec!["test_roll_at_top_speed".into()],
+        old_check: Some(forge_core::workspace::CheckResult {
+            command: "python -m pytest -q".into(),
+            passed: false,
+            output: "FAILED tests/test_game.py::test_roll_at_top_speed - assert 9.6 == 8.0\n1 failed, 3 passed in 0.12s".into(),
+        }),
+        ..Default::default()
+    };
+    store
+        .add_event(
+            run,
+            forge_core::checks::kept::EVENT,
+            &serde_json::to_value(&kept).unwrap(),
+        )
+        .unwrap();
+    store
+        .finish_run(
+            run,
+            RunStatus::Succeeded,
+            "Added `roll()` in game.py: the rider tucks and slides for 0.4 s at 80% speed.",
+            None,
+            None,
+        )
+        .unwrap();
+    store.set_task_status(task.id, TaskStatus::Done).unwrap();
+    forge_core::checks::rerun::note(
+        &store,
+        "snowboard-game",
+        "python -m pytest -q",
+        "FAILED tests/test_net.py::test_fetch_scores - TimeoutError: timed out after 5 s",
+    )
+    .unwrap();
+    let _ = &mut store;
+    let token = read_local_token(&paths.data_dir).unwrap();
+    println!("DEMO {base}/#token={token} task {}", task.id);
+    let secs: u64 = std::env::var("FORGE_DEMO_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
+    tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+}

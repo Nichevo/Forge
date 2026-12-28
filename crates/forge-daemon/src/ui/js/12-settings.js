@@ -385,6 +385,20 @@ function wishCard(w) {
       h("button", { class: "small", onclick: act(() => api("POST", `/api/wishes/${encodeURIComponent(w.name)}/dismiss`, {}), "Hidden") }, "Not now")));
 }
 
+// Checks that failed once and then passed every time they ran on their own.
+function flakyList(list) {
+  if (!list.length) return null;
+  return h("div", { class: "flaky-list", style: "margin:10px 0 4px" },
+    h("h3", { style: "margin:14px 0 4px;font-size:1em" }, "Flaky checks"),
+    h("p", { class: "muted small", style: "margin:0 0 6px" }, "These failed, then passed 3 times in a row when Forge ran them again on their own, so the work counted as done. A test that does this often is worth fixing."),
+    list.map((f) => h("div", { class: "row spread small", style: "gap:10px;padding:4px 0;border-top:1px solid var(--line)" },
+      h("div", { class: "grow" },
+        h("div", {}, h("strong", {}, f.project), " ", h("code", {}, f.command)),
+        h("div", { class: "muted" }, (f.times === 1 ? "Once" : f.times + " times") + ", first " + f.first + (f.last !== f.first ? ", last " + f.last : "")),
+        f.sample && h("details", {}, h("summary", { class: "muted" }, "The failure"), h("pre", { class: "mono small" }, f.sample))),
+      h("button", { class: "small", title: "Take it off the list once the test is fixed", onclick: act(() => api("POST", "/api/feedback/flaky/clear", { project: f.project, command: f.command }), "Taken off the list") }, "Fixed"))));
+}
+
 // Settings › Feedback loop.
 async function feedbackSettings() {
   const r = await api("GET", "/api/feedback");
@@ -393,6 +407,9 @@ async function feedbackSettings() {
   const [proof, proofL] = box("Proof before done: models write what \"done\" means first and give evidence for each line", s.proof);
   const [guess, guessL] = box("Run the usual check (cargo test, npm test, pytest, go test) when a project sets none, where the task may run it", s.guess_check);
   const [fresh, freshL] = box("When a check passes, run it again on a fresh copy of the task's branch (git projects), so leftovers can't make it pass", s.fresh_check !== false);
+  const [kept, keptL] = box("When a step changes its tests or the check, run the check with those files as they were too, and count the tests", s.kept_checks !== false, "Fewer tests, or old tests that fail on the new code, hand the work back once; after that the task tells you to look");
+  const [rerun, rerunL] = box("When a check fails, run it again on its own up to 3 times, to tell a busy PC or a flaky test from a real failure", s.rerun_red !== false, "Not for checks that took over 5 minutes, or failures such as code that doesn't build");
+  const [points, pointsL] = box("Number the reviewer's points and have the next try answer each one: fixed, rejected with a reason, or later", s.answer_points !== false);
   const [cites, citesL] = box("Look for an answer's quotations and links in what the task read, and send back any that aren't there", s.check_sources !== false);
   const [pages, pagesL] = box("Open a web page the task built or changed, on a phone's and a desktop's width, light and dark, before it counts as done", s.check_pages !== false);
   const [docs, docsL] = box("Read a document the task wrote back from its file and compare it with what you asked", s.read_back !== false, "The comparing model sees only your request and the file, never what the working model said about it");
@@ -407,7 +424,8 @@ async function feedbackSettings() {
   const always = r.skills.map((k) => { const c = h("input", { type: "checkbox", checked: s.always.includes(k) }); c.dataset.skill = k; return c; });
   return h("div", { class: "card" },
     h("h3", { style: "margin-top:0" }, "Inside a task"),
-    proofL, guessL, freshL, citesL, pagesL, docsL, nextL, lastL, gapsL,
+    proofL, guessL, freshL, keptL, rerunL, pointsL, citesL, pagesL, docsL, nextL, lastL, gapsL,
+    flakyList(r.flaky || []),
     h("h3", { style: "margin-top:18px" }, "Across tasks"),
     lbL, lessonsL, factsL,
     h("h3", { style: "margin-top:18px" }, "Asking Claude"),
@@ -418,7 +436,7 @@ async function feedbackSettings() {
     h("div", { class: "row small", style: "gap:14px;flex-wrap:wrap" }, always.map((c) => h("label", { class: "row", style: "gap:6px" }, c, c.dataset.skill))),
     h("div", { class: "row", style: "margin-top:12px" },
       h("button", { class: "primary", onclick: act(() => api("POST", "/api/feedback/settings", {
-        proof: proof.checked, guess_check: guess.checked, fresh_check: fresh.checked, check_sources: cites.checked, check_pages: pages.checked, read_back: docs.checked, keep_facts: facts.checked, next_ask: next.checked, last_try: last.checked, tool_gaps: gaps.checked,
+        proof: proof.checked, guess_check: guess.checked, fresh_check: fresh.checked, kept_checks: kept.checked, rerun_red: rerun.checked, answer_points: points.checked, check_sources: cites.checked, check_pages: pages.checked, read_back: docs.checked, keep_facts: facts.checked, next_ask: next.checked, last_try: last.checked, tool_gaps: gaps.checked,
         lookback: lb.checked, lessons: lessons.checked, ask_claude: ask.checked,
         low_score: Number(low.value) || 6, always: always.filter((c) => c.checked).map((c) => c.dataset.skill),
       }), "Saved") }, "Save")));
