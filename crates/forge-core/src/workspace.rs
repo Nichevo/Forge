@@ -193,7 +193,7 @@ pub async fn prepare(
 }
 
 /// The result of a project's check command.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
 pub struct CheckResult {
     pub command: String,
     pub passed: bool,

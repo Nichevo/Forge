@@ -1,7 +1,12 @@
 //! Done means checked. Which check a finished step gets, where it runs (the
 //! task's container or this PC), a second run on a fresh copy of a git
 //! branch so leftovers can't make it pass, and the files a step was
-//! expected to leave behind.
+//! expected to leave behind. A failed check runs again on its own to tell
+//! busy from broken (`rerun.rs`), and a step that changed its tests or
+//! check is checked against the old ones too (`kept.rs`).
+
+pub mod kept;
+pub mod rerun;
 
 use std::path::{Path, PathBuf};
 
