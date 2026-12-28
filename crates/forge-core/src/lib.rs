@@ -35,6 +35,7 @@ pub mod docs_meaning;
 pub mod editor;
 pub mod epic_budget;
 pub mod epics;
+pub mod eta;
 pub mod events;
 pub mod everyday;
 pub mod explain;

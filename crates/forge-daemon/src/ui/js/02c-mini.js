@@ -81,7 +81,7 @@ function miniSummary(prefs) {
     needs ? miniLink("/inbox", { class: "mini-needs" }, h("b", {}, needs === 1 ? "1 thing waits for you" : needs + " things wait for you"), h("span", { class: "muted small" }, "Open")) : "",
     running.length ? running.slice(0, 2).map((x) => miniLink("/tasks/" + x.task_id, { class: "mini-row" },
       h("span", { class: "mini-dot run" }), h("span", { class: "mini-text" }, h("b", {}, "#" + x.task_id + " " + x.title),
-        h("span", { class: "muted small" }, x.paused ? "Paused while Forge steps aside" : x.step ? x.step + (x.steps ? " · step " + x.steps : "") : "Starting…"))))
+        h("span", { class: "muted small" }, x.paused ? "Paused while Forge steps aside" : x.step ? x.step + (x.steps ? " · step " + x.steps : "") : "Starting…", x.eta && !x.paused ? [" · ", etaLabel(x.eta)] : ""))))
       : h("div", { class: "mini-row muted small" }, h("span", { class: "mini-dot" }), s.on_hold ? "Nothing running: new tasks are on hold." : "Nothing running." + (s.queued ? " " + s.queued + " queued." : "")),
     running.length > 2 ? h("div", { class: "muted small" }, "And " + (running.length - 2) + " more running.") : "",
     toRead.map((t) => miniLink("/tasks/" + t.id, { class: "mini-row" },

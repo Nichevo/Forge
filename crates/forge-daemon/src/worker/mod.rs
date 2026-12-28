@@ -68,6 +68,26 @@ impl RunHooks for DaemonHooks {
                 t.context = data["used"].as_u64().zip(data["window"].as_u64());
             }
         }
+        if kind == "checklist" {
+            if let Some((t, _)) = self.shared.running.locked().get_mut(&self.task_id) {
+                t.saw_checklist(data);
+            }
+        }
+        if kind == "progress" {
+            if let Some((t, _)) = self.shared.running.locked().get_mut(&self.task_id) {
+                if let Some(p) = data["percent"].as_f64() {
+                    t.percent =
+                        Some(((p / 100.0).clamp(0.0, 0.99), t.clock.active().as_secs_f64()));
+                }
+                if let Some(doing) = data["doing"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                {
+                    t.step = Some(forge_core::tools::truncate_middle(doing, 160));
+                }
+            }
+        }
         if kind == "decision" {
             if let Some((t, _)) = self.shared.running.locked().get_mut(&self.task_id) {
                 let action = data["action"].as_str().unwrap_or("").trim();
@@ -543,6 +563,11 @@ fn start(
     if let Some(run) = task.resume_run {
         opts.resume_from = Some((run, None));
     }
+    // How long tasks like it took before, for its time-left guess.
+    let typical_secs = shared
+        .store()
+        .ok()
+        .and_then(|s| forge_core::eta::typical(&s, &task.kind, &model));
     let info = RunningTask {
         task_id: task.id,
         title: task.title.clone(),
@@ -558,6 +583,10 @@ fn start(
         clock: Arc::new(crate::RunClock::default()),
         paused: None,
         waiting: false,
+        typical_secs,
+        plan: None,
+        percent: None,
+        eta: None,
     };
     let clock = info.clock.clone();
     let sh = shared.clone();

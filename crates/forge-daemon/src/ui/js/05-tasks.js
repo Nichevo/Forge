@@ -973,6 +973,7 @@ function workingNow(t, d) {
       h("div", { class: "wn-label" }, "Working now"),
       h("div", { class: "wn-step" }, now.step || "Thinking…"),
       h("div", { class: "muted small" }, [now.steps ? now.steps + (now.steps === 1 ? " step" : " steps") : "", now.started_at && "started " + ago(now.started_at)].filter(Boolean).join(" · ")),
+      now.eta && h("div", { class: "wn-eta" }, etaLabel(now.eta), h("div", { class: "wn-bar" + (now.eta.over ? " over" : "") }, h("div", { style: `width:${Math.max(2, Math.round(100 * (now.eta.share || 0)))}%` }))),
       contextGauge(now.context)),
     items.length > 0 && h("div", { style: now ? "margin-top:12px" : "" },
       h("div", { class: "wn-label" }, "Its checklist", h("span", { class: "muted" }, " · " + done + " of " + items.length + " done")),

@@ -753,7 +753,7 @@ pub(super) async fn get_task(
         .map(|(t, _)| {
             (
                 Some(t.live.clone()),
-                json!({"step": t.step, "steps": t.steps, "context": t.context, "started_at": t.started_at}),
+                json!({"step": t.step, "steps": t.steps, "context": t.context, "started_at": t.started_at, "eta": t.eta()}),
             )
         })
         .unwrap_or((None, Value::Null));

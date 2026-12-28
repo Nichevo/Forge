@@ -631,6 +631,7 @@ const HELP = {
   ],
   "Working now": [
     "What is running on each PC now, with the step it is on and its model, then the next few queued tasks and what each waits for. **Board** shows the same by place, and lets you move waiting work to another PC.",
+    "**About 12 min left** is a guess. It rests on how far the model says it is (trusted from 20% on), the pace of the checklist lines it finished, and how long the last 15 tasks of the same kind on the same model took. Early on the past tasks count most. It turns amber as **taking longer than usual** once the task runs past it, and shows nothing when Forge has nothing to go on. An epic's page adds up its steps still to come the same way.",
   ],
   "Results to read": [
     "Work that finished since you last looked. Press one to open it; it leaves this list once opened, or when you press **File away**. **Mark unread** on a task's page puts it back.",
