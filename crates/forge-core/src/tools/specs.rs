@@ -77,7 +77,9 @@ pub fn checklist_spec() -> ToolSpec {
                 "state":{"type":"string","enum":["todo","doing","done"]},
                 "evidence":{"type":"string","description":"For a line marked done: what shows it is done, such as the command you ran and what it printed, or the file you read and what it showed."}},"required":["text"]}},
             "note":{"type":"string","description":"Optional: one line for the person on what you just found, decided or are stuck on."},
-            "note_kind":{"type":"string","enum":["progress","found","decided","stuck"],"description":"What the note is. A decision can be corrected by the person."}},
+            "note_kind":{"type":"string","enum":["progress","found","decided","stuck"],"description":"What the note is. A decision can be corrected by the person."},
+            "percent":{"type":"integer","minimum":0,"maximum":99,"description":"Optional: how far through the whole task you are, 0 to 99, when the lines are not the same size. Forge shows the person how long is left from it."},
+            "doing":{"type":"string","description":"Optional: what you are doing now, at most 8 words, e.g. \"reading the error logs\"."}},
             "required":["items"]}),
     )
 }

@@ -2078,6 +2078,10 @@ pub async fn run_task<H: RunHooks>(
                                             )?;
                                         }
                                         hooks.event("checklist", &items);
+                                        if let Some(p) = crate::eta::said_progress(&call.arguments)
+                                        {
+                                            hooks.event("progress", &p);
+                                        }
                                         last_checklist = Some(items.clone());
                                         "Checklist updated; the person sees it live.".to_string()
                                     }
