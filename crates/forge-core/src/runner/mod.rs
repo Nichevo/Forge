@@ -422,6 +422,8 @@ pub async fn run_task<H: RunHooks>(
     };
     if let Some(w) = ws.as_ref() {
         crate::history::prune(&env.data_dir, 30);
+        // Old tests put back for a check that was cut short go away first.
+        crate::checks::kept::recover(&w.path);
         if let Some(why) = crate::history::before_run(&env.data_dir, &w.path, &step_meta).await {
             store.add_event(run_id, "note", &json!({ "history": why }))?;
         }
@@ -2552,10 +2554,16 @@ pub async fn run_task<H: RunHooks>(
                 )?;
                 hand_back_unshown(store, &task, &shown.report, &mut outcome)?;
             }
+            // The answers to the reviewer's earlier points.
+            if fb.answer_points && outcome == Outcome::Done {
+                done::settle_points(store, &env.data_dir, &task, ws.as_ref(), run_id, &content)
+                    .await?;
+            }
             // 1. The project's own check, 2. the alignment review by a
             // different model, 3. commit, merge and push as far as allowed.
             check = Box::pin(final_check(
                 store,
+                &env.data_dir,
                 &task,
                 ws.as_ref(),
                 &fb,
@@ -2576,6 +2584,7 @@ pub async fn run_task<H: RunHooks>(
                 &notes,
                 &content,
                 &prompts.review.text,
+                fb.answer_points,
                 hooks,
                 run_id,
                 &mut outcome,

@@ -9,6 +9,7 @@ use super::*;
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn final_check<H: RunHooks>(
     store: &mut Store,
+    data_dir: &Path,
     task: &Task,
     ws: Option<&Workspace>,
     fb: &crate::feedback::FeedbackSettings,
@@ -69,10 +70,12 @@ pub(super) async fn final_check<H: RunHooks>(
     };
     hooks.event("check", &json!({"command": cmd, "guessed": is_guess}));
     // It passed just now, as the model finished: no need to run it twice.
+    let started = std::time::Instant::now();
     let mut c = match checked_in_run.filter(|c| c.command == cmd) {
         Some(c) => c,
         None => Box::pin(crate::checks::run_where(toolbox, &w.path, &cmd)).await,
     };
+    let first_took = started.elapsed();
     // Passing in the task's folder may lean on leftovers: run it again on
     // a fresh copy of the branch.
     let mut fresh_failed = false;
@@ -103,10 +106,30 @@ pub(super) async fn final_check<H: RunHooks>(
             }
         }
     }
+    // Busy or broken: a failure is run again on its own before it counts.
+    let rerun = if !c.passed
+        && !fresh_failed
+        && fb.rerun_red
+        && first_took < crate::checks::rerun::MAX_FIRST
+        && crate::checks::rerun::worth_rerunning(&c.output)
+    {
+        Some(rerun_check(store, task, toolbox, hooks, w, &mut c).await?)
+    } else {
+        None
+    };
     let mut data = serde_json::to_value(&c)?;
     data["guessed"] = json!(is_guess);
     data["fresh_failed"] = json!(fresh_failed);
+    data["rerun"] = json!(rerun);
     store.add_event(run_id, "check", &data)?;
+    // A passing check that the step changed the tests of, or the check
+    // itself, is run with the old files too.
+    if c.passed && fb.kept_checks {
+        kept_check(
+            store, data_dir, task, toolbox, hooks, run_id, w, &cmd, outcome,
+        )
+        .await?;
+    }
     // A guessed check may have failed before the task began: it hands back
     // once, then only says so (and no longer counts against the model).
     let handed_before = is_guess
@@ -116,10 +139,14 @@ pub(super) async fn final_check<H: RunHooks>(
             .any(|n| n.kind == "hand-back" && n.body.contains(GUESSED_CHECK));
     if !c.passed && !handed_before {
         *outcome = Outcome::HandedBack(format!(
-            "the check `{}`{} failed:\n{}",
+            "the check `{}`{} failed:\n{}{}",
             c.command,
             if is_guess { GUESSED_CHECK } else { "" },
-            c.output
+            c.output,
+            rerun
+                .as_ref()
+                .map(|r| format!("\n{}", r.words()))
+                .unwrap_or_default()
         ));
     } else if !c.passed {
         store.add_note(
@@ -131,6 +158,140 @@ pub(super) async fn final_check<H: RunHooks>(
         return Ok(None);
     }
     Ok(Some(c))
+}
+
+/// Read this try's answers to the reviewer's points that wait for one, and
+/// say in the conversation what they came to.
+pub(super) async fn settle_points(
+    store: &mut Store,
+    data_dir: &Path,
+    task: &Task,
+    ws: Option<&Workspace>,
+    run_id: i64,
+    reply: &str,
+) -> Result<()> {
+    if !crate::findings::load(store, task.id)?
+        .iter()
+        .any(|p| p.answer.is_none())
+    {
+        return Ok(());
+    }
+    // Only coding work on a branch needs a changed file to call a point
+    // fixed: an answer's wording is fixed in the answer itself.
+    let changed = match ws.filter(|w| w.branch.is_some()) {
+        Some(w) => Some(step_changed(data_dir, &w.path).await),
+        None => None,
+    };
+    if let Some(r) = crate::findings::settle(store, task.id, run_id, reply, changed)? {
+        store.add_event(run_id, crate::findings::EVENT, &serde_json::to_value(&r)?)?;
+        store.add_note(task.id, "forge", "message", &r.words())?;
+    }
+    Ok(())
+}
+
+/// Whether this step changed any files, by the step history. Counted as
+/// changed when the history can't tell.
+async fn step_changed(data_dir: &Path, folder: &Path) -> bool {
+    let Some(h) = crate::history::History::open(data_dir, folder) else {
+        return true;
+    };
+    let Some(tip) = h.tip().await else {
+        return true;
+    };
+    match h.now().await {
+        Ok(now) => h.files(&tip, &now).await.map_or(true, |f| !f.is_empty()),
+        Err(_) => true,
+    }
+}
+
+/// Run a failed check again on its own, up to three times, stopping at the
+/// first failure. Passing every time makes it count as passed, as flaky.
+async fn rerun_check<H: RunHooks>(
+    store: &mut Store,
+    task: &Task,
+    toolbox: &Toolbox,
+    hooks: &mut H,
+    w: &Workspace,
+    c: &mut CheckResult,
+) -> Result<crate::checks::rerun::Rerun> {
+    use crate::checks::rerun::{self, Rerun, RUNS};
+    hooks.event("check", &json!({"command": c.command, "rerun": RUNS}));
+    let mut r = Rerun { passes: 0, runs: 0 };
+    while r.runs < RUNS {
+        r.runs += 1;
+        let again = Box::pin(crate::checks::run_where(toolbox, &w.path, &c.command)).await;
+        if !again.passed {
+            break;
+        }
+        r.passes += 1;
+    }
+    if r.flaky() {
+        let first = std::mem::take(&mut c.output);
+        rerun::note(store, &task.project, &c.command, &first)?;
+        c.passed = true;
+        c.output = format!("{}\n\nThe first run's failure:\n{first}", r.words());
+        store.add_note(
+            task.id,
+            "forge",
+            "message",
+            &format!(
+                "`{}` failed once and then passed {RUNS} times in a row on its own, so it counts as passed. It looks flaky, or upset by a busy PC; it is listed under Settings › Feedback loop › Flaky checks.",
+                c.command
+            ),
+        )?;
+    }
+    Ok(r)
+}
+
+/// What the step did to its tests and check, kept as an event. Loosened
+/// ones hand back once; the second time you are told to look.
+#[allow(clippy::too_many_arguments)]
+async fn kept_check<H: RunHooks>(
+    store: &mut Store,
+    data_dir: &Path,
+    task: &Task,
+    toolbox: &Toolbox,
+    hooks: &mut H,
+    run_id: i64,
+    w: &Workspace,
+    cmd: &str,
+    outcome: &mut Outcome,
+) -> Result<()> {
+    use crate::checks::kept;
+    let since = store
+        .get_run(run_id)?
+        .map_or(std::time::SystemTime::UNIX_EPOCH, |r| r.started_at.into());
+    let k = match kept::look(data_dir, &w.path, cmd, since, toolbox).await {
+        Ok(Some(k)) => k,
+        Ok(None) => return Ok(()),
+        Err(e) => {
+            store.add_event(run_id, "note", &json!({"kept_error": format!("{e:#}")}))?;
+            return Ok(());
+        }
+    };
+    hooks.event(kept::EVENT, &json!({"loosened": k.loosened()}));
+    store.add_event(run_id, kept::EVENT, &serde_json::to_value(&k)?)?;
+    if !k.loosened() || *outcome != Outcome::Done {
+        return Ok(());
+    }
+    let before = store
+        .list_notes(task.id)?
+        .iter()
+        .any(|n| n.kind == "hand-back" && n.body.contains(kept::MARK));
+    if before {
+        store.add_note(
+            task.id,
+            "forge",
+            "message",
+            &format!(
+                "This step changed its tests or check again. Look at what changed before you rely on it or merge it:\n{}",
+                k.findings().join("\n")
+            ),
+        )?;
+    } else {
+        *outcome = Outcome::HandedBack(k.hand_back(cmd));
+    }
+    Ok(())
 }
 
 /// The alignment review by a different model, when the task names a
@@ -145,6 +306,7 @@ pub(super) async fn alignment_review<H: RunHooks>(
     notes: &[Note],
     content: &str,
     review_prompt: &str,
+    number_points: bool,
     hooks: &mut H,
     run_id: i64,
     outcome: &mut Outcome,
@@ -168,13 +330,20 @@ pub(super) async fn alignment_review<H: RunHooks>(
                 _ => None,
             };
             hooks.event("review", &json!({"reviewer": reviewer}));
+            // Its earlier points and the answers, to check with the work.
+            let earlier = if number_points {
+                crate::findings::for_reviewer(&crate::findings::load(store, task.id)?)
+            } else {
+                String::new()
+            };
+            let content = format!("{content}{earlier}");
             match review::review(
                 backend,
                 reviewer,
                 model,
                 task,
                 notes,
-                content,
+                &content,
                 changes.as_deref(),
                 review_prompt,
             )
@@ -182,7 +351,15 @@ pub(super) async fn alignment_review<H: RunHooks>(
             {
                 Ok(v) => {
                     store.add_event(run_id, "review", &serde_json::to_value(&v)?)?;
-                    if !v.accept {
+                    let points = if !v.accept && number_points {
+                        crate::findings::add(store, task.id, reviewer, &v)?
+                    } else {
+                        Vec::new()
+                    };
+                    if !v.accept && !points.is_empty() {
+                        *outcome =
+                            Outcome::HandedBack(crate::findings::hand_back(reviewer, &points));
+                    } else if !v.accept {
                         let mut why = v.reasons.join("; ");
                         if !v.unmet.is_empty() {
                             why.push_str(&format!(" Not met: {}", v.unmet.join("; ")));

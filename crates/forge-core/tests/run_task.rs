@@ -2213,3 +2213,282 @@ async fn a_file_attached_to_your_answer_reaches_the_run_that_carries_on() {
         assert_eq!(later.matches("The person attached:").count(), 1);
     }
 }
+
+/// A check that fails the first `fails` times it runs, then passes.
+#[cfg(unix)]
+fn fails_then_passes(fails: u32) -> String {
+    format!("n=$(cat .runs 2>/dev/null || echo 0); n=$((n+1)); echo $n > .runs; [ $n -gt {fails} ]")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_check_that_passes_when_run_alone_counts_as_flaky() {
+    // The in-run check and the final check fail; run alone three more
+    // times it passes, so it counts as passed and is listed as flaky.
+    let (url, _seen) = scripted_server(vec![
+        ("application/x-ndjson", final_chunk("Done")),
+        (
+            "application/x-ndjson",
+            final_chunk("It was failing before."),
+        ),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("flaky");
+    let project_dir = temp_dir("flaky-project");
+    let mut store = Store::open_in_memory().unwrap();
+    store
+        .set_project(
+            "p",
+            Some(&project_dir.to_string_lossy()),
+            Some(&fails_then_passes(2)),
+        )
+        .unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: "Tidy it".into(),
+            profile: Some("read-only".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let c = report.check.unwrap();
+    assert!(c.passed);
+    assert!(c.output.contains("passed 3 times in a row"), "{}", c.output);
+    assert_eq!(
+        std::fs::read_to_string(project_dir.join(".runs"))
+            .unwrap()
+            .trim(),
+        "5"
+    );
+    let flaky = forge_core::checks::rerun::list(&store).unwrap();
+    assert_eq!(flaky.len(), 1);
+    assert_eq!(flaky[0].project, "p");
+    let notes = store.list_notes(task.id).unwrap();
+    assert!(notes.iter().any(|n| n.body.contains("counts as passed")));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_check_that_fails_again_alone_is_handed_back_as_real() {
+    let (url, _seen) = scripted_server(vec![
+        ("application/x-ndjson", final_chunk("Done")),
+        (
+            "application/x-ndjson",
+            final_chunk("It was failing before."),
+        ),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("real-red");
+    let project_dir = temp_dir("real-red-project");
+    let mut store = Store::open_in_memory().unwrap();
+    // Passes only on the fourth run: the second rerun still fails.
+    store
+        .set_project(
+            "p",
+            Some(&project_dir.to_string_lossy()),
+            Some(&fails_then_passes(3)),
+        )
+        .unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: "Tidy it".into(),
+            profile: Some("read-only".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    let Outcome::HandedBack(why) = &report.outcome else {
+        panic!("{report:?}");
+    };
+    assert!(
+        why.contains("passed 0 of 1") || why.contains("failure is real"),
+        "{why}"
+    );
+    assert!(forge_core::checks::rerun::list(&store).unwrap().is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_step_that_drops_tests_is_handed_back_once() {
+    // The check passes with one test and fails with the two there were
+    // before: the old tests are run on the new code and counted.
+    let new_tests = "def test_a():\n    assert True\n";
+    let (url, _seen) = scripted_server(vec![
+        (
+            "application/x-ndjson",
+            tool_chunk(
+                "write_file",
+                serde_json::json!({"path":"tests/test_a.py","content":new_tests}),
+            ),
+        ),
+        (
+            "application/x-ndjson",
+            final_chunk("Done, the check passes."),
+        ),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("kept");
+    let project_dir = temp_dir("kept-project");
+    std::fs::create_dir_all(project_dir.join("tests")).unwrap();
+    std::fs::write(
+        project_dir.join("tests/test_a.py"),
+        "def test_a():\n    assert True\n\ndef test_b():\n    assert slow()\n",
+    )
+    .unwrap();
+    let mut store = Store::open_in_memory().unwrap();
+    store
+        .set_project(
+            "p",
+            Some(&project_dir.to_string_lossy()),
+            Some("test $(grep -c 'def test' tests/test_a.py) -le 1"),
+        )
+        .unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: "Make the check pass".into(),
+            profile: Some("coder".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let report = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    let Outcome::HandedBack(why) = &report.outcome else {
+        panic!("{report:?}");
+    };
+    assert!(why.contains(forge_core::checks::kept::MARK), "{why}");
+    assert!(why.contains("2 before this step, 1 now"), "{why}");
+    assert!(why.contains("test_b"), "{why}");
+    assert!(
+        why.contains("The check fails with the tests as they were"),
+        "{why}"
+    );
+    // The step's own file is back in place.
+    assert_eq!(
+        std::fs::read_to_string(project_dir.join("tests/test_a.py")).unwrap(),
+        new_tests
+    );
+    assert!(!project_dir.join(".forge/kept-backup").exists());
+    let events = store.list_events(report.run_id).unwrap();
+    let kept = events
+        .iter()
+        .find(|e| e.kind == forge_core::checks::kept::EVENT)
+        .expect("the finding is kept");
+    assert_eq!(kept.data["tests_before"], 2);
+    assert_eq!(kept.data["old_check"]["passed"], false);
+}
+
+#[tokio::test]
+async fn every_reviewer_point_gets_an_answer() {
+    let reply = |text: &str| {
+        format!(
+            "{}",
+            serde_json::json!({"message":{"role":"assistant","content":text},"done":true})
+        )
+    };
+    let (url, seen) = scripted_server(vec![
+        ("application/x-ndjson", final_chunk("Here is the summary.")),
+        (
+            "application/json",
+            reply(r#"{"verdict":"hand_back","reasons":["Totals are in USD","No source for the 2025 figure"],"unmet":[]}"#),
+        ),
+        (
+            "application/x-ndjson",
+            final_chunk("Here is the summary in NZD.\n\n## Reviewer's points\n1. fixed: totals now in NZD\n"),
+        ),
+        (
+            "application/json",
+            reply(r#"{"verdict":"accept","reasons":["fine"],"unmet":[]}"#),
+        ),
+    ])
+    .await;
+    let client = backend("local", BackendKind::Ollama, &url);
+    let mut env = Env::ephemeral();
+    env.data_dir = temp_dir("points");
+    let mut store = Store::open_in_memory().unwrap();
+    let task = store
+        .add_task(&NewTask {
+            project: "p".into(),
+            title: "Sum up the costs".into(),
+            reviewer: Some("r".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let first = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    let Outcome::HandedBack(why) = &first.outcome else {
+        panic!("{first:?}");
+    };
+    assert!(why.contains("1. Totals are in USD"), "{why}");
+    assert!(why.contains("2. No source for the 2025 figure"), "{why}");
+    let second = run_task(
+        &mut store,
+        &env,
+        &client,
+        task.id,
+        &RunOptions::new("m"),
+        &mut Unattended(|_: &str| {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(second.outcome, Outcome::Done, "{second:?}");
+    let points = forge_core::findings::load(&store, task.id).unwrap();
+    assert_eq!(points[0].answer.as_ref().unwrap().counts, "fixed");
+    assert_eq!(
+        points[1].answer.as_ref().unwrap().why.as_deref(),
+        Some("not answered")
+    );
+    let notes = store.list_notes(task.id).unwrap();
+    assert!(notes
+        .iter()
+        .any(|n| n.body == "Reviewer's points: 1 fixed, 1 still open."));
+    let requests = seen.lock().unwrap().clone();
+    assert!(
+        requests[2].contains("Reviewer's points"),
+        "the next try is told how to answer"
+    );
+    assert!(requests[3].contains("Your earlier points and the answers"));
+}
