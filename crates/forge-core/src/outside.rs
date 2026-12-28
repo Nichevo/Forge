@@ -20,6 +20,20 @@ pub const DONE_KEPT_MINUTES: i64 = 120;
 pub const FORGOTTEN_HOURS: i64 = 12;
 /// At most this many on the board; the oldest go first.
 pub const MAX_ON_BOARD: usize = 40;
+/// A tool that says what it does at each step (Claude Code with Forge's
+/// tool hooks) and has said nothing for this long while working is shown
+/// as quiet: it may have been closed without saying so.
+pub const QUIET_MINUTES: i64 = 20;
+/// And taken off the board after this long without a word.
+pub const QUIET_GONE_HOURS: i64 = 3;
+
+/// Words that say a session has ended: it leaves the board at once.
+fn is_ended(state: &str) -> bool {
+    matches!(
+        state.trim().to_ascii_lowercase().as_str(),
+        "ended" | "end" | "closed" | "exit" | "exited" | "gone"
+    )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -66,6 +80,12 @@ pub struct ReportIn {
     /// Tells apart two sessions of the same tool (e.g. a session id).
     #[serde(default)]
     pub session: String,
+    /// The step it is on now, e.g. "Editing main.rs".
+    #[serde(default)]
+    pub doing: String,
+    /// Helpers it started (+1) or that finished (-1) with this report.
+    #[serde(default)]
+    pub helpers: i32,
 }
 
 /// One tool on the board.
@@ -80,6 +100,14 @@ pub struct Report {
     pub at: DateTime<Utc>,
     /// When it came into the state it is in.
     pub since: DateTime<Utc>,
+    /// The step it is on now, when it says (empty when not working).
+    pub doing: String,
+    /// Helpers (subagents) at work for it now.
+    pub helpers: u32,
+    /// It says what it does at each step, so silence means something.
+    pub detailed: bool,
+    /// Working, but no word for this many minutes: it may have closed.
+    pub quiet_minutes: Option<i64>,
 }
 
 #[derive(Debug, Default)]
@@ -111,7 +139,12 @@ impl Board {
         if tool.is_empty() {
             bail!("say which tool this is (tool), e.g. \"Claude Code\"");
         }
-        let Some(state) = State::parse(&r.state) else {
+        let ended = is_ended(&r.state);
+        let Some(state) = (if ended {
+            Some(State::Done)
+        } else {
+            State::parse(&r.state)
+        }) else {
             bail!(
                 "state must be working, waiting or done, not \"{}\"",
                 clean(&r.state, 30)
@@ -138,6 +171,20 @@ impl Board {
             (n, Some(p)) if n.is_empty() && p.state == state => p.note.clone(),
             (n, _) => n,
         };
+        let doing = clean(&r.doing, 120);
+        // Helpers end with the turn: a finished one has none.
+        let helpers = match state {
+            State::Done => 0,
+            _ => (i64::from(prev.map_or(0, |p| p.helpers)) + i64::from(r.helpers)).max(0) as u32,
+        };
+        let doing = match (state, doing.is_empty(), prev) {
+            (State::Done, _, _) => String::new(),
+            (_, false, _) => doing,
+            (_, true, Some(p)) if p.state != State::Done => p.doing.clone(),
+            _ => String::new(),
+        };
+        let detailed =
+            !r.doing.trim().is_empty() || r.helpers != 0 || prev.is_some_and(|p| p.detailed);
         let rep = Report {
             key: key.clone(),
             tool,
@@ -146,7 +193,16 @@ impl Board {
             folder,
             at: now,
             since,
+            doing,
+            helpers,
+            detailed,
+            quiet_minutes: None,
         };
+        if ended {
+            // Closed: off the board now rather than "working" for hours.
+            self.map.remove(&key);
+            return Ok((rep, false));
+        }
         self.map.insert(key, rep.clone());
         self.tidy(now);
         Ok((rep, turned_waiting))
@@ -156,6 +212,9 @@ impl Board {
     fn tidy(&mut self, now: DateTime<Utc>) {
         self.map.retain(|_, r| {
             now - r.at < Duration::hours(FORGOTTEN_HOURS)
+                && !(r.detailed
+                    && r.state == State::Working
+                    && now - r.at >= Duration::hours(QUIET_GONE_HOURS))
                 && !(r.state == State::Done
                     && now - r.since >= Duration::minutes(DONE_KEPT_MINUTES))
         });
@@ -177,6 +236,11 @@ impl Board {
     pub fn list(&mut self, now: DateTime<Utc>) -> Vec<Report> {
         self.tidy(now);
         let mut v: Vec<Report> = self.map.values().cloned().collect();
+        for r in &mut v {
+            let silent = (now - r.at).num_minutes();
+            r.quiet_minutes = (r.detailed && r.state == State::Working && silent >= QUIET_MINUTES)
+                .then_some(silent);
+        }
         let rank = |s: State| match s {
             State::Waiting => 0,
             State::Working => 1,
@@ -212,7 +276,58 @@ mod tests {
             note: note.into(),
             folder: folder.into(),
             session: String::new(),
+            ..Default::default()
         }
+    }
+
+    #[test]
+    fn says_what_it_does_counts_helpers_and_leaves_when_closed() {
+        let mut b = Board::default();
+        let t0 = Utc::now();
+        let step = |doing: &str, helpers: i32| ReportIn {
+            tool: "Claude Code".into(),
+            state: "working".into(),
+            folder: "C:/p".into(),
+            doing: doing.into(),
+            helpers,
+            ..Default::default()
+        };
+        b.report(
+            &r("Claude Code", "working", "Fix the login bug", "C:/p"),
+            t0,
+        )
+        .unwrap();
+        let (rep, _) = b.report(&step("Editing main.rs", 0), t0).unwrap();
+        assert_eq!(rep.doing, "Editing main.rs");
+        assert_eq!(
+            rep.note, "Fix the login bug",
+            "the prompt stays as its note"
+        );
+        b.report(&step("Started a helper", 1), t0).unwrap();
+        let (rep, _) = b.report(&step("Started a helper", 1), t0).unwrap();
+        assert_eq!(rep.helpers, 2);
+        let (rep, _) = b.report(&step("", -1), t0).unwrap();
+        assert_eq!(rep.helpers, 1);
+        assert_eq!(
+            rep.doing, "Started a helper",
+            "a helper ending keeps the step"
+        );
+        // Quiet after 20 minutes, gone after 3 hours.
+        let l = b.list(t0 + Duration::minutes(25));
+        assert_eq!(l[0].quiet_minutes, Some(25));
+        assert!(b.list(t0 + Duration::hours(4)).is_empty());
+        // A finished turn has no helpers and no step.
+        b.report(&step("Reading a.rs", 1), t0).unwrap();
+        let (rep, _) = b.report(&r("Claude Code", "done", "", "C:/p"), t0).unwrap();
+        assert_eq!((rep.helpers, rep.doing.as_str()), (0, ""));
+        // Closing the session takes it off at once.
+        b.report(&r("Claude Code", "ended", "", "C:/p"), t0)
+            .unwrap();
+        assert!(b.list(t0).is_empty());
+        // Reports without steps keep the old 12 hours.
+        b.report(&r("My script", "working", "", "C:/q"), t0)
+            .unwrap();
+        assert_eq!(b.list(t0 + Duration::hours(4))[0].quiet_minutes, None);
     }
 
     #[test]

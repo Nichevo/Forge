@@ -38,7 +38,8 @@ const HELP = {
   // Settings › Other AI tools
   "Other AI tools": [
     "**Connect** adds Forge to a tool's list of MCP servers, so it can hand Forge jobs for your local models (`forge_run`), run your saved tools and read your house rules. Forge copies the tool's settings file to its data folder (connect-backups) first, and **Disconnect** takes out only what Forge added.",
-    "For Claude Code, Connect can also add three hooks: when you send a prompt it reports **working**, when it stops to ask you **waiting**, and when it finishes **done**. A waiting tool shows on Home under Needs you, rings the chime and lights the tray dot.",
+    "For Claude Code, Connect can also add hooks: when you send a prompt it reports **working**, when it stops to ask you **waiting**, and when it finishes **done**. A waiting tool shows on Home under Needs you, rings the chime and lights the tray dot.",
+    "The hooks also say each step it takes (**Editing main.rs**, **Running cargo test**) and how many helpers (subagents) it has at work, and when you close Claude Code it leaves the list at once. One that says nothing for 20 minutes while working shows as **no word**, since it may have been closed without saying so, and goes after 3 hours. Hooks from an older Forge show **Update reporting in**.",
     "Any script can report too: `forge outside waiting --tool \"Backup\" --note \"Plug in the drive\"`, then `forge outside done --tool \"Backup\"`.",
   ],
   "What they said lately": [

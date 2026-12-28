@@ -884,7 +884,16 @@ pub async fn outside(
         Value::Null
     };
     let body = outside_body(state, tool, note, folder, session, &hook);
-    let sent = api(cfg, reqwest::Method::POST, "/api/outside", Some(body)).await;
+    let call = api(cfg, reqwest::Method::POST, "/api/outside", Some(body));
+    // A hook runs at every tool step, so it never holds Claude Code up
+    // for long when the service is slow to answer.
+    let sent = if stdin {
+        tokio::time::timeout(std::time::Duration::from_secs(3), call)
+            .await
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("no answer in 3 seconds")))
+    } else {
+        call.await
+    };
     match sent {
         Ok(_) => Ok(()),
         Err(e) if stdin => {
@@ -922,7 +931,69 @@ fn outside_body(
             .unwrap_or_default()
     });
     let session = session.or_else(|| from("session_id")).unwrap_or_default();
-    json!({"tool": tool, "state": state, "note": note, "folder": folder, "session": session})
+    let mut body =
+        json!({"tool": tool, "state": state, "note": note, "folder": folder, "session": session});
+    // Claude Code's tool and helper hooks: what the step is, and helpers
+    // started or finished.
+    match hook["hook_event_name"].as_str().unwrap_or("") {
+        "PreToolUse" => {
+            let name = hook["tool_name"].as_str().unwrap_or("");
+            body["doing"] = json!(tool_step(name, &hook["tool_input"]));
+            if matches!(name, "Task" | "Agent") {
+                body["helpers"] = json!(1);
+            }
+        }
+        "SubagentStop" => body["helpers"] = json!(-1),
+        _ => {}
+    }
+    body
+}
+
+/// A Claude Code tool step in plain words: "Editing main.rs",
+/// "Running cargo test", "Started a helper: review the diff".
+fn tool_step(name: &str, input: &Value) -> String {
+    let s = |k: &str| input[k].as_str().map(str::trim).filter(|v| !v.is_empty());
+    let file = || {
+        s("file_path")
+            .or_else(|| s("notebook_path"))
+            .or_else(|| s("path"))
+            .map(|p| p.rsplit(['/', '\\']).next().unwrap_or(p).to_string())
+    };
+    let short = |v: &str| {
+        let one = v.split_whitespace().collect::<Vec<_>>().join(" ");
+        if one.chars().count() > 60 {
+            format!("{}…", one.chars().take(59).collect::<String>())
+        } else {
+            one
+        }
+    };
+    let with = |verb: &str, what: Option<String>| match what {
+        Some(w) => format!("{verb} {w}"),
+        None => verb.to_string(),
+    };
+    match name {
+        "Edit" | "MultiEdit" | "NotebookEdit" => with("Editing", file()),
+        "Write" => with("Writing", file()),
+        "Read" => with("Reading", file()),
+        "Bash" | "PowerShell" => with(
+            "Running",
+            s("description").or_else(|| s("command")).map(short),
+        ),
+        "Grep" | "Glob" => with("Searching for", s("pattern").map(short)),
+        "WebFetch" => with("Reading", s("url").map(short)),
+        "WebSearch" => with("Searching the web for", s("query").map(short)),
+        "Task" | "Agent" => match s("description").map(short) {
+            Some(d) => format!("Started a helper: {d}"),
+            None => "Started a helper".into(),
+        },
+        "TodoWrite" => "Updating its plan".into(),
+        "" => String::new(),
+        other => {
+            // MCP tools read as mcp__server__tool.
+            let plain = other.rsplit("__").next().unwrap_or(other).replace('_', " ");
+            format!("Using {plain}")
+        }
+    }
 }
 
 pub async fn notify(
@@ -1398,6 +1469,33 @@ pub async fn read(
 #[cfg(test)]
 mod outside_tests {
     use super::*;
+
+    #[test]
+    fn tool_hooks_say_the_step_and_count_helpers() {
+        let edit = json!({"hook_event_name": "PreToolUse", "session_id": "s", "cwd": "C:/a",
+            "tool_name": "Edit", "tool_input": {"file_path": "C:\\code\\app\\src\\main.rs"}});
+        let b = outside_body("working", "Claude Code", None, None, None, &edit);
+        assert_eq!(b["doing"], "Editing main.rs");
+        assert!(b.get("helpers").is_none());
+        let task = json!({"hook_event_name": "PreToolUse", "tool_name": "Task",
+            "tool_input": {"description": "Review the diff", "prompt": "..."}});
+        let b = outside_body("working", "Claude Code", None, None, None, &task);
+        assert_eq!(b["doing"], "Started a helper: Review the diff");
+        assert_eq!(b["helpers"], 1);
+        let stop = json!({"hook_event_name": "SubagentStop"});
+        assert_eq!(
+            outside_body("working", "Claude Code", None, None, None, &stop)["helpers"],
+            -1
+        );
+        assert_eq!(
+            tool_step("Bash", &json!({"command": "cargo   test --all"})),
+            "Running cargo test --all"
+        );
+        assert_eq!(
+            tool_step("mcp__forge__run_task", &json!({})),
+            "Using run task"
+        );
+    }
 
     #[test]
     fn a_hook_fills_in_what_the_flags_leave_out() {
