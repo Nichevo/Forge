@@ -256,7 +256,11 @@ pub fn image_name(p: &SandboxProfile) -> String {
         h.update(b"\napt:");
         h.update(pkg.as_bytes());
     }
-    let digest = format!("{:x}", h.finalize());
+    let digest = h
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
     format!("forge-sandbox-{}:{}", p.name, &digest[..12])
 }
 

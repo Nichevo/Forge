@@ -86,7 +86,7 @@ pub fn new_folder(root: &Path) -> Result<(PathBuf, String)> {
     std::fs::create_dir_all(root).context("making the folder for kept shells")?;
     let hex = |n: usize| -> Result<String> {
         let mut bytes = vec![0u8; n];
-        getrandom::getrandom(&mut bytes).map_err(|e| anyhow!("random bytes: {e}"))?;
+        getrandom::fill(&mut bytes).map_err(|e| anyhow!("random bytes: {e}"))?;
         Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
     };
     let dir = root.join(hex(8)?);

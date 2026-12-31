@@ -395,7 +395,9 @@ impl Cdp {
         let id = self.next;
         self.ws
             .send(Message::Text(
-                json!({"id": id, "method": method, "params": params}).to_string(),
+                json!({"id": id, "method": method, "params": params})
+                    .to_string()
+                    .into(),
             ))
             .await?;
         let wait = async {

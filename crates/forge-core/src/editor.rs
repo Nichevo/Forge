@@ -878,7 +878,7 @@ pub fn new_prompt(data_dir: &Path) -> Result<Prompt> {
         std::fs::write(&helper, PROMPT_HELPER).context("writing the Python prompt helper")?;
     }
     let mut bytes = [0u8; 8];
-    getrandom::getrandom(&mut bytes).map_err(|e| anyhow::anyhow!("random bytes: {e}"))?;
+    getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("random bytes: {e}"))?;
     let key: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     let dir = base.join(key);
     std::fs::create_dir_all(&dir).context("making the Python prompt's folder")?;

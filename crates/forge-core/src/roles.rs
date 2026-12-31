@@ -365,7 +365,7 @@ pub fn start_playbook(
         }
     }
     let mut suffix = [0u8; 3];
-    getrandom::getrandom(&mut suffix).map_err(|e| anyhow!("{e}"))?;
+    getrandom::fill(&mut suffix).map_err(|e| anyhow!("{e}"))?;
     let batch = format!(
         "{}-{}",
         playbook.name,

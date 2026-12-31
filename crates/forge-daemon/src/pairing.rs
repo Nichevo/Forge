@@ -71,7 +71,8 @@ pub fn link(address: &str, token: &str) -> String {
 /// A QR code of `text` as an SVG picture, dark on white so cameras read it
 /// in either theme.
 pub fn qr_svg(text: &str) -> anyhow::Result<String> {
-    let code = QrCode::with_error_correction_level(text.as_bytes(), EcLevel::M)?;
+    let code = QrCode::with_error_correction_level(text.as_bytes(), EcLevel::M)
+        .map_err(|e| anyhow::anyhow!("couldn't make the QR code: {e:?}"))?;
     Ok(code
         .render::<svg::Color>()
         .min_dimensions(220, 220)

@@ -90,11 +90,11 @@ pub fn decode_pdf_image(i: &lopdf::xobject::PdfImage) -> std::result::Result<Dyn
             }
             "CCITTFaxDecode" | "CCF" => {
                 let k = param(b"K").unwrap_or(0);
-                let cols = param(b"Columns").unwrap_or(1728) as u16;
-                let rows = param(b"Rows").map(|r| r as u16).filter(|r| *r > 0).or(Some(h as u16));
+                let cols = param(b"Columns").unwrap_or(1728) as u32;
+                let rows = param(b"Rows").map(|r| r as u32).filter(|r| *r > 0).or(Some(h));
                 let mut pixels: Vec<u8> = Vec::with_capacity(cols as usize * h as usize);
                 let mut lines = 0u32;
-                let mut push = |line: &[u16]| {
+                let mut push = |line: &[u32]| {
                     for c in fax::decoder::pels(line, cols) {
                         pixels.push(if c == fax::Color::Black { 0 } else { 255 });
                     }
@@ -108,7 +108,7 @@ pub fn decode_pdf_image(i: &lopdf::xobject::PdfImage) -> std::result::Result<Dyn
                 if ok.is_none() && lines == 0 {
                     return Err("its fax-coded picture could not be opened".into());
                 }
-                return GrayImage::from_raw(cols as u32, lines, pixels)
+                return GrayImage::from_raw(cols, lines, pixels)
                     .map(DynamicImage::ImageLuma8)
                     .ok_or_else(|| "its fax-coded picture could not be opened".into());
             }

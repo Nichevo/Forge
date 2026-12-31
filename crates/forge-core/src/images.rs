@@ -503,7 +503,7 @@ fn slug(s: &str) -> String {
 
 fn random_seed() -> u64 {
     let mut b = [0u8; 8];
-    let _ = getrandom::getrandom(&mut b);
+    let _ = getrandom::fill(&mut b);
     u64::from_le_bytes(b) >> 16
 }
 

@@ -6,6 +6,11 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 1.12.1 (2027-01-01)
+
+- **Library updates.** Most of Dependabot's grouped update (which didn't build) is taken here, with Forge changed to fit: directories 6, nvml-wrapper 0.13, rusqlite 0.44, toml 1.2, cron 0.17, ratatui 0.30, base64 0.23, lopdf 0.48, cfb 0.17, calamine 0.41, quick-xml 0.43, fax 0.3 (fax-coded PDF pictures), getrandom 0.4, sha2 0.11 (sandbox and schedule names come out the same as before), qrcode 0.15, tokio-tungstenite 0.30, and every compatible update in Cargo.lock.
+- **Left for later**, each needing a larger change and a try on Windows: sysinfo 0.40 (every reading of CPU, memory and programs changes), axum 0.8 (the way every API address is written changes), windows-sys 0.101, mail-parser 1.x and symphonia 0.6 (audio reading was rebuilt).
+
 ## 1.12.0 (2026-12-31)
 
 - **What's wrong?** A new tab, This PC › What's wrong. Say what's wrong in your own words ("no sound", "printr offline": typos are fine), press one of 16 everyday problems, or click the part of a picture of the PC that's playing up (screen, sound, microphone, camera, network, printer, keyboard and USB, Bluetooth, drives, Windows Update, programs, the PC itself). Forge runs the read-only checks for it side by side and shows what each found as Problem, Worth a look, Fine or Couldn't check, with the likely cause first, **Raw output** for each check and what else to try. When your words match none of them, a model on this PC picks the closest. Ctrl+K has a **Check: …** action for each problem. The checks are Forge's own fixed scripts, with a time limit and a cap on what they may print.
