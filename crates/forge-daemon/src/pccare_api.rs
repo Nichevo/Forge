@@ -346,6 +346,7 @@ pub(crate) fn start(shared: Arc<Shared>) {
 }
 
 fn load(shared: &Shared) {
+    crate::trouble_api::on_start(shared);
     let Ok(store) = shared.store() else { return };
     let facts: Option<Facts> = store
         .get_setting(FACTS_KEY)
@@ -777,8 +778,27 @@ pub async fn open_target(
     Ok(Json(json!({ "ok": true })))
 }
 
+/// A fresh look at the PC and the findings from it, for checking just
+/// before and just after a fix. `None` when the look failed.
+async fn fresh_findings(shared: &Arc<Shared>) -> Option<Vec<Finding>> {
+    let facts = tokio::task::spawn_blocking(forge_core::pccare::facts::read)
+        .await
+        .ok()?
+        .ok()?;
+    let store = shared.store().ok()?;
+    let _ = store.set_setting(FACTS_KEY, &json!(facts));
+    {
+        let mut pc = shared.pc.locked();
+        pc.facts = Some(facts);
+        pc.looked_at = Some(Utc::now());
+    }
+    Some(build_findings(shared, &store, Utc::now()))
+}
+
 /// Run a finding's fix: the command Forge wrote for it. Windows asks you
-/// to OK the ones that need administrator rights.
+/// to OK the ones that need administrator rights. Like every fix: checked
+/// again first, noted down, run once, then checked again (see
+/// `trouble_api`).
 pub async fn fix(
     State(shared): State<Arc<Shared>>,
     Extension(device): Extension<Device>,
@@ -786,7 +806,13 @@ pub async fn fix(
 ) -> ApiResult {
     require_local(&device)?;
     let f = finding(&shared, &b.key)?;
-    let Some(Fix::Run { command, admin, .. }) = f.fix else {
+    let Some(Fix::Run {
+        command,
+        admin,
+        label,
+        ..
+    }) = f.fix.clone()
+    else {
         return Err(anyhow::anyhow!("this finding has no fix Forge can run").into());
     };
     if !cfg!(windows) {
@@ -794,18 +820,58 @@ pub async fn fix(
             json!({ "ok": false, "note": "This is for Windows only." }),
         ));
     }
-    let ok = run_ps(&format!("{command}\nexit $LASTEXITCODE"), admin, 900).await;
-    shared.pc.locked().want_look = true;
-    Ok(Json(match ok {
-        Ok(()) => {
-            json!({ "ok": true, "note": format!("Done: {}. The checkup runs again in a moment.", f.title) })
+    let store = shared.store()?;
+    if let Some(lock) = store.pc_fix_lock(&b.key)? {
+        return Ok(Json(
+            json!({ "ok": false, "note": format!("This fix ended \"{}\" last time. Forge won't run it again until you look at the fix log on This PC › What's wrong and press Clear.", lock.outcome.words()) }),
+        ));
+    }
+    let _turn = crate::trouble_api::FixTurn::take()?;
+    let open = |list: &[Finding]| {
+        list.iter()
+            .find(|x| x.key == b.key)
+            .filter(|x| matches!(x.level, Level::Fix | Level::Look))
+            .cloned()
+    };
+    use forge_core::pccare::trouble::repairs::Outcome;
+    // Check again, right before.
+    match fresh_findings(&shared).await {
+        None => {
+            let id = store.add_pc_fix("checkup", &b.key, &label, &command, admin, &f.title)?;
+            let note = "Forge couldn't check again just before, so it didn't run the fix.";
+            store.finish_pc_fix(id, Outcome::Stopped, note, "")?;
+            return Ok(Json(json!({ "ok": false, "note": note })));
         }
-        Err(e) => json!({ "ok": false, "note": e }),
-    }))
+        Some(list) if open(&list).is_none() => {
+            let id = store.add_pc_fix("checkup", &b.key, &label, &command, admin, &f.title)?;
+            let note = "Checked again just before: it's already fine, so nothing was run.";
+            store.finish_pc_fix(id, Outcome::Stopped, note, "")?;
+            return Ok(Json(json!({ "ok": true, "note": note })));
+        }
+        Some(_) => {}
+    }
+    let id = store.add_pc_fix("checkup", &b.key, &label, &command, admin, &f.title)?;
+    if let Err(e) = run_ps(&format!("{command}\nexit $LASTEXITCODE"), admin, 900).await {
+        store.finish_pc_fix(id, Outcome::Failed, &e, "")?;
+        return Ok(Json(json!({ "ok": false, "note": e })));
+    }
+    tokio::time::sleep(StdDuration::from_secs(2)).await;
+    let (outcome, note, after) = match fresh_findings(&shared).await {
+        None => (Outcome::Unsure, "It ran, but Forge couldn't check afterwards, so it can't tell whether it worked.".to_string(), "couldn't check".to_string()),
+        Some(list) => match open(&list) {
+            None => (Outcome::Fixed, format!("Fixed: {}. Checked again and it reads fine now.", f.title), "fine".into()),
+            Some(still) => (Outcome::NoChange, "It ran, but checked again Windows still shows it. Some changes need a restart; Forge won't run it again by itself.".into(), still.title),
+        },
+    };
+    store.finish_pc_fix(id, outcome, &note, &after)?;
+    Ok(Json(
+        json!({ "ok": outcome == Outcome::Fixed, "note": note }),
+    ))
 }
 
 /// Run a PowerShell script, as administrator (Windows asks) or as you.
-async fn run_ps(script: &str, admin: bool, secs: u64) -> Result<(), String> {
+/// Exit code 3010 (done, a restart finishes it) counts as done.
+pub(crate) async fn run_ps(script: &str, admin: bool, secs: u64) -> Result<(), String> {
     let enc = forge_core::slowdown::presentmon::encode_ps(script);
     let mut c = tokio::process::Command::new("powershell");
     if admin {
@@ -818,7 +884,7 @@ async fn run_ps(script: &str, admin: bool, secs: u64) -> Result<(), String> {
     }
     let out = tokio::time::timeout(StdDuration::from_secs(secs), c.no_window().output()).await;
     match out {
-        Ok(Ok(o)) if o.status.success() => Ok(()),
+        Ok(Ok(o)) if o.status.success() || o.status.code() == Some(3010) => Ok(()),
         Ok(Ok(o)) if admin && o.stdout.is_empty() && o.stderr.iter().any(|b| *b != b' ') => Err(
             "Windows didn't get your OK, so nothing changed. Press the button again and choose Yes when Windows asks.".into(),
         ),

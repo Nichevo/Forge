@@ -527,6 +527,20 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/pc/hardware", get(crate::pccare_api::hardware))
         .route("/api/pc/changes", get(crate::pccare_api::changes_page))
         .route("/api/pc/speed", post(crate::pccare_api::speed_now))
+        .route("/api/pc/trouble", get(crate::trouble_api::page))
+        .route("/api/pc/trouble/run", post(crate::trouble_api::run))
+        .route("/api/pc/trouble/fix", post(crate::trouble_api::fix))
+        .route("/api/pc/trouble/clear", post(crate::trouble_api::clear))
+        .route(
+            "/api/pc/trouble/report",
+            get(crate::trouble_api::report).post(crate::trouble_api::save_report),
+        )
+        .route("/api/pc/trouble/open", post(crate::trouble_api::open))
+        .route(
+            "/api/pc/trouble/killer",
+            post(crate::trouble_api::add_killer),
+        )
+        .route("/api/pc/code", get(crate::trouble_api::code))
         .route("/api/slowdowns", get(crate::slowdowns_api::page))
         .route(
             "/api/slowdowns/settings",

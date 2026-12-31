@@ -111,6 +111,23 @@ pub struct Video {
     pub driver_date: Option<String>,
 }
 
+/// A device Device Manager reports a problem with.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DeviceFault {
+    #[serde(default)]
+    pub name: String,
+    /// Windows' device class (MEDIA, USB, Display…).
+    #[serde(default)]
+    pub class: String,
+    /// Device Manager's problem code.
+    #[serde(default)]
+    pub code: u32,
+    #[serde(default)]
+    pub present: bool,
+    #[serde(default)]
+    pub id: String,
+}
+
 /// Everything one look found. Every part is optional: a look that fails
 /// leaves it empty and the checks skip it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -153,6 +170,9 @@ pub struct Facts {
     pub disks: Vec<Disk>,
     #[serde(default)]
     pub video: Vec<Video>,
+    /// Devices with a problem code. `None`: not read (an older look).
+    #[serde(default)]
+    pub devices: Option<Vec<DeviceFault>>,
     /// Parts of the look that failed, in its own words.
     #[serde(default)]
     pub failed: Vec<String>,
@@ -251,6 +271,7 @@ Try-Part 'programs' {
 Try-Part 'Windows updates' { $o.hotfixes = @(Get-HotFix | ForEach-Object { [ordered]@{ id = $_.HotFixID; what = $_.Description; installed = $(if ($_.InstalledOn) { $_.InstalledOn.ToString('yyyy-MM-dd') } else { $null }) } }) }
 Try-Part 'drives' { $o.disks = @(Get-PhysicalDisk | ForEach-Object { [ordered]@{ device_id = "" + $_.DeviceId; name = ("" + $_.FriendlyName).Trim(); media = "" + $_.MediaType; bus = "" + $_.BusType; health = "" + $_.HealthStatus; status = ("" + $_.OperationalStatus); gb = [math]::Round($_.Size / 1GB) } }) }
 Try-Part 'graphics driver' { $o.video = @(Get-CimInstance Win32_VideoController | ForEach-Object { [ordered]@{ name = "" + $_.Name; driver = "" + $_.DriverVersion; driver_date = $(if ($_.DriverDate) { $_.DriverDate.ToString('yyyy-MM-dd') } else { $null }) } }) }
+Try-Part 'devices' { $o.devices = @(Get-CimInstance Win32_PnPEntity -Filter 'ConfigManagerErrorCode <> 0' | ForEach-Object { [ordered]@{ name = "" + $_.Name; class = "" + $_.PNPClass; code = [int]$_.ConfigManagerErrorCode; present = [bool]$_.Present; id = "" + $_.PNPDeviceID } }) }
 $o | ConvertTo-Json -Depth 5 -Compress
 "#;
 

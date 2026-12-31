@@ -143,6 +143,8 @@ fn tools_offered_follow_the_profile() {
             "calculate",
             "date_math",
             "system_info",
+            "pc_check",
+            "explain_code",
             "list_schedules",
             "forge_activity",
             "create_schedule",
@@ -1297,4 +1299,12 @@ async fn a_web_address_given_as_a_file_says_so() {
         e.contains("is a web address") && e.contains("web_fetch"),
         "{e}"
     );
+}
+
+#[test]
+fn windows_exit_codes_are_explained_small_ones_are_not() {
+    assert!(process::exit_meaning(-1073741819).contains("STATUS_ACCESS_VIOLATION"));
+    assert!(process::exit_meaning(1603).contains("installer failed"));
+    assert_eq!(process::exit_meaning(2), "");
+    assert_eq!(process::exit_meaning(0), "");
 }

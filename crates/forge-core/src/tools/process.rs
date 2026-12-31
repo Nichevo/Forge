@@ -142,7 +142,7 @@ pub(super) fn format_process_output(out: &std::process::Output) -> String {
     let code = out
         .status
         .code()
-        .map(|c| c.to_string())
+        .map(|c| format!("{c}{}", exit_meaning(c)))
         .unwrap_or_else(|| "none".into());
     format!(
         "exit code {code}\n{}",
@@ -152,6 +152,25 @@ pub(super) fn format_process_output(out: &std::process::Output) -> String {
             text.trim_end()
         }
     )
+}
+
+/// What a Windows-style exit code means (a crash such as -1073741819, or
+/// an installer's 1603), from Forge's own list, after the number. Small
+/// codes mean different things to each program, so they get nothing.
+pub(crate) fn exit_meaning(code: i32) -> String {
+    if (0..=255).contains(&code) {
+        return String::new();
+    }
+    let f = crate::pccare::codes::Found {
+        value: code as u32,
+        device: false,
+        stop: false,
+    };
+    match crate::pccare::codes::explain_found(f) {
+        Some(e) if e.name.is_empty() => format!(" ({}: {})", e.code, e.meaning),
+        Some(e) => format!(" ({} {}: {})", e.code, e.name, e.meaning),
+        None => String::new(),
+    }
 }
 
 /// Keep the start and end of long text, which is where errors usually are.

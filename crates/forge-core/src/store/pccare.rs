@@ -5,6 +5,7 @@ use super::*;
 use crate::pccare::changes::Change;
 use crate::pccare::games::{Session, KEEP_DAYS};
 use crate::pccare::speed::SpeedResult;
+use crate::pccare::trouble::repairs::{FixRecord, Outcome};
 
 impl Store {
     /// Keep a game session; its id.
@@ -104,6 +105,94 @@ impl Store {
             .conn
             .execute("DELETE FROM pc_changes WHERE at < ?1", params![year])?)
     }
+
+    /// Note a fix down before it runs; its id.
+    pub fn add_pc_fix(
+        &self,
+        source: &str,
+        key: &str,
+        label: &str,
+        command: &str,
+        admin: bool,
+        before: &str,
+    ) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO pc_fixes (at, source, key, label, command, admin, outcome, before) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7)",
+            params![Utc::now().to_rfc3339(), source, key, label, command, admin, before],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// How a fix ended.
+    pub fn finish_pc_fix(&self, id: i64, outcome: Outcome, note: &str, after: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE pc_fixes SET outcome = ?2, note = ?3, after = ?4, done_at = ?5 WHERE id = ?1",
+            params![id, outcome.as_str(), note, after, Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    fn pc_fix_rows(&self, sql: &str, p: impl rusqlite::Params) -> Result<Vec<FixRecord>> {
+        let mut st = self.conn.prepare(sql)?;
+        let rows = st.query_map(p, |r| {
+            Ok(FixRecord {
+                id: r.get(0)?,
+                at: r
+                    .get::<_, String>(1)?
+                    .parse()
+                    .unwrap_or_else(|_| Utc::now()),
+                source: r.get(2)?,
+                key: r.get(3)?,
+                label: r.get(4)?,
+                command: r.get(5)?,
+                admin: r.get(6)?,
+                outcome: Outcome::parse(&r.get::<_, String>(7)?),
+                note: r.get(8)?,
+                before: r.get(9)?,
+                after: r.get(10)?,
+                done_at: r.get::<_, Option<String>>(11)?.and_then(|t| t.parse().ok()),
+                cleared: r.get(12)?,
+            })
+        })?;
+        Ok(rows.filter_map(std::result::Result::ok).collect())
+    }
+
+    /// The newest fixes first.
+    pub fn pc_fixes(&self, limit: usize) -> Result<Vec<FixRecord>> {
+        self.pc_fix_rows(
+            "SELECT id, at, source, key, label, command, admin, outcome, note, before, after, done_at, cleared FROM pc_fixes ORDER BY id DESC LIMIT ?1",
+            params![limit as i64],
+        )
+    }
+
+    /// A fix for this key that ended "Not sure" (or never ended) and you
+    /// haven't cleared: the same fix waits until you do.
+    pub fn pc_fix_lock(&self, key: &str) -> Result<Option<FixRecord>> {
+        Ok(self
+            .pc_fix_rows(
+                "SELECT id, at, source, key, label, command, admin, outcome, note, before, after, done_at, cleared FROM pc_fixes WHERE key = ?1 AND cleared = 0 AND outcome IN ('unsure', 'pending') ORDER BY id DESC LIMIT 1",
+                params![key],
+            )?
+            .into_iter()
+            .next())
+    }
+
+    /// You looked at a "Not sure" fix: it no longer holds the fix back.
+    pub fn clear_pc_fix(&self, id: i64) -> Result<bool> {
+        Ok(self
+            .conn
+            .execute("UPDATE pc_fixes SET cleared = 1 WHERE id = ?1", params![id])?
+            > 0)
+    }
+
+    /// Fixes still running when Forge stopped: they become "Not sure", and
+    /// are never run again by themselves. How many.
+    pub fn pc_fixes_interrupted(&self) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE pc_fixes SET outcome = 'unsure', note = 'Forge stopped while this fix ran, so it can''t tell whether it worked. It wasn''t run again: check, then press Clear.', done_at = ?1 WHERE outcome = 'pending'",
+            params![Utc::now().to_rfc3339()],
+        )?)
+    }
 }
 
 #[cfg(test)]
@@ -163,5 +252,46 @@ mod tests {
             .unwrap();
         assert_eq!(store.speed_tests().unwrap().len(), 1);
         assert_eq!(store.prune_pc_care().unwrap(), 0);
+    }
+
+    #[test]
+    fn fix_log_locks_unsure_fixes_until_cleared() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store
+            .add_pc_fix(
+                "trouble",
+                "service:Spooler",
+                "Start it",
+                "Start-Service Spooler",
+                true,
+                "Print Spooler isn't running",
+            )
+            .unwrap();
+        assert!(
+            store.pc_fix_lock("service:Spooler").unwrap().is_some(),
+            "running counts"
+        );
+        store
+            .finish_pc_fix(
+                id,
+                Outcome::Fixed,
+                "Checked again: it reads fine now.",
+                "running",
+            )
+            .unwrap();
+        assert!(store.pc_fix_lock("service:Spooler").unwrap().is_none());
+        let id2 = store
+            .add_pc_fix("trouble", "service:Spooler", "Start it", "x", true, "")
+            .unwrap();
+        assert_eq!(store.pc_fixes_interrupted().unwrap(), 1);
+        let lock = store.pc_fix_lock("service:Spooler").unwrap().unwrap();
+        assert_eq!(lock.id, id2);
+        assert_eq!(lock.outcome, Outcome::Unsure);
+        assert!(store.clear_pc_fix(id2).unwrap());
+        assert!(store.pc_fix_lock("service:Spooler").unwrap().is_none());
+        let all = store.pc_fixes(10).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[1].outcome, Outcome::Fixed);
+        assert!(all[1].done_at.is_some());
     }
 }

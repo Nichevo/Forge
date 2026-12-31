@@ -63,7 +63,7 @@ pub fn html_to_text(html: &str) -> (String, String) {
             break;
         }
     }
-    let text = html2text::from_read(body.as_bytes(), 100);
+    let text = html2text::from_read(body.as_bytes(), 100).unwrap_or_default();
     // Links are shown as [text][n] with a list at the end; keep the text.
     let text = Regex::new(r"(?m)^\[\d+\]: .*$")
         .expect("valid pattern")
@@ -89,5 +89,21 @@ pub fn decode_entities(s: &str) -> String {
 
 /// An HTML body as plain text, wrapped at `width` columns.
 pub fn plain(body: &[u8], width: usize) -> String {
-    html2text::from_read(body, width)
+    html2text::from_read(body, width).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_keep_their_words_and_drop_the_footnotes() {
+        let (title, text) = html_to_text(
+            "<html><head><title>Hi</title></head><body><p>Read <a href=\"https://example.com/x\">the guide</a> first.</p></body></html>",
+        );
+        assert_eq!(title, "Hi");
+        assert!(text.contains("Read the guide first."), "{text}");
+        assert!(!text.contains("example.com"), "{text}");
+        assert!(plain(b"<p>one <b>two</b></p>", 80).contains("one"));
+    }
 }

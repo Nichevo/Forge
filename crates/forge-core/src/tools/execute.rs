@@ -32,6 +32,14 @@ impl Toolbox {
                         .await??;
                 Ok(local(text))
             }
+            name if crate::pccare::trouble::tool::NAMES.contains(&name) => {
+                let (name, args) = (name.to_string(), a.clone());
+                let text = tokio::task::spawn_blocking(move || {
+                    crate::pccare::trouble::tool::run(&name, &args)
+                })
+                .await??;
+                Ok(local(text))
+            }
             "read_connection" | "change_connection" => self.tool_connection(call).await,
             "search_docs" | "read_doc" => self.tool_docs(call).await,
             "run_python" => self.tool_python(call).await,

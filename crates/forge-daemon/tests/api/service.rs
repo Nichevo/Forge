@@ -160,3 +160,77 @@ async fn this_version_has_a_changelog_entry() {
         "add a section for this version to CHANGELOG.md: {r}"
     );
 }
+
+#[tokio::test]
+async fn whats_wrong_looks_into_a_problem_and_never_counts_unchecked_as_fine() {
+    let paths = temp_paths("whats-wrong");
+    let data = paths.data_dir.clone();
+    let (base, _shared) = start(paths, "").await;
+    let c = Client {
+        base,
+        token: read_local_token(&data).unwrap(),
+        http: reqwest::Client::new(),
+    };
+    let (code, page) = c.get("/api/pc/trouble").await;
+    assert_eq!(code, 200, "{page}");
+    assert!(page["problems"].as_array().unwrap().len() >= 12);
+    assert_eq!(page["parts"].as_array().unwrap().len(), 12);
+    assert!(page["last"].is_null());
+    // By your words, typo and all.
+    let (code, r) = c
+        .post(
+            "/api/pc/trouble/run",
+            json!({"text": "my printr is offline"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["diagnosis"]["problem"], "printer", "{r}");
+    if !cfg!(windows) {
+        // Off Windows the PowerShell checks can't run: Couldn't check, not fine.
+        assert!(
+            r["diagnosis"]["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["state"] == "unknown"),
+            "{r}"
+        );
+        assert!(!r["diagnosis"]["unknown"].as_array().unwrap().is_empty());
+        let (_, f) = c
+            .post("/api/pc/trouble/fix", json!({"key": "printer:stuck"}))
+            .await;
+        assert_eq!(f["ok"], false, "{f}");
+    }
+    let (_, page) = c.get("/api/pc/trouble").await;
+    assert_eq!(page["last"]["problem"], "printer");
+    assert!(page["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["id"] == "printer" && !p["last"].is_null()));
+    // Words that match nothing, with no model to ask.
+    let (code, r) = c.post("/api/pc/trouble/run", json!({"text": "zzqx"})).await;
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(r["matched"], false);
+    let (code, r) = c.get("/api/pc/code?q=0x80070005%20and%20Code%2043").await;
+    assert_eq!(code, 200);
+    assert_eq!(r["codes"][0]["name"], "E_ACCESSDENIED", "{r}");
+    assert_eq!(r["codes"][1]["code"], "Code 43");
+    let (code, r) = c.get("/api/pc/trouble/report").await;
+    assert_eq!(code, 200);
+    let md = r["markdown"].as_str().unwrap();
+    assert!(
+        md.starts_with("# PC report") && md.contains("Printer offline"),
+        "{md}"
+    );
+    let (code, r) = c.post("/api/pc/trouble/report", json!({})).await;
+    assert_eq!(code, 200, "{r}");
+    assert!(std::path::Path::new(r["path"].as_str().unwrap()).is_file());
+    let (_, r) = c.post("/api/pc/trouble/clear", json!({"id": 999})).await;
+    assert_eq!(r["ok"], false);
+    // Only links in Forge's own last result open; a key it doesn't have is refused.
+    let (code, _) = c
+        .post("/api/pc/trouble/open", json!({"key": "cmd /c calc"}))
+        .await;
+    assert_eq!(code, 400);
+}

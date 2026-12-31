@@ -508,6 +508,8 @@ impl Toolbox {
         }
         // The date and time, a calculator, date sums and this PC: every task.
         out.extend(crate::everyday::specs());
+        // What's wrong's checks and the code explainer: every task.
+        out.extend(crate::pccare::trouble::tool::specs());
         out.push(list_schedules_spec());
         out.push(forge_activity_spec());
         out.push(schedule_spec());
