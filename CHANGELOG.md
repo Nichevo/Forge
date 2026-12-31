@@ -16,6 +16,7 @@ Settings › Updates lists the earlier versions with their dates too.
 - **Tasks troubleshoot with Forge's checks.** Tasks get two new tools: **pc_check** runs a problem's checks (or one check) and returns the evidence, the likely cause and which fixes Forge has; **explain_code** explains codes. A task asked to fix Windows uses them instead of writing its own PowerShell. Tasks never run the fixes: they say which one to press on What's wrong.
 - **PC report.** **Copy report** and **Save report** (to the reports folder in Forge's data) give what was checked, what was found and the evidence, what Forge couldn't check, the checkup's open findings and the fixes run in the last 30 days, as Markdown to paste into a chat or a forum. Your user folder, sign-in name and PC name are left out.
 - **KillerBench's checks for tasks.** KillerBench is a free, open-source Windows repair workbench whose KillerMCP gives AI tools its read-only checks. When it's installed, What's wrong offers **Add to Forge**, which adds it to forge.toml as one of your MCP servers (keeping a copy of the old file); its repairs stay off unless you turn them on in KillerBench, and Forge asks before each call.
+- **Security:** html2text updated to 0.17.5 for RUSTSEC-2026-0736 (a link's address in a web page could reach the terminal unfiltered).
 
 ## 1.11.0 (2026-12-29)
 
