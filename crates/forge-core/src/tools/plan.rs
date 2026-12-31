@@ -245,6 +245,9 @@ impl Toolbox {
             }
             // Read nothing and send nothing, so always allowed.
             name if crate::everyday::NAMES.contains(&name) => Plan::Act(Vec::new()),
+            // Forge's own fixed, read-only PC checks and the code list:
+            // nothing the model writes runs, and nothing changes.
+            name if crate::pccare::trouble::tool::NAMES.contains(&name) => Plan::Act(Vec::new()),
             // Docs the person attached, read from Forge's own index.
             "search_docs" | "read_doc" => Plan::Act(Vec::new()),
             "read_connection" | "change_connection" => {
