@@ -6,6 +6,25 @@
 // do and when to use them.
 
 const HELP = {
+  "What's wrong?": [
+    "Type what's wrong in your own words (\"no sound\", \"printr offline\": typos are fine), press a problem, or click the part of the PC picture that's playing up. Forge runs the read-only checks for that problem side by side, each with a time limit, and shows what each found: **Problem**, **Worth a look**, **Fine** or **Couldn't check**.",
+    "The first problem found is the **likely cause**. A check that failed, ran out of time or printed too much says **Couldn't check** and why: Forge never counts that as fine. **Raw output** shows what Windows printed.",
+    "When your words match none of Forge's problems, a model on this PC picks the closest one (it only picks: the checks are Forge's own). The dot on each part of the picture is its last result.",
+    "Tasks get the same checks as the **pc_check** tool, so a task asked to troubleshoot uses them instead of writing its own PowerShell. A task can't run a fix: it tells you which one to press here.",
+  ],
+  "Explain a code": [
+    "Paste one code or a whole error message. Forge knows the common Windows, Windows Update, crash, installer, Device Manager and blue screen codes, with what usually helps. For any other Windows code it asks this PC's own message table. A code says what Windows reported, not why: treat it as a lead, not a verdict.",
+    "Tasks have the same list as the **explain_code** tool, and a command's result names what a crash or installer exit code means.",
+  ],
+  "Fixes Forge ran": [
+    "Every fix you pressed, here and on Overview. Each runs the same way: Forge **checks again just before** and doesn't run it if the problem is gone or changed, **notes it down**, runs it **once**, then **reads the result back** from Windows.",
+    "**Fixed**: checked again and it reads fine. **Didn't change**: it ran but Windows still shows the problem (some need a restart); Forge won't run it again by itself. **Didn't work**: the command failed or Windows didn't get your OK. **Not run**: things had changed. **Not sure**: Forge couldn't check afterwards, or it stopped while the fix ran.",
+    "A **Not sure** fix is held back until you look and press **Clear**, since it may have half run. One fix runs at a time.",
+  ],
+  "KillerBench's checks for tasks": [
+    "KillerBench is a free, open-source (GPLv3) Windows diagnose-and-repair app. Its **KillerMCP** is a local MCP server that gives AI tools its read-only check areas. Forge doesn't include or run it: install both yourself, then **Add to Forge** puts KillerMCP in forge.toml (a copy of the old file is kept) and tasks get its tools after Forge restarts.",
+    "Its repairs stay off unless you turn them on in KillerBench's own settings, and Forge asks you before each call it makes.",
+  ],
   "Snip and ask": [
     "The pictures here go with the ask: a snip (**Ctrl+Alt+S** with the tray icon running), one you paste, or one you pick with **🖼 Picture**. Up to six.",
     "**Mark it up** opens one large. Draw round what you mean, or press on a spot, and write a note for each number. The model gets the circles on the picture and your notes as text; one that can't see gets the notes and the text Forge reads in the picture.",

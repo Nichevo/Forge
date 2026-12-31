@@ -1849,6 +1849,14 @@ body.mini-mode #main { padding: 0; max-width: none; }
 .pc-day { padding: 6px 0; border-top: 1px solid var(--line); }
 .pc-day:first-of-type { border-top: 0; }
 .pc-change { margin: 3px 0; }
+.pc-pic-box { margin-top: 10px; }
+.pc-pic { width: 100%; max-width: 760px; height: auto; display: block; }
+.pc-part { cursor: pointer; }
+.pc-part:hover .pc-shape, .pc-part:focus-visible .pc-shape { stroke: var(--accent); }
+.pc-part:focus { outline: none; }
+.pc-part:focus-visible .pc-shape { stroke-width: 3; }
+.pc-label { font-size: 12px; fill: var(--muted); }
+.pc-part:hover .pc-label { fill: var(--text); }
 @media (max-width: 760px) { .pc-two { grid-template-columns: 1fr; } .pc-fine { columns: 1; } .pc-row { flex-wrap: wrap; } }
 
 /* What Forge looked at itself, on a task's page. */

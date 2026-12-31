@@ -4,8 +4,8 @@
 // its parts are, and what changed. Forge only looks; a fix runs when you
 // press its button. See forge-core/src/pccare/ and pccare_api.rs.
 
-const PC_AREA = { display: "Screen", power: "Power", memory: "Memory", gaming: "Gaming", windows: "Windows", apps: "Apps", graphics: "Graphics card", drives: "Drives", network: "Network" };
-const PC_DOT = { fix: "var(--bad)", look: "var(--warn)", ok: "var(--ok)" };
+const PC_AREA = { display: "Screen", power: "Power", memory: "Memory", gaming: "Gaming", windows: "Windows", apps: "Apps", graphics: "Graphics card", drives: "Drives", network: "Network", devices: "Devices" };
+const PC_DOT = { fix: "var(--bad)", look: "var(--warn)", unknown: "var(--muted)", ok: "var(--ok)" };
 
 function pcWhen(iso) {
   return new Date(iso).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
@@ -53,11 +53,15 @@ function pcTile(label, big, cls, small, href) {
 
 async function pcOverview() {
   const d = await api("GET", "/api/pc/overview");
+  // Couldn't check is its own list: never fine, never a fix.
+  const unknown = d.todo.filter((f) => f.level === "unknown");
+  d.todo = d.todo.filter((f) => f.level !== "unknown");
   const fix = d.todo.filter((f) => f.level === "fix").length;
   const look = d.todo.length - fix;
   const checked = d.looking ? "Checking now…" : d.looked_at ? "Checked " + ago(d.looked_at) : "Not checked yet";
   const health = !d.looked_at && !d.todo.length ? pcTile("PC health", "Not checked", "", checked)
-    : pcTile("PC health", fix ? fix + " to fix" : "All good", fix ? "bad-text" : "ok-text", checked + (look ? " · " + plural(look, "thing") + " worth a look" : ""));
+    : pcTile("PC health", fix ? fix + " to fix" : unknown.length ? "Not all checked" : "All good", fix ? "bad-text" : unknown.length ? "" : "ok-text",
+      checked + (look ? " · " + plural(look, "thing") + " worth a look" : "") + (unknown.length ? " · " + unknown.length + " couldn't be checked" : ""));
   const g = d.games;
   const games = g.playing ? pcTile("Playing now", g.playing.game, "", pcNum(g.playing.fps) + " fps · 1% low " + pcNum(g.playing.low_fps), "#/games")
     : g.minutes ? pcTile("Games, last 7 days", pcNum(g.fps) + " fps", "", "1% low " + pcNum(g.low_fps) + " · " + Math.round(g.minutes / 60 * 10) / 10 + " h played", "#/games")
@@ -82,8 +86,9 @@ async function pcOverview() {
         d.todo.length ? d.todo.map((f) => pcFinding(f, false)) : h("p", { class: "muted", style: "margin:0" }, d.looked_at ? "Nothing to fix. Forge checks again every six hours." : "The first checkup runs a few minutes after Forge starts, or press Check now.")),
       h("div", { class: "card" }, h("h3", { style: "margin-top:0" }, "Checked and fine"),
         d.fine.length ? h("ul", { class: "pc-fine" }, d.fine.map((f) => h("li", { title: f.words || "" }, h("span", { class: "ok-text", "aria-hidden": "true" }, "✓ "), f.title))) : h("p", { class: "muted small" }, "Shows after the first checkup."),
-        (d.parts_failed || []).length ? h("details", { class: "small" }, h("summary", { class: "muted" }, "Parts the checkup couldn't read"), h("ul", {}, d.parts_failed.map((p) => h("li", {}, p)))) : "",
-        h("p", { class: "muted small" }, "Forge only looks. It changes a setting only when you press Fix and approve it."))),
+        unknown.length ? h("div", { style: "margin-top:10px" }, h("b", {}, "Couldn't check"), h("span", { class: "muted small" }, " · not counted as fine"), unknown.map((f) => pcFinding(f, false))) : "",
+        h("p", { class: "muted small" }, "Forge only looks. It changes a setting only when you press Fix and approve it, checks again first, and reads the result back afterwards: see ", h("a", { href: "#/trouble" }, "Fixes Forge ran"), "."),
+        h("p", { class: "small" }, "Something not working? ", h("a", { href: "#/trouble" }, "What's wrong"), " looks into sound, printers, the network, updates, crashes and more."))),
     d.ignored.length ? h("details", { class: "card", style: "margin-top:12px" }, h("summary", {}, "Ignored ", h("span", { class: "muted" }, String(d.ignored.length))), d.ignored.map((f) => pcFinding(f, true))) : "");
 }
 
