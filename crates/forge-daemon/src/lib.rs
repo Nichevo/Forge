@@ -74,6 +74,7 @@ mod timetable_api;
 mod toolkit_api;
 #[cfg(windows)]
 pub mod tray;
+mod trouble_api;
 mod try_api;
 mod tuning_api;
 mod ui;
