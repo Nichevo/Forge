@@ -337,7 +337,7 @@ impl Prompts {
     /// its share of runs.
     pub fn load(store: &Store) -> Result<Self> {
         let mut b = [0u8; 4];
-        let _ = getrandom::getrandom(&mut b);
+        let _ = getrandom::fill(&mut b);
         let roll = u32::from_le_bytes(b) % 100;
         Self::load_with(store, roll)
     }

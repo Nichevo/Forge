@@ -15,7 +15,7 @@ pub const LOCAL_DEVICE: &str = "this-pc";
 
 pub fn new_token() -> Result<String> {
     let mut bytes = [0u8; 32];
-    getrandom::getrandom(&mut bytes).map_err(|e| anyhow::anyhow!("getting random bytes: {e}"))?;
+    getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("getting random bytes: {e}"))?;
     Ok(format!(
         "forge_{}",
         bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()

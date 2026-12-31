@@ -225,7 +225,7 @@ fn page(mime: &'static str, body: &'static str) -> Response {
 /// else, so a page script can't add styles of its own choosing.
 fn index_page() -> Response {
     let mut bytes = [0u8; 16];
-    if getrandom::getrandom(&mut bytes).is_err() {
+    if getrandom::fill(&mut bytes).is_err() {
         return page("text/html; charset=utf-8", INDEX);
     }
     let nonce: String = bytes.iter().map(|b| format!("{b:02x}")).collect();

@@ -254,7 +254,11 @@ fn file_text(p: &Path) -> Result<String> {
 fn fingerprint(text: &str) -> String {
     let mut h = Sha256::new();
     h.update(text.as_bytes());
-    format!("{:x}", h.finalize())[..16].to_string()
+    h.finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()[..16]
+        .to_string()
 }
 
 /// What changed, in a few lines: those gone and those new.
