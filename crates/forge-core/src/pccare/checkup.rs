@@ -113,6 +113,8 @@ pub fn findings(i: &Inputs, now: DateTime<Utc>) -> Vec<Finding> {
         windows(f, now, &mut out);
         startup(f, &mut out);
         driver_age(f, now, &mut out);
+        devices(f, &mut out);
+        couldnt(f, &mut out);
     }
     graphics(i.gpus, i.tally, now, &mut out);
     out.extend(super::drives::findings(i.drives, i.drives_checked));
@@ -140,6 +142,103 @@ pub fn findings(i: &Inputs, now: DateTime<Utc>) -> Vec<Finding> {
         }
     }
     out
+}
+
+/// Devices Device Manager reports a problem with, in plain words. Not
+/// plugged in (Code 45) is left out; turned off on purpose (22) is only
+/// worth a look.
+fn devices(f: &Facts, out: &mut Vec<Finding>) {
+    let Some(list) = &f.devices else { return };
+    let mut bad = 0;
+    for d in list
+        .iter()
+        .filter(|d| d.present && d.code != 0 && d.code != 45)
+    {
+        let ex = super::codes::device(d.code);
+        let name = if d.name.trim().is_empty() {
+            "A device"
+        } else {
+            d.name.trim()
+        };
+        let level = if d.code == 22 {
+            Level::Look
+        } else {
+            Level::Fix
+        };
+        if level == Level::Fix {
+            bad += 1;
+        }
+        out.push(
+            Finding::new(
+                &format!("device:{}", d.id),
+                "devices",
+                level,
+                format!("{name}: {} in Device Manager", ex.code),
+                format!("{} {}", ex.meaning, ex.try_this),
+            )
+            .with(Fix::Link {
+                label: "Look into it".into(),
+                href: "#/trouble/devices".into(),
+            }),
+        );
+    }
+    if bad == 0 {
+        out.push(Finding::new(
+            "devices",
+            "devices",
+            Level::Ok,
+            "No devices report a problem",
+            "",
+        ));
+    }
+}
+
+/// The parts of the look that failed: Forge couldn't check them, which is
+/// not the same as fine.
+fn couldnt(f: &Facts, out: &mut Vec<Finding>) {
+    const AREAS: &[(&str, &str, &str)] = &[
+        ("displays", "display", "the screens' refresh rates"),
+        ("power plan", "power", "the power plan"),
+        ("memory", "memory", "the memory's speed"),
+        ("TRIM", "drives", "whether TRIM is on"),
+        ("event logs", "windows", "the event logs' size"),
+        ("start-up apps", "apps", "the start-up apps"),
+        ("Windows", "windows", "when Windows last started"),
+        ("BIOS", "windows", "the BIOS version"),
+        ("programs", "apps", "the installed programs"),
+        ("Windows updates", "windows", "the Windows updates"),
+        ("drives", "drives", "the drives' health"),
+        ("graphics driver", "graphics", "the graphics driver"),
+        ("devices", "devices", "Device Manager's problem list"),
+    ];
+    for part in &f.failed {
+        let (name, why) = part.split_once(": ").unwrap_or((part.as_str(), ""));
+        let (area, what) = AREAS
+            .iter()
+            .find(|(n, ..)| *n == name)
+            .map(|(_, a, w)| (*a, *w))
+            .unwrap_or(("windows", name));
+        let admin = why.to_lowercase().contains("denied");
+        out.push(Finding::new(
+            &format!("unknown:{name}"),
+            area,
+            Level::Unknown,
+            format!("Couldn't check {what}"),
+            format!(
+                "Windows said: {}. Forge doesn't count this as fine.{}",
+                if why.is_empty() {
+                    "no reason given"
+                } else {
+                    why
+                },
+                if admin {
+                    " Reading it needs administrator rights, which the checkup doesn't use."
+                } else {
+                    ""
+                }
+            ),
+        ));
+    }
 }
 
 fn displays(f: &Facts, out: &mut Vec<Finding>) {
@@ -535,6 +634,54 @@ mod tests {
             matches!(&log.fix, Some(Fix::Run { command, admin: true, .. }) if command == "wevtutil sl Application /ms:104857600")
         );
         assert!(keys(&list, Level::Ok).contains(&"driver_age".to_string()));
+    }
+
+    #[test]
+    fn device_faults_and_parts_it_couldnt_read() {
+        use super::super::facts::DeviceFault;
+        let f = Facts {
+            devices: Some(vec![
+                DeviceFault {
+                    name: "USB Audio".into(),
+                    class: "MEDIA".into(),
+                    code: 43,
+                    present: true,
+                    id: "USB\\1".into(),
+                },
+                DeviceFault {
+                    name: "Phone".into(),
+                    class: "WPD".into(),
+                    code: 45,
+                    present: false,
+                    id: "x".into(),
+                },
+                DeviceFault {
+                    name: "COM port".into(),
+                    class: "Ports".into(),
+                    code: 22,
+                    present: true,
+                    id: "y".into(),
+                },
+            ]),
+            failed: vec!["TRIM: Access is denied.".into()],
+            ..Default::default()
+        };
+        let list = findings(
+            &Inputs {
+                facts: Some(&f),
+                ..Default::default()
+            },
+            now(),
+        );
+        assert_eq!(keys(&list, Level::Fix), ["device:USB\\1"]);
+        assert!(keys(&list, Level::Look).contains(&"device:y".to_string()));
+        let u = list.iter().find(|x| x.level == Level::Unknown).unwrap();
+        assert_eq!(u.key, "unknown:TRIM");
+        assert!(u.words.contains("doesn't count this as fine"));
+        // Unknown is never in the fine list.
+        let (todo, fine, _) = super::super::sorted(list, &[]);
+        assert!(todo.iter().any(|x| x.level == Level::Unknown));
+        assert!(fine.iter().all(|x| x.level == Level::Ok));
     }
 
     #[test]

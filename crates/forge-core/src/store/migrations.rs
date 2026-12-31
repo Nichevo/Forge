@@ -841,9 +841,28 @@ CREATE TABLE ui_use (
 );
 "#;
 
+const MIGRATION_45: &str = r#"
+CREATE TABLE pc_fixes (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    at       TEXT NOT NULL,
+    source   TEXT NOT NULL,
+    key      TEXT NOT NULL,
+    label    TEXT NOT NULL,
+    command  TEXT NOT NULL,
+    admin    INTEGER NOT NULL DEFAULT 0,
+    outcome  TEXT NOT NULL,
+    note     TEXT NOT NULL DEFAULT '',
+    before   TEXT NOT NULL DEFAULT '',
+    after    TEXT NOT NULL DEFAULT '',
+    done_at  TEXT,
+    cleared  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX pc_fixes_key ON pc_fixes (key);
+"#;
+
 /// Every migration in order; the schema version is how many have run.
 /// Add a new one at the end.
-pub(super) const MIGRATIONS: [&str; 44] = [
+pub(super) const MIGRATIONS: [&str; 45] = [
     MIGRATION_1,
     MIGRATION_2,
     MIGRATION_3,
@@ -888,4 +907,5 @@ pub(super) const MIGRATIONS: [&str; 44] = [
     MIGRATION_42,
     MIGRATION_43,
     MIGRATION_44,
+    MIGRATION_45,
 ];

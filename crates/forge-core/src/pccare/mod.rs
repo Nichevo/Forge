@@ -19,15 +19,22 @@
 //!   changed, from snapshots, to line up against your games' speed.
 //! - [`speed`]: a short test of the CPU, RAM and disk against your own
 //!   past results.
+//! - [`trouble`]: What's wrong? An everyday problem looked into with
+//!   read-only checks, its likely cause, and fixes Forge checks before
+//!   and after.
+//! - [`codes`]: Windows error, update, crash and Device Manager codes in
+//!   plain words.
 
 pub mod changes;
 pub mod checkup;
+pub mod codes;
 pub mod drives;
 pub mod facts;
 pub mod games;
 pub mod gpu;
 pub mod network;
 pub mod speed;
+pub mod trouble;
 
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +46,8 @@ pub enum Level {
     Fix,
     /// Worth a look: it may cost speed, or you may have a reason for it.
     Look,
+    /// Forge couldn't check it. Never counted as fine.
+    Unknown,
     /// Checked and fine.
     Ok,
 }
