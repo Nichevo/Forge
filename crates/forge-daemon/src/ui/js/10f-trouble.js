@@ -119,7 +119,7 @@ function trEvidence(e, couldFix) {
       return res;
     }, (res) => res ? res.words + ": " + res.note : "Press again to run it") }, armed ? "Press again: " + r.label : r.label) : "";
   const link = e.link ? (e.link.href.startsWith("#") ? h("a", { class: "button small", href: e.link.href }, e.link.label)
-    : h("button", { class: "small", onclick: act(() => api("POST", "/api/pc/trouble/open", { href: e.link.href }), "Opened") }, e.link.label)) : "";
+    : h("button", { class: "small", onclick: act(() => api("POST", "/api/pc/trouble/open", { key: e.key }), "Opened") }, e.link.label)) : "";
   return h("div", { class: "pc-row" }, trDot(e.state),
     h("div", { class: "pc-text" },
       h("b", {}, e.title),

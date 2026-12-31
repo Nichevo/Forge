@@ -228,8 +228,9 @@ async fn whats_wrong_looks_into_a_problem_and_never_counts_unchecked_as_fine() {
     assert!(std::path::Path::new(r["path"].as_str().unwrap()).is_file());
     let (_, r) = c.post("/api/pc/trouble/clear", json!({"id": 999})).await;
     assert_eq!(r["ok"], false);
+    // Only links in Forge's own last result open; a key it doesn't have is refused.
     let (code, _) = c
-        .post("/api/pc/trouble/open", json!({"href": "cmd /c calc"}))
+        .post("/api/pc/trouble/open", json!({"key": "cmd /c calc"}))
         .await;
     assert_eq!(code, 400);
 }

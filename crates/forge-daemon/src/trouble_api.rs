@@ -440,23 +440,36 @@ fn identity() -> Vec<(String, String)> {
 
 #[derive(Deserialize)]
 pub struct OpenBody {
-    href: String,
+    /// The evidence whose link to open.
+    key: String,
 }
 
-/// Open a Windows Settings page or web page a piece of evidence points to.
-pub async fn open(Extension(device): Extension<Device>, Json(b): Json<OpenBody>) -> ApiResult {
+/// Open the Windows Settings page or web page a piece of evidence in the
+/// last result points to. The address comes from Forge's own result, never
+/// from the request.
+pub async fn open(
+    State(shared): State<Arc<Shared>>,
+    Extension(device): Extension<Device>,
+    Json(b): Json<OpenBody>,
+) -> ApiResult {
     require_local(&device)?;
-    if !forge_core::pccare::may_open(&b.href) || !cfg!(windows) {
+    let store = shared.store()?;
+    let d = last(&store).ok_or_else(|| bad("Look into a problem first"))?;
+    let Some(link) = d.find(&b.key).and_then(|(_, e)| e.link.clone()) else {
+        return Err(bad("That result has nothing to open. Look into it again."));
+    };
+    let target = link.href;
+    if target.starts_with('#') || !forge_core::pccare::may_open(&target) || !cfg!(windows) {
         return Err(bad(
             "Forge only opens Windows Settings pages and web pages, on Windows",
         ));
     }
     use forge_core::quiet::NoWindow;
     tokio::process::Command::new("explorer.exe")
-        .arg(&b.href)
+        .arg(&target)
         .no_window()
         .spawn()
-        .map_err(|e| bad(format!("couldn't open {}: {e}", b.href)))?;
+        .map_err(|e| bad(format!("couldn't open {target}: {e}")))?;
     Ok(Json(json!({ "ok": true })))
 }
 
