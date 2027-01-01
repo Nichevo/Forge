@@ -69,6 +69,7 @@ mod schedule_tools_api;
 mod scout_api;
 pub mod slowdowns_api;
 mod snips_api;
+mod task_manager_api;
 mod terminal_api;
 mod timetable_api;
 mod toolkit_api;
@@ -309,6 +310,10 @@ pub struct Shared {
     pub(crate) apps_root: Mutex<Option<std::path::PathBuf>>,
     /// The latest readings of this PC, newest last (two hours' worth).
     pub(crate) readings: Mutex<std::collections::VecDeque<forge_core::resources::Reading>>,
+    /// Every program now, its graph, usual range and marks.
+    pub(crate) programs: Mutex<forge_core::programs::usual::Tracker>,
+    /// Each app's network use as Windows recorded it, or why not.
+    pub(crate) program_net: Mutex<Option<Result<forge_core::programs::network::Use, String>>>,
     /// Writing Forge's numbers and alerts for a side dock (`dock.rs`).
     pub(crate) dock: dock::Dock,
     /// Why each queued task has not started yet.
@@ -585,6 +590,8 @@ impl Shared {
             update_checked: Mutex::new(None),
             update_when_quiet: Mutex::new(None),
             readings: Mutex::new(std::collections::VecDeque::new()),
+            programs: Mutex::default(),
+            program_net: Mutex::new(None),
             dock: dock::Dock::default(),
             ai_now: Mutex::new(Default::default()),
             pausing: Mutex::new(Default::default()),
@@ -658,6 +665,19 @@ impl Shared {
         now: chrono::DateTime<chrono::Utc>,
     ) {
         worker::pause_for_heavy_use_at(self, r, false, wants.map(str::to_string), now);
+    }
+
+    /// Take in a made-up list of programs, for tests and screenshots.
+    pub fn note_programs(
+        &self,
+        at: chrono::DateTime<chrono::Utc>,
+        procs: Vec<forge_core::programs::Proc>,
+        windows: &forge_core::programs::Windows,
+    ) -> Result<()> {
+        let store = self.store()?;
+        let mut t = self.programs.locked();
+        t.note(at, procs, windows);
+        t.save(&store, at)
     }
 
     /// Add a reading of this PC, as the sampler does: for tests and the
@@ -844,6 +864,7 @@ pub fn app(shared: Arc<Shared>) -> axum::Router {
 /// Start the queue worker and the scheduler.
 pub fn spawn_workers(shared: Arc<Shared>) -> Vec<tokio::task::JoinHandle<()>> {
     worker::start_sampler(shared.clone());
+    worker::start_network_record(shared.clone());
     worker::start_frames(shared.clone());
     dock::start(shared.clone());
     pccare_api::start(shared.clone());
@@ -1062,6 +1083,12 @@ pub async fn serve(paths: Paths) -> Result<()> {
         w.abort();
     }
     dock::stop(&shared);
+    if let Err(e) = shared
+        .store()
+        .and_then(|s| shared.programs.locked().flush(&s))
+    {
+        forge_core::log_err!("could not keep what programs used: {e:#}");
+    }
     let running: Vec<i64> = shared.running.locked().keys().copied().collect();
     for id in running {
         worker::stop_task(&shared, id, "Forge was stopped")?;

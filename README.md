@@ -32,7 +32,7 @@ The window is a page served by the background service, shown in an Edge or Chrom
 - **Tasks**, with the tabs **List**, **Board**, **Epics** and **Activity**. **Board** lays work out by where it runs: waiting for any free place, each PC with its graphics memory, the cloud, you, and done today; drag a card that hasn't started to another column (or pick a place under it) to move it there.
 - **Schedules**, with **Day** and **Week** (see [Schedules](#schedules-run-later-and-quiet-hours)).
 - **Library**: **Memory**, **Docs**, **Mockups** and **Playbooks**.
-- **This PC**: **Live use**, **Models** and **Containers**.
+- **This PC**: **Live use** (every program, what started it, End, the drives; **Ctrl+Alt+P** opens a small window with the same list), **Start-up** (what starts with Windows, each with a switch), **Models** and more.
 - **Settings**: **General**, **Connections**, **Look back** and **Problems**.
 
 What each page does:

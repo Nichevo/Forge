@@ -860,9 +860,40 @@ CREATE TABLE pc_fixes (
 CREATE INDEX pc_fixes_key ON pc_fixes (key);
 "#;
 
+/// Each program's use by the hour, the busiest few of each minute, and when
+/// each was first seen (`programs/usual.rs`).
+const MIGRATION_46: &str = r#"
+CREATE TABLE program_hours (
+    app      TEXT NOT NULL,
+    hour     TEXT NOT NULL,
+    n        INTEGER NOT NULL,
+    cpu      REAL NOT NULL,
+    cpu_max  REAL NOT NULL,
+    ram      REAL NOT NULL,
+    ram_max  REAL NOT NULL,
+    disk     REAL NOT NULL,
+    disk_max REAL NOT NULL,
+    gpu      REAL NOT NULL,
+    gpu_max  REAL NOT NULL,
+    PRIMARY KEY (app, hour)
+) WITHOUT ROWID;
+CREATE INDEX program_hours_hour ON program_hours (hour);
+CREATE TABLE program_minutes (
+    at  TEXT PRIMARY KEY,
+    top TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE program_seen (
+    app        TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    path       TEXT NOT NULL DEFAULT '',
+    first_seen TEXT NOT NULL,
+    last_seen  TEXT NOT NULL
+) WITHOUT ROWID;
+"#;
+
 /// Every migration in order; the schema version is how many have run.
 /// Add a new one at the end.
-pub(super) const MIGRATIONS: [&str; 45] = [
+pub(super) const MIGRATIONS: [&str; 46] = [
     MIGRATION_1,
     MIGRATION_2,
     MIGRATION_3,
@@ -908,4 +939,5 @@ pub(super) const MIGRATIONS: [&str; 45] = [
     MIGRATION_43,
     MIGRATION_44,
     MIGRATION_45,
+    MIGRATION_46,
 ];

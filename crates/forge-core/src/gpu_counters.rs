@@ -177,89 +177,11 @@ mod imp {
     }
 }
 
+/// Reading Windows' performance counters, also for `drives_now.rs`.
 #[cfg(windows)]
-mod imp {
-    use super::{per_pid, pick_adapter, Adapter, Entries, PidUse};
-    use std::collections::HashMap;
+pub(crate) mod pdh {
+    use super::Entries;
     use std::ffi::c_void;
-    use std::sync::{Mutex, OnceLock};
-    use std::time::{Duration, Instant};
-
-    /// How often the reader takes a reading.
-    const EVERY: Duration = Duration::from_secs(3);
-    /// A reading older than this is not shown.
-    const FRESH: Duration = Duration::from_secs(15);
-
-    #[derive(Default)]
-    struct State {
-        /// The card the readings should be about, by NVML's name.
-        card: String,
-        latest: Option<(Instant, HashMap<u32, PidUse>)>,
-    }
-
-    fn state() -> &'static Mutex<State> {
-        static STATE: OnceLock<Mutex<State>> = OnceLock::new();
-        STATE.get_or_init(|| {
-            let _ = std::thread::Builder::new()
-                .name("forge-gpu-counters".into())
-                .spawn(reader);
-            Mutex::new(State::default())
-        })
-    }
-
-    pub fn latest(card: &str) -> Option<HashMap<u32, PidUse>> {
-        let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
-        if s.card != card {
-            s.card = card.to_string();
-        }
-        let (at, map) = s.latest.as_ref()?;
-        (at.elapsed() < FRESH).then(|| map.clone())
-    }
-
-    fn reader() {
-        // Wait to be told which card; then find it among Windows' cards.
-        let mut luid: Option<String> = None;
-        let mut for_card = String::new();
-        let mut query: Option<Query> = None;
-        let mut failed_at: Option<Instant> = None;
-        loop {
-            std::thread::sleep(EVERY);
-            let card = state()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .card
-                .clone();
-            if card != for_card {
-                for_card = card;
-                luid = pick_adapter(&adapters(), &for_card);
-            }
-            if query.is_none() {
-                if failed_at.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
-                    continue;
-                }
-                query = Query::open();
-                if query.is_none() {
-                    failed_at = Some(Instant::now());
-                    continue;
-                }
-            }
-            let Some(q) = query.as_ref() else { continue };
-            match q.read() {
-                Some((engines, memory)) => {
-                    let map = per_pid(&engines, &memory, luid.as_deref());
-                    state().lock().unwrap_or_else(|e| e.into_inner()).latest =
-                        Some((Instant::now(), map));
-                }
-                None => {
-                    // Start afresh next time, after a pause.
-                    query = None;
-                    failed_at = Some(Instant::now());
-                }
-            }
-        }
-    }
-
-    // --- PDH -------------------------------------------------------------
 
     const PDH_FMT_DOUBLE: u32 = 0x0000_0200;
     const PDH_FMT_NOCAP100: u32 = 0x0000_8000;
@@ -304,11 +226,10 @@ mod imp {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    /// One query that stays open, with the two counters in it.
-    struct Query {
+    /// One query that stays open, with its wildcard counters.
+    pub(crate) struct Query {
         query: *mut c_void,
-        engines: *mut c_void,
-        memory: *mut c_void,
+        counters: Vec<*mut c_void>,
     }
 
     // SAFETY: the handles are only used from the reader thread that made
@@ -316,7 +237,8 @@ mod imp {
     unsafe impl Send for Query {}
 
     impl Query {
-        fn open() -> Option<Self> {
+        /// A query of these counters, or `None` when one can't be read.
+        pub(crate) fn open(paths: &[&str]) -> Option<Self> {
             let mut query = std::ptr::null_mut();
             // SAFETY: a null source means this PC; plain out-parameter.
             if unsafe { PdhOpenQueryW(std::ptr::null(), 0, &mut query) } != 0 {
@@ -324,18 +246,16 @@ mod imp {
             }
             let mut q = Self {
                 query,
-                engines: std::ptr::null_mut(),
-                memory: std::ptr::null_mut(),
+                counters: Vec::new(),
             };
-            let add = |path: &str, out: &mut *mut c_void| {
+            for path in paths {
                 let p = wide(path);
+                let mut c = std::ptr::null_mut();
                 // SAFETY: an open query, a NUL-ended path, an out-parameter.
-                unsafe { PdhAddEnglishCounterW(query, p.as_ptr(), 0, out) == 0 }
-            };
-            if !add(r"\GPU Engine(*)\Utilization Percentage", &mut q.engines)
-                || !add(r"\GPU Process Memory(*)\Dedicated Usage", &mut q.memory)
-            {
-                return None;
+                if unsafe { PdhAddEnglishCounterW(query, p.as_ptr(), 0, &mut c) } != 0 {
+                    return None;
+                }
+                q.counters.push(c);
             }
             // Use is a rate: the first collection only sets the start.
             // SAFETY: an open query.
@@ -343,16 +263,19 @@ mod imp {
             Some(q)
         }
 
-        /// Both counters' entries now, or `None` when the query broke.
-        fn read(&self) -> Option<(Entries, Entries)> {
+        /// Each counter's entries now, in the order they were asked for, or
+        /// `None` when the query broke. Percentages can pass 100.
+        pub(crate) fn read(&self) -> Option<Vec<Entries>> {
             // SAFETY: an open query.
             if unsafe { PdhCollectQueryData(self.query) } != 0 {
                 return None;
             }
-            Some((
-                items(self.engines, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100),
-                items(self.memory, PDH_FMT_DOUBLE),
-            ))
+            Some(
+                self.counters
+                    .iter()
+                    .map(|c| items(*c, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100))
+                    .collect(),
+            )
         }
     }
 
@@ -420,6 +343,94 @@ mod imp {
                 Some((name, it.value.value))
             })
             .collect()
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    use super::pdh::Query;
+    use super::{per_pid, pick_adapter, Adapter, PidUse};
+    use std::collections::HashMap;
+    use std::ffi::c_void;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    const COUNTERS: [&str; 2] = [
+        r"\GPU Engine(*)\Utilization Percentage",
+        r"\GPU Process Memory(*)\Dedicated Usage",
+    ];
+    /// How often the reader takes a reading.
+    const EVERY: Duration = Duration::from_secs(3);
+    /// A reading older than this is not shown.
+    const FRESH: Duration = Duration::from_secs(15);
+
+    #[derive(Default)]
+    struct State {
+        /// The card the readings should be about, by NVML's name.
+        card: String,
+        latest: Option<(Instant, HashMap<u32, PidUse>)>,
+    }
+
+    fn state() -> &'static Mutex<State> {
+        static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+        STATE.get_or_init(|| {
+            let _ = std::thread::Builder::new()
+                .name("forge-gpu-counters".into())
+                .spawn(reader);
+            Mutex::new(State::default())
+        })
+    }
+
+    pub fn latest(card: &str) -> Option<HashMap<u32, PidUse>> {
+        let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
+        if s.card != card {
+            s.card = card.to_string();
+        }
+        let (at, map) = s.latest.as_ref()?;
+        (at.elapsed() < FRESH).then(|| map.clone())
+    }
+
+    fn reader() {
+        // Wait to be told which card; then find it among Windows' cards.
+        let mut luid: Option<String> = None;
+        let mut for_card = String::new();
+        let mut query: Option<Query> = None;
+        let mut failed_at: Option<Instant> = None;
+        loop {
+            std::thread::sleep(EVERY);
+            let card = state()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .card
+                .clone();
+            if card != for_card {
+                for_card = card;
+                luid = pick_adapter(&adapters(), &for_card);
+            }
+            if query.is_none() {
+                if failed_at.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+                    continue;
+                }
+                query = Query::open(&COUNTERS);
+                if query.is_none() {
+                    failed_at = Some(Instant::now());
+                    continue;
+                }
+            }
+            let Some(q) = query.as_ref() else { continue };
+            match q.read() {
+                Some(v) => {
+                    let map = per_pid(&v[0], &v[1], luid.as_deref());
+                    state().lock().unwrap_or_else(|e| e.into_inner()).latest =
+                        Some((Instant::now(), map));
+                }
+                None => {
+                    // Start afresh next time, after a pause.
+                    query = None;
+                    failed_at = Some(Instant::now());
+                }
+            }
+        }
     }
 
     // --- DXGI: which card is which --------------------------------------
@@ -521,11 +532,11 @@ mod imp {
             for a in super::adapters() {
                 assert!(a.luid.starts_with("0x"), "{a:?}");
             }
-            if let Some(q) = super::Query::open() {
+            if let Some(q) = super::Query::open(&super::COUNTERS) {
                 std::thread::sleep(std::time::Duration::from_millis(300));
                 for _ in 0..2 {
-                    if let Some((engines, memory)) = q.read() {
-                        let _ = super::per_pid(&engines, &memory, None);
+                    if let Some(v) = q.read() {
+                        let _ = super::per_pid(&v[0], &v[1], None);
                     }
                 }
             }

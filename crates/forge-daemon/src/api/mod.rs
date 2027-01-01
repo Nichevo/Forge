@@ -541,6 +541,22 @@ pub fn router(shared: Arc<Shared>) -> Router {
             post(crate::trouble_api::add_killer),
         )
         .route("/api/pc/code", get(crate::trouble_api::code))
+        .route("/api/pc/programs", get(crate::task_manager_api::list))
+        .route(
+            "/api/pc/programs/detail",
+            get(crate::task_manager_api::detail),
+        )
+        .route(
+            "/api/pc/programs/end",
+            post(crate::task_manager_api::end_program),
+        )
+        .route("/api/pc/programs/at", get(crate::task_manager_api::busy_at))
+        .route("/api/pc/drives", get(crate::task_manager_api::drives))
+        .route(
+            "/api/pc/startup",
+            get(crate::task_manager_api::startup_list)
+                .post(crate::task_manager_api::startup_switch),
+        )
         .route("/api/slowdowns", get(crate::slowdowns_api::page))
         .route(
             "/api/slowdowns/settings",

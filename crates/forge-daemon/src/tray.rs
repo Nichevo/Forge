@@ -5,7 +5,7 @@
 //! has a menu to open the window or hold new tasks. Ctrl+Alt+F anywhere
 //! opens a small box to jot down a new task (quick capture); Ctrl+Alt+S
 //! snips part of the screen and opens that box with the picture (snip and
-//! ask). It asks the background
+//! ask); Ctrl+Alt+P shows the quick window (`quick.rs`). It asks the background
 //! service for news every few seconds; only one copy runs at a time.
 
 use forge_core::Locked;
@@ -48,6 +48,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::{desktop, Paths};
 
+pub mod quick;
 mod views;
 
 /// The icon's messages to its window.
@@ -75,6 +76,7 @@ const MENU_SNIP: usize = 6;
 const MENU_MINI: usize = 7;
 const MENU_CARRY_ON: usize = 8;
 const MENU_CONTROLS: usize = 9;
+const MENU_QUICK: usize = 10;
 /// Pause everything for 30 minutes, 1 hour, 2 hours or until you say:
 /// these four in a row.
 const MENU_PAUSE_ALL: usize = 20;
@@ -457,6 +459,8 @@ fn show_menu(hwnd: HWND) {
         let stop_bench = wide("Stop the bench round");
         let skip_bench = wide("Skip tonight's bench");
         AppendMenuW(menu, MF_STRING, MENU_OPEN, open.as_ptr());
+        let quick = wide("What's going on\tCtrl+Alt+P");
+        AppendMenuW(menu, MF_STRING, MENU_QUICK, quick.as_ptr());
         AppendMenuW(menu, MF_STRING, MENU_MINI, mini.as_ptr());
         AppendMenuW(menu, MF_STRING, MENU_SNIP, snip.as_ptr());
         AppendMenuW(menu, MF_STRING, MENU_CONTROLS, controls.as_ptr());
@@ -508,6 +512,7 @@ fn show_menu(hwnd: HWND) {
         send(Command::Used(name));
     }
     match chosen {
+        MENU_QUICK => quick::show(),
         MENU_CONTROLS => send(Command::Open("/controls".into())),
         MENU_OPEN => send(Command::Open("/".into())),
         MENU_SNIP => send(Command::Snip),
@@ -539,6 +544,7 @@ fn menu_use_name(chosen: usize) -> Option<&'static str> {
         MENU_OPEN => "Tray › Open Forge",
         MENU_MINI => "Tray › Mini view",
         MENU_SNIP => "Tray › Snip and ask",
+        MENU_QUICK => "Tray › What's going on",
         MENU_CONTROLS => "Tray › PC controls",
         MENU_HOLD => "Tray › Hold new tasks",
         MENU_CARRY_ON => "Tray › Carry on now",
