@@ -34,6 +34,8 @@ portable-pty = "0.9"
 
 [target.'cfg(windows)'.dependencies]
 keyring.workspace = true
+# Windows' own record of each app's network use (the same version sysinfo uses).
+windows = { version = "0.57", features = ["Foundation", "Foundation_Collections", "Networking", "Networking_Connectivity"] }
 
 [dev-dependencies]
 # Only to build sample files in tests; the readers themselves are in forge-files.

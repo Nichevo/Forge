@@ -5120,6 +5120,216 @@ async fn demo_slowdowns_for_screenshots() {
     tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
 }
 
+fn program(pid: u32, parent: u32, name: &str, cpu: f32, ram_mb: u64) -> forge_core::programs::Proc {
+    forge_core::programs::Proc {
+        pid,
+        parent: Some(parent),
+        started: 1_700_000_000 + u64::from(pid),
+        name: name.into(),
+        path: format!(r"C:\Programs\{name}.exe"),
+        cpu_percent: cpu,
+        ram_mb,
+        handles: 300,
+        ..Default::default()
+    }
+}
+
+/// Ten minutes of made-up programs after 12 days of history: the browser
+/// far above its usual, a helper whose memory only climbs, one window hung.
+fn demo_programs(shared: &Shared) {
+    use forge_core::programs::{usual::Amount, usual::Sum, Owner, Windows};
+    let now = chrono::Utc::now();
+    let store = shared.store().unwrap();
+    let mut hours = std::collections::BTreeMap::new();
+    for back in 1..(24 * 12) {
+        let at = now - chrono::Duration::hours(back);
+        let swing = f64::from((back % 7) as i32);
+        let mut list = std::collections::HashMap::new();
+        for (name, cpu, ram_mb) in [
+            ("firefox", 2.0, 3800.0),
+            ("obs64", 3.0, 900.0),
+            ("code", 1.0, 2100.0),
+            ("explorer", 0.3, 240.0),
+            ("synchelper", 0.2, 180.0),
+        ] {
+            let used = |f: f64| Amount {
+                cpu: cpu * f,
+                ram_mb: ram_mb * (0.8 + f / 10.0),
+                disk_kb_s: 300.0 * f,
+                gpu: 0.0,
+            };
+            list.insert(
+                name.to_string(),
+                Sum {
+                    n: 1,
+                    sum: used(0.5 + swing / 7.0),
+                    max: used(1.0 + swing / 4.0),
+                },
+            );
+        }
+        hours.insert(at.format("%Y-%m-%dT%H:00:00Z").to_string(), list);
+    }
+    store.add_program_hours(&hours).unwrap();
+    for i in 0..61_u64 {
+        let wave = ((i as f32) / 4.0).sin().abs();
+        let mut list = vec![
+            program(900, 1, "explorer", 0.2, 236),
+            program(1000, 900, "firefox", 9.0 + 6.0 * wave, 2400),
+            program(1001, 1000, "firefox", 21.0 + 4.0 * wave, 1900),
+            program(1002, 1000, "firefox", 0.4, 610),
+            program(1100, 900, "code", 0.8 + wave, 1500),
+            program(1101, 1100, "code", 0.2, 620),
+            program(1102, 1101, "node", 0.1, 180),
+            program(1200, 900, "obs64", 3.1 + wave, 880),
+            program(1300, 700, "SyncHelper", 0.3, 300 + i * 9),
+            program(700, 4, "services", 0.0, 12),
+            program(1400, 900, "Spotify", 0.5, 410),
+        ];
+        list[1].disk_kb_s = 5200.0 * f64::from(wave);
+        list[7].gpu_percent = Some(11.0);
+        list[7].vram_mb = Some(1240);
+        let mut server = program(1500, 700, "ollama", 4.0, 2100);
+        server.owner = Owner::ModelServer;
+        server.gpu_percent = Some(64.0);
+        server.vram_mb = Some(22_800);
+        list.push(server);
+        let mut forge = program(1600, 700, "forged", 0.4, 96);
+        forge.owner = Owner::Forge;
+        list.push(forge);
+        for (n, name) in [
+            "SearchHost",
+            "WindowDock",
+            "Widgets",
+            "PhoneLink",
+            "Notepad",
+            "Steam",
+            "Discord",
+            "OneDrive",
+            "ShellHost",
+            "TextInput",
+            "CredentialUI",
+            "AudioService",
+            "NVIDIA App",
+            "Calculator",
+            "Snip",
+        ]
+        .iter()
+        .enumerate()
+        {
+            list.push(program(2000 + n as u32, 900, name, 0.0, 40 + 11 * n as u64));
+        }
+        let windows = Windows {
+            shown: [1000, 1100, 1200, 1400, 2004].into(),
+            hung: [2004].into(),
+        };
+        shared
+            .note_programs(
+                now - chrono::Duration::seconds(10 * (60 - i as i64)),
+                list,
+                &windows,
+            )
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn every_program_is_listed_with_what_stands_out() {
+    let paths = temp_paths("programs-list");
+    let (base, shared) = start(paths.clone()).await;
+    let c = local_client(base, &paths).await;
+    // Before the first reading: an empty list, not an error.
+    let (code, r) = c.get("/api/pc/programs").await;
+    assert_eq!(code, 200, "{r}");
+    assert!(r["at"].is_null());
+    demo_programs(&shared);
+    let (code, r) = c.get("/api/pc/programs").await;
+    assert_eq!(code, 200, "{r}");
+    let app = |key: &str| {
+        r["apps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["key"] == key)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let firefox = app("firefox");
+    assert_eq!(firefox["processes"], 3);
+    assert_eq!(firefox["ram_mb"], 4910);
+    assert_eq!(firefox["marks"][0]["kind"], "unusual", "{firefox}");
+    assert!(firefox["usual"]["high"]["cpu"].as_f64().unwrap() < 10.0);
+    assert!(firefox["graph"]["cpu"].as_array().unwrap().len() >= 59);
+    assert_eq!(app("synchelper")["marks"][0]["kind"], "leak");
+    assert_eq!(app("notepad")["marks"][0]["kind"], "not_responding");
+    // Too little is known about Spotify to call anything unusual.
+    assert!(app("spotify")["usual"].is_null());
+    assert!(app("forge")["keep"].is_string(), "{}", app("forge"));
+
+    let (code, d) = c.get("/api/pc/programs/detail?app=node").await;
+    assert_eq!(code, 200, "{d}");
+    assert_eq!(d["processes"][0]["parents"][0]["name"], "code");
+    assert_eq!(d["hours"].as_array().unwrap().len(), 24);
+    let (_, d) = c.get("/api/pc/programs/detail?app=firefox").await;
+    assert!(d["hours"][20]["max"]["cpu"].is_number(), "{d}");
+
+    // A spike on the charts names its programs.
+    let at = (chrono::Utc::now() - chrono::Duration::minutes(5))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let (code, m) = c.get(&format!("/api/pc/programs/at?at={at}")).await;
+    assert_eq!(code, 200, "{m}");
+    assert!(
+        m["top"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "firefox"),
+        "{m}"
+    );
+    let (_, m) = c.get("/api/pc/programs/at?at=2020-01-01T00:00:00Z").await;
+    assert!(m["at"].is_null());
+
+    // Forge doesn't end itself, nor what isn't running any more.
+    let (code, e) = c
+        .post("/api/pc/programs/end", json!({"app": "forge"}))
+        .await;
+    assert_eq!(code, 409, "{e}");
+    let (code, e) = c.post("/api/pc/programs/end", json!({"app": "gone"})).await;
+    assert_eq!(code, 200, "{e}");
+    assert_eq!(e["gone"], true);
+
+    let (code, d) = c.get("/api/pc/drives").await;
+    assert_eq!(code, 200, "{d}");
+    assert!(d["drives"].is_array());
+    let (code, s) = c.get("/api/pc/startup").await;
+    assert_eq!(code, 200, "{s}");
+    assert!(s["items"].is_array());
+    let (code, e) = c
+        .post(
+            "/api/pc/startup",
+            json!({"place": "user_run", "id": "no such thing", "on": false}),
+        )
+        .await;
+    assert_eq!(code, 400, "{e}");
+}
+
+/// The task manager for screenshots: run with
+/// `FORGE_DEMO_SECS=600 cargo test --test window demo_programs_for -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore]
+async fn demo_programs_for_screenshots() {
+    let paths = temp_paths("demo-programs");
+    let (base, shared) = start(paths.clone()).await;
+    demo_ai_use(&shared);
+    demo_programs(&shared);
+    let token = read_local_token(&paths.data_dir).unwrap();
+    println!("DEMO {base}/#token={token}");
+    let secs: u64 = std::env::var("FORGE_DEMO_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
+    tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+}
+
 #[tokio::test]
 async fn this_pc_care_pages_answer_and_keep_their_settings() {
     let paths = temp_paths("pccare");

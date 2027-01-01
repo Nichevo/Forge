@@ -274,8 +274,26 @@ const HELP = {
     "The guard rails that stop Forge overloading the PC: how many tasks run at once, VRAM, RAM and disk kept free, the CPU and GPU heat above which no task starts, how long a task may work and how much it may download.",
     "A task that doesn't fit waits and says why (see **Waiting to start**). Change them under `[limits]` in forge.toml, then restart Forge."
   ],
+  "Every program": [
+    "Everything running on this PC, grouped by app: a browser's 30 processes are one line. Sort by a heading, search by name, and click a program for what started it, each of its processes, its last 24 hours and its network use.",
+    "**RAM** is what a program holds for itself. Memory shared between programs isn't counted once for each, so the numbers are lower, and truer, than adding up processes.",
+    "**Usually** is its own normal range, learnt from the last 30 days on this PC. A program is marked when it has used half as much again as its usual high for three minutes, when its memory has only climbed for several minutes (it may be leaking), when it stops answering, or when it's new here. These are plain rules; no model decides.",
+    "**End** asks its windows to close first, so you can save. If it is still open after a moment you can force it. Forge never ends Windows' own programs or itself, and ending only works at this PC. Programs that run as administrator refuse; use Windows' Task Manager for those.",
+    "When the PC is struggling, press **Ctrl+Alt+P** for a small window with the same list. It is kept ready in memory, so it opens when a browser page would not.",
+  ],
+  "Drives now": [
+    "Each drive's free space, how fast it is being read and written, and how much of the time it is at work. A drive that is busy near 100% is what everything else is waiting for.",
+  ],
+  "What was busy": [
+    "Forge keeps the busiest programs of every minute for 30 days, so a spike on a chart can say who caused it.",
+  ],
+  "Starts with Windows": [
+    "Each program that opens by itself when you sign in. The fewer are on, the sooner the PC is ready and the more memory is free.",
+    "Switches for **everyone** on the PC need an administrator's OK; Windows asks. Keep drivers' helpers and security programs on unless you know you don't need them.",
+  ],
   "Other programs": [
     "Forge steps aside, starting nothing new and pausing running tasks, while a full-screen game or app runs, while other programs keep the CPU or GPU busy, or while a program on your list is open.",
+    "**Always step aside for** is your own list; a program in **Every program** above can be added to it once you open its row.",
     "The table shows the time lost to stepping aside and the programs behind it. **Never** tells Forge to stop giving way to a program."
   ],
   "Started by events": [

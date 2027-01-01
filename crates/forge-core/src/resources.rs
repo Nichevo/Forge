@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use sysinfo::{Disks, Networks, ProcessesToUpdate, System};
 
 use crate::monitor::{GpuSnapshot, Monitor};
+use crate::programs::Owner;
 
 const MB: u64 = 1024 * 1024;
 
@@ -409,6 +410,8 @@ pub struct Sampler {
     last: Option<DateTime<Utc>>,
     /// Model server processes already lowered to below-normal priority.
     lowered: std::collections::HashSet<u32>,
+    /// Every process of the last reading, for This PC › Live use.
+    programs: Vec<crate::programs::Proc>,
 }
 
 impl Sampler {
@@ -422,7 +425,13 @@ impl Sampler {
             data_dir: data_dir.to_path_buf(),
             last: None,
             lowered: Default::default(),
+            programs: Vec::new(),
         }
+    }
+
+    /// Every process of the last reading.
+    pub fn take_programs(&mut self) -> Vec<crate::programs::Proc> {
+        std::mem::take(&mut self.programs)
     }
 
     /// Take a reading. `step_aside_for` names programs to look for;
@@ -457,24 +466,13 @@ impl Sampler {
             .max_by_key(|g| g.vram_total_mb)
             .and_then(|g| crate::gpu_counters::latest(&g.name));
         let mut group: std::collections::HashMap<u32, String> = Default::default();
-        let procs = self.sys.processes();
-        // A process belongs to Forge if it or a parent is Forge's: commands
-        // a task runs count as Forge's work, not as someone else's.
-        let ours = |pid: sysinfo::Pid| -> Option<bool> {
-            let mut at = Some(pid);
-            for _ in 0..12 {
-                let p = procs.get(&at?)?;
-                let name = p.name().to_string_lossy().to_ascii_lowercase();
-                if is_forge(&name) {
-                    return Some(true);
-                }
-                if is_model_server(&name) {
-                    return Some(false);
-                }
-                at = p.parent();
-            }
-            None
-        };
+        let procs = crate::programs::collect(
+            &self.sys,
+            &crate::programs::extras(),
+            counters.as_ref(),
+            secs,
+            cores,
+        );
         let mut forge = ProcessUse::default();
         let mut model_server = ProcessUse::default();
         let mut others = Others::default();
@@ -485,67 +483,63 @@ impl Sampler {
             .filter(|w| !w.is_empty())
             .collect();
         let mut other_vram: Option<u64> = None;
-        for (pid, p) in procs {
-            let name = p.name().to_string_lossy().to_string();
-            let lower = name.to_ascii_lowercase();
-            let cpu = p.cpu_usage() / cores;
-            let ram = p.memory() / MB;
-            let du = p.disk_usage();
-            let disk = (du.read_bytes + du.written_bytes) as f64 / 1024.0 / secs;
+        for p in &procs {
+            let lower = p.name.to_ascii_lowercase();
             if counters.is_some() {
-                let who = match (is_model_server(&lower), ours(*pid)) {
-                    (true, _) | (_, Some(false)) => "Model server".to_string(),
-                    (_, Some(true)) => "Forge".to_string(),
-                    _ => name.trim_end_matches(".exe").to_string(),
+                let who = match p.owner {
+                    Owner::ModelServer => "Model server".to_string(),
+                    Owner::Forge => "Forge".to_string(),
+                    Owner::Other => p.name.clone(),
                 };
-                group.insert(pid.as_u32(), who);
+                group.insert(p.pid, who);
             }
+            let add = |u: &mut ProcessUse| {
+                u.processes += 1;
+                u.ram_mb += p.ram_mb;
+                u.cpu_percent += p.cpu_percent;
+            };
             if is_model_server(&lower) {
-                model_server.processes += 1;
-                model_server.ram_mb += ram;
-                model_server.cpu_percent += cpu;
-                if lower_model_priority && self.lowered.insert(pid.as_u32()) {
-                    lower_priority(Some(pid.as_u32()));
+                add(&mut model_server);
+                if lower_model_priority && self.lowered.insert(p.pid) {
+                    lower_priority(Some(p.pid));
                 }
                 continue;
             }
-            match ours(*pid) {
-                Some(true) => {
-                    forge.processes += 1;
-                    forge.ram_mb += ram;
-                    forge.cpu_percent += cpu;
+            match p.owner {
+                Owner::Forge => {
+                    add(&mut forge);
                     continue;
                 }
-                Some(false) => continue,
-                None => {}
+                Owner::ModelServer => continue,
+                Owner::Other => {}
             }
-            let vram = gpu_use.get(&pid.as_u32()).copied();
+            let vram = gpu_use.get(&p.pid).copied();
             if let Some(v) = vram {
                 other_vram = Some(other_vram.unwrap_or(0) + v);
             }
-            others.cpu_percent += cpu;
-            others.ram_mb += ram;
-            others.disk_kb_s += disk;
-            let short = lower.trim_end_matches(".exe");
+            others.cpu_percent += p.cpu_percent;
+            others.ram_mb += p.ram_mb;
+            others.disk_kb_s += p.disk_kb_s;
             if wanted
                 .iter()
-                .any(|w| short == w || short.contains(w.as_str()))
-                && !others.listed.contains(&name)
+                .any(|w| lower == *w || lower.contains(w.as_str()))
+                && !others.listed.contains(&p.name)
             {
-                others.listed.push(name.clone());
+                others.listed.push(p.name.clone());
             }
-            let e = by_name.entry(lower.clone()).or_insert_with(|| OtherApp {
-                name: name.trim_end_matches(".exe").to_string(),
+            let e = by_name.entry(lower).or_insert_with(|| OtherApp {
+                name: p.name.clone(),
                 ..Default::default()
             });
             e.processes += 1;
-            e.cpu_percent += cpu;
-            e.ram_mb += ram;
-            e.disk_kb_s += disk;
+            e.cpu_percent += p.cpu_percent;
+            e.ram_mb += p.ram_mb;
+            e.disk_kb_s += p.disk_kb_s;
             if let Some(v) = vram {
                 e.vram_mb = Some(e.vram_mb.unwrap_or(0) + v);
             }
         }
+        self.programs = procs;
         others.vram_mb = other_vram;
         let mut top: Vec<OtherApp> = by_name.into_values().collect();
         top.sort_by(|a, b| {
@@ -785,12 +779,12 @@ pub fn lower_priority(pid: Option<u32>) {
 #[cfg(not(windows))]
 pub fn lower_priority(_pid: Option<u32>) {}
 
-fn is_forge(name: &str) -> bool {
+pub(crate) fn is_forge(name: &str) -> bool {
     let n = name.trim_end_matches(".exe");
     matches!(n, "forge" | "forged" | "forge-desktop")
 }
 
-fn is_model_server(name: &str) -> bool {
+pub(crate) fn is_model_server(name: &str) -> bool {
     let n = name.trim_end_matches(".exe");
     n == "ollama" || n.starts_with("ollama_") || n.starts_with("ollama-") || n == "llama-server"
 }

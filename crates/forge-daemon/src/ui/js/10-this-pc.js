@@ -134,7 +134,8 @@ function drawMeters() {
 // opts: { legend: "peak" to show each line's highest value instead of its
 // last, labels: [left, right] under the graph, marks: [{f, color, title}]
 // red lines at a fraction of the way across, band: an element drawn under
-// the graph }. A series with dash: true
+// the graph, pick: called with the fraction across where it was clicked }.
+// A series with dash: true
 // is drawn dashed (an average under its peak).
 function chart(series, max, format, opts) {
   opts = opts || {};
@@ -179,6 +180,11 @@ function chart(series, max, format, opts) {
       c.beginPath(); c.moveTo(x, 0); c.lineTo(x, hgt); c.stroke();
     }
   });
+  if (opts.pick) {
+    canvas.style.cursor = "pointer";
+    canvas.title = "Click a moment to see which programs were busy then";
+    canvas.addEventListener("click", (ev) => opts.pick(Math.max(0, Math.min(1, ev.offsetX / (canvas.clientWidth || 1)))));
+  }
   if ((opts.marks || []).length) canvas.title = opts.marks.map((m) => m.title).join("\n");
   return h("div", {}, canvas, opts.band || "", legend);
 }
@@ -253,6 +259,7 @@ async function usageOverTime(g) {
   const long = usageRange === "7d" || usageRange === "30d";
   const at = (iso) => new Date(iso).toLocaleString([], long ? { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" } : { hour: "numeric", minute: "2-digit" });
   const labels = [at(o.since), "now"];
+  const pick = (f) => pickMoment(since + f * (new Date(o.until).getTime() - since), o.step_s / 60);
   const pk = o.peaks || {};
   const peakTile = (name, key, fmt, of) => pk[key] && h("div", { class: "card tile" },
     h("div", { class: "muted small" }, "Highest " + name), h("div", { class: "big" }, fmt(pk[key].value) + (of ? " / " + of : "")), h("div", { class: "muted small" }, at(pk[key].at)));
@@ -274,7 +281,8 @@ async function usageOverTime(g) {
   };
   return h("div", {},
     head,
-    h("p", { class: "muted small" }, "Solid lines are the peaks, dashed the averages, each point " + (o.step_s >= 3600 ? Math.round(o.step_s / 360) / 10 + " h" : Math.round(o.step_s / 60) + " min") + ". Forge keeps 30 days."),
+    h("p", { class: "muted small" }, "Solid lines are the peaks, dashed the averages, each point " + (o.step_s >= 3600 ? Math.round(o.step_s / 360) / 10 + " h" : Math.round(o.step_s / 60) + " min") + ". Forge keeps 30 days. Click a moment on a chart to see which programs were busy then."),
+    momentCard(),
     h("div", { class: "grid tiles" },
       peakTile("CPU", "cpu", pct),
       peakTile("RAM", "ram_mb", (v) => gb(v), o.ram_total_mb && gb(o.ram_total_mb) + " GB"),
@@ -283,14 +291,14 @@ async function usageOverTime(g) {
       peakTile("GPU power", "power_w", (v) => Math.round(v) + " W"),
       peakTile("download", "down_kbps", rate)),
     h("div", { class: "grid charts", style: "margin-top:12px" },
-      card("CPU", chart([{ label: "Peak", color: COLORS.a, values: line("cpu_max") }, { label: "Average", color: COLORS.a, dash: true, values: line("cpu_avg") }], 100, pct, { legend: "peak", labels })),
+      card("CPU", chart([{ label: "Peak", color: COLORS.a, values: line("cpu_max") }, { label: "Average", color: COLORS.a, dash: true, values: line("cpu_avg") }], 100, pct, { legend: "peak", labels, pick })),
       card("RAM", chart([{ label: "Peak", color: COLORS.a, values: line("ram_max_mb") }, { label: "Average", color: COLORS.a, dash: true, values: line("ram_avg_mb") },
-        { label: "Models", color: COLORS.b, values: line("models_max_mb") }, { label: "Forge", color: COLORS.c, values: line("forge_max_mb") }], o.ram_total_mb, mb, { legend: "peak", labels })),
-      o.vram_total_mb && card("VRAM, " + gpuName, chart([{ label: "Peak", color: COLORS.a, values: line("vram_max_mb") }, { label: "Average", color: COLORS.a, dash: true, values: line("vram_avg_mb") }], o.vram_total_mb, mb, { legend: "peak", labels })),
-      pk.power_w && card("GPU power", chart([{ label: "Average", color: COLORS.a, values: line("power_avg_w") }], 0, (v) => Math.round(v) + " W", { legend: "peak", labels })),
-      pk.gpu && card("GPU busy", chart([{ label: "Peak", color: COLORS.b, values: line("gpu_max") }, { label: "Average", color: COLORS.b, dash: true, values: line("gpu_avg") }], 100, pct, { legend: "peak", labels })),
-      card("Network", chart([{ label: "Down", color: COLORS.b, values: line("down_max_kbps") }, { label: "Up", color: COLORS.d, values: line("up_max_kbps") }], 0, rate, { legend: "peak", labels })),
-      card("Tasks running", chart([{ label: "Most at once", color: COLORS.c, values: line("tasks") }], 2, (v) => String(Math.round(v)), { legend: "peak", labels })),
+        { label: "Models", color: COLORS.b, values: line("models_max_mb") }, { label: "Forge", color: COLORS.c, values: line("forge_max_mb") }], o.ram_total_mb, mb, { legend: "peak", labels, pick })),
+      o.vram_total_mb && card("VRAM, " + gpuName, chart([{ label: "Peak", color: COLORS.a, values: line("vram_max_mb") }, { label: "Average", color: COLORS.a, dash: true, values: line("vram_avg_mb") }], o.vram_total_mb, mb, { legend: "peak", labels, pick })),
+      pk.power_w && card("GPU power", chart([{ label: "Average", color: COLORS.a, values: line("power_avg_w") }], 0, (v) => Math.round(v) + " W", { legend: "peak", labels, pick })),
+      pk.gpu && card("GPU busy", chart([{ label: "Peak", color: COLORS.b, values: line("gpu_max") }, { label: "Average", color: COLORS.b, dash: true, values: line("gpu_avg") }], 100, pct, { legend: "peak", labels, pick })),
+      card("Network", chart([{ label: "Down", color: COLORS.b, values: line("down_max_kbps") }, { label: "Up", color: COLORS.d, values: line("up_max_kbps") }], 0, rate, { legend: "peak", labels, pick })),
+      card("Tasks running", chart([{ label: "Most at once", color: COLORS.c, values: line("tasks") }], 2, (v) => String(Math.round(v)), { legend: "peak", labels, pick })),
       searchesCard(searches, (o.step_s >= 3600 ? Math.round(o.step_s / 360) / 10 + " h" : Math.round(o.step_s / 60) + " min"), labels)),
     h("h3", {}, "Busiest hours of the day"),
     h("p", { class: "muted small" }, "The average for each hour of the day over the " + USAGE_RANGES.find((r) => r[0] === usageRange)[1] + ", in your time. Darker is busier; point at a square for the number."),
@@ -405,8 +413,8 @@ function gpuNowCard(list) {
 }
 
 async function system() {
-  const [d, spend, aside, today, bg, ws] = await Promise.all([api("GET", "/api/resources?minutes=" + recentMinutes), api("GET", "/api/spend"), api("GET", "/api/step-aside"), aiToday(),
-    api("GET", "/api/commands/background").catch(() => ({ commands: [] })), api("GET", "/api/web-searches").catch(() => null)]);
+  const [d, spend, aside, today, bg, ws, drives] = await Promise.all([api("GET", "/api/resources?minutes=" + recentMinutes), api("GET", "/api/spend"), api("GET", "/api/step-aside"), aiToday(),
+    api("GET", "/api/commands/background").catch(() => ({ commands: [] })), api("GET", "/api/web-searches").catch(() => null), drivesSection()]);
   const r = d.now;
   const lim = d.limits;
   const hist = d.history || [];
@@ -417,20 +425,22 @@ async function system() {
   const t0 = new Date(d.since).getTime(), span = Math.max(1, new Date(until).getTime() - t0);
   const marks = (d.marks || []).map((m) => ({ f: (new Date(m.at).getTime() - t0) / span, title: m.words + ", " + new Date(m.at).toLocaleTimeString() + ": " + m.summary })).filter((m) => m.f >= 0 && m.f <= 1);
   // Each chart gets its own band: one element can't sit in two places.
-  const recentOpts = { marks, labels: [new Date(d.since).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }), "now"] };
+  const pick = (f) => pickMoment(t0 + f * span, 1);
+  const recentOpts = { marks, pick, labels: [new Date(d.since).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }), "now"] };
   Object.defineProperty(recentOpts, "band", { get: () => whoBand(d.who, d.since, until) });
-  const tile = (name, value, sub) => h("div", { class: "card tile" },
-    h("div", { class: "muted small" }, name), h("div", { class: "big" }, value), h("div", { class: "muted small" }, sub || ""));
+  const tile = (name, value, sub, graph) => h("div", { class: "card tile" },
+    h("div", { class: "muted small" }, name), h("div", { class: "big" }, value), graph || "", h("div", { class: "muted small" }, sub || ""));
+  const line = (k, max) => spark(col(k), { w: 160, h: 30, max, label: "Last " + RECENT_RANGES.find((x) => x[0] === recentMinutes)[1] });
   return h("div", {},
     h("h1", {}, "This PC"),
     h("p", { class: "muted" }, "What this PC is doing now, over the last 10 minutes to 2 hours and over up to 30 days (with its peaks and busiest hours), what Forge itself uses, and the limits Forge keeps to. A task waits rather than start when starting it would cross a limit."),
     h("div", { class: "grid tiles" },
-      tile("CPU, whole PC", Math.round(r.cpu_percent) + "%", "Forge " + r.forge.cpu_percent.toFixed(1) + "% · models " + r.model_server.cpu_percent.toFixed(1) + "%"),
-      tile("RAM, whole PC", gb(r.ram_used_mb) + " / " + gb(r.ram_total_mb) + " GB", "Forge " + mb(r.forge.ram_mb) + " · models " + mb(r.model_server.ram_mb)),
+      tile("CPU, whole PC", Math.round(r.cpu_percent) + "%", "Forge " + r.forge.cpu_percent.toFixed(1) + "% · models " + r.model_server.cpu_percent.toFixed(1) + "%", line("cpu", 100)),
+      tile("RAM, whole PC", gb(r.ram_used_mb) + " / " + gb(r.ram_total_mb) + " GB", "Forge " + mb(r.forge.ram_mb) + " · models " + mb(r.model_server.ram_mb), line("ram_used_mb", r.ram_total_mb)),
       g ? tile("VRAM, " + g.name.replace("NVIDIA GeForce ", ""), gb(g.vram_used_mb) + " / " + gb(g.vram_total_mb) + " GB",
-        [g.util_percent !== null && g.util_percent !== undefined && "busy " + g.util_percent + "%", g.temperature_c && g.temperature_c + " °C", g.power_w && Math.round(g.power_w) + " W"].filter(Boolean).join(" · "))
+        [g.util_percent !== null && g.util_percent !== undefined && "busy " + g.util_percent + "%", g.temperature_c && g.temperature_c + " °C", g.power_w && Math.round(g.power_w) + " W"].filter(Boolean).join(" · "), line("vram_used_mb", g.vram_total_mb))
         : tile("GPU", "No reading", "No NVIDIA GPU was found"),
-      tile("Network, whole PC", "↓ " + rate(r.net_down_kbps), "↑ " + rate(r.net_up_kbps)),
+      tile("Network, whole PC", "↓ " + rate(r.net_down_kbps), "↑ " + rate(r.net_up_kbps), line("net_down_kbps", 100)),
       tile("Cloud spend this month", "$" + spend.summary.month_usd.toFixed(2) + " / $" + spend.summary.monthly_cap_usd.toFixed(0),
         spend.backend ? "today $" + spend.summary.today_usd.toFixed(2) + " · at most $" + spend.summary.task_cap_usd.toFixed(2) + " a task" : "no cloud backend set"),
       ws && h("a", { class: "card tile clickable", href: "#/health", style: "text-decoration:none;color:inherit" },
@@ -444,6 +454,8 @@ async function system() {
         h("div", { class: "muted small" }, today.total.apps + (today.total.apps === 1 ? " app" : " apps") + " · " + (today.total.wh / 1000).toFixed(2) + " kWh · " + aiMoney(today.total.cost, today.currency)
           + (today.total.problems ? " · " : ""), today.total.problems ? h("span", { class: "bad-text" }, today.total.problems + (today.total.problems === 1 ? " problem" : " problems")) : ""))),
     aside.now && h("div", { class: "banner aside", style: "margin-top:12px" }, "Forge is stepping aside: " + aside.now + "."),
+    await programsSection(aside),
+    drives,
     gpuNowCard(d.gpu_now),
     backgroundCard(bg.commands),
     h("div", { class: "row spread", style: "margin-top:8px" }, h("h2", {}, "Recent use"),
@@ -464,10 +476,10 @@ async function system() {
       h("div", { class: "card" }, h("h3", {}, "RAM"), chart([
         { label: "PC", color: COLORS.a, values: col("ram_used_mb") },
         { label: "Models", color: COLORS.b, values: col("model_ram_mb") },
-        { label: "Forge", color: COLORS.c, values: col("forge_ram_mb") }], r.ram_total_mb, mb)),
+        { label: "Forge", color: COLORS.c, values: col("forge_ram_mb") }], r.ram_total_mb, mb, { pick })),
       h("div", { class: "card" }, h("h3", {}, "Network"), chart([
         { label: "Down", color: COLORS.b, values: col("net_down_kbps") },
-        { label: "Up", color: COLORS.d, values: col("net_up_kbps") }], 0, rate)),
+        { label: "Up", color: COLORS.d, values: col("net_up_kbps") }], 0, rate, { pick })),
       h("div", { class: "card" }, h("h3", {}, "Tasks running"),
         chart([{ label: "Most at once", color: COLORS.c, values: d.tasks_going || [] }], 2, (v) => String(Math.round(v)), { labels: recentOpts.labels, legend: "peak" })),
       searchesCard(d.searches || [], "minute", recentOpts.labels)),
@@ -640,28 +652,18 @@ function gpuUsersLines(u) {
 function stepAsideTable(aside) {
   const list = aside.list || [];
   const save = (next) => act(() => api("POST", "/api/step-aside", { list: next }), "Saved");
-  const listed = (name) => list.concat(aside.from_config || []).some((n) => n.toLowerCase() === name.toLowerCase());
   const o = aside.others;
   const add = h("input", { "data-keep": "aside-add", placeholder: "A program's name, e.g. obs64 or Resolve" });
   return h("div", {},
     o && h("div", { class: "muted small", style: "margin-bottom:6px" },
       "All other programs: CPU " + o.cpu_percent.toFixed(0) + "% · RAM " + mb(o.ram_mb) + (o.vram_mb != null ? " · VRAM " + mb(o.vram_mb) : "") + (o.fullscreen ? " · " + o.fullscreen + " is open" : "")),
     o && gpuUsersLines(o.gpu_users),
-    o && o.top.length ? h("div", { class: "table-wrap" }, h("table", {},
-      h("tr", {}, h("th", {}, "Program"), h("th", { class: "num" }, "CPU"), h("th", { class: "num" }, "RAM"), h("th", { class: "num" }, "VRAM"), h("th", {}, "")),
-      o.top.map((a) => h("tr", {},
-        h("td", {}, a.name, a.processes > 1 ? h("span", { class: "muted small" }, " ×" + a.processes) : ""),
-        h("td", { class: "num" }, a.cpu_percent.toFixed(1) + "%"), h("td", { class: "num" }, mb(a.ram_mb)), h("td", { class: "num" }, mb(a.vram_mb)),
-        h("td", {}, listed(a.name) ? h("span", { class: "pill active" }, "steps aside") :
-          h("span", { class: "row" }, h("button", { class: "small", onclick: save(list.concat([a.name])) }, "Always step aside"),
-            h("button", { class: "small", title: "Carry on working while it runs, even full screen", onclick: act(() => api("POST", "/api/step-aside/never", { list: (aside.never || []).concat([a.name]) }), "Forge no longer steps aside for " + a.name) }, "Never")))))))
-      : empty("No readings of other programs yet."),
     h("div", { class: "card" },
       h("h3", {}, "Always step aside for"),
       (aside.from_config || []).length ? h("div", { class: "muted small" }, "From forge.toml: " + aside.from_config.join(", ")) : "",
       list.length ? h("div", { class: "row", style: "margin:8px 0" }, list.map((n) =>
         h("span", { class: "pill chip" }, n, " ", h("button", { class: "link", title: "Remove", onclick: save(list.filter((x) => x !== n)) }, "×"))))
-        : h("div", { class: "muted small", style: "margin:8px 0" }, "No programs yet. Add one here or from the table above."),
+        : h("div", { class: "muted small", style: "margin:8px 0" }, "No programs yet. Add one here, or open a program in the list of every program above."),
       h("div", { class: "row" }, h("div", { class: "grow" }, add),
         h("button", { onclick: act(async () => {
           if (!add.value.trim()) throw new Error("Type a program's name first.");

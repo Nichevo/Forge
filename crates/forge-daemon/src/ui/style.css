@@ -1913,3 +1913,29 @@ body.mini-mode #main { padding: 0; max-width: none; }
 /* Newest pictures in a task's or project's folder. */
 .newest-pics .newest-pic-btn { display: block; width: 100%; margin-top: 8px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); cursor: zoom-in; overflow: hidden; }
 .newest-pics .newest-pic { display: block; width: 100%; max-height: 360px; object-fit: contain; }
+
+/* Live use: every program, and its small graphs. */
+.spark { display: block; max-width: 100%; }
+.tile .spark { width: 100%; margin: 2px 0 4px; }
+.spark-line { fill: none; stroke-width: 1.5; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.spark-usual { fill: var(--muted); opacity: .16; }
+#every-program { margin-top: 12px; }
+#every-program input { max-width: 240px; }
+#tm-list { margin-top: 8px; }
+table.tm td { vertical-align: top; }
+.th-sort { font-weight: inherit; white-space: nowrap; }
+.th-sort.on { color: var(--text); }
+.tm-name { color: var(--text); font-weight: 600; text-align: left; }
+.tm-from, .tm-cmd { max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tm-usual { font-size: 11px; white-space: nowrap; }
+.tm-row.open td, .tm-under td { background: var(--panel-2); }
+.tm-detail > *, .tm-end { margin: 4px 0; }
+.tm-days { display: flex; flex-wrap: wrap; gap: 18px; }
+.pill.tm-unusual, .pill.tm-leak { background: #b7791f22; color: var(--warn); }
+.pill.tm-not_responding { background: #c0392b22; color: var(--bad); }
+.pill.tm-new { background: #2f6fb022; color: var(--info); }
+.tm-why { padding-left: 8px; border-left: 3px solid var(--warn); }
+.tm-why.tm-not_responding { border-color: var(--bad); }
+.tm-why.tm-new { border-color: var(--info); }
+.tile .big.warn { color: var(--warn); }
+.bar.low > div { background: var(--warn); }

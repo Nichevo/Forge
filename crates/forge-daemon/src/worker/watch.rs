@@ -371,6 +371,53 @@ fn hold_for_room(
     })
 }
 
+/// Keep what every program uses, for This PC › Live use. A failed write is
+/// said once in a while, not every two seconds.
+fn note_programs(shared: &Shared, procs: Vec<forge_core::programs::Proc>) {
+    let now = Utc::now();
+    let windows = forge_core::programs::windows();
+    let mut t = shared.programs.locked();
+    t.note(now, procs, &windows);
+    if let Err(e) = shared.store().and_then(|s| t.save(&s, now)) {
+        forge_core::log_err!("could not keep what programs use: {e:#}");
+    }
+}
+
+/// Ask Windows what each app sent and received, every half hour. It can
+/// take a while, so it has a thread of its own.
+pub(crate) fn start_network_record(shared: Arc<Shared>) {
+    if !cfg!(windows) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("forge-app-network".into())
+        .spawn(move || {
+            // Let the PC finish starting first.
+            let mut wait = 60;
+            loop {
+                for _ in 0..wait {
+                    std::thread::sleep(Duration::from_secs(1));
+                    if Arc::strong_count(&shared) == 1 {
+                        return; // the service has gone
+                    }
+                }
+                wait = 30 * 60;
+                let packages = shared
+                    .programs
+                    .locked()
+                    .procs
+                    .iter()
+                    .filter_map(|p| {
+                        let package = forge_core::programs::network::package_of(&p.path)?;
+                        Some((package, forge_core::programs::key_of(p)))
+                    })
+                    .collect();
+                let got = forge_core::programs::network::read(&packages);
+                *shared.program_net.locked() = Some(got.map_err(|e| format!("{e:#}")));
+            }
+        });
+}
+
 /// Take a reading of this PC every two seconds, for the limits and the
 /// window. Runs on its own thread: GPU and process readings block.
 pub(crate) fn start_sampler(shared: Arc<Shared>) {
@@ -390,6 +437,7 @@ pub(crate) fn start_sampler(shared: Arc<Shared>) {
                 let mut list = limits.step_aside_for.clone();
                 list.extend(shared.step_aside_list.locked().iter().cloned());
                 let mut r = sampler.read(&list, limits.lower_model_priority);
+                note_programs(&shared, sampler.take_programs());
                 // Windows often can't say which program holds VRAM (and
                 // never for one in Docker or WSL): work it out from what
                 // Ollama's models hold.
