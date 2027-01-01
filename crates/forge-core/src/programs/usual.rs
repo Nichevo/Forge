@@ -281,7 +281,7 @@ impl Notes {
 }
 
 /// The last ten minutes of a program, a point every ten seconds.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Graph {
     pub cpu: Vec<f32>,
     pub ram_mb: Vec<f32>,

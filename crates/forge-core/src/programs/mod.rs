@@ -244,6 +244,18 @@ impl Lister {
         self.last = std::time::Instant::now();
         collect(&self.sys, &extras(), None, secs, cores())
     }
+
+    /// The whole PC: CPU (0 to 100), RAM used and RAM there is, in MB.
+    pub fn pc(&mut self) -> (f32, u64, u64) {
+        self.sys.refresh_cpu_usage();
+        self.sys.refresh_memory();
+        let mb = |b: u64| b / (1024 * 1024);
+        (
+            self.sys.global_cpu_usage(),
+            mb(self.sys.used_memory()),
+            mb(self.sys.total_memory()),
+        )
+    }
 }
 
 /// A program: its processes added up.

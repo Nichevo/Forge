@@ -6,6 +6,20 @@ file, so every pull request adds its lines under the version it will ship in.
 Each heading carries the day that version came out, as `## 0.91.2 (2026-12-19)`;
 Settings › Updates lists the earlier versions with their dates too.
 
+## 1.13.0 (2027-01-01)
+
+Forge is now a proper task manager.
+
+- **Every program.** This PC › Live use lists everything running, grouped by app, with CPU, RAM, disk, GPU, VRAM and network, a graph of the last ten minutes and a search box. Sort by any heading. Click a program for what started it, each of its processes, its last 24 hours and its network use. The order holds still while your pointer is over the list, so the row you press is the one you meant. It replaces the table of the eight busiest programs; **Always step aside** and **Never** are in each opened row. Everything else on the page is still there, and the CPU, RAM, VRAM and network tiles have gained a graph.
+- **End.** Asks a program's windows to close first, so you can save, and offers to force it only when it stays open. It can also end everything the program started, or one process of it. Forge never ends Windows' own programs or itself, each End goes in Forge's log, and ending only works at the PC itself, not from a phone. Programs running as administrator refuse; Forge says so.
+- **Is this unusual?** Forge keeps how much each program uses by the hour for 30 days and shows its usual range beside it. A program is marked when it goes well above its own usual for three minutes, when its memory or open handles only climb (it may be leaking), when it stops answering, or when it is new here. They are plain rules; no model decides. It takes 20 hours on 4 different days before anything is called unusual.
+- **What was busy then?** Click a moment on a Live use chart to see the busiest programs of that minute, for the last 30 days (from this version on).
+- **The quick window.** **Ctrl+Alt+P**, **What's going on** in the tray menu, or `forge-desktop --quick` opens a small window of its own with the same list, what stands out, and End. It is a native window kept ready in memory at a high priority, and it lists programs by itself, so it opens while the PC is struggling and works when Forge's service doesn't answer. Type to search, arrows to pick, Delete to end, Esc to close.
+- **Network per program.** Today and the last 30 days, from the records Windows already keeps, so the history is there from the first day where Windows lets Forge read it. They are totals, not a live speed.
+- **Drives now.** A card for each drive: free space, read and write speed, and how busy it is. Which program is using which drive isn't shown, because Windows only tells an administrator.
+- **Start-up.** A new tab lists what starts with Windows, each with a switch, the same one Task Manager has. Ones for everyone on the PC ask for an administrator's OK. Windows services and scheduled tasks aren't listed.
+- **RAM is counted properly.** A program's RAM is now what it holds for itself. Before, memory shared between an app's processes was counted once for each, so browsers and other many-process apps read too high, also in what Slowdowns blamed.
+
 ## 1.12.1 (2027-01-01)
 
 - **Library updates.** Most of Dependabot's grouped update (which didn't build) is taken here, with Forge changed to fit: directories 6, nvml-wrapper 0.13, rusqlite 0.44, toml 1.2, cron 0.17, ratatui 0.30, base64 0.23, lopdf 0.48, cfb 0.17, calamine 0.41, quick-xml 0.43, fax 0.3 (fax-coded PDF pictures), getrandom 0.4, sha2 0.11 (sandbox and schedule names come out the same as before), qrcode 0.15, tokio-tungstenite 0.30, and every compatible update in Cargo.lock.
